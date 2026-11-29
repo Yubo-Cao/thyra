@@ -85,8 +85,7 @@
   pointer-events: none;
 }
 
-.workspace-inspector-unavailable,
-.workspace-inspector-upload {
+.workspace-inspector-unavailable {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
@@ -98,18 +97,8 @@
   text-align: center;
 }
 
-.workspace-inspector-unavailable strong,
-.workspace-inspector-upload strong {
+.workspace-inspector-unavailable strong {
   color: var(--text-strong);
-}
-
-.workspace-inspector-upload code {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--mono-font);
-  font-size: var(--ui-font-size-sm);
 }
 
 .workspace-inspector.is-dropping {
