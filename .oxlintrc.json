@@ -181,6 +181,7 @@
         "caches": "readonly",
         "clearTimeout": "readonly",
         "fetch": "readonly",
+        "Headers": "readonly",
         "Response": "readonly",
         "self": "readonly",
         "setTimeout": "readonly",

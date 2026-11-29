@@ -22,6 +22,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { PanePlaceholder } from "./terminal/PanePlaceholder";
 import { TerminalPaneHeader } from "./terminal/TerminalPaneHeader";
 import {
   INPUT_ONLY_FRAME_INTERVAL_MS,
@@ -228,7 +229,10 @@ export function TerminalView({
       terminalAttachEpoch: state.terminalAttachEpoch,
       endpointAvailability: state.endpointAvailability,
       tabs: state.tabs,
-      navigationLoading: terminalNavigationLoading(state),
+      // Before the first snapshot there is nothing to select yet.
+      navigationLoading:
+        terminalNavigationLoading(state) ||
+        (state.lastRefresh === 0 && !state.connectionPaused),
       error: state.error,
     })),
   );
@@ -880,39 +884,44 @@ export function TerminalView({
   );
 
   if (!pane) {
+    const empty = (
+      <div className="terminal-empty">
+        <HerdrSetupCard
+          key={connectionScopeKey}
+          enabled={
+            !s.connectionPaused &&
+            s.activeConnectionId === s.defaultConnectionId
+          }
+        >
+          {s.error ? (
+            <div className="terminal-empty-stack" role="alert">
+              <span>{s.error}</span>
+              <Button variant="secondary" onClick={() => void store.refresh()}>
+                {t("Retry")}
+              </Button>
+            </div>
+          ) : s.navigationLoading ? (
+            // Stay blank for the grace window rather than falling through to
+            // the prompt below, which would read as "nothing is happening".
+            navigationLoadingSpinner ? (
+              <TerminalStatus>{t("Loading terminal")}</TerminalStatus>
+            ) : null
+          ) : (
+            <span className="muted">
+              {t("Select a workspace or agent to open its terminal.")}
+            </span>
+          )}
+        </HerdrSetupCard>
+      </div>
+    );
     return (
       <>
-        <div className="terminal-empty">
-          <HerdrSetupCard
-            key={connectionScopeKey}
-            enabled={
-              !s.connectionPaused &&
-              s.activeConnectionId === s.defaultConnectionId
-            }
-          >
-            {s.error ? (
-              <div className="terminal-empty-stack" role="alert">
-                <span>{s.error}</span>
-                <Button
-                  variant="secondary"
-                  onClick={() => void store.refresh()}
-                >
-                  {t("Retry")}
-                </Button>
-              </div>
-            ) : s.navigationLoading ? (
-              // Stay blank for the grace window rather than falling through to
-              // the prompt below, which would read as "nothing is happening".
-              navigationLoadingSpinner ? (
-                <TerminalStatus>{t("Loading terminal")}</TerminalStatus>
-              ) : null
-            ) : (
-              <span className="muted">
-                {t("Select a workspace or agent to open its terminal.")}
-              </span>
-            )}
-          </HerdrSetupCard>
-        </div>
+        {/* Loading keeps the pane header's row the real pane will have. */}
+        {s.navigationLoading ? (
+          <PanePlaceholder>{empty}</PanePlaceholder>
+        ) : (
+          empty
+        )}
         {uploadErrorDialog}
       </>
     );
@@ -1186,6 +1195,22 @@ export function TerminalView({
               shortcuts={shortcuts}
             />
           ) : null}
+          {/* Over the terminal only: the pane header stays readable. */}
+          {s.connectionPaused ? (
+            <TerminalStatus>{t("Connection paused")}</TerminalStatus>
+          ) : terminalAttachError ? (
+            <div
+              className="terminal-loading is-error"
+              role="alert"
+              aria-live="assertive"
+            >
+              <span>{terminalAttachError}</span>
+            </div>
+          ) : terminalLoadingSpinner || pasteLoading ? (
+            <TerminalStatus>
+              {pasteLoading ? t("Pasting...") : t("Loading terminal")}
+            </TerminalStatus>
+          ) : null}
         </div>
         {!selecting &&
         showMobileKeys &&
@@ -1222,21 +1247,6 @@ export function TerminalView({
               }
             />
           </LazyBoundary>
-        ) : null}
-        {s.connectionPaused ? (
-          <TerminalStatus>{t("Connection paused")}</TerminalStatus>
-        ) : terminalAttachError ? (
-          <div
-            className="terminal-loading is-error"
-            role="alert"
-            aria-live="assertive"
-          >
-            <span>{terminalAttachError}</span>
-          </div>
-        ) : terminalLoadingSpinner || pasteLoading ? (
-          <TerminalStatus>
-            {pasteLoading ? t("Pasting...") : t("Loading terminal")}
-          </TerminalStatus>
         ) : null}
       </div>
       <Latched open={closePaneRequested}>

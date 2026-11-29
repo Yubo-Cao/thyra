@@ -1,5 +1,6 @@
 import { type BridgeHello, bridge } from "./api";
 import { thyraLocalStorage } from "./browserStorage";
+import { notePageLeaving } from "./lazyWithReload";
 import { openedNotificationHash } from "./taskNotifications";
 import { PUSH_TWIN_PARAM, taskPushEndpoint } from "./taskPush";
 
@@ -66,6 +67,8 @@ async function tryDirectPath(hello: BridgeHello) {
   );
   const endpoint = await taskPushEndpoint();
   if (endpoint) url.searchParams.set(PUSH_TWIN_PARAM, endpoint);
+  // Chunks still downloading are cut off; they must not reload this origin.
+  notePageLeaving();
   location.replace(url.href);
 }
 

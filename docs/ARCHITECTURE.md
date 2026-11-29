@@ -1035,6 +1035,8 @@ Production pages that are not yet controlled register one service worker, `/task
 The worker holds no build-specific code, so a deploy does not replace it; it follows builds through `/thyra-assets.json`.
 Once active it claims open pages; the page then asks it to copy the assets it loaded before control from the HTTP cache (`only-if-cached`, falling back to `force-cache` because WebKit can miss a file it has just loaded); once startup settles the worker downloads the rest of the build's `precache` list one file at a time (through the HTTP cache).
 - `/assets/*` GETs without a query or `Range` are cache-first in `thyra-assets-v1`; misses are cached on first use, and a page request joins a precache download of the same file.
+  A miss is downloaded whole before the page gets it; a dropped connection, a body cut off midway or a `5xx` is downloaded again after 0.5, 1.5, 4 and 8 seconds, a `404` is final.
+  WebKit never fetches a module script again once it failed in a page, so without this one cut-off chunk (a slow link, iPadOS suspending a backgrounded app) would break that part of the page until a reload.
   Only `200` same-origin, non-redirected, non-HTML responses marked `immutable` are stored.
 - Navigations to `/` or `/index.html` without a query are stale-while-revalidate: the cached shell in `thyra-shell-v1` answers at once when the files it loads (entry script, stylesheet) are in `thyra-assets-v1`, and the network response replaces it for the next load.
   A build deployed in between therefore starts one load later, or on the reload described under [Deploys and open pages](#deploys-and-open-pages).
@@ -1056,7 +1058,9 @@ It also asks the worker to prepare the update: the worker stores the new shell, 
 A page left running on an older build must still be able to lazy-load its chunks.
 The worker keeps the cached assets of the two builds before the current one, and the bridge answers `/assets/` misses from an on-disk archive (`server/src/http/asset-archive.ts`): after each start it copies the running build's files there (existing names are skipped) and keeps the newest five builds.
 The standalone binary archives under `~/.config/thyra/asset-archive` by default; `THYRA_ASSET_ARCHIVE_DIR` moves or disables it.
-A chunk that is in neither place still fails, and the lazy loader then reloads the page once (`lazyWithReload.ts`).
+A chunk that is in neither place, or whose download failed, is imported once more after a second once the page is visible and online (Chromium and Firefox fetch it again; WebKit keeps the failure), and the lazy loader then reloads the page once per component (`lazyWithReload.ts`), except while the page is navigating away (the direct path).
+A second failure stays inside the surface's `LazyBoundary`: a pane shows **Reload page** in place of its terminal or agent view instead of the whole app failing.
+Idle prefetching waits while the page is hidden, so a suspended app does not cut off a prefetch.
 A stale shell can also run one load after a deploy when the network is slower than the fallback timeout; that page offers the reload as above.
 
 ## Trust boundary

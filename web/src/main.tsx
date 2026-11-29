@@ -1,4 +1,4 @@
-import { initLocale } from "./i18n";
+import { initLocale, t } from "./i18n";
 import { initializeLayoutPreferences } from "./layoutPreferences";
 import { initializeShortcutPreferences } from "./shortcutPreferences";
 import React from "react";
@@ -24,19 +24,24 @@ class ErrorBoundary extends React.Component<
   }
   render() {
     if (this.state.error) {
+      // Usually a chunk that could not be downloaded: a reload recovers.
       return (
-        <pre
-          style={{
-            color: "#ff9a9a",
-            padding: 20,
-            whiteSpace: "pre-wrap",
-            fontFamily: "monospace",
-          }}
-        >
-          {this.state.error.message}
-          {"\n\n"}
-          {this.state.error.stack}
-        </pre>
+        <div style={{ padding: 20 }}>
+          <button type="button" onClick={() => window.location.reload()}>
+            {t("Reload page")}
+          </button>
+          <pre
+            style={{
+              color: "#ff9a9a",
+              whiteSpace: "pre-wrap",
+              fontFamily: "monospace",
+            }}
+          >
+            {this.state.error.message}
+            {"\n\n"}
+            {this.state.error.stack}
+          </pre>
+        </div>
       );
     }
     return this.props.children;

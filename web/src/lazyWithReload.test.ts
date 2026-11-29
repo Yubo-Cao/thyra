@@ -1,5 +1,10 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
-import { importWithReload } from "./lazyWithReload";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
+import {
+  CHUNK_RETRY_DELAY_MS,
+  importWithReload,
+  notePageLeaving,
+  resetLazyReloadForTests,
+} from "./lazyWithReload";
 
 const COMPONENT_KEY = "diff-content-view";
 const RELOAD_ATTEMPTED_KEY = `thyra:lazyChunkReload:${COMPONENT_KEY}`;
@@ -8,6 +13,8 @@ let storage: Map<string, string>;
 let reloadCount = 0;
 
 beforeEach(() => {
+  jest.useFakeTimers();
+  resetLazyReloadForTests();
   storage = new Map();
   reloadCount = 0;
   Object.defineProperty(globalThis, "sessionStorage", {
@@ -25,9 +32,34 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.useRealTimers();
   delete (globalThis as { sessionStorage?: unknown }).sessionStorage;
   delete (globalThis as { window?: unknown }).window;
 });
+
+/** Let the first attempt fail, then run the in-place retry. */
+async function passRetryDelay() {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  jest.advanceTimersByTime(CHUNK_RETRY_DELAY_MS);
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+}
+
+/** Import, failing every time, past the in-place retry. */
+async function failingImport(key = COMPONENT_KEY, error = new Error("404")) {
+  const pending = importWithReload(key, () => Promise.reject(error));
+  pending.catch(() => {});
+  await passRetryDelay();
+  return { pending };
+}
+
+const settled = (promise: Promise<unknown>) =>
+  Promise.race([
+    promise.then(
+      () => "settled",
+      () => "settled",
+    ),
+    Promise.resolve("pending"),
+  ]);
 
 test("returns the module and clears the reload marker on success", async () => {
   storage.set(RELOAD_ATTEMPTED_KEY, "1");
@@ -41,18 +73,29 @@ test("returns the module and clears the reload marker on success", async () => {
   expect(reloadCount).toBe(0);
 });
 
-test("reloads once when the import fails, then throws on a retry", async () => {
-  const failure = () => Promise.reject(new Error("chunk 404"));
-  const pending = importWithReload(COMPONENT_KEY, failure);
-  await Promise.resolve();
+test("a dropped download is retried in place before any reload", async () => {
+  let attempts = 0;
+  const pending = importWithReload(COMPONENT_KEY, () =>
+    ++attempts === 1
+      ? Promise.reject(new TypeError("Load failed"))
+      : Promise.resolve({ ok: true }),
+  );
+  await passRetryDelay();
+  expect(await pending).toEqual({ ok: true });
+  expect(attempts).toBe(2);
+  expect(reloadCount).toBe(0);
+});
+
+test("reloads once when the retry fails too, then throws on a retry", async () => {
+  const error = new Error("chunk 404");
+  const { pending } = await failingImport(COMPONENT_KEY, error);
   expect(reloadCount).toBe(1);
   // The first attempt stays pending forever while the page unloads.
-  await expect(
-    Promise.race([pending, Promise.resolve("settled")]),
-  ).resolves.toBe("settled");
-  await expect(importWithReload(COMPONENT_KEY, failure)).rejects.toThrow(
-    "chunk 404",
-  );
+  expect(await settled(pending)).toBe("pending");
+
+  resetLazyReloadForTests(); // the reloaded page
+  const retry = await failingImport(COMPONENT_KEY, error);
+  await expect(retry.pending).rejects.toBe(error);
   expect(reloadCount).toBe(1);
 });
 
@@ -62,17 +105,16 @@ test("throws instead of reloading when the reload guard cannot be stored", async
     throw new DOMException("quota", "QuotaExceededError");
   };
   await expect(
-    importWithReload(COMPONENT_KEY, () => Promise.reject(error)),
+    (await failingImport(COMPONENT_KEY, error)).pending,
   ).rejects.toBe(error);
   expect(reloadCount).toBe(0);
 });
 
 test("a successful terminal import does not reset a failing diff's reload guard", async () => {
   const error = new Error("diff chunk 404");
-  const failure = () => Promise.reject(error);
-  void importWithReload(COMPONENT_KEY, failure);
-  await Promise.resolve();
+  await failingImport(COMPONENT_KEY, error);
   expect(reloadCount).toBe(1);
+  resetLazyReloadForTests();
 
   // TerminalView loads first after a reload; Changes is then opened again.
   for (let retry = 0; retry < 2; retry++) {
@@ -80,21 +122,39 @@ test("a successful terminal import does not reset a failing diff's reload guard"
       Promise.resolve({ ok: true }),
     );
     expect(storage.get(RELOAD_ATTEMPTED_KEY)).toBe("1");
-    await expect(importWithReload(COMPONENT_KEY, failure)).rejects.toBe(error);
+    const retry = await failingImport(COMPONENT_KEY, error);
+    await expect(retry.pending).rejects.toBe(error);
   }
   expect(reloadCount).toBe(1);
 });
 
 test("each lazy component has its own reload attempt", async () => {
   const error = new Error("chunk 404");
-  const failure = () => Promise.reject(error);
   for (const key of [COMPONENT_KEY, "terminal-view"]) {
-    void importWithReload(key, failure);
-    await Promise.resolve();
+    await failingImport(key, error);
+    resetLazyReloadForTests();
   }
   expect(reloadCount).toBe(2);
   for (const key of [COMPONENT_KEY, "terminal-view"]) {
-    await expect(importWithReload(key, failure)).rejects.toBe(error);
+    const retry = await failingImport(key, error);
+    await expect(retry.pending).rejects.toBe(error);
   }
   expect(reloadCount).toBe(2);
+});
+
+test("failures while a reload is under way wait for it", async () => {
+  const [first, second] = await Promise.all([
+    failingImport(COMPONENT_KEY),
+    failingImport("terminal-view"),
+  ]);
+  expect(reloadCount).toBe(1);
+  expect(await settled(first.pending)).toBe("pending");
+  expect(await settled(second.pending)).toBe("pending");
+});
+
+test("a page navigating away neither reloads nor reports the cut-off import", async () => {
+  notePageLeaving();
+  const { pending } = await failingImport(COMPONENT_KEY);
+  expect(reloadCount).toBe(0);
+  expect(await settled(pending)).toBe("pending");
 });

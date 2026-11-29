@@ -250,6 +250,7 @@ export function WorkspaceTree({
       // Activity timestamps reach this tree only through the agent order.
       panes: selectPanesWithoutActivity(state),
       refreshed: state.lastRefresh !== 0,
+      error: state.error,
       selectedPaneId: state.selectedPaneId,
       status: state.status,
       tabs: state.tabs,
@@ -622,11 +623,14 @@ export function WorkspaceTree({
             ) : null}
           </div>
           <div className="workspace-tree-content">
-            <p className="muted">
-              {s.status === "connected"
-                ? t("No workspaces.")
-                : t("Connect to the bridge to load workspaces.")}
-            </p>
+            {/* Until the first snapshot, an empty list is not "no workspaces". */}
+            {!s.refreshed && !s.error ? null : (
+              <p className="workspace-tree-empty muted">
+                {s.status === "connected"
+                  ? t("No workspaces.")
+                  : t("Connect to the bridge to load workspaces.")}
+              </p>
+            )}
           </div>
           <AgentLayoutControl value={agentLayout} onChange={setAgentLayout} />
         </div>

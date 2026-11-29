@@ -7,6 +7,7 @@ import {
 } from "react";
 import { t } from "../i18n";
 import { store } from "../store";
+import { Button } from "./ui/Button";
 
 type BoundaryState = { failed: boolean };
 
@@ -14,7 +15,7 @@ type BoundaryState = { failed: boolean };
 // second failure lands here. Report it and drop only this surface instead of
 // letting the root error boundary replace the whole app.
 class LazyErrorBoundary extends Component<
-  { children: ReactNode },
+  { children: ReactNode; errorFallback?: ReactNode },
   BoundaryState
 > {
   state: BoundaryState = { failed: false };
@@ -30,20 +31,25 @@ class LazyErrorBoundary extends Component<
     });
   }
   render() {
-    return this.state.failed ? null : this.props.children;
+    return this.state.failed
+      ? (this.props.errorFallback ?? null)
+      : this.props.children;
   }
 }
 
 /** Suspense plus a local error boundary for a lazily loaded surface. */
 export function LazyBoundary({
   fallback = null,
+  errorFallback,
   children,
 }: {
   fallback?: ReactNode;
+  /** Shown instead of nothing when the surface fails to load. */
+  errorFallback?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <LazyErrorBoundary>
+    <LazyErrorBoundary errorFallback={errorFallback}>
       <Suspense fallback={fallback}>{children}</Suspense>
     </LazyErrorBoundary>
   );
@@ -94,6 +100,18 @@ export function LazyPendingStatus({
     <div className="lazy-pending-status" role="status">
       <span className="terminal-loading-dot" aria-hidden="true" />
       {label}
+    </div>
+  );
+}
+
+/** In place of a surface the page could not download (see importWithReload). */
+export function LazyLoadFailed() {
+  return (
+    <div className="terminal-loading is-error is-actionable" role="alert">
+      <span>{t("Could not load this part of Thyra")}</span>
+      <Button variant="secondary" onClick={() => window.location.reload()}>
+        {t("Reload page")}
+      </Button>
     </div>
   );
 }

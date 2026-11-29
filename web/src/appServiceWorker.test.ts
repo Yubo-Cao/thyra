@@ -52,7 +52,7 @@ class FakeCacheStorage {
 }
 
 function serverResponse(
-  body: string,
+  body: BodyInit,
   {
     status = 200,
     type = "basic",
@@ -107,6 +107,7 @@ function loadWorker(
   runInNewContext(workerSource, {
     URL,
     Response,
+    Headers,
     JSON,
     Promise,
     Set,
@@ -169,6 +170,50 @@ describe("app service worker caching", () => {
     expect(await first?.text()).toBe("console.log(1)");
     const second = await dispatchFetch(listeners, "/assets/index-abc.js");
     expect(await second?.text()).toBe("console.log(1)");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test("downloads an asset again after a dropped link or a server error", async () => {
+    const immediate = {
+      setTimeout: (run: () => void) => {
+        queueMicrotask(run);
+        return 0;
+      },
+      clearTimeout: () => {},
+    };
+    const cutOff = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("console"));
+        controller.error(new TypeError("Load failed"));
+      },
+    });
+    const answers = [
+      () => {
+        throw new TypeError("Load failed");
+      },
+      () => serverResponse("busy", { status: 503, headers: immutable }),
+      () => serverResponse(cutOff, { headers: immutable }),
+      () => serverResponse("console.log(1)", { headers: immutable }),
+    ];
+    const { listeners, storage, fetch } = loadWorker(
+      () => answers[fetch.mock.calls.length - 1]!(),
+      { timers: immediate },
+    );
+    const response = await dispatchFetch(listeners, "/assets/index-abc.js");
+    expect(await response?.text()).toBe("console.log(1)");
+    expect(fetch).toHaveBeenCalledTimes(4);
+    const cached = await (await storage.open("thyra-assets-v1")).match(
+      `${origin}/assets/index-abc.js`,
+    );
+    expect(await cached?.text()).toBe("console.log(1)");
+  });
+
+  test("a missing asset is not downloaded again", async () => {
+    const { listeners, fetch } = loadWorker(() =>
+      serverResponse("missing", { status: 404, headers: immutable }),
+    );
+    const response = await dispatchFetch(listeners, "/assets/gone-abc.js");
+    expect(response?.status).toBe(404);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 

@@ -51,6 +51,19 @@ export function richEditorLoadPolicy(
   return "on-demand";
 }
 
+function whenVisible(): Promise<void> {
+  if (typeof document === "undefined" || document.visibilityState !== "hidden")
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const shown = () => {
+      if (document.visibilityState === "hidden") return;
+      document.removeEventListener("visibilitychange", shown);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", shown);
+  });
+}
+
 /**
  * Run loaders one at a time, each in its own idle period, so prefetching
  * never competes with terminal output for the main thread or the link.
@@ -78,6 +91,10 @@ export function prefetchWhenIdle(
       await idle();
       // Re-check each time: Data Saver or the link can change mid-session.
       if (cancelled || !allowed()) return;
+      // A hidden page's downloads are cut off when iPadOS suspends the app,
+      // and WebKit then refuses that chunk until a reload: wait to be shown.
+      await whenVisible();
+      if (cancelled) return;
       await load().catch(() => undefined);
     }
   })();

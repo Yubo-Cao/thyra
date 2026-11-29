@@ -2,7 +2,6 @@ import type { TerminalTheme } from "../terminalEngine";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   type ComponentProps,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,6 +13,8 @@ import {
   useAgentPaneView,
   useAgentSessionsAvailable,
 } from "../agentSessions";
+import { LazyBoundary, LazyLoadFailed } from "../components/LazyBoundary";
+import { PanePlaceholder } from "../components/terminal/PanePlaceholder";
 import type { TerminalWorkspaceFileRequest } from "../components/TerminalView";
 import { IconButton } from "../components/ui/IconButton";
 import { t } from "../i18n";
@@ -66,22 +67,39 @@ function PaneContent({
 }: ComponentProps<typeof LazyTerminalView> & { agentPaneId: string | null }) {
   const connectionId = useStoreSelector((state) => state.activeConnectionId);
   const view = useAgentPaneView(connectionId, agentPaneId);
+  const failed = (
+    <PanePlaceholder>
+      <LazyLoadFailed />
+    </PanePlaceholder>
+  );
   if (view === "agent" && agentPaneId)
     return (
-      <Suspense
-        fallback={<TerminalLoadingFallback label={t("Loading agent view")} />}
+      <LazyBoundary
+        fallback={
+          <PanePlaceholder>
+            <TerminalLoadingFallback label={t("Loading agent view")} />
+          </PanePlaceholder>
+        }
+        errorFallback={failed}
       >
         <AgentView
           paneId={agentPaneId}
           uiScale={props.uiScale}
           onOpenWorkspaceFile={props.onOpenWorkspaceFile}
         />
-      </Suspense>
+      </LazyBoundary>
     );
   return (
-    <Suspense fallback={<TerminalLoadingFallback />}>
+    <LazyBoundary
+      fallback={
+        <PanePlaceholder>
+          <TerminalLoadingFallback />
+        </PanePlaceholder>
+      }
+      errorFallback={failed}
+    >
       <LazyTerminalView {...props} agentView={view ?? undefined} />
-    </Suspense>
+    </LazyBoundary>
   );
 }
 

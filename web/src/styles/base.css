@@ -329,6 +329,12 @@ textarea:where(:not([data-rac], [data-slot])):focus {
   text-align: center;
 }
 
+.terminal-loading.is-actionable {
+  flex-direction: column;
+  gap: 12px;
+  pointer-events: auto;
+}
+
 @keyframes terminal-loading-pulse {
   0%,
   100% {

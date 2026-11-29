@@ -24,6 +24,13 @@
   overflow: auto;
 }
 
+/* Lines up with the panel heading above it. */
+.workspace-tree-empty {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: var(--ui-font-size);
+}
+
 /* Tree rows are full-bleed: selection and hover span the sidebar width and
    depth is expressed only through left padding set inline. */
 .tree-row {

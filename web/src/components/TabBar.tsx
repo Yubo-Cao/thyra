@@ -158,7 +158,9 @@ export function TabBar({
   if (menu) shownMenu.current = menu;
   const menuTab = shownMenu.current?.tab;
 
-  if (!focusedWs) return null;
+  // Keep the bar's row while no workspace is focused (first load, empty
+  // server): the stage below must not jump when the tabs arrive.
+  if (!focusedWs) return mobile ? null : <div className="tabbar" />;
 
   const overlays = (
     <>

@@ -27,6 +27,8 @@ const SHELL_CLIENT_RETRY_MS = 250;
 const PREVIOUS_BUILDS = 2;
 // A manifest fetched this recently answers again without a request.
 const MANIFEST_REUSE_MS = 30_000;
+// Waits before downloading a page's asset again after the link failed.
+const ASSET_RETRY_DELAYS_MS = [500, 1500, 4000, 8000];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -235,19 +237,55 @@ async function assetResponse(event, request) {
     const joined = await cache.match(request.url, { ignoreVary: true });
     if (joined) return joined;
   }
-  const network = fetch(request);
-  // One copy streams to the page, the other into the cache.
+  const network = downloadAsset(request);
+  // One copy goes to the page, the other into the cache.
   event.waitUntil(
     track(
       request.url,
-      network.then((response) =>
-        isCacheableAsset(response)
-          ? cache.put(request.url, response.clone())
+      network.then((download) =>
+        download.cacheable
+          ? cache.put(request.url, download.response())
           : undefined,
       ),
     ),
   );
-  return network;
+  return network.then((download) => download.response());
+}
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Download an asset whole, again after a dropped connection or a 5xx. WebKit
+ * never fetches a module script again once it failed in a page, so a single
+ * cut-off chunk on a slow or suspended link (iPadOS backgrounding the app)
+ * would break that part of the page until a reload. The page sees one
+ * request that succeeds late instead. A 404 is final: the file is gone.
+ */
+async function downloadAsset(request) {
+  for (let attempt = 0; ; attempt++) {
+    const last = attempt >= ASSET_RETRY_DELAYS_MS.length;
+    try {
+      const response = await fetch(request);
+      if (response.status >= 500 && !last) throw new Error("server error");
+      const cacheable = isCacheableAsset(response);
+      // Read to the end here, so a body cut off midway is retried too.
+      const body = await response.arrayBuffer();
+      const headers = new Headers(response.headers);
+      // The body is already decoded.
+      headers.delete("content-encoding");
+      headers.delete("content-length");
+      const init = {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      };
+      return { cacheable, response: () => new Response(body, init) };
+    } catch (error) {
+      // The page left or gave up: nobody waits for this file any more.
+      if (last || request.signal?.aborted) throw error;
+    }
+    await wait(ASSET_RETRY_DELAYS_MS[attempt]);
+  }
 }
 
 async function storeShell(response) {
