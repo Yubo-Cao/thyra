@@ -27,6 +27,24 @@ export function idlePrefetchAllowed(
 }
 
 /**
+ * Prefetch only through a service worker. WebKit keeps a module whose
+ * download was cut off failed for the page's lifetime, and iPadOS cuts a
+ * backgrounded app's downloads; only the worker downloads such a file again
+ * before the page sees it. In-app web views (WKWebView, such as Prothyra)
+ * have no worker at all, so a prefetch cut off there would break that
+ * surface until a reload. Without one, surfaces load when they open.
+ */
+export function prefetchProtected(
+  serviceWorker: Pick<ServiceWorkerContainer, "controller"> | undefined = (
+    globalThis.navigator as
+      | { serviceWorker?: Pick<ServiceWorkerContainer, "controller"> }
+      | undefined
+  )?.serviceWorker,
+) {
+  return !!serviceWorker?.controller;
+}
+
+/**
  * How a large optional editor (Monaco, about 750 KiB gzip) may load:
  * prefetched when idle only on a link the browser reports as fast 4G,
  * never under Data Saver or on 2G, and otherwise on first use. Without the
@@ -72,7 +90,7 @@ function whenVisible(): Promise<void> {
 export function prefetchWhenIdle(
   loaders: readonly (() => Promise<unknown>)[],
   target: IdleWindow = window,
-  allowed = idlePrefetchAllowed,
+  allowed = () => idlePrefetchAllowed() && prefetchProtected(),
 ) {
   let cancelled = false;
   let cancelPending = () => {};
@@ -89,7 +107,8 @@ export function prefetchWhenIdle(
   void (async () => {
     for (const load of loaders) {
       await idle();
-      // Re-check each time: Data Saver or the link can change mid-session.
+      // Re-check each time: Data Saver, the link, or the worker can change
+      // mid-session.
       if (cancelled || !allowed()) return;
       // A hidden page's downloads are cut off when iPadOS suspends the app,
       // and WebKit then refuses that chunk until a reload: wait to be shown.

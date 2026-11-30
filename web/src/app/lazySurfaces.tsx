@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { agentSessionsStore } from "../agentSessions";
 import { commandComboboxPanel } from "../components/CommandMenu";
 import { configMenuPanel } from "../components/ConfigMenu";
@@ -13,6 +13,7 @@ import { themedSelectPanel } from "../components/LazyThemedSelect";
 import { textInputDialogPanel } from "../components/ModalDialogs";
 import { preloadOverlays } from "../components/ui/lazyOverlays";
 import { workspaceContextMenu } from "../components/WorkspaceTree";
+import { LazyBoundary } from "../components/LazyBoundary";
 import { prefetchWhenIdle } from "../idlePrefetch";
 import { lazyPanel, lazyWithReload } from "../lazyWithReload";
 
@@ -50,15 +51,23 @@ export const agentViewPanel = lazyPanel("agent-view", () =>
   ),
 );
 // Delegated tooltips and overlay scrollbar thumbs load after the first output.
-const LazyGlobalTooltip = lazyWithReload("global-tooltip", () =>
-  import("../components/GlobalTooltip").then((module) => ({
-    default: module.GlobalTooltip,
-  })),
+// The page works without them: a failed download leaves them out rather
+// than reloading the page.
+const LazyGlobalTooltip = lazyWithReload(
+  "global-tooltip",
+  () =>
+    import("../components/GlobalTooltip").then((module) => ({
+      default: module.GlobalTooltip,
+    })),
+  { optional: true },
 );
-const LazyOverlayScrollbarLayer = lazyWithReload("overlay-scrollbars", () =>
-  import("../components/OverlayScrollbarLayer").then((module) => ({
-    default: module.OverlayScrollbarLayer,
-  })),
+const LazyOverlayScrollbarLayer = lazyWithReload(
+  "overlay-scrollbars",
+  () =>
+    import("../components/OverlayScrollbarLayer").then((module) => ({
+      default: module.OverlayScrollbarLayer,
+    })),
+  { optional: true },
 );
 
 // Once the terminal has output, fetch the surfaces people open next, most
@@ -107,9 +116,13 @@ export function useIdlePrefetch(startupReady: boolean, mobile: boolean) {
 /** Layers that wait for the startup gate (first terminal output). */
 export function StartupLayers() {
   return (
-    <Suspense fallback={null}>
-      <LazyGlobalTooltip />
-      <LazyOverlayScrollbarLayer />
-    </Suspense>
+    <>
+      <LazyBoundary quiet>
+        <LazyGlobalTooltip />
+      </LazyBoundary>
+      <LazyBoundary quiet>
+        <LazyOverlayScrollbarLayer />
+      </LazyBoundary>
+    </>
   );
 }

@@ -86,6 +86,25 @@ test("a dropped download is retried in place before any reload", async () => {
   expect(reloadCount).toBe(0);
 });
 
+test("an optional component fails to its boundary without a reload", async () => {
+  const error = new TypeError("Importing a module script failed.");
+  let attempts = 0;
+  const pending = importWithReload(
+    "global-tooltip",
+    () => {
+      attempts += 1;
+      return Promise.reject(error);
+    },
+    { optional: true },
+  );
+  pending.catch(() => {});
+  await passRetryDelay();
+  await expect(pending).rejects.toBe(error);
+  expect(attempts).toBe(2);
+  expect(reloadCount).toBe(0);
+  expect(storage.size).toBe(0);
+});
+
 test("reloads once when the retry fails too, then throws on a retry", async () => {
   const error = new Error("chunk 404");
   const { pending } = await failingImport(COMPONENT_KEY, error);

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   idlePrefetchAllowed,
+  prefetchProtected,
   prefetchWhenIdle,
   richEditorLoadPolicy,
 } from "./idlePrefetch";
@@ -102,4 +103,10 @@ test("cancel and a disallowed link stop the remaining loaders", async () => {
   );
   await saver.runNext();
   expect(loaded).toEqual(["a"]);
+});
+
+test("only a page a service worker controls prefetches", () => {
+  expect(prefetchProtected(undefined)).toBe(false);
+  expect(prefetchProtected({ controller: null })).toBe(false);
+  expect(prefetchProtected({ controller: {} as ServiceWorker })).toBe(true);
 });

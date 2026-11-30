@@ -62,6 +62,81 @@
         }
       } catch {}
     </script>
+    <script>
+      // The entry chunk, or a file it imports, can fail to download: a
+      // dropped link, or iPadOS suspending the app mid-download. WebKit then
+      // refuses that module for the page's lifetime, and without a service
+      // worker to download it again (in-app web views such as Prothyra have
+      // none) the page stays blank. Reload once the page is in front and
+      // online; if that load fails too, offer a Reload button.
+      (() => {
+        const KEY = "thyra:bootReload";
+        const isEntry = (node) =>
+          node instanceof HTMLScriptElement &&
+          node.type === "module" &&
+          node.src.includes("/assets/");
+        document.addEventListener(
+          "load",
+          (event) => {
+            if (!isEntry(event.target)) return;
+            try {
+              sessionStorage.removeItem(KEY);
+            } catch {}
+          },
+          true,
+        );
+        const showReload = () => {
+          let zh;
+          try {
+            const locale = localStorage.getItem("thyra:locale");
+            if (locale === "zh-CN" || locale === "en") zh = locale === "zh-CN";
+          } catch {}
+          zh ??= (
+            navigator.languages?.length
+              ? navigator.languages
+              : [navigator.language]
+          ).some((language) => /^zh\b/i.test(language));
+          const message = document.createElement("p");
+          message.textContent = zh ? "无法加载 Thyra" : "Could not load Thyra";
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = zh ? "重新加载页面" : "Reload page";
+          button.addEventListener("click", () => location.reload());
+          const root = document.getElementById("root");
+          root.style.padding = "20px";
+          root.style.fontFamily = "system-ui, sans-serif";
+          root.replaceChildren(message, button);
+        };
+        const recover = () => {
+          if (document.visibilityState === "hidden" || navigator.onLine === false)
+            return;
+          document.removeEventListener("visibilitychange", recover);
+          removeEventListener("online", recover);
+          let reload = false;
+          try {
+            if (sessionStorage.getItem(KEY) !== "1") {
+              sessionStorage.setItem(KEY, "1");
+              reload = true;
+            }
+          } catch {}
+          // Without a stored guard every reload could fail the same way.
+          if (reload) location.reload();
+          else showReload();
+        };
+        let failed = false;
+        document.addEventListener(
+          "error",
+          (event) => {
+            if (failed || !isEntry(event.target)) return;
+            failed = true;
+            document.addEventListener("visibilitychange", recover);
+            addEventListener("online", recover);
+            recover();
+          },
+          true,
+        );
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -15,7 +15,7 @@ type BoundaryState = { failed: boolean };
 // second failure lands here. Report it and drop only this surface instead of
 // letting the root error boundary replace the whole app.
 class LazyErrorBoundary extends Component<
-  { children: ReactNode; errorFallback?: ReactNode },
+  { children: ReactNode; errorFallback?: ReactNode; quiet?: boolean },
   BoundaryState
 > {
   state: BoundaryState = { failed: false };
@@ -24,6 +24,7 @@ class LazyErrorBoundary extends Component<
   }
   componentDidCatch(error: unknown) {
     console.error(error);
+    if (this.props.quiet) return;
     store.notify({
       kind: "error",
       message: t("Could not load this part of Thyra"),
@@ -41,15 +42,18 @@ class LazyErrorBoundary extends Component<
 export function LazyBoundary({
   fallback = null,
   errorFallback,
+  quiet = false,
   children,
 }: {
   fallback?: ReactNode;
   /** Shown instead of nothing when the surface fails to load. */
   errorFallback?: ReactNode;
+  /** No error notice: the page works without this surface. */
+  quiet?: boolean;
   children: ReactNode;
 }) {
   return (
-    <LazyErrorBoundary errorFallback={errorFallback}>
+    <LazyErrorBoundary errorFallback={errorFallback} quiet={quiet}>
       <Suspense fallback={fallback}>{children}</Suspense>
     </LazyErrorBoundary>
   );

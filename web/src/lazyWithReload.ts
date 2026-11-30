@@ -51,11 +51,14 @@ const never = <T>() => new Promise<T>(() => {});
  * the failure for the page's lifetime, so there only a reload recovers:
  * each lazy component may reload the page once; other components loading
  * successfully must not reset its guard. A second failure is thrown to the
- * nearest LazyBoundary.
+ * nearest LazyBoundary. An `optional` component (an enhancement the page
+ * works without) never reloads: a reload would cost the open terminal more
+ * than the missing layer does, so it fails to its boundary at once.
  */
 export async function importWithReload<T>(
   componentKey: string,
   factory: () => Promise<T>,
+  options: { optional?: boolean } = {},
 ): Promise<T> {
   const reloadKey = `lazyChunkReload:${componentKey}`;
   let module: T;
@@ -69,6 +72,7 @@ export async function importWithReload<T>(
     } catch {
       // Keep the boundary suspended while the page unloads.
       if (leavingPage || reloading) return never();
+      if (options.optional) throw error;
       if (thyraSessionStorage.getItem(reloadKey)) throw error;
       // Without a stored guard every reload would fail the same way and loop.
       if (!thyraSessionStorage.setItem(reloadKey, "1")) throw error;
@@ -84,8 +88,9 @@ export async function importWithReload<T>(
 export function lazyWithReload<C extends ComponentType<any>>(
   componentKey: string,
   factory: () => Promise<{ default: C }>,
+  options?: { optional?: boolean },
 ) {
-  return lazy(() => importWithReload(componentKey, factory));
+  return lazy(() => importWithReload(componentKey, factory, options));
 }
 
 /** A code-split component that can also be fetched ahead of its first use. */

@@ -1020,7 +1020,9 @@ Revalidated files carry a strong per-encoding `ETag`, so revalidation costs a `3
 Text files of at least 1 KiB are sent as Brotli (quality 11) or else gzip with `Vary: Accept-Encoding`, compressed once per file version off the event loop.
 At startup the bridge compresses the entry document's assets and the build's `boot` list (the terminal view's static closure, the terminal engine with its Brotli dictionary chunk, and the font stylesheets and slice manifest) before the first request.
 
-The first screen downloads only the entry and the terminal view's closure (its chunk, plus one `terminal-shared` chunk for the small modules lazy surfaces also use), which the app document itself starts beside the entry through an inline preload script that skips `/admin`; the page opens its WebSocket before rendering, so the socket does not queue behind those chunks for a browser's six HTTP/1.1 connections.
+The first screen downloads only the entry and the terminal view's closure (its chunk, plus one `terminal-shared` chunk for the small modules lazy surfaces also use), which the entry requests first thing, before the interface catalog and the first render; the page opens its WebSocket before that, so the socket does not queue behind those chunks for a browser's six HTTP/1.1 connections.
+The build emits no link preloads (`build.modulePreload: false`: no `<link rel="modulepreload">` for the entry's imports or a lazy chunk's JS dependencies; a lazy chunk's CSS still loads before it).
+WebKit keeps a `modulepreload` or `preload` whose download was cut off failed across reloads of that tab, and the module never loads there again, while a failed `import()` or stylesheet loads again after a reload.
 Everything else waits for the terminal engine and the first terminal output (`startupGate.ts`): bold and italic font slices, the CSS faces of the CJK and icon slices when idle, warmups, prefetches and the service worker's precache.
 The gate's fallback for output that never comes starts only once a terminal attach has completed, so it cannot expire while the terminal code is still downloading.
 Zstandard and compression dictionaries are not offered: WebKit supports neither, and quality-11 Brotli is smaller than zstd for these bundles.
@@ -1060,7 +1062,10 @@ The worker keeps the cached assets of the two builds before the current one, and
 The standalone binary archives under `~/.config/thyra/asset-archive` by default; `THYRA_ASSET_ARCHIVE_DIR` moves or disables it.
 A chunk that is in neither place, or whose download failed, is imported once more after a second once the page is visible and online (Chromium and Firefox fetch it again; WebKit keeps the failure), and the lazy loader then reloads the page once per component (`lazyWithReload.ts`), except while the page is navigating away (the direct path).
 A second failure stays inside the surface's `LazyBoundary`: a pane shows **Reload page** in place of its terminal or agent view instead of the whole app failing.
-Idle prefetching waits while the page is hidden, so a suspended app does not cut off a prefetch.
+Optional layers (delegated tooltips, overlay scrollbar thumbs) never reload the page: a failed download leaves them out of that page, without a notice.
+Idle prefetching runs only in a page a service worker controls, and waits while the page is hidden, so a suspended app does not cut off a prefetch.
+In-app web views (WKWebView, such as the Prothyra iPad browser) have no service worker, so nothing there downloads a cut-off file again; their surfaces load when they open, with the page in front.
+When the entry script itself, or a file it imports, fails to download, an inline script in `index.html` reloads the page once it is visible and online (guarded by `sessionStorage`, cleared when the entry loads); a second failure shows **Reload page** instead of a blank page.
 A stale shell can also run one load after a deploy when the network is slower than the fallback timeout; that page offers the reload as above.
 
 ## Trust boundary

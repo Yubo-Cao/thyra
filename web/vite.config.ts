@@ -5,11 +5,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { agentIconsPlugin } from "./vite.agentIcons";
 import { brotliDictionaryPlugin } from "./vite.brotli";
-import {
-  assetManifestPlugin,
-  firstScreenPreloadPlugin,
-  vendorChunk,
-} from "./vite.chunks";
+import { assetManifestPlugin, vendorChunk } from "./vite.chunks";
 import { lucideDirectImportsPlugin } from "./vite.lucide";
 import { resttyWasmPlugin } from "./vite.restty";
 
@@ -24,7 +20,6 @@ export default defineConfig({
     resttyWasmPlugin(),
     brotliDictionaryPlugin(),
     assetManifestPlugin(),
-    firstScreenPreloadPlugin(),
   ],
   css: {
     postcss: {
@@ -55,6 +50,12 @@ export default defineConfig({
     target: ["es2022", "edge111", "firefox128", "chrome111", "safari16.4"],
     // The asset check follows static imports from the entry, excluding lazy features.
     manifest: true,
+    // No <link rel="modulepreload"> for the entry's imports or a lazy chunk's
+    // JS dependencies (a lazy chunk's CSS still loads before it). WebKit
+    // keeps a link preload whose download was cut off (a slow link, iPadOS
+    // suspending the app) failed across reloads of the tab, so the module
+    // never loads there again; a failed import() loads again after a reload.
+    modulePreload: false,
     // Build straight into the server's static dir so the backend can serve it.
     outDir: "../server/public",
     emptyOutDir: true,

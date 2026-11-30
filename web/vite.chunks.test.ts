@@ -8,13 +8,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runInNewContext } from "node:vm";
 import { DICTIONARY_MODULE_ID } from "./vite.brotli";
 import {
   assetManifestPlugin,
   coreFontFiles,
-  firstScreenPreloadPlugin,
-  firstScreenPreloadScript,
   packageName,
   vendorChunk,
 } from "./vite.chunks";
@@ -125,71 +122,6 @@ test("small modules the terminal view shares with lazy surfaces take one chunk",
   expect(chunk(`${src}/store.ts`)).toBe("index");
   expect(chunk("\0commonjsHelpers.js")).toBe("vendor-react");
   expect(chunk(`\0${DICTIONARY_MODULE_ID}`)).toBe("brotli-dictionary");
-});
-
-test("the app document preloads the terminal view, but not on the admin page", () => {
-  const files = ["/assets/TerminalView-a.js", "/assets/TerminalView-b.css"];
-  const links = (pathname: string) => {
-    const added: Record<string, string>[] = [];
-    runInNewContext(firstScreenPreloadScript(files), {
-      location: { pathname },
-      document: {
-        createElement: () => ({}),
-        head: { append: (link: Record<string, string>) => added.push(link) },
-      },
-    });
-    return added;
-  };
-  expect(links("/")).toEqual([
-    { rel: "modulepreload", crossOrigin: "", href: files[0]! },
-    { rel: "preload", as: "style", crossOrigin: "", href: files[1]! },
-  ]);
-  expect(links("/admin")).toEqual([]);
-  expect(links("/admin/users")).toEqual([]);
-  expect(links("/administrator")).toHaveLength(2);
-
-  const chunk = (fileName: string, extra: object) => ({
-    type: "chunk",
-    fileName,
-    imports: [],
-    viteMetadata: { importedCss: new Set<string>() },
-    ...extra,
-  });
-  const plugin = firstScreenPreloadPlugin() as unknown as {
-    transformIndexHtml: {
-      handler: (
-        html: string,
-        context: object,
-      ) => { tag: string; children: string }[] | undefined;
-    };
-  };
-  const tags = plugin.transformIndexHtml.handler("", {
-    bundle: {
-      "assets/index.js": chunk("assets/index.js", {
-        isEntry: true,
-        imports: ["assets/react.js"],
-      }),
-      "assets/react.js": chunk("assets/react.js", {}),
-      "assets/TerminalView.js": chunk("assets/TerminalView.js", {
-        name: "TerminalView",
-        imports: ["assets/react.js", "assets/shared.js"],
-        viteMetadata: { importedCss: new Set(["assets/TerminalView.css"]) },
-      }),
-      "assets/shared.js": chunk("assets/shared.js", {}),
-    },
-  });
-  expect(tags).toEqual([
-    {
-      tag: "script",
-      children: firstScreenPreloadScript([
-        "/assets/TerminalView.js",
-        "/assets/TerminalView.css",
-        "/assets/shared.js",
-      ]),
-      injectTo: "head",
-    },
-  ]);
-  expect(plugin.transformIndexHtml.handler("", {})).toBeUndefined();
 });
 
 test("precaching takes the upright regular and bold core font slices", () => {
