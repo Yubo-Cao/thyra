@@ -5,7 +5,7 @@ import { useLayoutPreferences } from "./layoutPreferences";
 import { shortcutTitle, useShortcutPreferences } from "./shortcutPreferences";
 import { t } from "./i18n";
 import { Minimize2 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { type CSSProperties, useCallback, useState } from "react";
 import { PaneJumpOverlay, usePaneJump } from "./app/paneJump";
 import { useStartupSettled } from "./startupGate";
 import { Button } from "./components/ui/Button";
@@ -49,6 +49,7 @@ import {
   MobileViewNav,
   useMobileControls,
 } from "./app/MobileControls";
+import { MAX_SIDEBAR, MIN_SIDEBAR, SIDEBAR_ID } from "./app/shellLayout";
 import { useShellLayout } from "./app/useShellLayout";
 import {
   useVisualViewportCssVars,
@@ -97,8 +98,7 @@ export default function App() {
   );
   useVisualViewportCssVars();
   const shell = useShellLayout(mobile);
-  const { mobileView, setMobileView, setSidebarHidden, zenMode, applyZenMode } =
-    shell;
+  const { mobileView, setMobileView, zenMode, applyZenMode } = shell;
   const [projectLauncherOpen, setProjectLauncherOpen] = useState(false);
   const agentBrowserOpen = useAgentBrowserOpen() !== null;
   const agentBrowserAvailable = useAgentBrowserAvailable(s.activeConnectionId);
@@ -149,11 +149,10 @@ export default function App() {
   const openNotificationTarget = useCallback(
     (target: TaskNotificationTarget) => {
       if (!inspectorStateRef.current?.open) activateTerminalSurface();
-      setSidebarHidden(false);
       void store.focusTaskNotificationTarget(target);
       if (target.view === "browser") openAgentBrowser(target);
     },
-    [activateTerminalSurface, inspectorStateRef, setSidebarHidden],
+    [activateTerminalSurface, inspectorStateRef],
   );
   useTaskNotificationActivation(openNotificationTarget);
   useIdlePrefetch(startupReady, mobile);
@@ -192,6 +191,9 @@ export default function App() {
       }`}
     >
       <TopBar
+        mobile={mobile}
+        sidebarHidden={shell.sidebarHidden}
+        onToggleSidebar={shell.toggleSidebar}
         resourceUiKey={resourceUiKey}
         startupReady={startupReady}
         configuration={configuration}
@@ -267,14 +269,18 @@ export default function App() {
       />
       <NoticeHost onOpenTarget={openNotificationTarget} />
       <div
+        ref={shell.bodyRef}
         className={`body mobile-view-${mobileView}`}
-        style={{
-          gridTemplateColumns: `${shell.sidebarWidth}px 6px minmax(0, 1fr)`,
-        }}
+        style={
+          {
+            "--sidebar-width": `${shell.sidebarWidth}px`,
+          } as CSSProperties
+        }
       >
-        <div className="sidebar">
+        <div id={SIDEBAR_ID} ref={shell.sidebarRef} className="sidebar">
           <div className="sidebar-content">
             <WorkspaceTree
+              hidden={shell.sidebarHidden && !mobile}
               agentsFirst={
                 (mobile
                   ? layoutPreferences.mobileSidebarOrder
@@ -295,8 +301,18 @@ export default function App() {
           </div>
         </div>
         <div
+          ref={shell.resizerRef}
           className="resizer"
+          role="separator"
+          aria-label={t("Resize sidebar")}
+          aria-controls={SIDEBAR_ID}
+          aria-orientation="vertical"
+          aria-valuemin={MIN_SIDEBAR}
+          aria-valuemax={MAX_SIDEBAR}
+          aria-valuenow={shell.sidebarWidth}
+          tabIndex={0}
           onPointerDown={shell.startSidebarResize}
+          onKeyDown={shell.resizeSidebarWithKeyboard}
           title={t("Drag to resize sidebar")}
         />
         <main className="main">

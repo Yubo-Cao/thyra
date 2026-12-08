@@ -18,6 +18,7 @@ import {
   terminalFontOptions,
 } from "../../appearance";
 import { t } from "../../i18n";
+import { SHELL_GEOMETRY_CHANGE_EVENT } from "../../app/shellLayout";
 import { isMobileLayout, LAYOUT_CHANGE_EVENT } from "../../layoutPreferences";
 import { detectShortcutPlatform } from "../../shortcutBindings";
 import { terminalLinkModifierMatches } from "../../shortcutPreferences";
@@ -973,14 +974,20 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   });
   refs.resizeSync.current = resizeSync;
 
+  const refitNow = () => {
+    const size = fitVisibleTerminal();
+    if (size) resizeSync.sendNow(size);
+  };
   const applyDensity = () => {
     touch.reset();
     closeTerminalInput();
     term.setOptions(terminalDensity(refs.uiScale.current));
-    const size = fitVisibleTerminal();
-    if (size) resizeSync.sendNow(size);
+    refitNow();
   };
   window.addEventListener(LAYOUT_CHANGE_EVENT, applyDensity, {
+    signal: abort.signal,
+  });
+  window.addEventListener(SHELL_GEOMETRY_CHANGE_EVENT, refitNow, {
     signal: abort.signal,
   });
   // A font preset with other cell metrics arrived: send the refit size.

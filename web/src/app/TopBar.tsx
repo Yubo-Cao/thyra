@@ -1,4 +1,4 @@
-import { Globe } from "lucide-react";
+import { Globe, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { openAgentBrowser, useAgentBrowserConnection } from "../agentBrowser";
 import { MessageBoard } from "../components/MessageBoard";
 import { IconButton } from "../components/ui/IconButton";
@@ -10,6 +10,8 @@ import { ConfigMenu } from "../components/ConfigMenu";
 import type { ConfigurationProps } from "../components/ConfigurationDialog";
 import { LazyConnectionSwitcher } from "../components/ConnectionSwitcherTrigger";
 import { lazyWithReload } from "../lazyWithReload";
+import { shortcutTitle } from "../shortcutPreferences";
+import { SIDEBAR_ID } from "./shellLayout";
 import type { WorkspaceInspector } from "./useWorkspaceInspector";
 
 const LazyCollaborationBar = lazyWithReload("collaboration-bar", () =>
@@ -20,6 +22,9 @@ const LazyCollaborationBar = lazyWithReload("collaboration-bar", () =>
 
 /** Brand, connection and collaboration status, command and settings menus. */
 export function TopBar({
+  mobile,
+  sidebarHidden,
+  onToggleSidebar,
   resourceUiKey,
   startupReady,
   configuration,
@@ -28,6 +33,9 @@ export function TopBar({
   inspector,
   onOpenProjectLauncher,
 }: {
+  mobile: boolean;
+  sidebarHidden: boolean;
+  onToggleSidebar: () => void;
   /** Remounts the menus when the connection changes. */
   resourceUiKey: string;
   startupReady: boolean;
@@ -38,20 +46,42 @@ export function TopBar({
   onOpenProjectLauncher: () => void;
 }) {
   const browserConnection = useAgentBrowserConnection();
+  const sidebarToggleLabel = sidebarHidden
+    ? t("Show sidebar")
+    : t("Hide sidebar");
   return (
     <header className="topbar">
       <div className="topbar-start">
-        <div className="brand">
-          <img
-            className="logo"
-            src="/thyra-mark-48.png"
-            srcSet="/thyra-mark-48.png 2x, /thyra-mark-72.png 3x"
-            width={24}
-            height={24}
-            alt=""
-          />
-          <span className="brand-title">Thyra</span>
-          <span className="brand-version">v{packageJson.version}</span>
+        <div className="topbar-brand-group">
+          {!mobile ? (
+            <IconButton
+              className="sidebar-toggle"
+              label={sidebarToggleLabel}
+              tooltip={shortcutTitle(sidebarToggleLabel, "sidebar.toggle")}
+              icon={
+                sidebarHidden ? (
+                  <PanelLeftOpen size={16} aria-hidden="true" />
+                ) : (
+                  <PanelLeftClose size={16} aria-hidden="true" />
+                )
+              }
+              aria-expanded={!sidebarHidden}
+              aria-controls={SIDEBAR_ID}
+              onClick={onToggleSidebar}
+            />
+          ) : null}
+          <div className="brand">
+            <img
+              className="logo"
+              src="/thyra-mark-48.png"
+              srcSet="/thyra-mark-48.png 2x, /thyra-mark-72.png 3x"
+              width={24}
+              height={24}
+              alt=""
+            />
+            <span className="brand-title">Thyra</span>
+            <span className="brand-version">v{packageJson.version}</span>
+          </div>
         </div>
         <LazyConnectionSwitcher />
         {startupReady ? (
@@ -77,6 +107,8 @@ export function TopBar({
             onOpenEditor={inspector.openEditor}
             onOpenFile={inspector.openFile}
             onOpenProjectLauncher={onOpenProjectLauncher}
+            sidebarHidden={sidebarHidden}
+            onToggleSidebar={mobile ? undefined : onToggleSidebar}
           />
           <ConfigMenu
             key={`${resourceUiKey}:config`}

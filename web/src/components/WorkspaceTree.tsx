@@ -100,6 +100,9 @@ import { useShallow } from "zustand/react/shallow";
 
 const EMPTY_AGENT_PANES_BY_WORKSPACE = new Map<string, Pane[]>();
 const EMPTY_AGENT_PANES: Pane[] = [];
+const EMPTY_AGENT_PANE_IDS: string[] = [];
+const EMPTY_AGENT_GROUPS: { key: string; label: string; panes: Pane[] }[] = [];
+const selectNoAgentPaneIds = () => EMPTY_AGENT_PANE_IDS;
 
 function stringArraysEqual(left: readonly string[], right: readonly string[]) {
   return (
@@ -230,12 +233,14 @@ const ConfirmDialog = confirmDialogPanel.Component;
 const CreateWorkspaceDialog = createWorkspaceDialog.Component;
 
 export function WorkspaceTree({
+  hidden = false,
   agentsFirst = false,
   onSelect,
   onOpenEditor,
   onSelectAgent,
   onOpenEditorForAgent,
 }: {
+  hidden?: boolean;
   agentsFirst?: boolean;
   onSelect?: (workspace: Workspace) => void;
   onOpenEditor?: (workspace: Workspace) => void;
@@ -346,27 +351,43 @@ export function WorkspaceTree({
     return counts;
   }, [s.tabs]);
   // The order is selected on its own so that activity which leaves it
-  // unchanged re-renders neither this tree nor its rows.
+  // unchanged re-renders neither this tree nor its rows. Skip sorting and
+  // grouping whenever the standalone agents panel is not rendered.
+  const showSeparateAgents = !hidden && agentLayout === "separate";
   const selectAgentPaneOrder = useMemo(
-    () => agentPaneOrderSelector(agentPaneOrder, agentListPreferences.sort),
-    [agentPaneOrder, agentListPreferences.sort],
+    () =>
+      showSeparateAgents
+        ? agentPaneOrderSelector(agentPaneOrder, agentListPreferences.sort)
+        : selectNoAgentPaneIds,
+    [agentListPreferences.sort, agentPaneOrder, showSeparateAgents],
   );
   const agentPaneIds = useStoreSelector(selectAgentPaneOrder);
   const agentPanes = useMemo(() => {
+    if (!showSeparateAgents || agentPaneIds.length === 0)
+      return EMPTY_AGENT_PANES;
     const panesById = new Map(s.panes.map((pane) => [pane.pane_id, pane]));
     return agentPaneIds.flatMap((paneId) => panesById.get(paneId) ?? []);
-  }, [agentPaneIds, s.panes]);
+  }, [agentPaneIds, s.panes, showSeparateAgents]);
 
-  const agentGroups = groupOrderedAgentPanes(
-    agentPanes,
+  const agentGroups = useMemo(() => {
+    if (!showSeparateAgents || agentPanes.length === 0)
+      return EMPTY_AGENT_GROUPS;
+    return groupOrderedAgentPanes(
+      agentPanes,
+      agentListPreferences.grouping,
+      new Map(
+        s.workspaces.map((workspace) => [
+          workspace.workspace_id,
+          workspaceDisplayName(workspace),
+        ]),
+      ),
+    );
+  }, [
     agentListPreferences.grouping,
-    new Map(
-      s.workspaces.map((workspace) => [
-        workspace.workspace_id,
-        workspaceDisplayName(workspace),
-      ]),
-    ),
-  );
+    agentPanes,
+    s.workspaces,
+    showSeparateAgents,
+  ]);
   useEffect(() => {
     thyraLocalStorage.setItem(
       AGENT_LIST_PREFERENCES_STORAGE_KEY,

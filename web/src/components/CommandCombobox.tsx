@@ -24,6 +24,8 @@ import {
   GitBranch,
   Globe,
   Maximize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelTop,
   SplitSquareHorizontal,
   SplitSquareVertical,
@@ -264,6 +266,8 @@ export type CommandComboboxProps = {
   onOpenEditor?: (workspaceId?: string) => void;
   onOpenFile?: (workspaceId: string, entry: { path: string }) => void;
   onOpenProjectLauncher?: () => void;
+  sidebarHidden?: boolean;
+  onToggleSidebar?: () => void;
   /** Open on mount: the lazy shell mounts this on the first open request. */
   defaultOpen?: boolean;
 };
@@ -272,6 +276,8 @@ export function CommandCombobox({
   onOpenEditor,
   onOpenFile,
   onOpenProjectLauncher,
+  sidebarHidden = false,
+  onToggleSidebar,
   defaultOpen = false,
 }: CommandComboboxProps) {
   useShortcutPreferences();
@@ -578,6 +584,25 @@ export function CommandCombobox({
           "full pane",
         ],
         run: () => store.zoomPane(activePane.pane_id),
+      });
+    }
+    if (onToggleSidebar) {
+      currentActions.push({
+        key: "toggle-sidebar",
+        icon: sidebarHidden ? (
+          <PanelLeftOpen size={15} />
+        ) : (
+          <PanelLeftClose size={15} />
+        ),
+        title: sidebarHidden ? msg("Show sidebar") : msg("Hide sidebar"),
+        keywords: [
+          "sidebar",
+          "toggle sidebar",
+          "collapse sidebar",
+          "expand sidebar",
+          "workspaces panel",
+        ],
+        run: onToggleSidebar,
       });
     }
 

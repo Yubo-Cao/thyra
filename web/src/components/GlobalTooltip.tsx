@@ -97,8 +97,15 @@ export function GlobalTooltip() {
       delete element.dataset.herdrTooltipTitle;
     };
 
+    let observer: MutationObserver | null = null;
+    const disconnectObserver = () => {
+      observer?.disconnect();
+      observer = null;
+    };
+
     const hide = () => {
       clearTimer();
+      disconnectObserver();
       restoreTitle(activeElementRef.current);
       activeElementRef.current = null;
       setTooltip(null);
@@ -106,6 +113,7 @@ export function GlobalTooltip() {
 
     const dispose = () => {
       clearTimer();
+      disconnectObserver();
       restoreTitle(activeElementRef.current);
       activeElementRef.current = null;
     };
@@ -122,7 +130,25 @@ export function GlobalTooltip() {
       }
       timerRef.current = window.setTimeout(() => {
         if (activeElementRef.current !== element) return;
-        setTooltip({ text, ...tooltipPosition(element) });
+        const current = tooltipText(element) ?? text;
+        if (!current) {
+          hide();
+          return;
+        }
+        setTooltip({ text: current, ...tooltipPosition(element) });
+        if (typeof MutationObserver !== "undefined") {
+          disconnectObserver();
+          observer = new MutationObserver(() => {
+            if (activeElementRef.current !== element) return;
+            const updated = tooltipText(element);
+            if (!updated) hide();
+            else setTooltip({ text: updated, ...tooltipPosition(element) });
+          });
+          observer.observe(element, {
+            attributes: true,
+            attributeFilter: ["data-tooltip", "title"],
+          });
+        }
       }, TOOLTIP_DELAY_MS);
     };
 

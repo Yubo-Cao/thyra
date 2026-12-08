@@ -1,4 +1,4 @@
-.sidebar-hidden .sidebar {
+:where(html:not([data-layout="mobile"])) .sidebar-hidden .sidebar {
   display: none;
 }
 

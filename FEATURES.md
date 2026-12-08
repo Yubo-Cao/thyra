@@ -19,6 +19,8 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   or in the one-pane switcher.
 - Search workspaces, worktrees, files, tabs, panes, and agents in the command
   menu. Enter a relative/absolute path to open a file.
+- Collapse or expand the desktop sidebar with the top-bar button, command menu,
+  or `Cmd+B` / `Ctrl+Alt+B`; collapsed state and width stay in this browser.
 - Desktop **Zen mode** hides app chrome. Hover the top edge to reveal controls
   or use **Exit Zen**; the sidebar restores its previous state on exit.
 

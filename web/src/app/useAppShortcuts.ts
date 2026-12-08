@@ -333,10 +333,14 @@ export function useAppShortcuts({
         action();
         return;
       }
-      if (!shortcutMatches(e, "sidebar.toggle") || isEditableElement(e.target))
+      if (
+        mobile ||
+        !shortcutMatches(e, "sidebar.toggle") ||
+        isEditableElement(e.target)
+      )
         return;
-      e.preventDefault();
-      toggleSidebar();
+      claim();
+      if (!e.repeat) toggleSidebar();
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const modifier = modifierRef.current;
