@@ -3,7 +3,10 @@ import { keepFocus } from "../ui/keepFocus";
 import {
   type EditorSpan,
   measureTerminal,
+  observeTerminalGeometry,
+  sameTerminalMetrics,
   type TerminalMetrics,
+  undimmedLine,
   useEditorSpan,
   useTerminalLift,
 } from "./metrics";
@@ -39,6 +42,7 @@ import {
   submitTerminalComposerDraft,
 } from "../../terminalComposer";
 import { IconButton } from "../ui/IconButton";
+import { frameCoalescer } from "../../utils";
 import { PromptSurface, usePromptDraft } from "./promptDraft";
 import type { PromptEditorFont, PromptEditorSurfaceProps } from "./surface";
 import "./PromptEditor.css";
@@ -56,6 +60,7 @@ const IMAGE_STRIP_HEIGHT = 72;
 const PROMPT_MARKERS: Partial<Record<AgentKind, string>> = {
   claude: "❯",
   codex: "›",
+  cursor: "→",
 };
 
 /** How TerminalView reaches the editor of its pane. */
@@ -117,29 +122,24 @@ function undimmedRows(
 ): string[] {
   const buffer = term.buffer.active;
   const rows: string[] = [];
-  for (let row = from; row <= to; row++) {
-    const line = buffer.getLine(buffer.viewportY + row);
-    let text = "";
-    for (let col = 0; line && col < line.length; col++) {
-      const cell = line.getCell(col);
-      if (!cell || cell.getWidth() === 0) continue;
-      text += cell.isDim() ? " " : cell.getChars() || " ";
-    }
-    rows[row] = text;
-  }
+  for (let row = from; row <= to; row++)
+    rows[row] = undimmedLine(buffer.getLine(buffer.viewportY + row));
   return rows;
 }
 
 function samePlacement(a: PromptEditorPlacement, b: PromptEditorPlacement) {
   if (a.mode !== b.mode) return false;
   if (a.mode !== "overlay" || b.mode !== "overlay") return true;
-  return a.region.top === b.region.top && a.region.bottom === b.region.bottom;
-}
-
-function sameMetrics(a: TerminalMetrics | null, b: TerminalMetrics | null) {
-  if (!a || !b) return a === b;
-  return (Object.keys(a) as (keyof TerminalMetrics)[]).every(
-    (key) => Math.abs(a[key] - b[key]) < 0.01,
+  return (
+    a.region.top === b.region.top &&
+    a.region.bottom === b.region.bottom &&
+    a.region.inputTop === b.region.inputTop &&
+    a.region.inputBottom === b.region.inputBottom &&
+    a.region.leftCol === b.region.leftCol &&
+    a.region.rightCol === b.region.rightCol &&
+    a.region.markerCol === b.region.markerCol &&
+    a.region.textCol === b.region.textCol &&
+    a.region.rightPadCols === b.region.rightPadCols
   );
 }
 
@@ -202,19 +202,29 @@ export function PromptEditor({
   const [metrics, setMetrics] = useState<TerminalMetrics | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
   const boxSeen = useRef(false);
-  // Terminal rows moved up for the editor (useTerminalLift).
-  const lifted = useRef(0);
+  const liftedPx = useRef(0);
   const sentAt = useRef(Number.NEGATIVE_INFINITY);
   // The pane asks for a choice: an empty draft passes choice keys to it.
   const selection = useRef(false);
 
   // Scan the grid for the agent's box as frames land, and follow resizes.
   useEffect(() => {
+    const host = rootRef.current?.parentElement ?? null;
+    const remeasure = () => {
+      const measured = measureTerminal(term, host, liftedPx.current);
+      setMetrics((current) =>
+        sameTerminalMetrics(current, measured) ? current : measured,
+      );
+    };
+    const geometry = frameCoalescer(remeasure);
     let timer: number | null = null;
+    let scheduledAt = Number.POSITIVE_INFINITY;
     let last = 0;
     let agentTextSince: number | null = null;
     const scan = () => {
+      if (timer !== null) window.clearTimeout(timer);
       timer = null;
+      scheduledAt = Number.POSITIVE_INFINITY;
       const now = performance.now();
       last = now;
       const rows = visibleRows(term);
@@ -240,7 +250,7 @@ export function PromptEditor({
               agentTextSince + AGENT_TEXT_SETTLE_MS,
               sentAt.current + SEND_GRACE_MS,
             );
-      if (settleAt > now) schedule(settleAt - now);
+      if (settleAt > now) schedule(settleAt);
       const decision = decidePromptEditor({
         scan: result,
         boxSeen: boxSeen.current,
@@ -253,34 +263,33 @@ export function PromptEditor({
       setPlacement((current) =>
         samePlacement(current, next) ? current : next,
       );
-      const measured = measureTerminal(
-        term,
-        rootRef.current?.parentElement ?? null,
-      );
-      // The grid where it sits unmoved: the editor keeps to its rows.
-      if (measured) measured.top += lifted.current * measured.rowHeight;
-      setMetrics((current) =>
-        sameMetrics(current, measured) ? current : measured,
+    };
+    const schedule = (deadline = last + SCAN_INTERVAL_MS) => {
+      if (scheduledAt <= deadline) return;
+      if (timer !== null) window.clearTimeout(timer);
+      scheduledAt = deadline;
+      timer = window.setTimeout(
+        scan,
+        Math.max(0, deadline - performance.now()),
       );
     };
-    const schedule = (
-      delay = SCAN_INTERVAL_MS - (performance.now() - last),
-    ) => {
-      if (timer !== null) return;
-      timer = window.setTimeout(scan, Math.max(0, delay));
+    const scanNow = () => {
+      scan();
+      remeasure();
     };
-    scan();
+    scanNow();
     const parsed = term.onWriteParsed(() => schedule());
-    const resized = term.onResize(() => schedule());
-    const observer = new ResizeObserver(() => schedule());
-    observer.observe(term.element);
-    const host = rootRef.current?.parentElement;
-    if (host) observer.observe(host);
+    const stopGeometry = observeTerminalGeometry(
+      term,
+      host,
+      scanNow,
+      geometry.request,
+    );
     return () => {
       if (timer !== null) window.clearTimeout(timer);
       parsed.dispose();
-      resized.dispose();
-      observer.disconnect();
+      stopGeometry();
+      geometry.cancel();
     };
   }, [agent, agentStatus, dockOnly, term]);
 
@@ -391,15 +400,16 @@ export function PromptEditor({
     promptEditorFrame(
       placement,
       metrics.rows,
-      // The textarea's scrollHeight rounds to whole pixels: 17 for one
-      // 16.8px row (at 125%) is still one line, not two.
-      Math.max(1, Math.ceil((contentHeight - 1) / metrics.rowHeight)),
+      // Allow rounding on an empty line and preserve room for search panels.
+      !text && contentHeight <= metrics.rowHeight * 1.5
+        ? 1
+        : Math.max(1, Math.ceil((contentHeight - 1) / metrics.rowHeight)),
       strip.length
         ? Math.ceil((IMAGE_STRIP_HEIGHT * uiScaleFactor()) / metrics.rowHeight)
         : 0,
     );
   const font: PromptEditorFont = {
-    family: term.cssFontFamily,
+    family: metrics?.fontFamily ?? term.cssFontFamily,
     size: metrics?.fontSize ?? term.options.fontSize,
     lineHeight: metrics?.rowHeight ?? 17,
   };
@@ -412,36 +422,49 @@ export function PromptEditor({
     onContentHeight: setContentHeight,
   };
 
-  const style =
-    metrics && frame
-      ? ({
-          left: metrics.left,
-          top: metrics.top + frame.top * metrics.rowHeight,
-          width: metrics.width,
-          height: frame.rows * metrics.rowHeight,
-          "--prompt-editor-row": `${metrics.rowHeight}px`,
-          "--prompt-editor-cell": `${metrics.cellWidth}px`,
-          "--prompt-editor-pad-top": `${frame.padTop * metrics.rowHeight}px`,
-          "--prompt-editor-pad-bottom": `${frame.padBottom * metrics.rowHeight}px`,
-          "--prompt-editor-font-size": `${font.size}px`,
-          "--prompt-editor-bg": terminalTheme.background,
-          "--prompt-editor-fg": terminalTheme.foreground,
-          "--prompt-editor-caret": terminalTheme.cursor,
-          "--prompt-editor-selection": terminalTheme.selectionBackground,
-          ...Object.fromEntries(
-            (
-              ["red", "green", "yellow", "blue", "magenta", "cyan"] as const
-            ).map((name) => [`--prompt-editor-${name}`, terminalTheme[name]]),
-          ),
-          fontFamily: font.family,
-        } as CSSProperties)
-      : undefined;
+  let style: CSSProperties | undefined;
+  if (metrics && frame) {
+    const leftCol = frame.leftCol ?? 0;
+    const rightCol = Math.min(
+      metrics.cols - 1,
+      frame.rightCol ?? metrics.cols - 1,
+    );
+    const boxCols = Math.max(1, rightCol - leftCol + 1);
+    const leftInset = leftCol * metrics.cellWidth;
+    style = {
+      left: metrics.left + leftInset,
+      top: metrics.top + frame.top * metrics.rowHeight,
+      width: Math.min(
+        boxCols * metrics.cellWidth,
+        Math.max(0, metrics.width - leftInset),
+      ),
+      height: frame.rows * metrics.rowHeight,
+      "--prompt-editor-row": `${metrics.rowHeight}px`,
+      "--prompt-editor-cell": `${metrics.cellWidth}px`,
+      "--prompt-editor-marker-left": `${frame.markerCol * metrics.cellWidth}px`,
+      "--prompt-editor-text-left": `${frame.textCol * metrics.cellWidth}px`,
+      "--prompt-editor-right-pad": `${frame.rightPadCols * metrics.cellWidth}px`,
+      "--prompt-editor-pad-top": `${frame.padTop * metrics.rowHeight}px`,
+      "--prompt-editor-pad-bottom": `${frame.padBottom * metrics.rowHeight}px`,
+      "--prompt-editor-font-size": `${font.size}px`,
+      "--prompt-editor-bg": terminalTheme.background,
+      "--prompt-editor-fg": terminalTheme.foreground,
+      "--prompt-editor-caret": terminalTheme.cursor,
+      "--prompt-editor-selection": terminalTheme.selectionBackground,
+      ...Object.fromEntries(
+        (["red", "green", "yellow", "blue", "magenta", "cyan"] as const).map(
+          (name) => [`--prompt-editor-${name}`, terminalTheme[name]],
+        ),
+      ),
+      fontFamily: font.family,
+    } as CSSProperties;
+  }
   // Rows grown above the agent's box push its newest output up, not under.
   useTerminalLift(
     term,
     visible && frame && !dockOnly ? frame.lift : 0,
     metrics?.rowHeight ?? 0,
-    lifted,
+    liftedPx,
   );
   useEditorSpan(
     visible && metrics && frame ? (style?.top as number) : null,

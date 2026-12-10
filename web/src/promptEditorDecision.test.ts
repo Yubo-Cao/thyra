@@ -14,9 +14,8 @@ import {
 } from "./promptEditorKeys";
 import { defaultShortcutBindings } from "./shortcutBindings";
 
-// Real Claude Code 2.1 and Codex 0.158-0.160 screens; names end in the width.
-// The text drops the dim attribute that marks the agents' placeholder hints,
-// so only `typed` screens check the agent's own box for text.
+// Fixture names end in the width. Only `typed` screens check input text,
+// since the fixtures do not retain placeholder cell attributes.
 function situation(
   agent: AgentKind,
   name: string,
@@ -113,6 +112,26 @@ const cases: [string, ReturnType<typeof situation>, Expected][] = [
     { mode: "hidden" },
   ],
   [
+    "Cursor startup with a visible composer",
+    situation("cursor", "cursor-fresh-100", "idle", { boxSeen: false }),
+    { mode: "overlay", keys: PROMPT_KEYS },
+  ],
+  [
+    "Cursor working",
+    situation("cursor", "cursor-working-100", "working"),
+    { mode: "overlay", keys: PROMPT_KEYS },
+  ],
+  [
+    "Cursor trust dialog while status is idle",
+    situation("cursor", "cursor-trust-100", "idle", { boxSeen: false }),
+    { mode: "hidden", keys: CHOICE_KEYS },
+  ],
+  [
+    "Cursor slash-command menu",
+    situation("cursor", "cursor-slash-menu-100", "idle"),
+    { mode: "hidden", keys: CHOICE_KEYS },
+  ],
+  [
     "Claude Code idle prompt",
     situation("claude", "claude-idle-80", "idle"),
     { mode: "overlay", keys: PROMPT_KEYS },
@@ -169,6 +188,22 @@ const cases: [string, ReturnType<typeof situation>, Expected][] = [
 ];
 
 describe("prompt editor decision", () => {
+  test.each(["claude", "codex", "cursor"] as const)(
+    "%s hides on startup before drawing its prompt box",
+    (agent) => {
+      const scan = scanPromptBox(agent, ["Starting up", "", ""], 100);
+      expect(
+        decidePromptEditor({
+          scan,
+          boxSeen: false,
+          agentHasText: false,
+          status: undefined,
+          menu: false,
+        }),
+      ).toEqual({ placement: { mode: "hidden" }, selection: false });
+    },
+  );
+
   for (const [name, input, expected] of cases)
     test(name, () => {
       const decision = decidePromptEditor(input);
@@ -206,6 +241,9 @@ describe("selection UI on screen", () => {
       "codex-working-80",
       "codex-done-80",
       "codex-multiline-80",
+      "cursor-idle-100",
+      "cursor-working-100",
+      "cursor-multiline-100",
     ]) {
       const rows = readFileSync(
         join(import.meta.dir, "promptBoxFixtures", `${name}.txt`),

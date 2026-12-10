@@ -28,10 +28,9 @@ export type PromptEditorDecision = {
  * The editor stands in for the agent's own input box only while that box is
  * on screen and empty. Anything else the agent draws there (a permission
  * prompt, a question form, a picker, recalled text, a slash command) gets
- * the keyboard: the editor hides and focus returns to the terminal. A
- * supported agent whose box has not been seen yet (a startup screen, a
- * layout the detector does not know) docks at the pane bottom unless it is
- * asking for a choice; agents without a detector always dock that way.
+ * the keyboard: the editor hides and focus returns to the terminal. The
+ * editor stays hidden while a supported agent has no visible box. Bottom
+ * docking is reserved for unsupported scans when no choice is pending.
  */
 export function decidePromptEditor({
   scan,
@@ -50,7 +49,12 @@ export function decidePromptEditor({
       selection: blocked && menu,
     };
   }
-  if (blocked || menu || (scan.state === "absent" && boxSeen))
+  if (scan.state === "absent")
+    return {
+      placement: { mode: "hidden" },
+      selection: blocked || menu || boxSeen,
+    };
+  if (blocked || menu)
     return { placement: { mode: "hidden" }, selection: true };
   return { placement: { mode: "dock" }, selection: false };
 }

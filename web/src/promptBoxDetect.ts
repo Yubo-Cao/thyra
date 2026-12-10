@@ -30,6 +30,9 @@ import type { AgentKind } from "./agentKind";
  *
  *       model · cwd
  *       ← for agents · ? for shortcuts
+ *
+ * Cursor puts `→` in column 2 of a shaded box. Its model and working
+ * directory appear beneath the box, with blank rows after them on startup.
  */
 
 /**
@@ -41,6 +44,15 @@ export type PromptBoxRegion = {
   bottom: number;
   inputTop: number;
   inputBottom: number;
+  /** Inclusive 0-based columns the box covers (defaults to 0..cols-1). */
+  leftCol?: number;
+  rightCol?: number;
+  /** 0-based column offset of the prompt glyph inside the box (default 0). */
+  markerCol?: number;
+  /** 0-based column offset where input text begins inside the box (default 2). */
+  textCol?: number;
+  /** Trailing right padding columns inside the box (default 1). */
+  rightPadCols?: number;
 };
 
 export type PromptBoxScan =
@@ -54,6 +66,9 @@ export type PromptBoxScan =
 // Footer rows below the box: Claude's mode line, hints, and its `?` help.
 const MAX_CLAUDE_FOOTER_ROWS = 10;
 const MAX_CODEX_FOOTER_ROWS = 4;
+const MAX_CURSOR_FOOTER_ROWS = 4;
+const CURSOR_MARKER = /^ {2}→(?:\s|$)/;
+const CURSOR_SLASH_OPTION = /^(?: {3}→\s+| {5})\//;
 // Key hints that only selection menus, forms and dialogs print.
 const MENU_HINT =
   /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter continue|to navigate\b)/i;
@@ -147,7 +162,17 @@ function detectClaudeFramedBox(
   }
   if (top < 0 || !/^\s*│\s[❯>!#](?:\s|$)/.test(rows[top + 1] ?? ""))
     return null;
-  return { top, bottom, inputTop: top + 1, inputBottom: bottom - 1 };
+  return {
+    top,
+    bottom,
+    inputTop: top + 1,
+    inputBottom: bottom - 1,
+    leftCol: rows[top].indexOf("╭"),
+    rightCol: rows[bottom].lastIndexOf("╯"),
+    markerCol: 2,
+    textCol: 4,
+    rightPadCols: 2,
+  };
 }
 
 export function detectClaudePromptBox(
@@ -185,11 +210,58 @@ export function detectCodexPromptBox(
   return { top, bottom, inputTop: marker, inputBottom: blockEnd };
 }
 
+export function detectCursorPromptBox(
+  rows: readonly string[],
+  cols?: number,
+): PromptBoxRegion | null {
+  let end = rows.length - 1;
+  while (end >= 0 && isBlank(rows[end])) end--;
+  if (end < 0) return null;
+
+  // With no footer, this walk reaches the marker through any continuation rows.
+  let row = end;
+  while (row >= 0 && !isBlank(rows[row]) && !CURSOR_MARKER.test(rows[row]))
+    row--;
+  if (row < 0) return null;
+
+  let blockEnd = end;
+  if (isBlank(rows[row])) {
+    const footerTop = row + 1;
+    if (end - row > MAX_CURSOR_FOOTER_ROWS) return null;
+    if (footerLooksLikeMenu(rows.slice(footerTop, end + 1))) return null;
+    blockEnd = row - 1;
+    while (blockEnd >= 0 && isBlank(rows[blockEnd])) blockEnd--;
+    // The footer sits just below the shaded bottom pad and optional separator.
+    if (footerTop - blockEnd - 1 > 3) return null;
+  }
+
+  let marker = blockEnd;
+  while (marker >= 0 && rows[marker].startsWith("    ")) marker--;
+  if (marker < 0 || !CURSOR_MARKER.test(rows[marker])) return null;
+  if (NUMBERED_OPTION.test(rows[marker].slice(3))) return null;
+  if (
+    rows.slice(marker + 1, end + 1).some((row) => CURSOR_SLASH_OPTION.test(row))
+  )
+    return null;
+
+  const inset = cols !== undefined && cols >= 6;
+  return {
+    top: marker > 0 && isBlank(rows[marker - 1]) ? marker - 1 : marker,
+    bottom: Math.min(blockEnd + 1, rows.length - 1),
+    inputTop: marker,
+    inputBottom: blockEnd,
+    ...(inset ? { leftCol: 1, rightCol: cols - 2 } : {}),
+    markerCol: inset ? 1 : 2,
+    textCol: inset ? 3 : 4,
+    rightPadCols: 1,
+  };
+}
+
 /**
  * Whether the agent's own input holds text. `rows` must have placeholder
- * (dim) cells blanked: Claude Code and Codex draw their hint text dim. Text
- * there came from outside the editor (recalled history, typing into the
- * terminal), so the agent's box shows instead of the editor.
+ * cells blanked, including Cursor's inverse-video placeholder cell. Text
+ * entered directly in the terminal or recalled from history keeps the
+ * agent's box visible.
  */
 export function agentInputHasText(
   rows: readonly string[],
@@ -197,7 +269,7 @@ export function agentInputHasText(
 ): boolean {
   for (let row = region.inputTop; row <= region.inputBottom; row++) {
     const text = (rows[row] ?? "")
-      .replace(/^\s*│?\s?[❯>!#›]?/, "")
+      .replace(/^\s*│?\s?[❯>!#›→]?/, "")
       .replace(/│\s*$/, "");
     if (text.trim()) return true;
   }
@@ -231,11 +303,12 @@ export function scanPromptBox(
   let region: PromptBoxRegion | null;
   if (agent === "claude") region = detectClaudePromptBox(rows, cols);
   else if (agent === "codex") region = detectCodexPromptBox(rows);
+  else if (agent === "cursor") region = detectCursorPromptBox(rows, cols);
   else return { state: "unsupported" };
   return region ? { state: "box", region } : { state: "absent" };
 }
 
-/** The editor's box in terminal rows: it grows upward from the agent's box. */
+/** The editor's box in terminal rows and columns. */
 export type PromptEditorFrame = {
   /** First covered row; may be above the agent's box when the draft grows. */
   top: number;
@@ -250,6 +323,11 @@ export type PromptEditorFrame = {
    * view just above the editor instead of under it.
    */
   lift: number;
+  leftCol?: number;
+  rightCol?: number;
+  markerCol: number;
+  textCol: number;
+  rightPadCols: number;
 };
 
 // The editor grows with its draft to this many text lines, and never past
@@ -261,7 +339,7 @@ const DOCK_ROWS = 3;
 /**
  * Rows the editor covers for a placement, `textRows` of text and
  * `attachmentRows` of image thumbnails: the agent's box (one text line)
- * when short, growing upward with the draft up to the cap.
+ * when short, growing upward until it reaches the top of the pane.
  */
 export function promptEditorFrame(
   placement: PromptEditorPlacement,
@@ -270,16 +348,14 @@ export function promptEditorFrame(
   attachmentRows = 0,
 ): PromptEditorFrame | null {
   if (placement.mode === "hidden" || screenRows <= 0) return null;
-  const region =
-    placement.mode === "overlay"
-      ? placement.region
-      : {
-          top: Math.max(0, screenRows - DOCK_ROWS),
-          bottom: screenRows - 1,
-        };
-  const regionRows = region.bottom - region.top + 1;
-  const padTop = regionRows >= 3 ? 1 : 0;
-  const padBottom = 1;
+  const region = placement.mode === "overlay" ? placement.region : undefined;
+  const regionTop = region?.top ?? Math.max(0, screenRows - DOCK_ROWS);
+  const regionBottom = region?.bottom ?? screenRows - 1;
+  const regionRows = regionBottom - regionTop + 1;
+  const padTop = region ? region.inputTop - region.top : 1;
+  const padBottom = region
+    ? Math.max(1, region.bottom - region.inputBottom)
+    : 1;
   const chrome = padTop + padBottom + attachmentRows;
   const maxText = Math.max(
     1,
@@ -288,12 +364,24 @@ export function promptEditorFrame(
       Math.floor(screenRows * PROMPT_EDITOR_MAX_SHARE) - chrome,
     ),
   );
-  const rows = Math.min(
-    Math.max(regionRows, Math.min(Math.max(1, textRows), maxText) + chrome),
-    region.bottom + 1,
+  const desiredRows = Math.max(
+    regionRows,
+    Math.min(Math.max(1, textRows), maxText) + chrome,
   );
-  const top = region.bottom + 1 - rows;
-  return { top, rows, padTop, padBottom, lift: region.top - top };
+  const rows = Math.min(desiredRows, screenRows);
+  const top = Math.max(0, regionBottom + 1 - rows);
+  return {
+    top,
+    rows,
+    padTop,
+    padBottom,
+    lift: Math.max(0, regionTop - top),
+    leftCol: region?.leftCol,
+    rightCol: region?.rightCol,
+    markerCol: region?.markerCol ?? 0,
+    textCol: region?.textCol ?? 2,
+    rightPadCols: region?.rightPadCols ?? 1,
+  };
 }
 
 export type PromptEditorPlacement =

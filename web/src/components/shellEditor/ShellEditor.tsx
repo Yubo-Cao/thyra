@@ -23,6 +23,7 @@ import { frameCoalescer } from "../../utils";
 import type { PromptEditorControl } from "../promptEditor/PromptEditor";
 import {
   measureTerminal,
+  observeTerminalGeometry,
   sameTerminalMetrics,
   type TerminalMetrics,
   useEditorSpan,
@@ -198,13 +199,10 @@ export function ShellEditor({
       const parsed = term.onWriteParsed(() => setPending(null));
       return () => parsed.dispose();
     }
+    const host = root.current?.parentElement ?? null;
     const measure = () => {
       const buffer = term.buffer.active;
-      const measured = measureTerminal(
-        term,
-        root.current?.parentElement ?? null,
-      );
-      if (measured) measured.top += lifted.current;
+      const measured = measureTerminal(term, host, lifted.current);
       setMetrics((current) =>
         sameTerminalMetrics(current, measured) ? current : measured,
       );
@@ -221,16 +219,18 @@ export function ShellEditor({
       frame.request();
       setPending(null);
     });
-    const resized = term.onResize(measure);
     const scroll = term.onScroll(frame.request);
-    const observer = new ResizeObserver(measure);
-    observer.observe(term.element);
+    const stopGeometry = observeTerminalGeometry(
+      term,
+      host,
+      measure,
+      frame.request,
+    );
     return () => {
+      stopGeometry();
       frame.cancel();
       parsed.dispose();
-      resized.dispose();
       scroll.dispose();
-      observer.disconnect();
     };
   }, [enabled, term]);
   useEffect(() => {
@@ -586,7 +586,7 @@ export function ShellEditor({
           metrics.width - col * metrics.cellWidth,
         ),
         height: editorHeight,
-        fontFamily: term.cssFontFamily,
+        fontFamily: metrics.fontFamily,
         fontSize: metrics.fontSize,
         "--prompt-editor-row": `${lineHeight}px`,
         "--shell-editor-hint-height": `${hint || search !== null ? lineHeight : 0}px`,
@@ -626,7 +626,7 @@ export function ShellEditor({
             label={t("Shell command line")}
             placeholder=""
             font={{
-              family: term.cssFontFamily,
+              family: metrics?.fontFamily ?? term.cssFontFamily,
               size: metrics?.fontSize ?? 13,
               lineHeight,
             }}

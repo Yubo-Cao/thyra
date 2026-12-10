@@ -1,33 +1,51 @@
-import type { TerminalEngine } from "../../terminalEngine";
 import { type RefObject, useLayoutEffect } from "react";
+import { SHELL_GEOMETRY_CHANGE_EVENT } from "../../app/shellLayout";
+import type {
+  TerminalBufferCell,
+  TerminalBufferLine,
+  TerminalEngine,
+} from "../../terminalEngine";
+
 export type TerminalMetrics = {
   left: number;
   top: number;
   width: number;
   rows: number;
+  cols: number;
   rowHeight: number;
   cellWidth: number;
   fontSize: number;
+  fontFamily: string;
 };
 
 /** The terminal grid in the editor's coordinates (follow scale included). */
 export function measureTerminal(
   term: TerminalEngine,
   host: HTMLElement | null,
+  liftedPx = 0,
+  ratio = globalThis.devicePixelRatio || 1,
 ): TerminalMetrics | null {
   const screen = term.screenSize();
   if (!host || !screen.height || !term.rows || !term.cols) return null;
   const bounds = term.screenBounds();
+  if (!bounds.height || !bounds.width) return null;
   const origin = host.getBoundingClientRect();
   const left = bounds.left - origin.left;
+  // Restty rounds the font size to a whole device pixel before shaping.
+  const fontSizePx = Math.max(
+    1,
+    Math.round((term.options.fontSize ?? 13) * ratio),
+  );
   return {
     left,
-    top: bounds.top - origin.top,
+    top: bounds.top - origin.top + liftedPx,
     width: Math.max(0, Math.min(bounds.width, host.clientWidth - left)),
     rows: term.rows,
+    cols: term.cols,
     rowHeight: bounds.height / term.rows,
     cellWidth: bounds.width / term.cols,
-    fontSize: ((term.options.fontSize ?? 13) * bounds.height) / screen.height,
+    fontSize: (fontSizePx / ratio) * (bounds.height / screen.height),
+    fontFamily: term.cssFontFamily,
   };
 }
 
@@ -38,14 +56,67 @@ export function sameTerminalMetrics(
 ): boolean {
   if (!a || !b) return a === b;
   return (
-    a.left === b.left &&
-    a.top === b.top &&
-    a.width === b.width &&
     a.rows === b.rows &&
-    a.rowHeight === b.rowHeight &&
-    a.cellWidth === b.cellWidth &&
-    a.fontSize === b.fontSize
+    a.cols === b.cols &&
+    a.fontFamily === b.fontFamily &&
+    Math.abs(a.left - b.left) < 0.01 &&
+    Math.abs(a.top - b.top) < 0.01 &&
+    Math.abs(a.width - b.width) < 0.01 &&
+    Math.abs(a.rowHeight - b.rowHeight) < 0.01 &&
+    Math.abs(a.cellWidth - b.cellWidth) < 0.01 &&
+    Math.abs(a.fontSize - b.fontSize) < 0.01
   );
+}
+
+/** Track changes to the grid's dimensions and position in the editor host. */
+export function observeTerminalGeometry(
+  term: TerminalEngine,
+  host: HTMLElement | null,
+  measureNow: () => void,
+  scheduleRemeasure: () => void,
+) {
+  const resized = term.onResize(measureNow);
+  const metricsChanged = term.onMetricsChange(measureNow);
+  const rendered = term.onRender(scheduleRemeasure);
+  const sizes = new ResizeObserver(scheduleRemeasure);
+  sizes.observe(term.element);
+  sizes.observe(term.screen);
+  if (host) sizes.observe(host);
+
+  const transforms = new MutationObserver(scheduleRemeasure);
+  const attributes = { attributeFilter: ["style", "class"], attributes: true };
+  // Follow mode sets variables on the parent; pinch preview edits the engine.
+  const stage = term.element.parentElement;
+  if (stage) transforms.observe(stage, attributes);
+  transforms.observe(term.element, attributes);
+
+  window.addEventListener("resize", scheduleRemeasure);
+  window.addEventListener(SHELL_GEOMETRY_CHANGE_EVENT, scheduleRemeasure);
+  return () => {
+    resized.dispose();
+    metricsChanged.dispose();
+    rendered.dispose();
+    sizes.disconnect();
+    transforms.disconnect();
+    window.removeEventListener("resize", scheduleRemeasure);
+    window.removeEventListener(SHELL_GEOMETRY_CHANGE_EVENT, scheduleRemeasure);
+  };
+}
+
+/** Blank dim hints, including a reverse-video cursor over their first glyph. */
+export function undimmedLine(line: TerminalBufferLine | undefined): string {
+  const cells: TerminalBufferCell[] = [];
+  for (let col = 0; line && col < line.length; col++) {
+    const cell = line.getCell(col);
+    if (cell && cell.getWidth() !== 0) cells.push(cell);
+  }
+  return cells
+    .map((cell, index) =>
+      cell.isDim() || (cell.isInverse?.() && cells[index + 1]?.isDim())
+        ? " "
+        : cell.getChars() || " ",
+    )
+    .join("");
 }
 
 /** Rows a local editor covers, in the pane's coordinates. */
@@ -82,28 +153,32 @@ export function liftOffset(rows: number, rowHeight: number, ratio: number) {
  * Moves the terminal up by `rows` rows while a local editor grows above the
  * agent's box, so the newest output shows above the editor rather than
  * under it. The pane keeps its size: the agent neither reflows nor sees
- * the move. `lifted` holds the rows moved, to measure the grid unmoved.
+ * the move. `liftedPx` holds the applied translation in pane pixels.
  */
 export function useTerminalLift(
   term: TerminalEngine,
   rows: number,
   rowHeight: number,
-  lifted: RefObject<number>,
+  liftedPx: RefObject<number>,
 ) {
   useLayoutEffect(() => {
     if (rows <= 0) return;
     const element = term.element;
     const previous = element.style.translate;
-    const offset = liftOffset(
-      rows,
-      term.rows ? term.screenBounds().height / term.rows : 0,
-      window.devicePixelRatio || 1,
-    );
-    element.style.translate = `0 ${-offset}px`;
-    lifted.current = rows;
-    return () => {
-      element.style.translate = previous;
-      lifted.current = 0;
+    const applyLift = () => {
+      const offset = liftOffset(rows, rowHeight, window.devicePixelRatio || 1);
+      if (liftedPx.current === offset) return;
+      element.style.translate = `0 ${-offset}px`;
+      liftedPx.current = offset;
     };
-  }, [lifted, rowHeight, rows, term]);
+    applyLift();
+    const metricsChanged = term.onMetricsChange(applyLift);
+    window.addEventListener("resize", applyLift);
+    return () => {
+      metricsChanged.dispose();
+      window.removeEventListener("resize", applyLift);
+      element.style.translate = previous;
+      liftedPx.current = 0;
+    };
+  }, [liftedPx, rowHeight, rows, term]);
 }

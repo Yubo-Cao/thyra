@@ -1,6 +1,6 @@
 /* The prompt editor sits on the terminal grid in the terminal's own font and
-   colours: its box is whole rows, its text starts two cells in like the
-   agent's, and a lighter tone of the terminal background sets it apart. */
+   colours: its box is whole rows, its text starts at the agent's input
+   column, and a lighter tone of the terminal background sets it apart. */
 .prompt-editor {
   --prompt-editor-dim: color-mix(
     in srgb,
@@ -34,8 +34,8 @@
 .prompt-editor-marker {
   position: absolute;
   top: var(--prompt-editor-pad-top);
-  left: 0;
-  width: calc(2 * var(--prompt-editor-cell));
+  left: var(--prompt-editor-marker-left, 0px);
+  width: var(--prompt-editor-cell);
   height: var(--prompt-editor-row);
   text-align: center;
   color: color-mix(in srgb, var(--prompt-editor-fg) 55%, transparent);
@@ -48,9 +48,9 @@
   overflow: hidden;
   position: absolute;
   top: var(--prompt-editor-pad-top);
-  right: var(--prompt-editor-cell);
+  right: var(--prompt-editor-right-pad, var(--prompt-editor-cell));
   bottom: var(--prompt-editor-pad-bottom);
-  left: calc(2 * var(--prompt-editor-cell));
+  left: var(--prompt-editor-text-left, calc(2 * var(--prompt-editor-cell)));
 }
 
 .prompt-editor-textarea {
@@ -102,7 +102,7 @@
   align-items: center;
   gap: 2px;
   height: var(--prompt-editor-pad-bottom);
-  padding-right: var(--prompt-editor-cell);
+  padding-right: var(--prompt-editor-right-pad, var(--prompt-editor-cell));
   pointer-events: none;
 }
 

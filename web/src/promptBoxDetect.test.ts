@@ -5,12 +5,13 @@ import {
   agentInputHasText,
   detectClaudePromptBox,
   detectCodexPromptBox,
+  detectCursorPromptBox,
   promptEditorFrame,
   scanPromptBox,
 } from "./promptBoxDetect";
 
-// Screens captured from real Claude Code 2.1 and Codex 0.158 sessions (the
-// legacy framed Claude box is synthetic). File names end in the width.
+// Fixtures cover Claude Code 2.1, Codex 0.158 and Cursor CLI 2026.12.10
+// layouts. File names end in the width.
 function screen(name: string) {
   const text = readFileSync(
     join(import.meta.dir, "promptBoxFixtures", `${name}.txt`),
@@ -32,7 +33,6 @@ describe("Claude Code prompt box", () => {
     ["claude-scrolled-80", 26, 28],
     ["claude-slash-80", 26, 28],
     ["claude-plan-mode-80", 26, 28],
-    ["claude-framed-legacy-60", 18, 21],
   ])("%s: rows %i-%i", (name, top, bottom) => {
     const { rows, cols } = screen(name);
     // The input sits between the rules (or box edges).
@@ -41,6 +41,22 @@ describe("Claude Code prompt box", () => {
       bottom,
       inputTop: top + 1,
       inputBottom: bottom - 1,
+    });
+  });
+
+  test("an indented legacy frame includes its horizontal geometry", () => {
+    const { rows, cols } = screen("claude-framed-legacy-60");
+    const indented = rows.map((row) => `   ${row}`);
+    expect(detectClaudePromptBox(indented, cols + 3)).toEqual({
+      top: 18,
+      bottom: 21,
+      inputTop: 19,
+      inputBottom: 20,
+      leftCol: 3,
+      rightCol: 62,
+      markerCol: 2,
+      textCol: 4,
+      rightPadCols: 2,
     });
   });
 
@@ -131,6 +147,87 @@ describe("Codex prompt box", () => {
   });
 });
 
+const cursorColumns = {
+  leftCol: 1,
+  rightCol: 98,
+  markerCol: 1,
+  textCol: 3,
+  rightPadCols: 1,
+};
+
+describe("Cursor prompt box", () => {
+  test.each([
+    ["cursor-fresh-100", 30, 8, 10],
+    ["cursor-idle-100", 50, 44, 46],
+    ["cursor-working-100", 50, 44, 46],
+    ["cursor-multiline-100", 30, 8, 11],
+  ])("%s in a %i-row pane at rows %i-%i", (name, height, top, bottom) => {
+    const { rows, cols } = screen(name);
+    const region = {
+      top,
+      bottom,
+      inputTop: top + 1,
+      inputBottom: bottom - 1,
+      ...cursorColumns,
+    };
+    expect(rows).toHaveLength(height);
+    expect(detectCursorPromptBox(rows, cols)).toEqual(region);
+    expect(scanPromptBox("cursor", rows, cols)).toEqual({
+      state: "box",
+      region,
+    });
+  });
+
+  test.each(["cursor-slash-menu-100", "cursor-trust-100"])(
+    "%s has no composer",
+    (name) => {
+      const { rows, cols } = screen(name);
+      expect(detectCursorPromptBox(rows, cols)).toBeNull();
+      expect(scanPromptBox("cursor", rows, cols)).toEqual({ state: "absent" });
+    },
+  );
+
+  test.each([undefined, 5])("a footerless composer at width %s", (cols) => {
+    expect(detectCursorPromptBox(["", "  →", "    draft", ""], cols)).toEqual({
+      top: 0,
+      bottom: 3,
+      inputTop: 1,
+      inputBottom: 2,
+      markerCol: 2,
+      textCol: 4,
+      rightPadCols: 1,
+    });
+    expect(detectCursorPromptBox(["  →"], cols)?.bottom).toBe(0);
+  });
+
+  test("a compact footer follows a single bottom padding row", () => {
+    const rows = ["", "  →", "", "  Gemini 4 Neon", "  ~/src"];
+    expect(detectCursorPromptBox(rows, 100)).toEqual({
+      top: 0,
+      bottom: 2,
+      inputTop: 1,
+      inputBottom: 1,
+      ...cursorColumns,
+    });
+  });
+
+  test.each(
+    [
+      [],
+      ["", " "],
+      ["  → old prompt", "", "", "", "", "  unrelated output"],
+      ["  → 1. Confirm"],
+      ["  → /", "   → /model"],
+      ["  → /", "     /model"],
+      ["  → /", "", "   → /model", "     /help"],
+      ["  →", "", "  Enter to confirm"],
+      ["  →", "", "  model", "  cwd", "  hint", "  warning", "  output"],
+    ].map((rows) => [rows] as const),
+  )("rejects screen %j", (rows) => {
+    expect(detectCursorPromptBox(rows, 100)).toBeNull();
+  });
+});
+
 describe("agent input text", () => {
   // Rows as the editor reads them: dim placeholder cells already blanked.
   const region = (name: string) => {
@@ -172,9 +269,24 @@ describe("agent input text", () => {
       }),
     ).toBe(false);
   });
+
+  test("Cursor's marker can remain after the placeholder is blanked", () => {
+    const box = { top: 0, bottom: 2, inputTop: 1, inputBottom: 1 };
+    expect(
+      agentInputHasText(["", "  →                           ", ""], box),
+    ).toBe(false);
+    expect(agentInputHasText(["", "  → fix the bug", ""], box)).toBe(true);
+  });
 });
 
 describe("editor frame", () => {
+  const defaultColumns = {
+    leftCol: undefined,
+    rightCol: undefined,
+    markerCol: 0,
+    textCol: 2,
+    rightPadCols: 1,
+  };
   const claudeBox = {
     mode: "overlay" as const,
     region: { top: 26, bottom: 28, inputTop: 27, inputBottom: 27 },
@@ -187,6 +299,7 @@ describe("editor frame", () => {
       padTop: 1,
       padBottom: 1,
       lift: 0,
+      ...defaultColumns,
     });
   });
 
@@ -197,6 +310,7 @@ describe("editor frame", () => {
       padTop: 1,
       padBottom: 1,
       lift: 4,
+      ...defaultColumns,
     });
   });
 
@@ -221,6 +335,7 @@ describe("editor frame", () => {
       padTop: 1,
       padBottom: 1,
       lift: 7,
+      ...defaultColumns,
     });
   });
 
@@ -240,7 +355,60 @@ describe("editor frame", () => {
         10,
         1,
       ),
-    ).toEqual({ top: 8, rows: 2, padTop: 0, padBottom: 1, lift: 1 });
+    ).toEqual({
+      top: 8,
+      rows: 2,
+      padTop: 0,
+      padBottom: 1,
+      lift: 1,
+      ...defaultColumns,
+    });
+  });
+
+  test("growth near the top continues below the original box", () => {
+    const placement = {
+      mode: "overlay" as const,
+      region: {
+        top: 1,
+        bottom: 3,
+        inputTop: 2,
+        inputBottom: 2,
+        ...cursorColumns,
+      },
+    };
+    expect(promptEditorFrame(placement, 30, 5)).toEqual({
+      top: 0,
+      rows: 7,
+      padTop: 1,
+      padBottom: 1,
+      lift: 1,
+      ...cursorColumns,
+    });
+  });
+
+  test("an early Cursor box still grows upward when there is room", () => {
+    const region = detectCursorPromptBox(screen("cursor-fresh-100").rows, 100);
+    if (!region) throw new Error("no Cursor composer");
+    expect(promptEditorFrame({ mode: "overlay", region }, 30, 5)).toEqual({
+      top: 4,
+      rows: 7,
+      padTop: 1,
+      padBottom: 1,
+      lift: 4,
+      ...cursorColumns,
+    });
+  });
+
+  test("the frame preserves padding and is capped at the pane height", () => {
+    const region = { top: 0, bottom: 4, inputTop: 2, inputBottom: 2 };
+    expect(promptEditorFrame({ mode: "overlay", region }, 6, 1, 4)).toEqual({
+      top: 0,
+      rows: 6,
+      padTop: 2,
+      padBottom: 2,
+      lift: 0,
+      ...defaultColumns,
+    });
   });
 
   test("docking uses the bottom rows; hidden has no frame", () => {
@@ -250,6 +418,7 @@ describe("editor frame", () => {
       padTop: 1,
       padBottom: 1,
       lift: 0,
+      ...defaultColumns,
     });
     expect(promptEditorFrame({ mode: "hidden" }, 24, 1)).toBeNull();
   });

@@ -129,6 +129,7 @@ export type TerminalBufferCell = {
   isBold(): boolean;
   isItalic(): boolean;
   isDim(): boolean;
+  isInverse(): boolean;
   isUnderline(): boolean;
   /** CSS colors, resolved against the theme. */
   foreground(): string;
@@ -169,6 +170,7 @@ export const GRAPHEME_CLUSTERING = "\x1b[?2027h";
 const STYLE_BOLD = 1;
 const STYLE_ITALIC = 2;
 const STYLE_FAINT = 4;
+const STYLE_INVERSE = 1 << 4;
 const STYLE_UNDERLINE = 0x700;
 
 // xterm's default ANSI colors, which the built-in dark theme keeps.
@@ -1303,8 +1305,9 @@ export class TerminalEngine {
   /** The grid's area on screen (viewport pixels, after zoom and transforms). */
   screenBounds(): DOMRect {
     const rect = this.screen.getBoundingClientRect();
-    const scale =
-      this.screen.offsetWidth > 0 ? rect.width / this.screen.offsetWidth : 1;
+    const layoutWidth =
+      Number.parseFloat(this.screen.style.width) || this.screen.offsetWidth;
+    const scale = layoutWidth > 0 ? rect.width / layoutWidth : 1;
     const cell = this.cellSize();
     return new DOMRect(
       rect.left,
@@ -1657,6 +1660,7 @@ function textLine(chars: string[], cols: number): TerminalBufferLine {
           isBold: () => false,
           isItalic: () => false,
           isDim: () => false,
+          isInverse: () => false,
           isUnderline: () => false,
           foreground: () => "",
           background: () => "",
@@ -1715,6 +1719,7 @@ export function stateLine(state: RenderState, row: number): TerminalBufferLine {
             isBold: () => (style(x) & STYLE_BOLD) !== 0,
             isItalic: () => (style(x) & STYLE_ITALIC) !== 0,
             isDim: () => (style(x) & STYLE_FAINT) !== 0,
+            isInverse: () => (style(x) & STYLE_INVERSE) !== 0,
             isUnderline: () => (style(x) & STYLE_UNDERLINE) !== 0,
             foreground: () => color(state.fgBytes, x),
             background: () => color(state.bgBytes, x),

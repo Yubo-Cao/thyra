@@ -4,6 +4,82 @@ import {
   createResttyRuntimeSession,
 } from "restty/internal/runtime";
 import { terminalFontOptions } from "./appearance";
+import { TerminalEngine } from "./terminalEngine";
+import { headlessTerminal } from "./terminalEngine.fixture";
+
+test("reverse-video cells report inverse independently of dim", async () => {
+  const terminal = await headlessTerminal(10, 1);
+  try {
+    terminal.write("\x1b[7mA\x1b[27;2mB\x1b[7mC\x1b[0mD");
+    const line = terminal.line(0);
+    expect([0, 1, 2, 3].map((col) => line.getCell(col)?.isInverse())).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    expect([0, 1, 2, 3].map((col) => line.getCell(col)?.isDim())).toEqual([
+      false,
+      true,
+      true,
+      false,
+    ]);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test("screen bounds use fractional width, with a fallback for an unsized canvas", () => {
+  const originalDOMRect = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "DOMRect",
+  );
+  Object.defineProperty(globalThis, "DOMRect", {
+    configurable: true,
+    value: class {
+      constructor(
+        public left: number,
+        public top: number,
+        public width: number,
+        public height: number,
+      ) {}
+    },
+  });
+  try {
+    const rect = { left: 10, top: 20, width: 601, height: 1000 };
+    const screen = {
+      style: { width: "300.5px" },
+      offsetWidth: 301,
+      getBoundingClientRect: () => rect,
+    };
+    const engine = {
+      cols: 5,
+      rows: 4,
+      screen,
+      cellSize: () => ({ width: 60.1, height: 15 }),
+    };
+    const screenBounds = TerminalEngine.prototype.screenBounds.bind(engine);
+    expect(screenBounds()).toMatchObject({
+      left: 10,
+      top: 20,
+      width: 601,
+      height: 120,
+    });
+
+    screen.style.width = "";
+    rect.width = 602;
+    expect(screenBounds().height).toBe(120);
+
+    rect.width = 0;
+    expect(screenBounds()).toMatchObject({ width: 0, height: 0 });
+  } finally {
+    if (originalDOMRect) {
+      Object.defineProperty(globalThis, "DOMRect", originalDOMRect);
+    } else {
+      Reflect.deleteProperty(globalThis, "DOMRect");
+    }
+  }
+});
 
 test("UI scale changes the Retina grid in a fixed-size terminal viewport", async () => {
   const font = await Bun.file(
