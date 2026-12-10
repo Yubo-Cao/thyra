@@ -71,7 +71,19 @@ public class SettingsStore
         settings.OpenTabs.RemoveAll(tab => tab is null);
         settings.ActiveTabIndex = Math.Clamp(settings.ActiveTabIndex, 0, Math.Max(0, settings.OpenTabs.Count - 1));
         settings.Window ??= new();
+        if (string.IsNullOrWhiteSpace(settings.TerminalFontFamily))
+            settings.TerminalFontFamily = "Cascadia Mono";
+        if (string.IsNullOrWhiteSpace(settings.TerminalThemeId))
+            settings.TerminalThemeId = "auto";
+
+        settings.TerminalFontSize = Clamp(settings.TerminalFontSize, 8, 36, 14);
+        settings.TerminalLineHeight = Clamp(settings.TerminalLineHeight, 1, 2, 1.25);
+        settings.TerminalBackgroundOpacity = Clamp(settings.TerminalBackgroundOpacity, 0.35, 1, 0.88);
+        settings.SidebarWidth = Clamp(settings.SidebarWidth, 200, 440, 280);
     }
+
+    private static double Clamp(double value, double min, double max, double fallback) =>
+        double.IsNaN(value) ? fallback : Math.Clamp(value, min, max);
 
     private static bool NormalizeServer(ServerProfile server)
     {

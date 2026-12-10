@@ -4,11 +4,11 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Animation;
-using Microsoft.Web.WebView2.Core;
 using Thyra.App.Dialogs;
 using Thyra.App.Services;
 using Thyra.Core.Models;
 using Thyra.Core.Services;
+using Thyra.Core.Themes;
 
 namespace Thyra.App;
 
@@ -35,23 +35,52 @@ public sealed partial class SettingsPage : UserControl
         AddChoice(AppearanceCards, "\uE91B", "Window material", "Choose the backdrop for the window frame.",
             ["Mica Alt", "Mica", "Acrylic", "Solid"], () => (int)Settings.Backdrop,
             value => Settings.Backdrop = (BackdropPreference)value);
-        AddToggle(AppearanceCards, "\uE7EF", "Fluent web styling", "Use Fluent fonts, controls, and scrollbars in Thyra.",
-            () => Settings.EnableFluentWebTheme, value => Settings.EnableFluentWebTheme = value);
-        AddToggle(AppearanceCards, "\uE790", "Sync Windows accent color", "Use the current Windows accent in Thyra.",
-            () => Settings.SyncWindowsAccentColor, value => Settings.SyncWindowsAccentColor = value);
-        AddToggle(AppearanceCards, "\uE91B", "Compact title bar", "Reduce the height of the window toolbar.",
-            () => Settings.CompactTitleBar, value => Settings.CompactTitleBar = value);
-        AddToggle(AppearanceCards, "\uE718", "Always on top", "Keep Thyra above other windows.",
-            () => Settings.AlwaysOnTop, value => Settings.AlwaysOnTop = value);
+        AddChoice(AppearanceCards, "\uE790", "Terminal color scheme", "Choose the palette used in the terminal.",
+            ["Follow Windows (Auto)", .. TerminalThemePresets.All.Select(palette => palette.Name)],
+            () => Array.FindIndex(TerminalThemePresets.All.ToArray(), palette => palette.Id == Settings.TerminalThemeId) + 1,
+            value => Settings.TerminalThemeId = value == 0 ? "auto" : TerminalThemePresets.All[value - 1].Id);
+        AddSlider(AppearanceCards, "\uE890", "Terminal background opacity", "Adjust how much window material shows through.",
+            40, 100, 1, () => Settings.TerminalBackgroundOpacity * 100,
+            value => Settings.TerminalBackgroundOpacity = value / 100, value => $"{value:0}%");
 
-        AddToggle(DesktopCards, "\uE765", "Full keyboard capture", "Send shortcuts like Ctrl+W and Ctrl+Tab to the terminal.",
-            () => Settings.FullKeyboardCapture, value => Settings.FullKeyboardCapture = value);
-        AddToggle(DesktopCards, "\uEA8F", "Native notifications", "Show Thyra notifications in Windows.",
+        var font = new ComboBox
+        {
+            IsEditable = true,
+            MinWidth = 160,
+            ItemsSource = new[] { "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas" },
+        };
+        AutomationProperties.SetName(font, "Terminal font family");
+        _sync.Add(() =>
+        {
+            if (font.Text != Settings.TerminalFontFamily)
+                font.Text = Settings.TerminalFontFamily;
+        });
+        font.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && font.SelectedItem is string family)
+                ChangeSetting(() => Settings.TerminalFontFamily = family);
+        };
+        font.TextSubmitted += (_, args) =>
+        {
+            if (_syncing || string.IsNullOrWhiteSpace(args.Text))
+                return;
+            args.Handled = true;
+            ChangeSetting(() => Settings.TerminalFontFamily = args.Text.Trim());
+        };
+        TerminalCards.Children.Add(MakeCard("\uE8D2", "Font family", "Choose a font or enter an installed family name.", font));
+        AddSlider(TerminalCards, "\uE8E9", "Font size", "Set the terminal text size.",
+            10, 24, 1, () => Settings.TerminalFontSize, value => Settings.TerminalFontSize = value, value => $"{value:0} pt");
+        AddSlider(TerminalCards, "\uE8E4", "Line height", "Set the spacing between lines.",
+            1, 1.6, 0.05, () => Settings.TerminalLineHeight, value => Settings.TerminalLineHeight = value, value => $"{value:0.00}");
+        AddToggle(TerminalCards, "\uE8BD", "Show quick prompt bar", "Send text to the selected pane from below the terminal.",
+            () => Settings.ShowQuickPromptBar, value => Settings.ShowQuickPromptBar = value);
+
+        AddToggle(DesktopCards, "\uE718", "Always on top", "Keep Thyra above other windows.",
+            () => Settings.AlwaysOnTop, value => Settings.AlwaysOnTop = value);
+        AddToggle(DesktopCards, "\uEA8F", "Native notifications", "Show agent status notifications in Windows.",
             () => Settings.EnableNativeNotifications, value => Settings.EnableNativeNotifications = value);
         AddToggle(DesktopCards, "\uE921", "Minimize to tray on close", "Keep sessions running in the notification area.",
             () => Settings.MinimizeToTray, value => Settings.MinimizeToTray = value);
-        AddToggle(DesktopCards, "\uE7C4", "Restore open tabs", "Reopen tabs and restore their order when Thyra starts.",
-            () => Settings.RestoreTabsOnStartup, value => Settings.RestoreTabsOnStartup = value);
         AddToggle(DesktopCards, "\uE8A7", "Launch at Windows sign-in", "Start Thyra after signing in to Windows.",
             () => Settings.LaunchAtLogon, value =>
             {
@@ -59,12 +88,8 @@ public sealed partial class SettingsPage : UserControl
                 Settings.LaunchAtLogon = value;
             });
 
-        AddAction("\uE943", "Developer tools", "Inspect the current web tab (F12).", "Open",
-            () => { _window.CurrentTab?.OpenDevTools(); return Task.CompletedTask; });
-        AddAction("\uE72C", "Reload tabs", "Reconnect all tabs across open Thyra windows.", "Reload all",
-            () => { _window.Host.ReloadAllTabs(); return Task.CompletedTask; });
-        AddAction("\uE74D", "WebView2 cache", "Clear cached web resources while keeping sign-in data.", "Clear cache",
-            ClearCacheAsync);
+        AddAction("\uE72C", "Reconnect", "Reconnect to the current Thyra server.", "Reconnect",
+            _window.ReconnectAsync);
         AddAction("\uE8B7", "Application data", @"Open %LOCALAPPDATA%\ThyraWindows.", "Open folder",
             () =>
             {
@@ -72,7 +97,7 @@ public sealed partial class SettingsPage : UserControl
                 Process.Start(new ProcessStartInfo(SettingsStore.DefaultAppDataDir) { UseShellExecute = true });
                 return Task.CompletedTask;
             });
-        DiagnosticCards.Children.Add(MakeCard("\uE946", $"Thyra {App.Version}", RuntimeDescription(), null));
+        DiagnosticCards.Children.Add(MakeCard("\uE946", $"Thyra {App.Version}", "Alacritty Core + Direct3D 11 / Direct2D GPU", null));
         SyncControls();
     }
 
@@ -145,11 +170,13 @@ public sealed partial class SettingsPage : UserControl
             var actions = new DropDownButton { Content = "Actions" };
             AutomationProperties.SetName(actions, $"Manage {server.Name}");
             var menu = new MenuFlyout();
-            AddMenuItem(menu, "Open in new tab", () =>
+            var connect = new MenuFlyoutItem { Text = "Connect now" };
+            connect.Click += async (_, _) =>
             {
-                _window.HideSettings(restoreTabFocus: false);
-                _window.OpenTab(server.Url, server.Id);
-            });
+                _window.HideSettings(restoreTerminalFocus: false);
+                await _window.ConnectProfileAsync(server);
+            };
+            menu.Items.Add(connect);
             if (!server.IsDefault)
                 AddMenuItem(menu, "Set default", () =>
                 {
@@ -268,6 +295,8 @@ public sealed partial class SettingsPage : UserControl
         if (Settings.ActiveServerId == profile.Id)
             Settings.ActiveServerId = Settings.Servers.First(server => server.IsDefault).Id;
         _window.Host.ServerProfilesChanged();
+        if (_window.IsUsingServer(profile.Id))
+            _ = _window.ConnectProfileAsync(Settings.GetDefaultServer());
     }
 
     private void AddToggle(Panel section, string glyph, string title, string details, Func<bool> get, Action<bool> set)
@@ -336,12 +365,27 @@ public sealed partial class SettingsPage : UserControl
         DiagnosticCards.Children.Add(MakeCard(glyph, title, details, button));
     }
 
-    private async Task ClearCacheAsync()
+    private void AddSlider(Panel section, string glyph, string title, string details,
+        double minimum, double maximum, double step, Func<double> get, Action<double> set, Func<double, string> format)
     {
-        if (await _window.Host.ClearWebViewCacheAsync())
-            _window.ReportStatus("WebView2 cache cleared.", InfoBarSeverity.Success);
-        else
-            _window.ReportStatus("Connect to a server before clearing the WebView2 cache.");
+        var slider = new Slider { Minimum = minimum, Maximum = maximum, StepFrequency = step, Width = 120 };
+        var value = new TextBlock { VerticalAlignment = VerticalAlignment.Center, MinWidth = 46 };
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        controls.Children.Add(slider);
+        controls.Children.Add(value);
+        AutomationProperties.SetName(slider, title);
+        _sync.Add(() =>
+        {
+            slider.Value = get();
+            value.Text = format(slider.Value);
+        });
+        slider.ValueChanged += (_, args) =>
+        {
+            value.Text = format(args.NewValue);
+            if (!_syncing)
+                ChangeSetting(() => set(args.NewValue));
+        };
+        section.Children.Add(MakeCard(glyph, title, details, controls));
     }
 
     private static Border MakeCard(string glyph, string title, string details, FrameworkElement? control)
@@ -378,19 +422,6 @@ public sealed partial class SettingsPage : UserControl
         var item = new MenuFlyoutItem { Text = text };
         item.Click += (_, _) => action();
         menu.Items.Add(item);
-    }
-
-    private static string RuntimeDescription()
-    {
-        try
-        {
-            return $"WebView2 Runtime {CoreWebView2Environment.GetAvailableBrowserVersionString()}";
-        }
-        catch (Exception exception)
-        {
-            Debug.WriteLine(exception);
-            return "WebView2 Runtime unavailable";
-        }
     }
 
     private void BackClicked(object sender, RoutedEventArgs args) => _window.HideSettings();

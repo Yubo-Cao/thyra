@@ -1,0 +1,16 @@
+[package]
+name = "thyra_alacritty"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+alacritty_terminal = { version = "0.25", default-features = false }
+
+[profile.release]
+lto = true
+opt-level = 3
+strip = "symbols"

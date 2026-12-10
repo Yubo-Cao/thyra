@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Thyra.App.Services;
 using Thyra.Core.Models;
 using Thyra.Core.Services;
 
@@ -23,6 +24,7 @@ public sealed partial class ServerEditorDialog : ContentDialog
         Title = profile is null ? "Add server" : "Edit server";
         ProfileName.Text = profile?.Name ?? "";
         ProfileUrl.Text = profile?.Url ?? "";
+        AuthCookie.Password = profile?.AuthCookie ?? "";
         DefaultServer.IsOn = requireDefault || profile?.IsDefault == true;
         DefaultServer.IsEnabled = !requireDefault;
         Closing += (_, _) =>
@@ -36,11 +38,13 @@ public sealed partial class ServerEditorDialog : ContentDialog
 
     private bool Validate()
     {
-        bool hasUrl = UrlRouting.TryNormalizeServerUrl(ProfileUrl.Text, out _, out var error);
-        ValidationMessage.Text = !string.IsNullOrWhiteSpace(ProfileUrl.Text) && !hasUrl ? error ?? "" : "";
+        bool hasUrl = UrlRouting.TryNormalizeServerUrl(ProfileUrl.Text, out var url, out var error);
+        bool hasValidCookie = !hasUrl || ServerCookie.TryValidate(url, AuthCookie.Password, out error);
+        ValidationMessage.Text = (!hasUrl && !string.IsNullOrWhiteSpace(ProfileUrl.Text)) || !hasValidCookie
+            ? error ?? "" : "";
         ValidationMessage.Visibility = string.IsNullOrEmpty(ValidationMessage.Text) ? Visibility.Collapsed : Visibility.Visible;
         TestButton.IsEnabled = hasUrl && _probe is null;
-        IsPrimaryButtonEnabled = hasUrl && !string.IsNullOrWhiteSpace(ProfileName.Text);
+        IsPrimaryButtonEnabled = hasUrl && hasValidCookie && !string.IsNullOrWhiteSpace(ProfileName.Text);
         return IsPrimaryButtonEnabled;
     }
 
@@ -56,6 +60,12 @@ public sealed partial class ServerEditorDialog : ContentDialog
         Validate();
     }
 
+    private void AuthCookieChanged(object sender, RoutedEventArgs args)
+    {
+        if (_ready)
+            Validate();
+    }
+
     private void SaveClicked(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         if (!Validate() || !UrlRouting.TryNormalizeServerUrl(ProfileUrl.Text, out var url, out _))
@@ -68,7 +78,7 @@ public sealed partial class ServerEditorDialog : ContentDialog
             Id = _original?.Id ?? Guid.NewGuid().ToString("N"),
             Name = ProfileName.Text.Trim(),
             Url = url,
-            AccentHex = _original?.AccentHex,
+            AuthCookie = ServerCookie.Normalize(AuthCookie.Password),
             IsDefault = DefaultServer.IsOn,
         };
     }

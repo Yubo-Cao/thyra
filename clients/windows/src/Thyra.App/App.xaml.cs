@@ -3,7 +3,6 @@ using System.Reflection;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.Web.WebView2.Core;
 using Thyra.App.Services;
 using Thyra.Core.Models;
 using Thyra.Core.Services;
@@ -16,7 +15,6 @@ public sealed partial class App : Application
     private readonly List<MainWindow> _windows = [];
     private readonly SettingsStore _store = new();
     private DispatcherQueueTimer? _saveTimer;
-    private Task<CoreWebView2Environment>? _webViewEnvironment;
     private MainWindow? _lastActive;
     private bool _exiting;
 
@@ -74,23 +72,9 @@ public sealed partial class App : Application
                 return;
             var window = GetWindow();
             if (Program.ReadUrl(activation) is { } url)
-                window.OpenTab(url);
+                _ = window.ConnectAddressAsync(url);
             window.BringToFront();
         });
-    }
-
-    internal Task<CoreWebView2Environment> GetWebViewEnvironmentAsync()
-    {
-        if (_webViewEnvironment is null || _webViewEnvironment.IsFaulted || _webViewEnvironment.IsCanceled)
-            _webViewEnvironment = CreateWebViewEnvironmentAsync();
-        return _webViewEnvironment;
-    }
-
-    private static async Task<CoreWebView2Environment> CreateWebViewEnvironmentAsync()
-    {
-        Directory.CreateDirectory(SettingsStore.DefaultWebViewDataDir);
-        return await CoreWebView2Environment.CreateWithOptionsAsync(
-            "", SettingsStore.DefaultWebViewDataDir, new CoreWebView2EnvironmentOptions());
     }
 
     internal MainWindow CreateWindow(string? url = null, bool restore = false)
@@ -98,7 +82,7 @@ public sealed partial class App : Application
         var window = new MainWindow(this);
         _windows.Add(window);
         _lastActive = window;
-        window.InitializeTabs(url, restore);
+        window.Initialize(url, restore);
         window.BringToFront();
         return window;
     }
@@ -136,21 +120,6 @@ public sealed partial class App : Application
         SettingsChanged();
         foreach (var window in _windows)
             window.RefreshServers();
-    }
-
-    internal void ReloadAllTabs()
-    {
-        foreach (var window in _windows)
-            window.ReloadTabs();
-    }
-
-    internal async Task<bool> ClearWebViewCacheAsync()
-    {
-        var profile = _windows.Select(window => window.WebViewProfile).FirstOrDefault(profile => profile is not null);
-        if (profile is null)
-            return false;
-        await profile.ClearBrowsingDataAsync(CoreWebView2BrowsingDataKinds.DiskCache | CoreWebView2BrowsingDataKinds.CacheStorage);
-        return true;
     }
 
     internal void QueueSave()

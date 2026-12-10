@@ -28,8 +28,8 @@ if (Test-Path -LiteralPath $InstallDir) {
 
 $shell = New-Object -ComObject WScript.Shell
 $shortcuts = @(
-    (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Thyra.lnk'),
-    (Join-Path $env:USERPROFILE 'Desktop\Thyra.lnk')
+    (Join-Path ([Environment]::GetFolderPath('Programs')) 'Thyra.lnk'),
+    (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Thyra.lnk')
 )
 foreach ($path in $shortcuts) {
     if ((Test-Path -LiteralPath $path -PathType Leaf) -and

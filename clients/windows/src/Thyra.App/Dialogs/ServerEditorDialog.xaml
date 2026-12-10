@@ -8,6 +8,7 @@
         <TextBox x:Name="ProfileName" Header="Name" MaxLength="100" TextChanged="InputChanged" />
         <TextBox x:Name="ProfileUrl" Header="Server address" PlaceholderText="https://thyra.example.com"
                  InputScope="Url" MaxLength="2048" TextChanged="InputChanged" />
+        <PasswordBox x:Name="AuthCookie" Header="Auth cookie (optional)" PasswordChanged="AuthCookieChanged" />
         <TextBlock x:Name="ValidationMessage" Style="{StaticResource SecondaryTextStyle}" />
         <ToggleSwitch x:Name="DefaultServer" Header="Default server" OnContent="On" OffContent="Off" />
         <StackPanel Orientation="Horizontal" Spacing="10">

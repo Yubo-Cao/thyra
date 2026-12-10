@@ -9,6 +9,7 @@ public class ServerProfile
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Thyra";
     public string Url { get; set; } = "https://dev.yubo.fun";
+    public string? AuthCookie { get; set; }
     public string? AccentHex { get; set; }
     public bool IsDefault { get; set; }
 }
@@ -50,6 +51,17 @@ public class AppSettings
     public List<TabSessionState> OpenTabs { get; set; } = [];
     public int ActiveTabIndex { get; set; } = 0;
     public WindowPlacementState Window { get; set; } = new();
+
+    public string TerminalFontFamily { get; set; } = "Cascadia Mono";
+    public double TerminalFontSize { get; set; } = 14.0;
+    public double TerminalLineHeight { get; set; } = 1.25;
+    public string TerminalThemeId { get; set; } = "auto";
+    public double TerminalBackgroundOpacity { get; set; } = 0.88;
+    public bool SidebarOpen { get; set; } = true;
+    public double SidebarWidth { get; set; } = 280.0;
+    public bool ShowQuickPromptBar { get; set; } = false;
+    public string? LastConnectionId { get; set; }
+    public string? LastPaneId { get; set; }
 
     public static AppSettings CreateDefault() => new()
     {
