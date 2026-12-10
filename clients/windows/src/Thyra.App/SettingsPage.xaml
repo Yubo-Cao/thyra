@@ -1,0 +1,57 @@
+<UserControl
+    x:Class="Thyra.App.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:automation="using:Microsoft.UI.Xaml.Automation"
+    TabFocusNavigation="Cycle">
+    <UserControl.RenderTransform>
+        <TranslateTransform x:Name="SlideOffset" />
+    </UserControl.RenderTransform>
+    <Grid RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" Margin="20,18,20,6" Spacing="12">
+            <Button x:Name="BackButton" Click="BackClicked" Style="{StaticResource TitleBarIconButtonStyle}"
+                    automation:AutomationProperties.Name="Back to Thyra" ToolTipService.ToolTip="Back (Esc)">
+                <FontIcon Glyph="&#xE72B;" FontSize="16" />
+            </Button>
+            <TextBlock Text="Settings" FontSize="28" FontWeight="SemiBold" />
+        </StackPanel>
+        <ScrollViewer x:Name="SettingsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="20,4,20,24" Spacing="22">
+                <StackPanel Spacing="8">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Servers &amp; connections" FontSize="20" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                        <Button Grid.Column="1" Click="AddServerClicked" HorizontalAlignment="Right">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon Glyph="&#xE710;" FontSize="14" />
+                                <TextBlock Text="Add server" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <StackPanel x:Name="ServerCards" Spacing="6" />
+                </StackPanel>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Appearance" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,2" />
+                    <StackPanel x:Name="AppearanceCards" Spacing="6" />
+                </StackPanel>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="Keyboard &amp; desktop integration" FontSize="20" FontWeight="SemiBold"
+                               TextWrapping="Wrap" Margin="0,0,0,2" />
+                    <StackPanel x:Name="DesktopCards" Spacing="6" />
+                </StackPanel>
+                <StackPanel Spacing="6">
+                    <TextBlock Text="WebView2 &amp; diagnostics" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,2" />
+                    <StackPanel x:Name="DiagnosticCards" Spacing="6" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>
