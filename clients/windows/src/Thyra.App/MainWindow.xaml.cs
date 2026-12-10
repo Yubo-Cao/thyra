@@ -285,7 +285,7 @@ public sealed partial class MainWindow : Window
         SetForegroundWindow(_hwnd);
     }
 
-    private void WindowActivated(object sender, WindowActivatedEventArgs args)
+    private void WindowActivated(object sender, Microsoft.UI.Xaml.WindowActivatedEventArgs args)
     {
         bool wasActive = _active;
         _active = args.WindowActivationState != WindowActivationState.Deactivated;

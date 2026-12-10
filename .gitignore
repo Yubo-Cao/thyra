@@ -22,3 +22,8 @@ server/thyra.exe
 server/thyra.map
 server/thyra-*
 server/*.bun-build
+
+# Windows WinUI 3 client build artifacts
+clients/windows/**/bin/
+clients/windows/**/obj/
+clients/windows/publish/

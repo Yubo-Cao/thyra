@@ -344,7 +344,7 @@ public sealed partial class SettingsPage : UserControl
             _window.ReportStatus("Connect to a server before clearing the WebView2 cache.");
     }
 
-    private static Border MakeCard(string glyph, string title, string details, UIElement? control)
+    private static Border MakeCard(string glyph, string title, string details, FrameworkElement? control)
     {
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

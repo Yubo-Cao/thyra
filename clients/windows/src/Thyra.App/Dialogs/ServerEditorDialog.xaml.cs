@@ -48,7 +48,7 @@ public sealed partial class ServerEditorDialog : ContentDialog
     {
         if (!_ready)
             return;
-        if (sender == ProfileUrl)
+        if (ReferenceEquals(sender, ProfileUrl))
         {
             _probe?.Cancel();
             TestResult.IsOpen = false;
