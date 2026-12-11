@@ -1,0 +1,40 @@
+{
+  "hello": {
+    "hello": true,
+    "bridge_protocol_version": 2,
+    "default_connection_id": "alpha",
+    "capabilities": { "connection_id": true, "connection_scoped_http": true }
+  },
+  "error": {
+    "connection_id": "local",
+    "connection_generation": 1,
+    "id": "leave-1",
+    "error": { "message": "herdr unavailable" }
+  },
+  "response": { "connection_id": "local", "connection_generation": 1, "id": "leave-2", "result": { "ok": true } },
+  "event": {
+    "connection_id": "beta",
+    "event": "workspace.updated",
+    "data": { "type": "workspace" }
+  },
+  "full": {
+    "connection_id": "alpha",
+    "terminal": {
+      "terminal_id": "t1", "width": 4, "height": 3, "full": true,
+      "mouse_reporting": false, "frame_seq": 1, "rows": ["a", "b", "c"],
+      "tail": "\u001b[?7h\u001b[0m\u001b[1;2H\u001b[2 q\u001b[?25h"
+    }
+  },
+  "delta": {
+    "connection_id": "alpha",
+    "terminal": {
+      "terminal_id": "t1", "width": 4, "height": 3, "full": true,
+      "mouse_reporting": false, "frame_seq": 2, "base_seq": 1, "changed": [[1, "B"]]
+    }
+  },
+  "ack": {
+    "method": "terminal.frame_ack",
+    "params": { "terminal_id": "t1", "seq": 3 },
+    "connection_id": "alpha"
+  }
+}

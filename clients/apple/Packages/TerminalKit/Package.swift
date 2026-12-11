@@ -1,0 +1,16 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "TerminalKit",
+    platforms: [.iOS(.v26), .macOS(.v26)],
+    products: [.library(name: "TerminalKit", targets: ["TerminalKit"])],
+    dependencies: [
+        .package(path: "../SessionKit"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.2.0"),
+    ],
+    targets: [
+        .target(name: "TerminalKit", dependencies: ["SessionKit", "SwiftTerm"]),
+        .testTarget(name: "TerminalKitTests", dependencies: ["TerminalKit"]),
+    ]
+)

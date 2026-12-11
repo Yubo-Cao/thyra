@@ -1,0 +1,66 @@
+# Thyra for iPad and iPhone: design
+
+A native terminal for iPad and iPhone. It is not a browser. Three kinds of sessions share one terminal:
+
+| Kind | Backend | Package |
+| --- | --- | --- |
+| `thyra` | herdr panes through a Thyra server (`/ws` JSON-RPC, same protocol as `clients/windows`) | `ThyraKit` |
+| `ssh` | SSH shells, exec, port forwards and SFTP (SwiftNIO SSH through Citadel) | `SSHKit` |
+| `local` | An in-process, BusyBox-style shell over the app's own files | `LocalShell` |
+
+## Layers
+
+```
+App (SwiftUI shell: sidebar, windows, settings, VS Code view)
+ ├─ TerminalKit   TerminalSurface: SwiftTerm engine + UIKit view, hardware keys, soft-key bar, selection, themes
+ ├─ ThyraKit      ThyraClient (WebSocket RPC), frame -> ANSI assembler, ThyraSession, workspace/agent model
+ ├─ SSHKit        SSHConnection, SSHShellSession, KeyStore (Keychain / Secure Enclave), KnownHosts, forwards, ssh_config import
+ ├─ LocalShell    parser (pipes, redirects, &&, ||, ;, globs, $VARS), Applet registry, LocalShellSession
+ └─ SessionKit    TerminalSession, SessionEvent, TerminalKey, KeyEncoder, SessionProvider/Registry, profiles
+```
+
+Packages depend only on `SessionKit` (and their third-party library). The app wires them together through
+`SessionRegistry`; nothing outside a provider switches on `SessionDescriptor.Kind`.
+
+## Contracts
+
+- Every backend is a `TerminalSession` that emits `SessionEvent.output(Data)` VT bytes. Thyra frames become
+  repaint sequences (port `clients/windows/src/Thyra.Core/Protocol/TerminalFrameAssembler.cs`).
+- Keys: the terminal view turns `UIPress`/`UIKey` into `TerminalKey`. Sessions with `prefersSemanticKeys`
+  (Thyra) receive keys through `terminal.key` so Ctrl+/ arrives as Ctrl+/; others get `KeyEncoder` bytes.
+- Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
+  enabled bracketed paste.
+- Resizing: the view computes `TerminalSize` from its bounds and calls `resize`. Thyra panes may be sized by
+  the server; then the local view letterboxes rather than forcing a size (follow the Windows client).
+
+## Extension points
+
+- New session kind: implement `TerminalSession` + `SessionProvider`, register it in `AppEnvironment`.
+- New local command: conform to `Applet` and register it in `AppletRegistry` (one file per applet group).
+- New terminal engine: `TerminalKit.TerminalEngine` wraps SwiftTerm today; libghostty-vt can replace it.
+- Settings are data: `Documents/settings.json` (editable in Files), decoding tolerates missing fields.
+  Keybindings are command IDs mapped to chords, as in Prothyra's `Keymap`.
+
+## UI
+
+- iPad: `NavigationSplitView` (sidebar: Thyra servers -> workspaces -> tabs -> panes with agent state;
+  SSH hosts; Local), terminal in the detail column, multiple windows (one session per window scene is allowed),
+  Stage Manager, external keyboard first. Full keyboard capture while a terminal is focused, except a
+  configurable app prefix (default Ctrl+Opt+Cmd) and Cmd+T/Cmd+W/Cmd+number/Cmd+comma.
+- iPhone: `NavigationStack` with the same sidebar as the root list; the terminal is full screen with a
+  soft-key bar (Esc, Ctrl, Alt, Tab, arrows, |, ~, /, -) above the keyboard; pinch to change font size.
+- Native iOS 26 look (system Liquid Glass components), light and dark, icon-first, SF Symbols.
+- VS Code: per SSH host, "Open VS Code" runs `VSCodeLaunch.defaultCommand` (or the profile's command) over
+  SSH exec, forwards the port, and opens it in an in-app `WKWebView` window. Any forwarded port can be opened
+  the same way. Thyra's own web UI is not embedded.
+
+## Distribution for testing
+
+`scripts/ota.sh` archives a development-signed IPA on kitm and publishes it, a `manifest.plist` and an
+install page with a QR code to the tailnet artifact server under a fixed slug. Scan the QR code with the
+iPhone or iPad camera (both on Tailscale) and tap Install. Devices must be in the development profile.
+
+## Not in v1
+
+mosh, SFTP file editor, X11 forwarding, agent forwarding to the local shell, a real BusyBox binary
+(iOS forbids fork/exec; applets run in-process instead), iCloud sync of profiles.

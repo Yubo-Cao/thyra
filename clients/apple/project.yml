@@ -1,0 +1,76 @@
+name: Thyra
+options:
+  bundleIdPrefix: fun.yubo
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: 2CXBZGAL4X
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  SessionKit: { path: Packages/SessionKit }
+  TerminalKit: { path: Packages/TerminalKit }
+  ThyraKit: { path: Packages/ThyraKit }
+  SSHKit: { path: Packages/SSHKit }
+  LocalShell: { path: Packages/LocalShell }
+targets:
+  Thyra:
+    type: application
+    platform: iOS
+    sources: [App/Sources]
+    dependencies:
+      - package: SessionKit
+      - package: TerminalKit
+      - package: ThyraKit
+      - package: SSHKit
+      - package: LocalShell
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Thyra
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~iphone: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: Connect to SSH hosts and Thyra servers on your network.
+        NSFaceIDUsageDescription: Unlock saved SSH keys and passwords.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fun.yubo.thyra
+  ThyraAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [App/Tests]
+    dependencies: [{ target: Thyra }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        BUNDLE_LOADER: $(TEST_HOST)
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Thyra.app/Thyra
+  ThyraUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [App/UITests]
+    dependencies: [{ target: Thyra }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        TEST_TARGET_NAME: Thyra
+schemes:
+  Thyra:
+    build:
+      targets:
+        Thyra: all
+        ThyraAppTests: [test]
+        ThyraUITests: [test]
+    test:
+      targets: [ThyraAppTests, ThyraUITests]
