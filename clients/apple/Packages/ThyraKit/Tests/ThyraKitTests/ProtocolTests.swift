@@ -57,12 +57,12 @@ struct ProtocolTests {
         // Thyra server/src/app/websocket.ts:119–142 and server/src/auth/principal.ts:94–102.
         let data = Data("""
             {"hello":true,"bridge_protocol_version":2,"default_connection_id":"local","participant_id":"p1",
-             "principal":{"kind":"local","role":"admin","user":null,"capabilities":{"instance_admin":true}},
+             "principal":{"kind":"local","role":"admin","user":null,"capabilities":["host"]},
              "capabilities":{"connection_runtime_generation":true,"terminal_frame_ack_notify":true,"other":42}}
             """.utf8)
         let hello = try JSONDecoder().decode(ThyraProtocol.Hello.self, from: data)
         #expect(hello.participant_id == "p1")
-        #expect(hello.principal?.kind == "local")
+        #expect(hello.principal?.kind.rawValue == "local")
         #expect(hello.principal?.user == nil)
         #expect(hello.supports("terminal_frame_ack_notify"))
         #expect(!hello.supports("other"))
@@ -73,4 +73,11 @@ struct ProtocolTests {
         let roundTrip = try JSONDecoder().decode(ThyraProtocol.Response.self, from: encoded)
         #expect(roundTrip.result == .null)
     }
+    @Test func acceptsLegacyPrincipalCapabilityObjectWithoutGrantingPermissions() throws {
+        let data = Data(#"{"hello":true,"bridge_protocol_version":2,"default_connection_id":"local","principal":{"kind":"local","role":"admin","capabilities":{"instance_admin":true}},"capabilities":{}}"#.utf8)
+        let hello = try ThyraConnection.decodeHello(data)
+        #expect(hello.principal?.capabilities == nil)
+        #expect(hello.principal?.role.rawValue == "admin")
+    }
+
 }

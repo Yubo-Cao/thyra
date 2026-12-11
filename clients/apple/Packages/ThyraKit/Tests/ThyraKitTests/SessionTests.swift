@@ -1,0 +1,128 @@
+import Foundation
+import SessionKit
+import Synchronization
+import Testing
+@testable import ThyraKit
+
+struct TestServerSource: ThyraServerSource {
+    let profile: ThyraServerProfile
+    var cookie: String?
+    func server(id: UUID) async -> ThyraServerProfile? { id == profile.id ? profile : nil }
+    func authCookie(serverID: UUID) async -> String? { cookie }
+}
+
+struct SessionTests {
+    @Test(arguments: [true, false])
+    func ordersInputAndRecoversLiveViewer(pipeline: Bool) async throws {
+        let cookie = Mutex<String?>(nil)
+        let server = try LoopbackWebSocket { headers in
+            cookie.withLock { $0 = headers.first { $0.name.lowercased() == "cookie" }?.value }
+            return true
+        }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, cookie: "sid=test", session: URLSession(configuration: .ephemeral),
+            options: .init(timeout: .seconds(3), heartbeat: .seconds(60), initialRetry: .milliseconds(10), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "term", title: "Shell"), connection: connection)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for index in 0...1 {
+                    let peer = try await server.accept()
+                    defer { peer.close() }
+                    let hello = ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
+                        capabilities: .init(terminal_input_pipeline: pipeline, terminal_frame_ack_notify: true, terminal_stream_ansi: index == 0))
+                    try await peer.send(hello)
+                    var held: ThyraRPC.RpcRequest?
+                    var operations: [String] = []
+                    while true {
+                        let request = try await peer.receive(ThyraProtocol.Request<ThyraProtocol.Value>.self)
+                        if request.id == nil {
+                            #expect(request.method == "terminal.frame_ack")
+                            continue
+                        }
+                        let rpc: ThyraRPC.RpcRequest = try convert(request)
+                        switch ThyraRPC.Method(rawValue: rpc.method) {
+                        case .paneList:
+                            try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                                .init(pane_id: "pane", terminal_id: "term", workspace_id: "ws", tab_id: "tab",
+                                      focused: true, agent_status: "idle", title: "Shell title", revision: 1)
+                            ]))
+                        case .terminalAttach:
+                            let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
+                            #expect(params.terminal_id == "term" && params.pane_id == "pane")
+                            #expect(params.encoding == (index == 0 ? .ansi : nil))
+                            let frame: ThyraRPC.WireFrame = index == 0
+                                ? .byteFrame(.init(terminal_id: "term", width: 3, height: 1, full: true, bytes: "dmUx", frame_seq: 4))
+                                : .rowFrame(.init(rows: ["ve2"], tail: "", terminal_id: "term", width: 3, height: 1, full: true, frame_seq: 1))
+                            try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: frame))
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+                        case .terminalFocus:
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalFocusResult(ok: true))
+                        case .terminalInput:
+                            operations.append("text")
+                            let params = try convert(rpc.params, to: ThyraRPC.TerminalInputParams.self)
+                            #expect(params.data == "YWJj")
+                            if pipeline { held = rpc }
+                            else { try await peer.reply(rpc, result: ThyraRPC.TerminalInputResult(ok: true)) }
+                        case .terminalKey:
+                            operations.append("key")
+                            let params = try convert(rpc.params, to: ThyraRPC.TerminalKeyParams.self)
+                            #expect(params.keys.first?.char == "/" && params.keys.first?.mods == 2)
+                            #expect(operations == ["text", "key"])
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalKeyResult(ok: true))
+                            if let held { try await peer.reply(held, result: ThyraRPC.TerminalInputResult(ok: true)) }
+                            let change = ThyraRPC.PaneAgentStatusChangedEvent(pane_id: "pane", workspace_id: "ws",
+                                                                               agent_status: "working", title: "Review")
+                            try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: "pane.agent_status_changed",
+                                                                      data: convert(change)))
+                        case .terminalResize:
+                            #expect(rpc.params?["cols"] == .number(120))
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true))
+                        case .terminalScroll:
+                            #expect(rpc.params?["direction"] == .string("up") && rpc.params?["lines"] == .number(3))
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalScrollResult(ok: true))
+                        case .terminalDetach:
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+                            return
+                        default: throw ThyraClient.Failure.unexpectedResponse
+                        }
+                        if rpc.method == "terminal.scroll" { break } // close the first socket after all input
+                    }
+                }
+            }
+            group.addTask {
+                try await session.start(size: .default)
+                #expect(cookie.withLock { $0 } == "sid=test")
+                await session.send(Data("abc".utf8))
+                await session.send(key: .init(key: "/", code: "Slash", modifiers: .control))
+                var recovered = false, first = false, sawStatus = false, onlineAgain = false, disconnected = false
+                for await event in session.events {
+                    if event == .output(Data("ve1".utf8)) { first = true }
+                    if case .status(let text?) = event, text.hasPrefix("Reconnecting") { disconnected = true }
+                    if event == .status(nil) {
+                        sawStatus = true
+                        onlineAgain = disconnected
+                    }
+                    if event == .title("Review") {
+                        await session.resize(.init(columns: 120, rows: 40))
+                        await session.scroll(lines: 3)
+                    }
+                    if case .output(let bytes) = event, String(decoding: bytes, as: UTF8.self).contains("ve2") {
+                        recovered = true
+                    }
+                    if recovered && onlineAgain { break }
+                }
+                #expect(first && recovered && sawStatus)
+                await session.close()
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(15))
+                throw LoopbackWebSocket.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+            try await group.next()
+        }
+    }
+}

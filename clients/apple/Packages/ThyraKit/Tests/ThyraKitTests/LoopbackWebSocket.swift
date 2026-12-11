@@ -1,3 +1,4 @@
+@testable import ThyraKit
 import Foundation
 import Network
 
@@ -89,5 +90,12 @@ struct LoopbackWebSocket {
         }
 
         func close() { connection.cancel() }
+    }
+}
+
+extension LoopbackWebSocket.Peer {
+    func reply(_ request: ThyraRPC.RpcRequest, result: some Encodable) async throws {
+        try await send(ThyraRPC.RpcSuccess(connection_id: request.connection_id, connection_generation: request.connection_generation,
+                                           id: request.id, result: convert(result)))
     }
 }
