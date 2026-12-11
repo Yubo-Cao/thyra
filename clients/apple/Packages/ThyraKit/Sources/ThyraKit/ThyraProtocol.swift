@@ -137,6 +137,14 @@ extension ThyraRPC.TerminalKeyParams {
     public init(terminalID: String, keys: [ThyraRPC.TerminalKey]) { self.init(keys: keys, terminal_id: terminalID) }
 }
 
+extension ThyraRPC.HerdrEventMsg {
+    /// Older Herdr versions used layout_updated and similar names. Only the family separator changes.
+    var name: String {
+        guard !event.contains("."), let separator = event.firstIndex(of: "_") else { return event }
+        return String(event[..<separator]) + "." + event[event.index(after: separator)...]
+    }
+}
+
 extension ThyraRPC.ServerPush {
     public var event: String? { if case .herdrEventMsg(let e) = self { e.event } else { nil } }
     public var data: ThyraProtocol.Value? { if case .herdrEventMsg(let e) = self { .object(e.data) } else { nil } }
