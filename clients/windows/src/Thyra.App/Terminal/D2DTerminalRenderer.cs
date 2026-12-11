@@ -696,6 +696,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
         out bool mayLigate)
     {
         mayLigate = false;
+        bool prevOp = false;
         int count = 0;
         foreach (var cell in cells[..Math.Min(cells.Length, _asciiText.Length)])
         {
@@ -707,7 +708,10 @@ internal sealed class D2DTerminalRenderer : IDisposable
                 break;
             char c = (char)text[0];
             _asciiText[count++] = c;
-            mayLigate |= "-=!<>:|&/*+~^.?#@".Contains(c);
+            bool isOp = "-=!<>:|&/*+~^.?#@".Contains(c);
+            if (prevOp && isOp)
+                mayLigate = true;
+            prevOp = isOp;
         }
 
         return count;
@@ -847,7 +851,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
         if (_atlas is null)
         {
             _atlas = new GlyphAtlas(_d2dDevice!, _scaleX, _scaleY);
-            _atlas.SetRenderingParams(_atlasParams!);
+            _atlas.SetRenderingParams(_atlasParams!, _darkTextTheme != true);
         }
         return _atlas;
     }

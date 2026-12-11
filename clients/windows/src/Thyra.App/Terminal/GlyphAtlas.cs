@@ -11,7 +11,8 @@ namespace Thyra.App.Terminal;
 internal sealed class GlyphAtlas : IDisposable
 {
     private readonly ID2D1DeviceContext _rasterizer;
-    private readonly ID2D1SolidColorBrush _white;
+    private readonly ID2D1SolidColorBrush _maskBrush;
+    private readonly ID2D1SolidColorBrush _colorBrush;
     private readonly Page _mask = new(1024, Format.A8_UNorm);
     private readonly Page _color = new(512, Format.B8G8R8A8_UNorm);
     private readonly float _scaleX;
@@ -75,10 +76,13 @@ internal sealed class GlyphAtlas : IDisposable
         {
             _rasterizer.SetDpi(96 * scaleX, 96 * scaleY);
             _rasterizer.TextAntialiasMode = Vortice.Direct2D1.TextAntialiasMode.Grayscale;
-            _white = _rasterizer.CreateSolidColorBrush(new Color4(1, 1, 1, 1));
+            _maskBrush = _rasterizer.CreateSolidColorBrush(new Color4(1, 1, 1, 1));
+            _colorBrush = _rasterizer.CreateSolidColorBrush(new Color4(1, 1, 1, 1));
         }
         catch
         {
+            _maskBrush?.Dispose();
+            _colorBrush?.Dispose();
             _rasterizer.Dispose();
             throw;
         }
@@ -86,7 +90,13 @@ internal sealed class GlyphAtlas : IDisposable
 
     public int Kilobytes => _mask.Kilobytes + _color.Kilobytes;
 
-    public void SetRenderingParams(IDWriteRenderingParams parameters) => _rasterizer.TextRenderingParams = parameters;
+    public void SetRenderingParams(IDWriteRenderingParams parameters, bool darkForeground)
+    {
+        _rasterizer.TextRenderingParams = parameters;
+        // DirectWrite chooses light-on-dark vs dark-on-light gamma from brush RGB luminance,
+        // while alpha = 1 writes full coverage into the A8 opacity mask.
+        _maskBrush.Color = darkForeground ? new Color4(0, 0, 0, 1) : new Color4(1, 1, 1, 1);
+    }
 
     public bool DrawCached(ID2D1DeviceContext context, Key key, bool color, Vector2 origin, ID2D1Brush brush)
     {
@@ -117,7 +127,7 @@ internal sealed class GlyphAtlas : IDisposable
         {
             _rasterizer.Clear(new Color4(0, 0, 0, 0));
             _rasterizer.DrawTextLayout(new Vector2(slot.Source.Left, slot.Source.Top) - offset + (glyphOrigin - origin),
-                layout, _white, color ? DrawTextOptions.EnableColorFont : DrawTextOptions.None);
+                layout, color ? _colorBrush : _maskBrush, color ? DrawTextOptions.EnableColorFont : DrawTextOptions.None);
         }
         finally
         {
@@ -155,7 +165,8 @@ internal sealed class GlyphAtlas : IDisposable
     {
         _mask.Dispose();
         _color.Dispose();
-        _white.Dispose();
+        _maskBrush.Dispose();
+        _colorBrush.Dispose();
         _rasterizer.Dispose();
     }
 }
