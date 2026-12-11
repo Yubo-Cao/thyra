@@ -1,14 +1,8 @@
+import type { TerminalHistoryViewport } from "../../shared/protocol/generated";
+export type { TerminalHistoryViewport } from "../../shared/protocol/generated";
 import type { TerminalBufferRange, TerminalEngine } from "./terminalEngine";
 import { t } from "./i18n";
 import type { TerminalPresentationFrame } from "./terminalEndpointPresentation";
-
-export interface TerminalHistoryViewport {
-  revision: number;
-  top: number;
-  total: number;
-  cols: number;
-  rows: number;
-}
 
 type Point = { row: number; col: number };
 type CapturedRow = string[];

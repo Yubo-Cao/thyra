@@ -1,3 +1,27 @@
+import type {
+  RpcMethod,
+  RpcParams,
+  RpcResult,
+  BridgeCapability,
+  BridgeControlMsg,
+  BridgeHello,
+  ConnectionLifecycleState,
+  ConnectionSummary,
+  HerdrEventMsg,
+  Scope,
+  TerminalClipboard,
+  TerminalClosed,
+  TerminalFrame,
+} from "../../shared/protocol/generated";
+export type {
+  BridgeCapability,
+  BridgeControlMsg,
+  BridgeHello,
+  BridgePrincipal,
+  ConnectionLifecycleState,
+  ConnectionSummary,
+  HerdrEventMsg,
+} from "../../shared/protocol/generated";
 import {
   BridgeError,
   type BridgeErrorCode,
@@ -14,33 +38,6 @@ export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
 /** What carries the bridge: the WebSocket, or a peer-to-peer data channel. */
 export type BridgeTransport = "websocket" | "p2p";
-
-export type ConnectionLifecycleState =
-  | "disconnected"
-  | "connecting"
-  | "ready"
-  | "reconnecting"
-  | "stopping"
-  | "error";
-
-export interface ConnectionSummary {
-  id: string;
-  label: string;
-  source: string;
-  is_default: boolean;
-  state: ConnectionLifecycleState;
-  generation: number;
-  error?: { message: string };
-  /** Present in profile-aware catalogs; optional during legacy bridge.status transition. */
-  type?: "local" | "ssh";
-  read_only?: boolean;
-  auto_connect?: boolean;
-  control_socket_path?: string;
-  client_socket_path?: string;
-  ssh_destination?: string;
-  remote_control_socket_path?: string;
-  remote_client_socket_path?: string;
-}
 
 const CONNECTION_LIFECYCLE_STATES = new Set<ConnectionLifecycleState>([
   "disconnected",
@@ -159,119 +156,10 @@ export function parseConnectionSummary(
   };
 }
 
-/** Who the bridge authenticated this page as. */
-export interface BridgePrincipal {
-  /** `guest`: an anonymous visitor who opened a read-only share link. */
-  kind: "local" | "user" | "guest";
-  role: "admin" | "member" | "guest";
-  /** Host-wide capabilities; `host`: instance-admin actions. */
-  capabilities?: "host"[];
-  user: {
-    id: string;
-    name: string;
-    display_name: string;
-    role: "admin" | "member";
-    /** Uploaded profile picture (`/avatars/<hash>.webp`). */
-    avatar_url?: string | null;
-  } | null;
-  session_id?: string;
-  /** What a guest's share link shows, and until when. */
-  share?: {
-    connection_id: string;
-    workspace_id: string;
-    pane_id: string | null;
-    label: string | null;
-    shared_by: string | null;
-    shared_by_avatar?: string | null;
-    expires_at: number;
-  };
-}
-
-export interface BridgeHello {
-  hello: true;
-  socket?: string;
-  bridge_protocol_version: number;
-  /** Entry script of the frontend build the bridge serves now. */
-  web_entry?: string;
-  default_connection_id: string;
-  /** Presence participant id the bridge assigned to this page. */
-  participant_id?: string;
-  principal?: BridgePrincipal;
-  /** Public listener: the tailnet origin of the direct path (directPath.ts). */
-  direct_origin?: string;
-  /** Public listener: the page may move to a data channel (rtcPath.ts). */
-  rtc?: boolean;
-  /** STUN URLs for that data channel. */
-  rtc_ice_servers?: string[];
-  capabilities: {
-    connection_id?: boolean;
-    connection_scoped_http?: boolean;
-    connection_runtime_generation?: boolean;
-    /** The bridge serves agent sessions (shared/agentSession.ts). */
-    agent_sessions?: boolean;
-    [key: string]: unknown;
-  };
-}
-
-export interface HerdrEventMsg {
-  connection_id: string;
-  connection_generation?: number;
-  event: string;
-  /** Some Herdr events (e.g. pane.agent_status_changed) omit data.type. */
-  data: { type?: string; [k: string]: unknown };
-}
-
-export interface TerminalPush {
-  connection_id: string;
-  connection_generation?: number;
-  terminal_id: string;
-  width: number;
-  height: number;
-  full: boolean;
-  /** Whether the pane application reports mouse input; set on every frame. */
-  mouse_reporting?: boolean;
-  /** Another viewer sizes this stream: mirror this frame's size. */
-  follow?: boolean;
-  /** Opaque identity from this terminal socket's advertised read-only resolver. */
-  link_frame?: string;
-  graphics?: import("../../shared/terminalGraphics").TerminalGraphics;
-  /** Absolute rows of a complete endpoint pane viewport. */
-  history?: import("./terminalHistorySelection").TerminalHistoryViewport;
-  /** base64-encoded ANSI bytes; absent on row-update frames. */
-  bytes?: string;
-  /** Row-update frames sent to viewers that attached with `frame_delta`. */
-  frame_seq?: number;
-  rows?: string[];
-  base_seq?: number;
-  changed?: [number, string][];
-  tail?: string;
-}
-
-export interface TerminalClipboardPush {
-  connection_id: string;
-  connection_generation?: number;
-  terminal_id: string;
-  /** Standard base64 text emitted by Herdr's Clipboard server message. */
-  data: string;
-}
-
-export interface TerminalClosedPush {
-  connection_id: string;
-  connection_generation?: number;
-  terminal_id: string;
-  /**
-   * `terminal_replaced`: Herdr gave the pane a new terminal (live handoff);
-   * `terminal_gone`: Herdr no longer has it. Otherwise the stream just ended.
-   */
-  reason?: string;
-  pane_id?: string;
-  replacement_terminal_id?: string;
-}
-
-export interface BridgeControlMsg {
-  type: "pause_connection";
-  reason?: string;
-}
+/** Browser callbacks flatten the connection scope onto the pushed payload. */
+export type TerminalPush = Scope & TerminalFrame;
+export type TerminalClipboardPush = Scope & TerminalClipboard;
+export type TerminalClosedPush = Scope & TerminalClosed;
 
 type Pending = {
   resolve: (v: any) => void;
@@ -289,6 +177,16 @@ export interface CallOptions {
    * bridge has no cancel RPC, so the request itself still runs.
    */
   signal?: AbortSignal;
+}
+
+/** A typed view of the same transport for calls in the published contract. */
+export interface ProtocolClient {
+  call<M extends RpcMethod>(
+    method: M,
+    ...args: {} extends RpcParams<M>
+      ? [params?: RpcParams<M>, options?: CallOptions]
+      : [params: RpcParams<M>, options?: CallOptions]
+  ): Promise<RpcResult<M>>;
 }
 
 export interface ConnectionClient {
@@ -317,13 +215,6 @@ export interface ConnectionClient {
    */
   transportEpoch?(): number;
 }
-
-/** Optional protocol features a bridge announces in its hello. */
-export type BridgeCapability =
-  /** Terminal input may be sent before the previous input's reply. */
-  | "terminal_input_pipeline"
-  /** `terminal.frame_ack` may be sent without an `id`; it gets no reply. */
-  | "terminal_frame_ack_notify";
 
 const LEGACY_DEFAULT_CONNECTION_ID = "legacy-default";
 const RPC_TIMEOUT_MS = 30000;

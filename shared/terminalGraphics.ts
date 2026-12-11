@@ -1,31 +1,12 @@
-/** Complete placements; frame deltas may omit assets already sent to that viewer. */
-export interface TerminalImageAsset {
-  id: string;
-  width: number;
-  height: number;
-  format: number;
-  data: string;
-}
-export interface TerminalImagePlacement {
-  asset: string;
-  id: number;
-  x: number;
-  y: number;
-  cols: number;
-  rows: number;
-  sourceX: number;
-  sourceY: number;
-  sourceWidth: number;
-  sourceHeight: number;
-  offsetX: number;
-  offsetY: number;
-  z: number;
-}
-export interface TerminalGraphics {
-  assets: TerminalImageAsset[];
-  placements: TerminalImagePlacement[];
-}
-
+import type {
+  TerminalGraphics,
+  TerminalImageAsset,
+} from "./protocol/generated";
+export type {
+  TerminalGraphics,
+  TerminalImageAsset,
+  TerminalImagePlacement,
+} from "./protocol/generated";
 /** Rehydrate on receipt, before presentation can coalesce intermediate frames. */
 export class TerminalGraphicsStore {
   private assets = new Map<string, TerminalImageAsset>();
