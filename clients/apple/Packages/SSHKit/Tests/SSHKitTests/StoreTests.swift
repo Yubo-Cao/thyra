@@ -84,15 +84,47 @@ actor TestSource: SSHProfileSource {
         \(hash) \(keyA)
         @revoked bad \(keyA)
         @cert-authority *.example \(keyB)
-        * \(keyA)
+        *.dev,!skip.dev \(keyA)
+        @revoked [*.bad]:2200 \(keyA)
         """
-    #expect(try await reopened.importOpenSSH(imported) == 4)
+    #expect(try await reopened.importOpenSSH(imported) == 6)
     #expect(try await reopened.importOpenSSH(imported) == 0)
-    for name in ["hashed", "alias", "other"] {
+    for name in ["hashed", "alias", "other", "a.dev"] {
         try await reopened.verify(host: name, port: 22, publicKey: keyA) { _ in false }
     }
     await #expect(throws: SSHError.hostKeyRejected) {
         try await reopened.verify(host: "bad", port: 22, publicKey: keyA) { _ in true }
     }
+    await #expect(throws: SSHError.hostKeyRejected) {
+        try await reopened.verify(host: "x.bad", port: 2200, publicKey: keyA) { _ in true }
+    }
+    await #expect(throws: SSHError.hostKeyRejected) {
+        try await reopened.verify(host: "skip.dev", port: 22, publicKey: keyA) { _ in false }
+    }
+    try await reopened.verify(host: "a.dev", port: 22, publicKey: keyB) { _ in true }
+    await #expect(throws: SSHError.hostKeyRejected) {
+        try await reopened.verify(host: "a.dev", port: 22, publicKey: keyA) { _ in false }
+    }
+    try await reopened.verify(host: "b.dev", port: 22, publicKey: keyA) { _ in false }
     #expect(KnownHosts.fingerprint(Data("abc".utf8)) == "SHA256:ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0")
+}
+
+@Test func delayedConfirmationCannotReplaceNewTrust() async throws {
+    let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appending(path: "hosts.json")
+    let first = KnownHosts(fileURL: file)
+    let second = KnownHosts(fileURL: file)
+    let keys = KeyStore(storage: MemorySecrets())
+    let a = try await keys.authorizedKey(id: keys.generateEd25519())
+    let b = try await keys.authorizedKey(id: keys.generateEd25519())
+    await #expect(throws: SSHError.hostKeyRejected) {
+        try await first.verify(host: "peer", port: 22, publicKey: a) { _ in
+            do { try await second.verify(host: "peer", port: 22, publicKey: b) { _ in true } } catch {
+                Issue.record("Could not save concurrent confirmation: \(error)")
+            }
+            return true
+        }
+    }
+    try await first.verify(host: "peer", port: 22, publicKey: b) { _ in false }
 }
