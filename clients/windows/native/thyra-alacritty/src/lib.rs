@@ -3,7 +3,12 @@
 //! Callers must serialize operations on each handle, including destruction.
 //! Buffers remain owned by the caller, and no buffer pointer is retained.
 
-use std::{ffi::c_void, ptr, slice};
+use std::{
+    ffi::c_void,
+    mem::size_of,
+    panic::{catch_unwind, AssertUnwindSafe},
+    ptr, slice,
+};
 
 use alacritty_terminal::{
     event::VoidListener,
@@ -11,7 +16,7 @@ use alacritty_terminal::{
     index::Line,
     term::{
         cell::{Cell, Flags},
-        color::Colors,
+        color::{Colors, COUNT as COLOR_COUNT},
         Config, Term, TermMode,
     },
     vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb},
@@ -118,27 +123,124 @@ impl Dimensions for Size {
 struct Terminal {
     term: Term<VoidListener>,
     parser: Processor,
-    palette: ThyraTermPalette,
+    palette: PaletteTable,
     generation: u64,
+    frame: FrameCache,
+}
+
+struct FrameCache {
+    utf8_bytes: Option<u64>,
+    row_hashes: Vec<u64>,
+    colors: PaletteTable,
 }
 
 impl Terminal {
     fn new(cols: u32, rows: u32) -> Self {
         let config = Config {
-            scrolling_history: 2000,
+            scrolling_history: 0,
             ..Config::default()
         };
+        let size = Size::new(cols, rows);
+        let palette = PaletteTable::new(&ThyraTermPalette::default());
         Self {
-            term: Term::new(config, &Size::new(cols, rows), VoidListener),
+            term: Term::new(config, &size, VoidListener),
             parser: Processor::new(),
-            palette: ThyraTermPalette::default(),
+            palette,
             generation: 0,
+            frame: FrameCache {
+                utf8_bytes: None,
+                row_hashes: vec![0; size.rows],
+                colors: palette,
+            },
         }
     }
 
     fn changed(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.frame.utf8_bytes = None;
     }
+
+    fn prepare_frame(&mut self) {
+        if self.frame.utf8_bytes.is_some() {
+            return;
+        }
+
+        let colors = self.palette.with_overrides(self.term.colors());
+        // Include global colors, including the cursor and unused palette entries.
+        let seed = colors
+            .0
+            .iter()
+            .fold(0, |hash, &color| mix(hash, color as u64));
+        let grid = self.term.grid();
+        assert_eq!(self.frame.row_hashes.len(), grid.screen_lines());
+        let mut total = 0;
+        for (row, row_hash) in self.frame.row_hashes.iter_mut().enumerate() {
+            let mut hash = seed;
+            let cells = &grid[Line(row as i32)][..];
+            assert_eq!(cells.len(), grid.columns());
+            for cell in cells {
+                let marks = cell.zerowidth().unwrap_or_default();
+                let visual = render_cell(cell, &colors);
+                hash = mix(hash, (u64::from(visual.flags) << 32) | u64::from(cell.c));
+                hash = mix(
+                    hash,
+                    (u64::from(visual.fg_argb) << 32) | u64::from(visual.bg_argb),
+                );
+                hash = mix(hash, u64::from(visual.underline_argb));
+                let mut len = snapshot_base(cell.c, marks).map_or(0, char::len_utf8);
+                let mut snapshot_len = len;
+                for &mark in marks {
+                    hash = mix(hash, u64::from(mark));
+                    if len <= usize::from(u16::MAX) {
+                        len += mark.len_utf8();
+                        if len <= usize::from(u16::MAX) {
+                            snapshot_len = len;
+                        }
+                    }
+                }
+                if !marks.is_empty() {
+                    // Separate marks from the following cell's fields.
+                    hash = mix(hash, marks.len() as u64);
+                }
+                total += snapshot_len as u64;
+            }
+            *row_hash = hash;
+        }
+        self.frame.colors = colors;
+        self.frame.utf8_bytes = Some(total);
+    }
+}
+
+// FxHash-style mixing of fixed-width words, independent of native byte order.
+#[inline]
+fn mix(hash: u64, word: u64) -> u64 {
+    (hash.rotate_left(5) ^ word).wrapping_mul(0x517cc1b727220a95)
+}
+
+fn ffi<T>(fallback: T, operation: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(operation)) {
+        Ok(value) => value,
+        Err(payload) => {
+            // A custom panic payload may itself panic when dropped.
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                std::mem::forget(payload);
+            }
+            fallback
+        }
+    }
+}
+
+fn buffer_fits<T>(buffer: *const T, capacity: usize) -> bool {
+    !buffer.is_null() && buffer.is_aligned() && capacity <= isize::MAX as usize / size_of::<T>()
+}
+
+unsafe fn terminal_mut<'a>(handle: *mut c_void) -> Option<&'a mut Terminal> {
+    let handle = handle.cast::<Terminal>();
+    if !buffer_fits(handle, 1) {
+        return None;
+    }
+    // Live, exclusive ownership for this call is the caller's responsibility.
+    unsafe { handle.as_mut() }
 }
 
 /// Creates a terminal and transfers ownership of its handle to the caller.
@@ -148,7 +250,9 @@ impl Terminal {
 /// The returned handle must be released once with `thyra_term_free`.
 #[no_mangle]
 pub unsafe extern "C" fn thyra_term_new(cols: u32, rows: u32) -> *mut c_void {
-    Box::into_raw(Box::new(Terminal::new(cols, rows))).cast()
+    ffi(ptr::null_mut(), || {
+        Box::into_raw(Box::new(Terminal::new(cols, rows))).cast()
+    })
 }
 
 /// # Safety
@@ -156,9 +260,12 @@ pub unsafe extern "C" fn thyra_term_new(cols: u32, rows: u32) -> *mut c_void {
 /// A non-null handle must be live and unused by any other call.
 #[no_mangle]
 pub unsafe extern "C" fn thyra_term_free(handle: *mut c_void) {
-    if !handle.is_null() {
-        drop(unsafe { Box::from_raw(handle.cast::<Terminal>()) });
-    }
+    ffi((), || {
+        let handle = handle.cast::<Terminal>();
+        if buffer_fits(handle, 1) {
+            drop(unsafe { Box::from_raw(handle) });
+        }
+    });
 }
 
 /// Clears the grid and resets the parser and terminal modes.
@@ -168,16 +275,18 @@ pub unsafe extern "C" fn thyra_term_free(handle: *mut c_void) {
 /// A non-null handle must be live and unused by any other call.
 #[no_mangle]
 pub unsafe extern "C" fn thyra_term_reset(handle: *mut c_void) {
-    if let Some(terminal) = unsafe { handle.cast::<Terminal>().as_mut() } {
-        let mut reset = Terminal::new(
-            terminal.term.columns() as u32,
-            terminal.term.screen_lines() as u32,
-        );
-        reset.palette = terminal.palette;
-        reset.generation = terminal.generation;
-        reset.changed();
-        *terminal = reset;
-    }
+    ffi((), || {
+        if let Some(terminal) = unsafe { terminal_mut(handle) } {
+            let mut reset = Terminal::new(
+                terminal.term.columns() as u32,
+                terminal.term.screen_lines() as u32,
+            );
+            reset.palette = terminal.palette;
+            reset.generation = terminal.generation;
+            reset.changed();
+            *terminal = reset;
+        }
+    });
 }
 
 /// # Safety
@@ -185,10 +294,21 @@ pub unsafe extern "C" fn thyra_term_reset(handle: *mut c_void) {
 /// A non-null handle must be live and unused by any other call.
 #[no_mangle]
 pub unsafe extern "C" fn thyra_term_resize(handle: *mut c_void, cols: u32, rows: u32) {
-    if let Some(terminal) = unsafe { handle.cast::<Terminal>().as_mut() } {
-        terminal.term.resize(Size::new(cols, rows));
-        terminal.changed();
-    }
+    ffi((), || {
+        if let Some(terminal) = unsafe { terminal_mut(handle) } {
+            let size = Size::new(cols, rows);
+            terminal.changed();
+            terminal
+                .frame
+                .row_hashes
+                .reserve(size.rows.saturating_sub(terminal.frame.row_hashes.len()));
+            terminal.term.resize(size);
+            terminal
+                .frame
+                .row_hashes
+                .resize(terminal.term.screen_lines(), 0);
+        }
+    });
 }
 
 /// # Safety
@@ -200,12 +320,14 @@ pub unsafe extern "C" fn thyra_term_set_palette(
     handle: *mut c_void,
     palette: *const ThyraTermPalette,
 ) {
-    if let (Some(terminal), Some(palette)) =
-        unsafe { (handle.cast::<Terminal>().as_mut(), palette.as_ref()) }
-    {
-        terminal.palette = *palette;
-        terminal.changed();
-    }
+    ffi((), || {
+        if buffer_fits(palette, 1) {
+            if let Some(terminal) = unsafe { terminal_mut(handle) } {
+                terminal.palette = PaletteTable::new(unsafe { &*palette });
+                terminal.changed();
+            }
+        }
+    });
 }
 
 /// # Safety
@@ -214,17 +336,16 @@ pub unsafe extern "C" fn thyra_term_set_palette(
 /// the byte buffer must be readable for `len` bytes and disjoint from the handle.
 #[no_mangle]
 pub unsafe extern "C" fn thyra_term_feed(handle: *mut c_void, data: *const u8, len: usize) {
-    if let Some(terminal) = unsafe { handle.cast::<Terminal>().as_mut() } {
-        let bytes = if len == 0 {
-            &[]
-        } else if data.is_null() || len > isize::MAX as usize {
-            return;
-        } else {
-            unsafe { slice::from_raw_parts(data, len) }
-        };
-        terminal.parser.advance(&mut terminal.term, bytes);
-        terminal.changed();
+    if len == 0 || !buffer_fits(data, len) {
+        return;
     }
+    ffi((), || {
+        if let Some(terminal) = unsafe { terminal_mut(handle) } {
+            let bytes = unsafe { slice::from_raw_parts(data, len) };
+            terminal.changed();
+            terminal.parser.advance(&mut terminal.term, bytes);
+        }
+    });
 }
 
 fn argb(rgb: Rgb) -> u32 {
@@ -237,61 +358,66 @@ fn dim_argb(color: u32) -> u32 {
     u32::from_be_bytes([a, dim(r), dim(g), dim(b)])
 }
 
-fn indexed_color(index: u8, colors: &Colors, palette: &ThyraTermPalette) -> u32 {
-    if let Some(rgb) = colors[usize::from(index)] {
-        return argb(rgb);
-    }
-    match index {
-        0..=15 => palette.ansi[usize::from(index)],
-        16..=231 => {
-            const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
-            let n = usize::from(index - 16);
-            u32::from_be_bytes([0xff, LEVELS[n / 36], LEVELS[n / 6 % 6], LEVELS[n % 6]])
-        }
-        232..=255 => {
-            let gray = 8 + (index - 232) * 10;
-            u32::from_be_bytes([0xff, gray, gray, gray])
-        }
-    }
-}
+#[derive(Clone, Copy)]
+struct PaletteTable([u32; COLOR_COUNT]);
 
-fn named_color(name: NamedColor, colors: &Colors, palette: &ThyraTermPalette) -> u32 {
-    if let Some(rgb) = colors[name] {
-        return argb(rgb);
+impl PaletteTable {
+    fn new(palette: &ThyraTermPalette) -> Self {
+        const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+        let mut colors = [0; COLOR_COUNT];
+        colors[..16].copy_from_slice(&palette.ansi);
+        for (n, color) in colors[16..232].iter_mut().enumerate() {
+            *color = u32::from_be_bytes([0xff, LEVELS[n / 36], LEVELS[n / 6 % 6], LEVELS[n % 6]]);
+        }
+        for (n, color) in colors[232..256].iter_mut().enumerate() {
+            let gray = 8 + n as u8 * 10;
+            *color = u32::from_be_bytes([0xff, gray, gray, gray]);
+        }
+        colors[NamedColor::Foreground as usize] = palette.fg;
+        colors[NamedColor::Background as usize] = palette.bg;
+        colors[NamedColor::Cursor as usize] = palette.cursor;
+        Self(colors).with_overrides(&Colors::default())
     }
-    let index = name as usize;
-    match name {
-        NamedColor::Foreground => palette.fg,
-        NamedColor::BrightForeground => named_color(NamedColor::Foreground, colors, palette),
-        NamedColor::DimForeground => dim_argb(named_color(NamedColor::Foreground, colors, palette)),
-        NamedColor::Background => palette.bg,
-        NamedColor::Cursor => palette.cursor,
-        _ if index < 16 => palette.ansi[index],
-        _ => dim_argb(indexed_color(
-            (index - NamedColor::DimBlack as usize) as u8,
-            colors,
-            palette,
-        )),
-    }
-}
 
-fn resolve_color(color: Color, dim: bool, colors: &Colors, palette: &ThyraTermPalette) -> u32 {
-    match color {
-        Color::Named(name) => named_color(if dim { name.to_dim() } else { name }, colors, palette),
-        Color::Indexed(index @ 0..=7) if dim => colors
-            [NamedColor::DimBlack as usize + usize::from(index)]
-        .map_or_else(|| dim_argb(indexed_color(index, colors, palette)), argb),
-        Color::Indexed(index @ 8..=15) if dim => indexed_color(index - 8, colors, palette),
-        Color::Indexed(index) if dim => dim_argb(indexed_color(index, colors, palette)),
-        Color::Indexed(index) => indexed_color(index, colors, palette),
-        Color::Spec(rgb) if dim => dim_argb(argb(rgb)),
-        Color::Spec(rgb) => argb(rgb),
+    fn with_overrides(mut self, overrides: &Colors) -> Self {
+        let dim_start = NamedColor::DimBlack as usize;
+        for (i, color) in self.0[..dim_start].iter_mut().enumerate() {
+            if let Some(rgb) = overrides[i] {
+                *color = argb(rgb);
+            }
+        }
+        for i in 0..8 {
+            self.0[dim_start + i] =
+                overrides[dim_start + i].map_or_else(|| dim_argb(self.0[i]), argb);
+        }
+        let fg = self.0[NamedColor::Foreground as usize];
+        self.0[NamedColor::BrightForeground as usize] =
+            overrides[NamedColor::BrightForeground].map_or(fg, argb);
+        self.0[NamedColor::DimForeground as usize] =
+            overrides[NamedColor::DimForeground].map_or_else(|| dim_argb(fg), argb);
+        self
+    }
+
+    #[inline]
+    fn resolve(&self, color: Color, dim: bool) -> u32 {
+        match color {
+            Color::Named(name) => self.0[if dim { name.to_dim() } else { name } as usize],
+            Color::Indexed(index @ 0..=7) if dim => {
+                self.0[NamedColor::DimBlack as usize + usize::from(index)]
+            }
+            Color::Indexed(index @ 8..=15) if dim => self.0[usize::from(index - 8)],
+            Color::Indexed(index) if dim => dim_argb(self.0[usize::from(index)]),
+            Color::Indexed(index) => self.0[usize::from(index)],
+            Color::Spec(rgb) if dim => dim_argb(argb(rgb)),
+            Color::Spec(rgb) => argb(rgb),
+        }
     }
 }
 
 const WIDE_SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
 
-fn render_cell(cell: &Cell, colors: &Colors, palette: &ThyraTermPalette) -> ThyraTermCell {
+#[inline]
+fn render_cell(cell: &Cell, colors: &PaletteTable) -> ThyraTermCell {
     let mut flags = 0;
     for (native, abi) in [
         (Flags::BOLD, THYRA_CELL_BOLD),
@@ -311,8 +437,8 @@ fn render_cell(cell: &Cell, colors: &Colors, palette: &ThyraTermPalette) -> Thyr
         }
     }
 
-    let mut fg = resolve_color(cell.fg, flags & THYRA_CELL_DIM != 0, colors, palette);
-    let mut bg = resolve_color(cell.bg, false, colors, palette);
+    let mut fg = colors.resolve(cell.fg, flags & THYRA_CELL_DIM != 0);
+    let mut bg = colors.resolve(cell.bg, false);
     if flags & THYRA_CELL_INVERSE != 0 {
         std::mem::swap(&mut fg, &mut bg);
     }
@@ -326,23 +452,55 @@ fn render_cell(cell: &Cell, colors: &Colors, palette: &ThyraTermPalette) -> Thyr
         bg_argb: bg,
         underline_argb: cell
             .underline_color()
-            .map_or(fg, |color| resolve_color(color, false, colors, palette)),
+            .map_or(fg, |color| colors.resolve(color, false)),
         ..ThyraTermCell::default()
     }
 }
 
-fn snapshot_chars(cell: &Cell) -> impl Iterator<Item = char> + '_ {
-    let marks = cell.zerowidth().unwrap_or_default();
-    let base = (!matches!(cell.c, ' ' | '\0') || !marks.is_empty()).then_some(cell.c);
-    // A single cell can accumulate arbitrary combining marks. Keep the UTF-8
-    // span representable in the C ABI by stopping at a scalar boundary.
-    let mut length = 0;
-    base.into_iter()
-        .chain(marks.iter().copied())
-        .take_while(move |ch| {
-            length += ch.len_utf8();
-            length <= usize::from(u16::MAX)
-        })
+#[inline]
+fn snapshot_base(base: char, marks: &[char]) -> Option<char> {
+    (!matches!(base, ' ' | '\0') || !marks.is_empty()).then_some(base)
+}
+
+#[inline]
+unsafe fn write_char(ch: char, out: *mut u8) {
+    if ch.is_ascii() {
+        unsafe { out.write(ch as u8) };
+    } else {
+        let mut encoded = [0; 4];
+        let bytes = ch.encode_utf8(&mut encoded).as_bytes();
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    }
+}
+
+/// Returns the visible row count and writes one content hash per row. Cursor
+/// position, shape, and visibility are reported separately in snapshot metadata.
+/// Returns the negated row count for a missing or insufficient output buffer,
+/// or -1 for an invalid handle or a panic.
+///
+/// # Safety
+///
+/// A non-null handle must be live and unused by any other call. A non-null
+/// output must be aligned, writable for `capacity` hashes, and disjoint from
+/// the handle.
+#[no_mangle]
+pub unsafe extern "C" fn thyra_term_row_hashes(
+    handle: *mut c_void,
+    out_hashes: *mut u64,
+    capacity: usize,
+) -> i32 {
+    ffi(-1, || {
+        let Some(terminal) = (unsafe { terminal_mut(handle) }) else {
+            return -1;
+        };
+        let rows = terminal.term.screen_lines();
+        if capacity < rows || !buffer_fits(out_hashes, capacity) {
+            return -(rows as i32);
+        }
+        terminal.prepare_frame();
+        unsafe { ptr::copy_nonoverlapping(terminal.frame.row_hashes.as_ptr(), out_hashes, rows) };
+        rows as i32
+    })
 }
 
 /// Writes metadata and, when both buffers fit, a row-major cell snapshot.
@@ -363,40 +521,58 @@ pub unsafe extern "C" fn thyra_term_snapshot(
     utf8_buf: *mut u8,
     utf8_cap: usize,
 ) -> i32 {
-    let Some(terminal) = (unsafe { handle.cast::<Terminal>().as_ref() }) else {
-        return -1;
-    };
-    if out_meta.is_null() {
-        return -1;
-    }
+    ffi(-1, || {
+        if !buffer_fits(out_meta, 1) {
+            return -1;
+        }
+        let Some(terminal) = (unsafe { terminal_mut(handle) }) else {
+            return -1;
+        };
+        terminal.prepare_frame();
+        unsafe { snapshot(terminal, out_meta, cells_buf, cells_cap, utf8_buf, utf8_cap) }
+    })
+}
 
+// The caller has validated the handle and metadata pointer and prepared the frame.
+unsafe fn snapshot(
+    terminal: &Terminal,
+    out_meta: *mut ThyraTermMeta,
+    cells_buf: *mut ThyraTermCell,
+    cells_cap: usize,
+    utf8_buf: *mut u8,
+    utf8_cap: usize,
+) -> i32 {
     let cols = terminal.term.columns();
     let rows = terminal.term.screen_lines();
     let cell_count = cols * rows;
-    let bytes_needed: u64 = terminal
-        .term
-        .grid()
-        .display_iter()
-        .map(|entry| {
-            snapshot_chars(entry.cell)
-                .map(char::len_utf8)
-                .sum::<usize>() as u64
-        })
-        .sum();
+    let bytes_needed = terminal.frame.utf8_bytes.unwrap();
     let Ok(utf8_bytes_needed) = u32::try_from(bytes_needed) else {
         return -1;
     };
 
-    let content = terminal.term.renderable_content();
-    let cursor = content.cursor.point;
-    let cursor_shape = match content.cursor.shape {
+    let grid = terminal.term.grid();
+    let mode = *terminal.term.mode();
+    let vi_mode = mode.contains(TermMode::VI);
+    let mut cursor = if vi_mode {
+        terminal.term.vi_mode_cursor.point
+    } else {
+        grid.cursor.point
+    };
+    if grid[cursor].flags.contains(Flags::WIDE_CHAR_SPACER) {
+        cursor.column.0 = cursor.column.0.saturating_sub(1);
+    }
+    let shape = if vi_mode || mode.contains(TermMode::SHOW_CURSOR) {
+        terminal.term.cursor_style().shape
+    } else {
+        CursorShape::Hidden
+    };
+    let cursor_shape = match shape {
         CursorShape::Block => 0,
         CursorShape::Underline => 1,
         CursorShape::Beam => 2,
         CursorShape::HollowBlock => 3,
         CursorShape::Hidden => 4,
     };
-    let mode = content.mode;
     let mouse_mode = if mode.contains(TermMode::MOUSE_MOTION) {
         3
     } else if mode.contains(TermMode::MOUSE_DRAG) {
@@ -427,28 +603,38 @@ pub unsafe extern "C" fn thyra_term_snapshot(
     }
 
     if cells_cap < cell_count
-        || cells_buf.is_null()
-        || utf8_cap < utf8_bytes_needed as usize
-        || (utf8_bytes_needed != 0 && utf8_buf.is_null())
+        || !buffer_fits(cells_buf, cells_cap)
+        || (utf8_bytes_needed != 0
+            && (utf8_cap < utf8_bytes_needed as usize || !buffer_fits(utf8_buf, utf8_cap)))
     {
         return 1;
     }
 
     let mut offset = 0;
-    for (i, entry) in content.display_iter.enumerate() {
-        let mut cell = render_cell(entry.cell, content.colors, &terminal.palette);
-        cell.utf8_offset = offset as u32;
-        for ch in snapshot_chars(entry.cell) {
-            let mut encoded = [0; 4];
-            let bytes = ch.encode_utf8(&mut encoded).as_bytes();
-            unsafe {
-                ptr::copy_nonoverlapping(bytes.as_ptr(), utf8_buf.add(offset), bytes.len());
+    for row in 0..rows {
+        let row_start = row * cols;
+        for (col, source) in grid[Line(row as i32)][..].iter().enumerate() {
+            let mut cell = render_cell(source, &terminal.frame.colors);
+            cell.utf8_offset = offset as u32;
+            let marks = source.zerowidth().unwrap_or_default();
+            if let Some(base) = snapshot_base(source.c, marks) {
+                unsafe { write_char(base, utf8_buf.add(offset)) };
+                let mut len = base.len_utf8();
+                for &mark in marks {
+                    let next = len + mark.len_utf8();
+                    if next > usize::from(u16::MAX) {
+                        break;
+                    }
+                    unsafe { write_char(mark, utf8_buf.add(offset + len)) };
+                    len = next;
+                }
+                cell.utf8_len = len as u16;
+                offset += len;
             }
-            offset += bytes.len();
+            unsafe { cells_buf.add(row_start + col).write(cell) };
         }
-        cell.utf8_len = (offset - cell.utf8_offset as usize) as u16;
-        unsafe { cells_buf.add(i).write(cell) };
     }
+    debug_assert_eq!(offset, utf8_bytes_needed as usize);
     0
 }
 
@@ -469,49 +655,71 @@ pub unsafe extern "C" fn thyra_term_extract_text(
     out_buf: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    let Some(terminal) = (unsafe { handle.cast::<Terminal>().as_ref() }) else {
-        return -1;
-    };
+    ffi(-1, || {
+        let Some(terminal) = (unsafe { terminal_mut(handle) }) else {
+            return -1;
+        };
+        let start = (start_row, start_col);
+        let end = (end_row, end_col);
+        let Some(needed) = selection_chars(terminal, start, end)
+            .try_fold(0i32, |len, ch| len.checked_add(ch.len_utf8() as i32))
+        else {
+            return -1;
+        };
+        if needed == 0 {
+            return 0;
+        }
+        if (needed as usize) > out_cap || !buffer_fits(out_buf, out_cap) {
+            return -needed;
+        }
+
+        let mut offset = 0;
+        for ch in selection_chars(terminal, start, end) {
+            unsafe { write_char(ch, out_buf.add(offset)) };
+            offset += ch.len_utf8();
+        }
+        needed
+    })
+}
+
+fn selection_chars(
+    terminal: &Terminal,
+    start: (u32, u32),
+    end: (u32, u32),
+) -> impl Iterator<Item = char> + '_ {
     let grid = terminal.term.grid();
     let last_row = grid.screen_lines() as u32 - 1;
     let last_col = grid.columns() as u32 - 1;
-    let mut start = (start_row.min(last_row), start_col.min(last_col));
-    let mut end = (end_row.min(last_row), end_col.min(last_col));
+    let mut start = (start.0.min(last_row), start.1.min(last_col));
+    let mut end = (end.0.min(last_row), end.1.min(last_col));
     if start > end {
         std::mem::swap(&mut start, &mut end);
     }
 
-    let mut text = String::new();
-    for row in start.0..=end.0 {
-        if row != start.0 {
-            text.push_str("\r\n");
-        }
-        let row_start = text.len();
+    (start.0..=end.0).flat_map(move |row| {
         let first = if row == start.0 { start.1 } else { 0 } as usize;
         let last = if row == end.0 { end.1 } else { last_col } as usize;
         let cells = &grid[Line(row as i32)][..];
-        for cell in &cells[first..=last] {
-            if !cell.flags.intersects(WIDE_SPACERS) {
-                text.push(if cell.c == '\0' { ' ' } else { cell.c });
-                if let Some(marks) = cell.zerowidth() {
-                    text.extend(marks.iter().copied());
-                }
-            }
-        }
-        let trimmed = text[row_start..].trim_end_matches(' ').len();
-        text.truncate(row_start + trimmed);
-    }
-
-    let Ok(needed) = i32::try_from(text.len()) else {
-        return -1;
-    };
-    if needed != 0 {
-        if text.len() > out_cap || out_buf.is_null() {
-            return -needed;
-        }
-        unsafe { ptr::copy_nonoverlapping(text.as_ptr(), out_buf, text.len()) };
-    }
-    needed
+        let cells = &cells[first..=last];
+        let trimmed_len = cells
+            .iter()
+            .rposition(|cell| {
+                !cell.flags.intersects(WIDE_SPACERS)
+                    && snapshot_base(cell.c, cell.zerowidth().unwrap_or_default()).is_some()
+            })
+            .map_or(0, |last| last + 1);
+        let line_break = if row == start.0 { "" } else { "\r\n" };
+        line_break.chars().chain(
+            cells[..trimmed_len]
+                .iter()
+                .filter(|cell| !cell.flags.intersects(WIDE_SPACERS))
+                .flat_map(|cell| {
+                    let base = if cell.c == '\0' { ' ' } else { cell.c };
+                    std::iter::once(base)
+                        .chain(cell.zerowidth().unwrap_or_default().iter().copied())
+                }),
+        )
+    })
 }
 
 /// Returns a static NUL-terminated string identifying the terminal engine.
@@ -577,6 +785,15 @@ mod tests {
                 0
             );
             Snapshot { meta, cells, text }
+        }
+
+        fn row_hashes(&self, rows: usize) -> Vec<u64> {
+            let mut hashes = vec![0; rows];
+            assert_eq!(
+                unsafe { thyra_term_row_hashes(self.0, hashes.as_mut_ptr(), hashes.len()) },
+                rows as i32
+            );
+            hashes
         }
 
         fn extract(&self, start: (u32, u32), end: (u32, u32)) -> String {
@@ -983,5 +1200,328 @@ mod tests {
         }
         assert_eq!(meta.generation, 0);
         assert_eq!(meta.utf8_bytes_needed, 0);
+    }
+
+    #[test]
+    fn hashing_distinguishes_changed_and_unchanged_rows() {
+        let term = TestTerminal::new(12, 3);
+        term.feed(b"top\r\nold\r\nbottom");
+        let before = term.row_hashes(3);
+        term.feed(b"\x1b[2;1Hnew");
+        let after = term.row_hashes(3);
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(before[2], after[2]);
+
+        term.feed(b"\x1b[1;1H\x1b[?25l");
+        assert_eq!(term.row_hashes(3), after);
+        assert_eq!(term.metadata().cursor_visible, 0);
+    }
+
+    #[test]
+    fn hashes_are_deterministic_across_handles_and_feed_boundaries() {
+        let first = TestTerminal::new(12, 2);
+        let second = TestTerminal::new(12, 2);
+        first.feed("e\u{301}\r\n\x1b[38;5;64m中");
+        for byte in "e\u{301}\r\n\x1b[38;5;64m中".bytes() {
+            second.feed([byte]);
+        }
+        assert_eq!(first.row_hashes(2), second.row_hashes(2));
+        assert_ne!(first.metadata().generation, second.metadata().generation);
+    }
+
+    #[test]
+    fn palette_changes_invalidate_hashes_including_unused_entries() {
+        let term = TestTerminal::new(8, 3);
+        term.feed(b"\x1b[31mA\r\n\x1b[38;2;0;1;2mB");
+        let initial = term.row_hashes(3);
+        let default = ThyraTermPalette::default();
+        let mut palette = default;
+        palette.ansi[1] ^= 1;
+        unsafe { thyra_term_set_palette(term.0, &palette) };
+        let recolored = term.row_hashes(3);
+        assert!(initial.iter().zip(&recolored).all(|(a, b)| a != b));
+        assert_eq!(term.snapshot().cells[0].fg_argb, palette.ansi[1]);
+        unsafe { thyra_term_set_palette(term.0, &palette) };
+        assert_eq!(term.row_hashes(3), recolored);
+        unsafe { thyra_term_set_palette(term.0, &default) };
+        assert_eq!(term.row_hashes(3), initial);
+    }
+
+    #[test]
+    fn osc_colors_change_hashes_and_resolved_dim_colors() {
+        let term = TestTerminal::new(8, 2);
+        term.feed(b"\x1b[2;31mA\x1b[38;5;1mB\x1b[39mC");
+        let initial = term.row_hashes(2);
+        term.feed(b"\x1b]4;1;#789abc\x07\x1b]10;#010203\x07");
+        let snapshot = term.snapshot();
+        assert_eq!(snapshot.cells[0].fg_argb, dim_argb(0xff789abc));
+        assert_eq!(snapshot.cells[1].fg_argb, dim_argb(0xff789abc));
+        assert_eq!(snapshot.cells[2].fg_argb, dim_argb(0xff010203));
+        let recolored = term.row_hashes(2);
+        assert_ne!(recolored, initial);
+        term.feed(b"\x1b]12;#13579b\x07");
+        assert_ne!(term.row_hashes(2), recolored);
+        term.feed(b"\x1b]104;1\x07\x1b]110\x07\x1b]112\x07");
+        assert_eq!(term.row_hashes(2), initial);
+    }
+
+    #[test]
+    fn row_hashes_change_for_each_visual_cell_attribute() {
+        let term = TestTerminal::new(8, 2);
+        for sgr in [
+            "1",
+            "2",
+            "3",
+            "4",
+            "4:2",
+            "4:3",
+            "7",
+            "8",
+            "9",
+            "31",
+            "41",
+            "4;58:2::1:2:3",
+        ] {
+            term.feed(b"\x1b[H\x1b[0mA");
+            let before = term.row_hashes(2);
+            term.feed(format!("\x1b[H\x1b[{sgr}mA"));
+            let after = term.row_hashes(2);
+            assert_ne!(before[0], after[0], "SGR {sgr}");
+            assert_eq!(before[1], after[1], "SGR {sgr}");
+        }
+        term.feed(b"\x1b[H\x1b[4;58:2::1:2:3mA");
+        let before = term.row_hashes(2);
+        term.feed(b"\x1b[H\x1b[58:2::1:2:4mA");
+        assert_ne!(term.row_hashes(2)[0], before[0]);
+    }
+
+    #[test]
+    fn combining_mark_dirties_prior_row_even_after_cursor_leaves() {
+        let term = TestTerminal::new(8, 3);
+        term.feed("top\r\n中\r\nend");
+        let before = term.row_hashes(3);
+        term.feed("\x1b[2;3H\u{301}\x1b[3;4H");
+        let after = term.row_hashes(3);
+        assert_eq!(term.snapshot().text_at(8), "中\u{301}");
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(before[2], after[2]);
+    }
+
+    #[test]
+    fn hash_includes_marks_past_the_snapshot_cell_limit() {
+        let term = TestTerminal::new(3, 2);
+        term.feed(format!("A{}", "\u{301}".repeat(32_767)));
+        let before = term.row_hashes(2);
+        let snapshot = term.snapshot();
+        term.feed("\u{308}");
+        assert_eq!(term.snapshot().text, snapshot.text);
+        let after = term.row_hashes(2);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+    }
+
+    #[test]
+    fn hashes_follow_the_active_screen_and_resize() {
+        let term = TestTerminal::new(8, 2);
+        term.feed(b"main");
+        let main = term.row_hashes(2);
+        term.feed(b"\x1b[?1049halt");
+        assert_ne!(term.row_hashes(2)[0], main[0]);
+        term.feed(b"\x1b[?1049l");
+        assert_eq!(term.row_hashes(2), main);
+        unsafe { thyra_term_resize(term.0, 9, 4) };
+        assert_ne!(&term.row_hashes(4)[..2], &main);
+        unsafe { thyra_term_reset(term.0) };
+        assert_eq!(term.row_hashes(4), TestTerminal::new(9, 4).row_hashes(4));
+    }
+
+    #[test]
+    fn hash_probe_rejects_null_small_and_overflowing_buffers() {
+        let term = TestTerminal::new(6, 3);
+        let mut buf = [u64::MAX; 4];
+        unsafe {
+            assert_eq!(
+                thyra_term_row_hashes(ptr::null_mut(), buf.as_mut_ptr(), 4),
+                -1
+            );
+            assert_eq!(thyra_term_row_hashes(term.0, ptr::null_mut(), 4), -3);
+            assert_eq!(thyra_term_row_hashes(term.0, buf.as_mut_ptr(), 2), -3);
+            assert_eq!(
+                thyra_term_row_hashes(term.0, buf.as_mut_ptr(), usize::MAX),
+                -3
+            );
+            assert_eq!(buf, [u64::MAX; 4]);
+            assert_eq!(thyra_term_row_hashes(term.0, buf.as_mut_ptr(), 4), 3);
+        }
+        assert_eq!(buf[3], u64::MAX);
+    }
+
+    #[test]
+    fn snapshot_and_hashes_share_one_generation_cache() {
+        let term = TestTerminal::new(7, 2);
+        term.feed("aÓ中");
+        term.row_hashes(2);
+        let snapshot = term.snapshot();
+        assert_eq!(snapshot.text, "aÓ中".as_bytes());
+        assert_eq!(snapshot.meta.utf8_bytes_needed, 6);
+        let ptr = term.0.cast::<Terminal>();
+        assert_eq!(unsafe { (*ptr).frame.utf8_bytes }, Some(6));
+        term.feed("b");
+        assert_eq!(unsafe { (*ptr).frame.utf8_bytes }, None);
+        assert_eq!(term.metadata().utf8_bytes_needed, 7);
+        assert_eq!(unsafe { (*ptr).frame.utf8_bytes }, Some(7));
+        assert_ne!(term.row_hashes(2), TestTerminal::new(7, 2).row_hashes(2));
+    }
+
+    #[test]
+    fn empty_or_invalid_feeds_keep_generation_and_cache() {
+        let term = TestTerminal::new(8, 2);
+        term.feed(b"abc");
+        let hashes = term.row_hashes(2);
+        let generation = term.metadata().generation;
+        unsafe {
+            thyra_term_feed(term.0, ptr::null(), 0);
+            thyra_term_feed(term.0, b"a".as_ptr(), 0);
+            thyra_term_feed(term.0, ptr::null(), 1);
+            thyra_term_feed(term.0, b"a".as_ptr(), usize::MAX);
+            thyra_term_feed(ptr::null_mut(), b"a".as_ptr(), 1);
+        }
+        assert_eq!(
+            unsafe { (*term.0.cast::<Terminal>()).frame.utf8_bytes },
+            Some(3)
+        );
+        assert_eq!(term.metadata().generation, generation);
+        assert_eq!(term.row_hashes(2), hashes);
+    }
+
+    #[test]
+    fn overflowing_snapshot_and_extract_capacities_are_rejected() {
+        let term = TestTerminal::new(2, 1);
+        term.feed(b"xy");
+        let mut meta = ThyraTermMeta::default();
+        let mut cells = [ThyraTermCell::default(); 2];
+        let mut bytes = [0xff; 2];
+        for (cell_cap, text_cap) in [(usize::MAX, 2), (2, usize::MAX)] {
+            assert_eq!(
+                unsafe {
+                    thyra_term_snapshot(
+                        term.0,
+                        &mut meta,
+                        cells.as_mut_ptr(),
+                        cell_cap,
+                        bytes.as_mut_ptr(),
+                        text_cap,
+                    )
+                },
+                1
+            );
+        }
+        assert_eq!(
+            unsafe { thyra_term_extract_text(term.0, 0, 0, 1, 0, bytes.as_mut_ptr(), usize::MAX) },
+            -2
+        );
+        assert_eq!(bytes, [0xff; 2]);
+    }
+
+    #[test]
+    fn scrollback_stays_disabled_through_scroll_resize_and_reset() {
+        let term = TestTerminal::new(8, 3);
+        term.feed("discard\r\n".repeat(2_500));
+        term.feed(b"last");
+        let total_lines = || unsafe { (*term.0.cast::<Terminal>()).term.grid().total_lines() };
+        assert_eq!(total_lines(), 3);
+        assert_eq!(term.extract((0, 0), (7, 2)), "discard\r\ndiscard\r\nlast");
+        unsafe { thyra_term_resize(term.0, 8, 5) };
+        assert_eq!(total_lines(), 5);
+        unsafe { thyra_term_reset(term.0) };
+        term.feed("more\r\n".repeat(2_500));
+        assert_eq!(total_lines(), 5);
+    }
+
+    #[test]
+    fn wide_spacer_in_first_column_has_a_valid_snapshot_cursor() {
+        let term = TestTerminal::new(8, 2);
+        term.feed("中x\x1b[H\x1b[P");
+        let snapshot = term.snapshot();
+        assert_eq!(snapshot.cells[0].flags, THYRA_CELL_WIDE_SPACER);
+        assert_eq!(snapshot.meta.cursor_col, 0);
+        assert_eq!(term.extract((0, 0), (7, 0)), "x");
+    }
+
+    #[test]
+    fn panic_boundary_returns_fallback() {
+        assert_eq!(ffi(-1, || panic!("test panic boundary")), -1);
+    }
+
+    #[test]
+    #[ignore = "release-mode timing benchmark"]
+    fn benchmark_mixed_grid() {
+        use std::{hint::black_box, time::Instant};
+
+        const COLS: usize = 211;
+        const ROWS: usize = 54;
+        const RUNS: u32 = 1000;
+        let term = TestTerminal::new(COLS as u32, ROWS as u32);
+        let line = "ASCII\x1b[31mterm\x1b[0m: 中文e\u{301} | ".repeat(11);
+        for row in 1..=ROWS {
+            term.feed(format!("\x1b[{row};1H{line}"));
+        }
+        let mut meta = term.metadata();
+        let mut cells = vec![ThyraTermCell::default(); COLS * ROWS];
+        let mut utf8 = vec![0; COLS * ROWS * 4];
+        let mut hashes = [0; ROWS];
+
+        let mut snapshot = || unsafe {
+            black_box(thyra_term_snapshot(
+                black_box(term.0),
+                &mut meta,
+                cells.as_mut_ptr(),
+                cells.len(),
+                utf8.as_mut_ptr(),
+                utf8.len(),
+            ))
+        };
+        let mut row_hashes = || unsafe {
+            black_box(thyra_term_row_hashes(
+                black_box(term.0),
+                hashes.as_mut_ptr(),
+                hashes.len(),
+            ))
+        };
+        let start = Instant::now();
+        for _ in 0..RUNS {
+            assert_eq!(snapshot(), 0);
+        }
+        let snapshot_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(RUNS);
+
+        let start = Instant::now();
+        for _ in 0..RUNS {
+            assert_eq!(row_hashes(), ROWS as i32);
+        }
+        let cached_us = start.elapsed().as_secs_f64() * 1e6 / f64::from(RUNS);
+
+        let mut refresh = std::time::Duration::ZERO;
+        let mut changed_snapshot = std::time::Duration::ZERO;
+        for _ in 0..RUNS {
+            term.feed(b"\x1b[1;1HX");
+            let start = Instant::now();
+            assert_eq!(row_hashes(), ROWS as i32);
+            refresh += start.elapsed();
+
+            term.feed(b"\x1b[1;1HY");
+            let start = Instant::now();
+            assert_eq!(snapshot(), 0);
+            changed_snapshot += start.elapsed();
+        }
+        let refresh_us = refresh.as_secs_f64() * 1e6 / f64::from(RUNS);
+        let changed_snapshot_us = changed_snapshot.as_secs_f64() * 1e6 / f64::from(RUNS);
+        println!(
+            "{COLS}x{ROWS} mixed grid: snapshot {snapshot_us:.3} us cached / \
+             {changed_snapshot_us:.3} us after feed, row hashes {cached_us:.3} us cached / \
+             {refresh_us:.3} us after feed"
+        );
+        black_box((meta, cells, utf8, hashes));
     }
 }

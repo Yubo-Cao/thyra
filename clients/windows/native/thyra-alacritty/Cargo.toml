@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 alacritty_terminal = { version = "0.25", default-features = false }
 
 [profile.release]
-lto = true
+lto = "thin"
+codegen-units = 1
 opt-level = 3
 strip = "symbols"
