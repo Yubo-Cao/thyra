@@ -10,6 +10,18 @@ public sealed class TerminalFrameAssemblerTests
     private readonly TerminalFrameAssembler _assembler = new();
 
     [Fact]
+    public void AnsiBytesRequireTheirBaseAndRecoverWithAFullRepaint()
+    {
+        Assert.Equal(new byte[] { 27 }, Assemble("t", """{"frame_seq":4,"bytes":"Gw=="}""").AnsiBytes);
+        Assert.Empty(Assemble("t", """{"frame_seq":8,"base_seq":4,"bytes":""}""").AnsiBytes!);
+        Assert.Equal((null, true), Assemble("t", """{"frame_seq":12,"base_seq":10,"bytes":"YQ=="}"""));
+        Assert.Equal((null, true), Assemble("t", """{"frame_seq":13,"base_seq":12,"bytes":"Yg=="}"""));
+        Assert.Equal(new byte[] { 99 }, Assemble("t", """{"frame_seq":14,"bytes":"Yw=="}""").AnsiBytes);
+        Assert.Equal((null, false), Assemble("t", """{"frame_seq":11,"bytes":"YQ=="}"""));
+        Assert.Equal((null, true), Assemble("t", """{"frame_seq":15,"base_seq":14,"bytes":"!"}"""));
+    }
+
+    [Fact]
     public void PlainFrameDecodesTheOriginalBytes()
     {
         var (bytes, resync) = Assemble("t", """{"bytes":"ABv//w=="}""");

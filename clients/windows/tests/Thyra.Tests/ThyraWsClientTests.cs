@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -17,6 +18,28 @@ public sealed class ThyraWsClientTests
          "default_connection_id":"local","participant_id":"participant",
          "capabilities":{"connection_runtime_generation":true,"terminal_frame_ack_notify":true}}
         """;
+
+    [Fact]
+    public async Task NegotiatesSequencedAnsiFromHello()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, "thyra_session=example", ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, "thyra_session=example", ct);
+        await SendAsync(server, Hello.Replace("\"capabilities\":{", "\"capabilities\":{\"terminal_stream_ansi\":true,"), ct);
+        await connecting;
+        await ReplyInitialPingAsync(server, client, ct);
+        var attach = client.AttachTerminalAsync("local", 7, "t", "p", 80, 24, cancellationToken: ct);
+        var request = await ReadAsync(server, ct);
+        Assert.Equal("ansi", request.GetProperty("params").GetProperty("encoding").GetString());
+        await ReplyAsync(server, request, """{"ok":true}""", ct, scoped: true);
+        await attach;
+    }
 
     [Fact]
     public async Task SendsScopedRpcAndAcknowledgesFragmentedFramesAndSequenceGaps()
@@ -65,6 +88,7 @@ public sealed class ThyraWsClientTests
         var parameters = attachRequest.GetProperty("params");
         Assert.Equal("pane", parameters.GetProperty("pane_id").GetString());
         Assert.True(parameters.GetProperty("frame_delta").GetBoolean());
+        Assert.False(parameters.TryGetProperty("encoding", out _));
         Assert.False(parameters.GetProperty("follow").GetBoolean());
         var hostTheme = parameters.GetProperty("host_theme");
         Assert.Equal("light", hostTheme.GetProperty("appearance").GetString());
@@ -174,7 +198,7 @@ public sealed class ThyraWsClientTests
         Assert.Equal("pane-1", historyHighRequest.GetProperty("params").GetProperty("pane_id").GetString());
         Assert.Equal(1000, historyHighRequest.GetProperty("params").GetProperty("lines").GetInt32());
         await ReplyAsync(server, historyHighRequest, """{"text":"line1\nline2","truncated":true}""", ct, scoped: true);
-        Assert.Equal(new TerminalHistoryData("line1\nline2", true), await historyHigh);
+        Assert.Equal(new Wire.TerminalHistoryData { Text = "line1\nline2", Truncated = true }, await historyHigh);
 
         // terminal.history (clamped low)
         var historyLow = client.GetTerminalHistoryAsync("local", 7, "pane-1", 0, ct);
@@ -182,7 +206,7 @@ public sealed class ThyraWsClientTests
         AssertScope(historyLowRequest, "terminal.history");
         Assert.Equal(1, historyLowRequest.GetProperty("params").GetProperty("lines").GetInt32());
         await ReplyAsync(server, historyLowRequest, """{"text":"short","truncated":false}""", ct, scoped: true);
-        Assert.Equal(new TerminalHistoryData("short", false), await historyLow);
+        Assert.Equal(new Wire.TerminalHistoryData { Text = "short", Truncated = false }, await historyLow);
 
         // terminal.stream (both options)
         var streamBoth = client.ConfigureTerminalStreamAsync("local", 7, "term-1", minFrameIntervalMs: 50, paused: true, ct);
@@ -314,6 +338,13 @@ public sealed class ThyraWsClientTests
         Assert.Equal("pane-2", zoomRequest.GetProperty("params").GetProperty("pane_id").GetString());
         await ReplyAsync(server, zoomRequest, """{"ok":true}""", ct, scoped: true);
         await zoom;
+
+        var splitCall = client.SplitPaneAsync("local", 7, "pane-1", "right", ct);
+        var splitRequest = await ReadAsync(server, ct);
+        AssertScope(splitRequest, "pane.split");
+        Assert.Equal("pane-1", splitRequest.GetProperty("params").GetProperty("target_pane_id").GetString());
+        await ReplyAsync(server, splitRequest, """{"ok":true}""", ct, scoped: true);
+        await splitCall;
 
         var swap = client.SwapPanesAsync("local", 7, "pane-1", "pane-3", ct);
         var swapRequest = await ReadAsync(server, ct);

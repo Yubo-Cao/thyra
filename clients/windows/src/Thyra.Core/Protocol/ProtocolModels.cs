@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
@@ -40,8 +41,6 @@ public sealed record PaneLayoutInfo(
 
 public sealed record TerminalHistoryMeta(int Revision, int Top, int Total, int Cols, int Rows);
 
-public sealed record TerminalHistoryData(string Text, bool Truncated);
-
 public enum NetworkQualityTier { Excellent, Good, Weak }
 
 public sealed record NetworkQualitySnapshot(
@@ -57,10 +56,6 @@ public sealed record TerminalFrameData(
 /// <param name="Uri">The untrusted OSC 8 target of the cell, never its visible label.</param>
 /// <param name="Url">A plain URL Herdr found in the text under the cell.</param>
 public sealed record ResolvedTerminalLinkInfo(string? Uri, string? Url, IReadOnlyList<TerminalLinkRegion> Regions);
-
-/// <param name="Candidate">The path as the terminal showed it.</param>
-/// <param name="Path">The existing file: checkout-relative, or absolute for a host path.</param>
-public sealed record ResolvedWorkspaceFileInfo(string Candidate, string Path);
 
 /// <summary>Port of <c>web/src/workspaceFileUrl.ts</c>: HTTP URLs that read a workspace file through its connection.</summary>
 public static class WorkspaceUrlBuilder
@@ -498,8 +493,8 @@ internal static class ProtocolJson
             item.OptionalFlag("mouse_reporting"), item.Flag("follow"), ansiBytes, item.FrameSequence("frame_seq"),
             History: ReadHistoryMeta(item), LinkFrame: item.Text("link_frame") is { Length: > 0 } link ? link : null);
 
-    internal static TerminalHistoryData ReadTerminalHistory(JsonElement result) =>
-        new(result.Text("text") ?? "", result.Flag("truncated"));
+    internal static Wire.TerminalHistoryData ReadTerminalHistory(JsonElement result) =>
+        new() { Text = result.Text("text") ?? "", Truncated = result.Flag("truncated") };
 
     private static TerminalHistoryMeta? ReadHistoryMeta(JsonElement item)
     {
@@ -680,14 +675,14 @@ internal static class ProtocolJson
     }
 
     /// <summary>The <c>files</c> of a <c>file.resolve</c> result; entries without a candidate and path are skipped.</summary>
-    internal static ResolvedWorkspaceFileInfo[] ReadResolvedWorkspaceFiles(JsonElement result)
+    internal static Wire.ResolvedWorkspaceFile[] ReadResolvedWorkspaceFiles(JsonElement result)
     {
         var files = result.Field("files");
         if (files.ValueKind != JsonValueKind.Array)
             return [];
         return files.EnumerateArray()
             .Where(item => item.Text("candidate") is not null && item.Text("path") is { Length: > 0 })
-            .Select(item => new ResolvedWorkspaceFileInfo(item.Text("candidate")!, item.Text("path")!))
+            .Select(item => new Wire.ResolvedWorkspaceFile { Candidate = item.Text("candidate")!, Path = item.Text("path")! })
             .ToArray();
     }
 
