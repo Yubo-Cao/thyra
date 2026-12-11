@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "SSHKit", targets: ["SSHKit"])],
     dependencies: [
         .package(path: "../SessionKit"),
-        .package(url: "https://github.com/orlandos-nl/Citadel.git", from: "0.9.0"),
+        .package(url: "https://github.com/orlandos-nl/Citadel.git", .upToNextMinor(from: "0.12.1")),
     ],
     targets: [
         .target(name: "SSHKit", dependencies: ["SessionKit", .product(name: "Citadel", package: "Citadel")]),

@@ -48,13 +48,6 @@ public struct SSHSessionProvider: SessionProvider {
     }
 }
 
-public enum SSHError: Error, Equatable, Sendable {
-    case notImplemented
-    case unknownProfile
-    case authenticationFailed(String)
-    case hostKeyRejected
-    case disconnected(String)
-}
 
 /// Port forwards and VS Code for one host, independent of any terminal. TODO(SSHKit agent): implement.
 public actor SSHTunnels {
