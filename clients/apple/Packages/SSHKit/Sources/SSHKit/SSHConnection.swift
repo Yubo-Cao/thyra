@@ -50,13 +50,14 @@ private struct HostVerifier: NIOSSHClientServerAuthenticationDelegate {
     }
 }
 
-actor SSHCredentials: NIOSSHClientUserAuthenticationDelegate {
+actor SSHCredentials: NIOSSHKeyboardInteractiveDelegate {
     let profile: SSHHostProfile
     let keys: KeyStore
     let source: any SSHProfileSource
     let interaction: LoginInteraction
     private var probed = false
     private var remaining: ArraySlice<String>?
+    private var triedKeyboardInteractive = false
     private var triedStoredPassword = false
     private var prompted = false
 
@@ -71,19 +72,41 @@ actor SSHCredentials: NIOSSHClientUserAuthenticationDelegate {
     }
 
     nonisolated func nextAuthenticationType(
-        availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        availableMethods: NIOSSHAvailableUserAuthenticationMethods, partialSuccess: Bool,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
         interaction.track(
             nextChallengePromise.completeWithTaskSending {
                 try Task.checkCancellation()
-                let result = try await self.next(methods: availableMethods)
+                let result = try await self.next(methods: availableMethods, partialSuccess: partialSuccess)
                 try Task.checkCancellation()
                 return result
             })
     }
 
-    func next(methods: NIOSSHAvailableUserAuthenticationMethods) async throws -> sending NIOSSHUserAuthenticationOffer?
+    nonisolated func respond(
+        to challenge: NIOSSHKeyboardInteractiveChallenge, responsePromise: EventLoopPromise<[String]>
+    ) {
+        interaction.track(
+            responsePromise.completeWithTask {
+                var answers: [String] = []
+                for prompt in challenge.prompts {
+                    try Task.checkCancellation()
+                    let message = [challenge.name, challenge.instruction, prompt.text]
+                        .filter { !$0.isEmpty }.joined(separator: "\n")
+                    guard
+                        let answer = await self.source.prompt(
+                            .init(profileName: self.profile.name, message: message, isSecret: !prompt.echo))
+                    else { throw CancellationError() }
+                    answers.append(answer)
+                }
+                try Task.checkCancellation()
+                return answers
+            })
+    }
+
+    func next(methods: NIOSSHAvailableUserAuthenticationMethods, partialSuccess: Bool = false) async throws
+        -> sending NIOSSHUserAuthenticationOffer?
     {
         func offer(_ value: NIOSSHUserAuthenticationOffer.Offer) -> NIOSSHUserAuthenticationOffer {
             .init(username: profile.user, serviceName: "ssh-connection", offer: value)
@@ -104,7 +127,20 @@ actor SSHCredentials: NIOSSHClientUserAuthenticationDelegate {
                 return try await offer(.privateKey(.init(privateKey: keys.identity(id: id).key())))
             }
         }
-        if case .key = profile.auth { throw SSHError.authenticationFailed("The server rejected the selected key") }
+        // A selected credential can lead to a second factor only after the server accepts it.
+        let allowInteractive: Bool
+        switch profile.auth {
+        case .automatic: allowInteractive = true
+        case .key: allowInteractive = partialSuccess && remaining?.isEmpty == true
+        case .password: allowInteractive = partialSuccess && triedStoredPassword
+        }
+        if allowInteractive, methods.contains(.keyboardInteractive), !triedKeyboardInteractive {
+            triedKeyboardInteractive = true
+            return offer(.keyboardInteractive)
+        }
+        if case .key = profile.auth {
+            throw SSHError.authenticationFailed("SSH authentication with the selected key did not complete.")
+        }
         if methods.contains(.password) {
             if !triedStoredPassword {
                 triedStoredPassword = true
@@ -127,7 +163,7 @@ actor SSHCredentials: NIOSSHClientUserAuthenticationDelegate {
         }
         if methods.isEmpty {
             throw SSHError.authenticationFailed(
-                "This server requires another authentication method. This SSH transport does not support keyboard-interactive login."
+                "The server did not offer a supported authentication method."
             )
         }
         throw SSHError.authenticationFailed("The server rejected the available SSH credentials.")
