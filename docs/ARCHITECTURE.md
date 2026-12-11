@@ -142,7 +142,7 @@ sends nothing back, neither a result nor an error (`handleOneWay` in
 the `id`. The browser uses this form when the hello's `capabilities` name
 `terminal_frame_ack_notify`; otherwise, and for resync requests, it sends the
 same method as a request with an `id`, which the bridge answers with `{ ok }`.
-A viewer may thin only its own stream: `min_frame_interval_ms` (0–10000, on `terminal.attach` or `terminal.stream`) sends at most the newest frame per interval, and `terminal.stream { paused: true }` sends none until it is resumed with a full frame.
+A viewer may thin only its own stream: `min_frame_interval_ms` (0–10000, on `terminal.attach` or `terminal.stream`) sends at most the newest frame per interval, and `terminal.stream { paused: true }` sends none until it is resumed (sending only changed rows when dimensions still match, or a full frame when `{ resync: true }` or resized). Detached terminals stay warm in a bounded LRU background pool (default 10 min TTL, 24 terminals) so switching back reuses the live Herdr endpoint and cached frame without reconnecting.
 Full repaints (attach, resize, resync) are never held back, and other viewers of the same terminal keep their rate.
 The browser writes only changed rows into the terminal while its viewport is unchanged.
 

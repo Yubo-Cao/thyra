@@ -1301,6 +1301,7 @@ test("split tab reattach uses the full surface in every endpoint hello", async (
   const bridge = createTerminalBridge({
     clientSocketPath: socketPath,
     lookupPaneId: async (id) => (id === "left" ? "w1:p1" : "w1:p2"),
+    warmBackgroundTtlMs: 0,
     safeSend: (_ws, payload) => {
       const message = JSON.parse(payload);
       if (message.terminal)
@@ -1491,6 +1492,7 @@ test("terminal bridge forwards pane_id and reuses observed exact surface size on
   const bridge = createTerminalBridge({
     clientSocketPath: socketPath,
     lookupPaneId: async () => "w1:p2",
+    warmBackgroundTtlMs: 0,
     safeSend: () => true,
     clientLabel: () => "test",
     markRpcError: () => {},
@@ -2413,6 +2415,7 @@ function creationBridge(
     clientSocketPath: socketPath,
     lookupPaneId: options.lookup ?? (async () => "w1:p1"),
     validateCreationSource: options.validate ?? (async () => {}),
+    warmBackgroundTtlMs: 0,
     safeSend: (_ws, message) => {
       replies.push(JSON.parse(message));
       return true;
@@ -4953,6 +4956,58 @@ test("optional link lookup timeout does not block scroll or disconnect the termi
     expect(session.isClosed).toBe(false);
   } finally {
     jest.useRealTimers();
+    session.close();
+  }
+});
+
+test("link lookups serialize against each other and retry transient busy endpoint errors", async () => {
+  let inFlight = 0;
+  let maxConcurrent = 0;
+  let busyFailures = 0;
+  let totalCalls = 0;
+  const resolvedCols: number[] = [];
+  const socketPath = await startSessionServer({
+    methods: ["pane.focus", "pane.link.resolve"],
+    onRequest: async (method, params) => {
+      if (method !== "pane.link.resolve") return {};
+      totalCalls += 1;
+      inFlight += 1;
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (busyFailures < 2) {
+          busyFailures += 1;
+          throw new Error("this endpoint is still processing another command");
+        }
+        resolvedCols.push(Number(params.col));
+        return resolvedRegions([]);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  });
+  const session = new EndpointTerminalSession(
+    socketPath,
+    "terminal",
+    async () => "w1:p1",
+  );
+  let frame = "";
+  session.on("terminal", (value) => {
+    frame = value.linkFrame;
+  });
+  try {
+    await session.connect(8, 3, { cols: 10, rows: 5 });
+    const [first, second] = await Promise.all([
+      session.resolveLink(frame, 1, 2),
+      session.resolveLink(frame, 1, 3),
+    ]);
+    expect(maxConcurrent).toBe(1);
+    expect(busyFailures).toBe(2);
+    expect(totalCalls).toBe(4);
+    expect(resolvedCols).toEqual([2, 3]);
+    expect(first).toEqual({ regions: [], url: null });
+    expect(second).toEqual({ regions: [], url: null });
+  } finally {
     session.close();
   }
 });

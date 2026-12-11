@@ -37,12 +37,16 @@ const FIT_DEFER_MS = 500;
  * a pane repainting every few tens of milliseconds has always moved past the
  * frame a click names.
  */
-export const LINK_FRAME_HISTORY = 16;
+export const LINK_FRAME_HISTORY = 32;
 export const LINK_FRAME_HISTORY_MS = 3000;
 // Herdr rejects a lookup whose content revision it has moved past; the frame
 // showing its new content arrives within a few milliseconds.
 const LINK_RESOLVE_ATTEMPTS = 3;
 const LINK_RESOLVE_RETRY_WAIT_MS = 250;
+// Herdr processes one endpoint command at a time; brief busy collisions with
+// concurrent scroll/focus RPCs resolve within a few tens of milliseconds.
+const LINK_RESOLVE_BUSY_ATTEMPTS = 4;
+const LINK_RESOLVE_BUSY_RETRY_MS = 35;
 
 type LinkFrame = {
   token: string;
@@ -121,6 +125,7 @@ export class EndpointTerminalSession extends EventEmitter {
   // Newest last; lookups resolve against the frame the viewer names.
   private linkFrames: LinkFrame[] = [];
   private linkFrameWaiters = new Set<() => void>();
+  private linkResolveChain: Promise<unknown> = Promise.resolve();
   private deferredFrame: {
     timer: ReturnType<typeof setTimeout>;
     emit: () => void;
@@ -983,63 +988,106 @@ export class EndpointTerminalSession extends EventEmitter {
     if (!this.negotiation?.methods.includes("pane.link.resolve"))
       return { regions: [], url: null };
     this.client.assertMethod("pane.link.resolve");
-    for (let attempt = 1; ; attempt++) {
-      const latest = this.linkFrames.at(-1)!;
-      if (!sameLinkRows(shown.frame, latest.frame, row, row))
-        throw new Error("Terminal link frame changed");
-      let result: unknown;
-      try {
-        // Optional hover reads must not block focus/scroll or close a healthy terminal.
-        result = await this.client.callEndpoint(
-          "pane.link.resolve",
-          {
-            pane_id: this.paneId,
-            viewport_row: row,
-            col,
-            content_revision: latest.contentRevision,
-            ...(latest.offsetFromBottom === undefined
-              ? {}
-              : { offset_from_bottom: latest.offsetFromBottom }),
-          },
-          1500,
-        );
-      } catch (error) {
-        // Herdr's content runs a surface ahead of the frames that reach the
-        // bridge, so a pane repainting every few tens of milliseconds often
-        // has moved past `latest`. Ask again about the frame that shows it.
+    return this.enqueueLinkResolve(async () => {
+      let revisionAttempts = 0;
+      let busyAttempts = 0;
+      for (;;) {
+        if (this.closed || !this.linkFrames.includes(shown))
+          throw new Error("Terminal link frame changed");
+        const latest = this.linkFrames.at(-1)!;
+        if (!sameLinkRows(shown.frame, latest.frame, row, row))
+          throw new Error("Terminal link frame changed");
+        let result: unknown;
+        try {
+          // Optional hover reads must not block focus/scroll or close a healthy terminal.
+          result = await this.client.callEndpoint(
+            "pane.link.resolve",
+            {
+              pane_id: this.paneId,
+              viewport_row: row,
+              col,
+              content_revision: latest.contentRevision,
+              ...(latest.offsetFromBottom === undefined
+                ? {}
+                : { offset_from_bottom: latest.offsetFromBottom }),
+            },
+            1500,
+          );
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "";
+          // Herdr handles one endpoint command at a time; a scroll or focus RPC
+          // in flight briefly rejects read-only hover lookups.
+          if (/\bstill processing another command\b/i.test(message)) {
+            busyAttempts += 1;
+            if (busyAttempts >= LINK_RESOLVE_BUSY_ATTEMPTS || this.closed)
+              throw error;
+            await this.waitBriefly(LINK_RESOLVE_BUSY_RETRY_MS);
+            if (this.closed || !this.linkFrames.includes(shown))
+              throw new Error("Terminal link frame changed", { cause: error });
+            continue;
+          }
+          // Herdr's content runs a surface ahead of the frames that reach the
+          // bridge, so a pane repainting every few tens of milliseconds often
+          // has moved past `latest`. Ask again about the frame that shows it.
+          revisionAttempts += 1;
+          if (
+            revisionAttempts >= LINK_RESOLVE_ATTEMPTS ||
+            !/\bchanged (?:before|during) link\b/.test(message) ||
+            !(await this.newerLinkFrame(latest)) ||
+            !this.linkFrames.includes(shown)
+          )
+            throw error;
+          continue;
+        }
+        // Herdr answered for exactly `latest` (it rejects any other revision or
+        // viewport); a resize or reconnect since then retired both frames.
+        if (this.closed || !this.linkFrames.includes(latest))
+          throw new Error("Terminal link frame changed");
+        const link = resolvedFrameLink(result, latest.frame, row, col);
+        const first = link.regions[0];
+        const last = link.regions.at(-1);
         if (
-          attempt >= LINK_RESOLVE_ATTEMPTS ||
-          !/\bchanged (?:before|during) link\b/.test(
-            error instanceof Error ? error.message : "",
-          ) ||
-          !(await this.newerLinkFrame(latest)) ||
-          !this.linkFrames.includes(shown)
+          first &&
+          last &&
+          !sameLinkRows(
+            shown.frame,
+            latest.frame,
+            // A region touching a row edge may continue across a soft wrap the
+            // frames do not record, so the neighbouring row decides it as well.
+            first.start_col === 0 ? first.row - 1 : first.row,
+            last.end_col >= latest.frame.width - 2 ? last.row + 1 : last.row,
+          )
         )
-          throw error;
-        continue;
+          throw new Error("Terminal link frame changed");
+        return link;
       }
-      // Herdr answered for exactly `latest` (it rejects any other revision or
-      // viewport); a resize or reconnect since then retired both frames.
-      if (this.closed || !this.linkFrames.includes(latest))
-        throw new Error("Terminal link frame changed");
-      const link = resolvedFrameLink(result, latest.frame, row, col);
-      const first = link.regions[0];
-      const last = link.regions.at(-1);
-      if (
-        first &&
-        last &&
-        !sameLinkRows(
-          shown.frame,
-          latest.frame,
-          // A region touching a row edge may continue across a soft wrap the
-          // frames do not record, so the neighbouring row decides it as well.
-          first.start_col === 0 ? first.row - 1 : first.row,
-          last.end_col >= latest.frame.width - 2 ? last.row + 1 : last.row,
-        )
-      )
-        throw new Error("Terminal link frame changed");
-      return link;
-    }
+    });
+  }
+
+  /** Serializes optional link lookups against each other without blocking scroll/focus commands. */
+  private enqueueLinkResolve<T>(run: () => Promise<T>): Promise<T> {
+    const task = this.linkResolveChain.then(run, run);
+    this.linkResolveChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  private waitBriefly(ms: number): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.linkFrameWaiters.delete(onWake);
+        resolve();
+      };
+      const onWake = () => {
+        if (this.closed) done();
+      };
+      const timer = setTimeout(done, ms);
+      this.linkFrameWaiters.add(onWake);
+    });
   }
 
   /** Whether a frame newer than `frame` arrives (or already has) soon. */

@@ -71,6 +71,12 @@ type SharedTerminalSession = {
    * to size it. Others joining follow it instead of resizing the pane.
    */
   sizer?: ServerWebSocket<unknown> | null;
+  /**
+   * When the last viewer left. The stream stays open in the background so a
+   * viewer switching back is served its live screen without reconnecting.
+   */
+  idleSince: number | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
 };
 
 /** A pane's terminal as Herdr lists it now. */
@@ -125,6 +131,9 @@ export const TERMINAL_MAX_ROWS = 1000;
 // While Herdr is unreachable (a handoff in progress), a closed stream waits
 // this long in total for its pane's terminal to resolve before viewers retry.
 const TERMINAL_RECOVERY_DELAYS_MS = [0, 250, 500, 1_000, 2_000, 4_000];
+// How long a stream nobody views stays open, and how many such streams.
+export const WARM_BACKGROUND_TTL_MS = 10 * 60_000;
+export const MAX_WARM_BACKGROUND_TERMINALS = 24;
 const UNKNOWN_TERMINAL_ERROR = /^no pane found for terminal /;
 const STANDARD_BASE64_RE =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -237,8 +246,20 @@ export function createTerminalBridge(args: {
   ) => Promise<{ text: string; truncated: boolean }>;
   onPaneInput?: (paneId: string) => void;
   onPaneAlternateScreen?: (paneId: string, active: boolean) => void;
+  /** How long an unviewed stream stays open; 0 closes it with its last viewer. */
+  warmBackgroundTtlMs?: number;
+  /** At most this many unviewed streams stay open; the oldest close first. */
+  maxWarmBackgroundTerminals?: number;
 }) {
   const logger = args.logger ?? silentLogger;
+  const warmTtlMs = Math.max(
+    0,
+    args.warmBackgroundTtlMs ?? WARM_BACKGROUND_TTL_MS,
+  );
+  const maxWarm = Math.max(
+    0,
+    args.maxWarmBackgroundTerminals ?? MAX_WARM_BACKGROUND_TERMINALS,
+  );
   const terminals = new Map<ServerWebSocket<unknown>, TerminalSession>();
   const terminalViewers = new Map<
     ServerWebSocket<unknown>,
@@ -256,6 +277,8 @@ export function createTerminalBridge(args: {
   // servers without `scoped_tab_geometry` still starts on the exact tab size.
   const observedGeometries = new Map<string, ObservedPaneGeometry>();
   const sharedTerminals = new Map<string, SharedTerminalSession>();
+  // Streams nobody views that stay open in the background, oldest first.
+  const warmTerminals = new Set<SharedTerminalSession>();
   /** Record a terminal fact as the newest, forgetting the oldest idle ones. */
   function rememberFact<T>(facts: Map<string, T>, terminalId: string, fact: T) {
     facts.delete(terminalId);
@@ -329,6 +352,63 @@ export function createTerminalBridge(args: {
     return knownPanes.get(terminalId) ?? null;
   }
 
+  function clearIdle(shared: SharedTerminalSession) {
+    if (shared.idleTimer) clearTimeout(shared.idleTimer);
+    shared.idleTimer = null;
+    shared.idleSince = null;
+    warmTerminals.delete(shared);
+  }
+
+  /** Close a stream and forget it, whether or not anyone still views it. */
+  function closeShared(shared: SharedTerminalSession) {
+    clearIdle(shared);
+    if (sharedTerminals.get(shared.terminalId) === shared)
+      sharedTerminals.delete(shared.terminalId);
+    shared.thin.close();
+  }
+
+  function evictWarmTerminal(shared: SharedTerminalSession) {
+    if (!warmTerminals.has(shared) || shared.viewers.size > 0) return;
+    logger.debug("warm terminal closed", {
+      connection: args.connectionId ?? "legacy-default",
+      terminal: shared.terminalId,
+      idle_ms: Date.now() - (shared.idleSince ?? Date.now()),
+    });
+    closeShared(shared);
+  }
+
+  /**
+   * The last viewer left: keep the stream open, unsized and unthemed, so a
+   * viewer switching back gets its current screen at once. Frames keep
+   * updating the replay frame; nothing is sent. A stream still connecting
+   * closes instead: finishing its handshake would focus a pane nobody is
+   * looking at any more.
+   */
+  function parkWarm(shared: SharedTerminalSession): boolean {
+    if (
+      disposed ||
+      warmTtlMs <= 0 ||
+      maxWarm <= 0 ||
+      shared.retired ||
+      shared.connecting ||
+      shared.thin.isClosed ||
+      sharedTerminals.get(shared.terminalId) !== shared
+    )
+      return false;
+    clearIdle(shared);
+    shared.sizer = null;
+    shared.themeViewer = null;
+    shared.idleSince = Date.now();
+    shared.idleTimer = setTimeout(() => evictWarmTerminal(shared), warmTtlMs);
+    shared.idleTimer.unref?.();
+    warmTerminals.add(shared);
+    for (const oldest of warmTerminals) {
+      if (warmTerminals.size <= maxWarm) break;
+      evictWarmTerminal(oldest);
+    }
+    return true;
+  }
+
   function fateFromList(
     terminalId: string,
     paneId: string | null,
@@ -388,6 +468,11 @@ export function createTerminalBridge(args: {
       const oldest = retiredTerminals.keys().next().value;
       if (oldest === undefined) break;
       retiredTerminals.delete(oldest);
+    }
+    const warm = sharedTerminals.get(terminalId);
+    if (warm && warm.viewers.size === 0) {
+      warm.retired = true;
+      closeShared(warm);
     }
     knownPanes.delete(terminalId);
     const size = displaySizes.get(terminalId);
@@ -479,11 +564,16 @@ export function createTerminalBridge(args: {
       }
       retireViewers(terminalId, fate, viewers);
     }
-    pruneFacts(new Set(panes.map((pane) => pane.terminalId)));
+    const live = new Set(panes.map((pane) => pane.terminalId));
+    for (const shared of Array.from(warmTerminals))
+      if (!live.has(shared.terminalId)) closeShared(shared);
+    pruneFacts(live);
   }
 
-  /** A pane closed: forget what was remembered about its unviewed terminals. */
+  /** A pane closed: close its unviewed streams and forget their facts. */
   function forgetPane(paneId: string) {
+    for (const shared of Array.from(warmTerminals))
+      if (paneOfTerminal(shared.terminalId) === paneId) closeShared(shared);
     for (const [terminalId, known] of knownPanes) {
       if (known !== paneId || sharedTerminals.has(terminalId)) continue;
       knownPanes.delete(terminalId);
@@ -794,8 +884,11 @@ export function createTerminalBridge(args: {
       ) {
         shared.viewers.delete(ws);
         if (shared.viewers.size === 0) {
-          shared.thin.close();
-          if (sharedTerminals.get(id) === shared) sharedTerminals.delete(id);
+          if (!parkWarm(shared)) {
+            clearIdle(shared);
+            shared.thin.close();
+            if (sharedTerminals.get(id) === shared) sharedTerminals.delete(id);
+          }
         } else {
           if (shared.sizer === ws) handOffSize(shared);
           if (shared.themeViewer === ws) {
@@ -857,6 +950,7 @@ export function createTerminalBridge(args: {
     if (existing) {
       for (const viewer of existing.viewers)
         args.dropCoalesced?.(viewer, terminalCoalesceKey(terminalId));
+      clearIdle(existing);
       existing.thin.close();
       sharedTerminals.delete(terminalId);
     }
@@ -885,6 +979,8 @@ export function createTerminalBridge(args: {
       retired: false,
       themeViewer: null,
       hostTheme: null,
+      idleSince: null,
+      idleTimer: null,
     };
     sharedTerminals.set(terminalId, shared);
     logger.debug("terminal stream connecting", {
@@ -1042,13 +1138,19 @@ export function createTerminalBridge(args: {
     });
     thin.on("error", (error) => {
       shared.lastError = formatError(error);
-      logger.warn("terminal stream error", {
-        connection: args.connectionId ?? "legacy-default",
-        terminal: formatError(terminalId),
-        error: formatError(error),
-      });
+      // An unviewed stream failing affects nobody; it is reopened on demand.
+      (shared.viewers.size > 0 ? logger.warn : logger.debug).call(
+        logger,
+        "terminal stream error",
+        {
+          connection: args.connectionId ?? "legacy-default",
+          terminal: formatError(terminalId),
+          error: formatError(error),
+        },
+      );
     });
     thin.on("close", () => {
+      clearIdle(shared);
       if (clipboardTarget?.session === shared) clipboardTarget = null;
       logger.debug("terminal stream closed", {
         connection: args.connectionId ?? "legacy-default",
@@ -1501,6 +1603,7 @@ export function createTerminalBridge(args: {
             initialPaneIdHint,
           );
           if (attemptIsCurrent()) {
+            clearIdle(shared);
             shared.viewers.add(ws);
             // Before the welcome when the stream is new, so Herdr never
             // promotes this client without colors.
@@ -1738,10 +1841,15 @@ export function createTerminalBridge(args: {
           );
         if (params.paused !== undefined && typeof params.paused !== "boolean")
           return fail("paused must be a boolean");
+        if (params.resync !== undefined && typeof params.resync !== "boolean")
+          return fail("resync must be a boolean");
         if (!stream) return reply({ ok: false });
+        // Resuming sends only changed rows; `resync` asks for a full frame
+        // from a viewer that discarded its screen while paused.
         stream.configure({
           minIntervalMs: interval,
           paused: params.paused as boolean | undefined,
+          resync: params.resync === true,
         });
         return reply({ ok: true, ...stream.settings });
       }
@@ -1874,7 +1982,9 @@ export function createTerminalBridge(args: {
         // Explicit half-page shortcuts use pane.scroll; wheel input reaches
         // mouse-aware apps as pane input.
         const source = params.source === "history" ? "page-key" : "wheel";
-        const claimsGeometry = await maySize(ws, requestedTerminalId);
+        const claimsGeometry =
+          maySizeNow(ws, requestedTerminalId) ??
+          (await maySize(ws, requestedTerminalId));
         if (thin.isClosed) return fail(NO_TERMINAL_ATTACHED_MESSAGE);
         thin.scroll(direction, lines, column, row, source, claimsGeometry);
         return reply({ ok: true });
@@ -1959,8 +2069,12 @@ export function createTerminalBridge(args: {
     disposed = true;
     lifecycleRevision += 1;
     for (const ws of terminalViewers.keys()) detachTerminalViewer(ws);
-    for (const shared of sharedTerminals.values()) shared.thin.close();
+    for (const shared of Array.from(sharedTerminals.values())) {
+      clearIdle(shared);
+      shared.thin.close();
+    }
     sharedTerminals.clear();
+    warmTerminals.clear();
     terminalViewers.clear();
     attachmentTokens.clear();
     focusIntents.clear();

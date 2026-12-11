@@ -84,10 +84,16 @@ export class TerminalFrameStream {
 
   /**
    * Thin this viewer's frames: at most one per `minIntervalMs` (the newest
-   * one), or none while `paused`. Resuming repaints in full, since the
-   * viewer's screen is stale.
+   * one), or none while `paused`. Resuming sends only the rows that changed
+   * against the last frame sent: a viewer that kept its screen catches up
+   * without a repaint, and one that discarded it asks to `resync` (or fails
+   * the delta's `base_seq` check, which resyncs as well).
    */
-  configure(options: { minIntervalMs?: number; paused?: boolean }): void {
+  configure(options: {
+    minIntervalMs?: number;
+    paused?: boolean;
+    resync?: boolean;
+  }): void {
     if (this.disposed) return;
     if (options.minIntervalMs !== undefined) {
       this.minIntervalMs = Math.max(
@@ -97,10 +103,8 @@ export class TerminalFrameStream {
       if (this.intervalTimer) clearTimeout(this.intervalTimer);
       this.intervalTimer = null;
     }
-    if (options.paused !== undefined && options.paused !== this.paused) {
-      this.paused = options.paused;
-      if (!this.paused) this.reset();
-    }
+    if (options.paused !== undefined) this.paused = options.paused;
+    if (options.resync) this.reset();
     this.flush();
   }
 

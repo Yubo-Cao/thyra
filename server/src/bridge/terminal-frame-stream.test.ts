@@ -187,7 +187,7 @@ describe("TerminalFrameStream", () => {
     }
   });
 
-  test("pauses a viewer and repaints in full when it resumes", () => {
+  test("pauses a viewer and resumes with only the rows that changed", () => {
     const { frames, sent } = stream();
     frames.offer(parts(["a", "b", "c"]), meta);
     frames.ack(sent[0].frame_seq as number);
@@ -197,8 +197,54 @@ describe("TerminalFrameStream", () => {
     expect(sent).toHaveLength(1);
     frames.configure({ paused: false });
     expect(sent).toHaveLength(2);
-    expect(sent[1]).toMatchObject({ rows: ["y", "b", "c"] });
+    expect(sent[1]).toMatchObject({
+      base_seq: sent[0].frame_seq,
+      changed: [[0, "y"]],
+    });
+    expect(sent[1]).not.toHaveProperty("rows");
     expect(frames.settings).toEqual({ minIntervalMs: 0, paused: false });
+  });
+
+  test("resumes without a frame when nothing changed while paused", () => {
+    const { frames, sent } = stream();
+    frames.offer(parts(["a", "b", "c"]), meta);
+    frames.ack(sent[0].frame_seq as number);
+    frames.configure({ paused: true });
+    frames.offer(parts(["x", "b", "c"]), meta);
+    frames.offer(parts(["a", "b", "c"]), meta);
+    frames.configure({ paused: false });
+    expect(sent).toHaveLength(1);
+    frames.offer(parts(["a", "B", "c"]), meta);
+    expect(sent[1]).toMatchObject({
+      base_seq: sent[0].frame_seq,
+      changed: [[1, "B"]],
+    });
+  });
+
+  test("resumes in full when asked to resync or when the screen was reset", () => {
+    const { frames, sent } = stream();
+    frames.offer(parts(["a", "b", "c"]), meta);
+    frames.ack(sent[0].frame_seq as number);
+    frames.configure({ paused: true });
+    frames.offer(parts(["x", "b", "c"]), meta);
+    frames.configure({ paused: false, resync: true });
+    expect(sent[1]).toMatchObject({ rows: ["x", "b", "c"] });
+    frames.ack(sent[1].frame_seq as number);
+
+    // A resize while paused resets the viewer's base.
+    frames.configure({ paused: true });
+    frames.reset();
+    frames.offer(parts(["x", "b", "c"]), meta);
+    frames.configure({ paused: false });
+    expect(sent[2]).toMatchObject({ rows: ["x", "b", "c"] });
+    frames.ack(sent[2].frame_seq as number);
+
+    // So does a size change while paused, by itself.
+    frames.configure({ paused: true });
+    frames.offer(parts(["x", "b"]), { ...meta, height: 2 });
+    frames.configure({ paused: false });
+    expect(sent[3]).toMatchObject({ rows: ["x", "b"] });
+    frames.dispose();
   });
 
   test("validates requested intervals", () => {

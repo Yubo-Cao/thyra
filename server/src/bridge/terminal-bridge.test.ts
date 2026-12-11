@@ -150,7 +150,9 @@ test("joining an unclaimed pane follows its sizer until the sizer leaves", async
   }
 });
 describe("display owner enforcement", () => {
-  async function setup() {
+  async function setup(
+    options: Partial<Parameters<typeof createTerminalBridge>[0]> = {},
+  ) {
     const tracker = {
       events: [] as string[],
     };
@@ -176,6 +178,7 @@ describe("display owner enforcement", () => {
       },
       clientLabel: () => "test",
       markRpcError: () => {},
+      ...options,
     });
     const call = async (
       ws: ServerWebSocket<unknown>,
@@ -288,28 +291,43 @@ describe("display owner enforcement", () => {
     }
   });
 
-  test("a follower opening a new stream uses the display owner's last size", async () => {
-    const { bridge, ipad, phone, call, frameWidth } = await setup();
-    try {
-      await call(ipad, "terminal.attach", {
-        terminal_id: "t1",
-        cols: 120,
-        rows: 40,
+  test.each([
+    ["opening a new stream", 0],
+    ["joining the warm stream", undefined],
+  ])(
+    "a follower %s uses the display owner's last size",
+    async (_name, warmBackgroundTtlMs) => {
+      const { bridge, tracker, ipad, phone, call, frameWidth } = await setup({
+        warmBackgroundTtlMs,
       });
-      await call(ipad, "terminal.display", { pane_id: "p1", action: "pin" });
-      await call(ipad, "terminal.detach", { terminal_id: "t1" });
-      expect(bridge.statusTerminals()).toEqual([]);
-      const attach = call(phone, "terminal.attach", {
-        terminal_id: "t1",
-        cols: 45,
-        rows: 30,
-      });
-      expect(await frameWidth(phone)).toBe(120);
-      await attach;
-    } finally {
-      bridge.dispose();
-    }
-  });
+      try {
+        await call(ipad, "terminal.attach", {
+          terminal_id: "t1",
+          cols: 120,
+          rows: 40,
+        });
+        await call(ipad, "terminal.display", { pane_id: "p1", action: "pin" });
+        await call(ipad, "terminal.detach", { terminal_id: "t1" });
+        expect(bridge.statusTerminals()).toEqual(
+          warmBackgroundTtlMs === 0 ? [] : [{ terminal_id: "t1", viewers: 0 }],
+        );
+        tracker.events.length = 0;
+        const attach = call(phone, "terminal.attach", {
+          terminal_id: "t1",
+          cols: 45,
+          rows: 30,
+        });
+        expect(await frameWidth(phone)).toBe(120);
+        await attach;
+        expect(
+          tracker.events.filter((event) => event === "hello"),
+        ).toHaveLength(warmBackgroundTtlMs === 0 ? 1 : 0);
+        expect(tracker.events).not.toContain("resize");
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
 
   test("text previews read a bounded number of lines through the bridge", async () => {
     const reads: [string, number][] = [];
@@ -1391,6 +1409,7 @@ function offlineBridge(
     connects,
     resizes,
     sessions,
+    messages: (ws: ServerWebSocket<unknown>) => messages.get(ws) ?? [],
     frames: (ws: ServerWebSocket<unknown>) =>
       (messages.get(ws) ?? []).filter((line) => line.includes('"terminal":')),
     clear: () => messages.clear(),
@@ -1692,6 +1711,226 @@ describe("remembered terminal facts", () => {
       await visit("dropped");
       expect(lookups.get("kept")).toBe(1);
       expect(lookups.get("dropped")).toBe(2);
+    } finally {
+      harness.restore();
+    }
+  });
+});
+
+describe("warm background terminals", () => {
+  /** A 6x3 frame event whose first row reads `top`. */
+  const screen = (top: string) => {
+    const frame: FrameData = {
+      cells: Array.from({ length: 18 }, (_, i) =>
+        cell(i < top.length ? top[i] : "."),
+      ),
+      width: 6,
+      height: 3,
+      cursor: { x: 0, y: 0, visible: true, shape: 1 },
+      hyperlinks: [],
+    };
+    return {
+      linkFrame: "session:1",
+      seq: 1,
+      width: 6,
+      height: 3,
+      full: true,
+      mouseReporting: false,
+      history: undefined,
+      bytes: Buffer.from(frameToAnsi(frame), "utf8"),
+      parts: frameToAnsiParts(frame),
+      frame,
+    };
+  };
+  const browser = {} as ServerWebSocket<unknown>;
+  const other = {} as ServerWebSocket<unknown>;
+  const attach = (
+    harness: ReturnType<typeof offlineBridge>,
+    ws: ServerWebSocket<unknown>,
+    terminalId: string,
+    params: Record<string, unknown> = {},
+  ) =>
+    harness.call(ws, "terminal.attach", {
+      terminal_id: terminalId,
+      cols: 6,
+      rows: 3,
+      ...params,
+    });
+  const detach = (
+    harness: ReturnType<typeof offlineBridge>,
+    ws: ServerWebSocket<unknown>,
+    terminalId: string,
+  ) => harness.call(ws, "terminal.detach", { terminal_id: terminalId });
+  const visit = async (
+    harness: ReturnType<typeof offlineBridge>,
+    terminalId: string,
+  ) => {
+    await attach(harness, browser, terminalId);
+    await detach(harness, browser, terminalId);
+  };
+  const ids = (harness: ReturnType<typeof offlineBridge>) =>
+    harness.bridge
+      .statusTerminals()
+      .map((terminal) => terminal.terminal_id)
+      .sort();
+
+  test("switching back serves the live screen without reconnecting or resizing", async () => {
+    const harness = offlineBridge();
+    try {
+      await attach(harness, browser, "t1", { frame_delta: true });
+      const [session] = harness.sessions;
+      session.emit("terminal", screen("before"));
+      await detach(harness, browser, "t1");
+      expect(session.isClosed).toBe(false);
+      expect(harness.bridge.statusTerminals()).toEqual([
+        { terminal_id: "t1", viewers: 0 },
+      ]);
+
+      // Output while nobody watches is kept, not sent.
+      harness.clear();
+      session.emit("terminal", screen("after"));
+      expect(harness.frames(browser)).toEqual([]);
+
+      await attach(harness, browser, "t1", { frame_delta: true });
+      expect(harness.connects).toHaveLength(1);
+      expect(harness.resizes).toEqual([]);
+      const frames = harness.frames(browser).map((line) => JSON.parse(line));
+      expect(frames).toHaveLength(1);
+      expect(frames[0].terminal).toMatchObject({
+        terminal_id: "t1",
+        rows: frameToAnsiParts(screen("after").frame).rows,
+      });
+
+      // A page without row updates gets the same screen as a repaint.
+      harness.clear();
+      await detach(harness, browser, "t1");
+      await attach(harness, browser, "t1");
+      expect(harness.connects).toHaveLength(1);
+      expect(
+        harness.frames(browser).map((line) => JSON.parse(line).terminal.bytes),
+      ).toEqual([screen("after").bytes.toString("base64")]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("an unviewed terminal holds no size: the next viewer sizes it", async () => {
+    const harness = offlineBridge();
+    try {
+      await attach(harness, browser, "t1", { cols: 100, rows: 30 });
+      await detach(harness, browser, "t1");
+      await attach(harness, other, "t1", { cols: 80, rows: 24 });
+      expect(harness.connects).toHaveLength(1);
+      expect(harness.resizes).toEqual([[80, 24]]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("an unviewed terminal closes after the idle time", async () => {
+    const harness = offlineBridge({ warmBackgroundTtlMs: 20 });
+    try {
+      await visit(harness, "t1");
+      const [session] = harness.sessions;
+      expect(session.isClosed).toBe(false);
+      await waitForCondition(
+        () => session.isClosed,
+        "timed out waiting for the warm terminal to close",
+      );
+      expect(harness.bridge.statusTerminals()).toEqual([]);
+      await attach(harness, browser, "t1");
+      expect(harness.connects).toHaveLength(2);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("viewing a warm terminal again stops its idle timer", async () => {
+    const harness = offlineBridge({ warmBackgroundTtlMs: 20 });
+    try {
+      await visit(harness, "t1");
+      await attach(harness, browser, "t1");
+      await Bun.sleep(40);
+      expect(harness.sessions[0].isClosed).toBe(false);
+      expect(harness.bridge.statusTerminals()).toEqual([
+        { terminal_id: "t1", viewers: 1 },
+      ]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("the least recently viewed terminals close past the limit", async () => {
+    const harness = offlineBridge({ maxWarmBackgroundTerminals: 2 });
+    try {
+      await visit(harness, "t1");
+      await visit(harness, "t2");
+      await visit(harness, "t1");
+      await visit(harness, "t3");
+      expect(harness.connects).toHaveLength(3);
+      expect(ids(harness)).toEqual(["t1", "t3"]);
+      expect(harness.sessions.map((session) => session.isClosed)).toEqual([
+        false,
+        true,
+        false,
+      ]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("an idle time of 0 closes a terminal with its last viewer", async () => {
+    const harness = offlineBridge({ warmBackgroundTtlMs: 0 });
+    try {
+      await visit(harness, "t1");
+      expect(harness.sessions[0].isClosed).toBe(true);
+      expect(harness.bridge.statusTerminals()).toEqual([]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("a closed pane, a terminal Herdr dropped, and dispose close warm terminals", async () => {
+    let panes = [
+      { paneId: "p1", terminalId: "t1" },
+      { paneId: "p2", terminalId: "t2" },
+      { paneId: "p3", terminalId: "t3" },
+    ];
+    const harness = offlineBridge({ listPaneTerminals: async () => panes });
+    try {
+      for (const id of ["t1", "t2", "t3"]) await visit(harness, id);
+      const [t1, t2, t3] = harness.sessions;
+      Object.defineProperty(t1, "currentPaneId", { value: "p1" });
+
+      harness.bridge.forgetPane("p1");
+      expect(t1.isClosed).toBe(true);
+      expect(ids(harness)).toEqual(["t2", "t3"]);
+
+      panes = panes.filter((pane) => pane.terminalId !== "t2");
+      await harness.bridge.reconcileTerminals("test");
+      expect(t2.isClosed).toBe(true);
+      expect(ids(harness)).toEqual(["t3"]);
+
+      harness.bridge.dispose();
+      expect(t3.isClosed).toBe(true);
+      expect(harness.bridge.statusTerminals()).toEqual([]);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  test("a warm terminal whose stream closes is forgotten without notifying anyone", async () => {
+    const harness = offlineBridge();
+    try {
+      await attach(harness, browser, "t1");
+      await detach(harness, browser, "t1");
+      harness.clear();
+      harness.sessions[0].emit("close");
+      expect(harness.bridge.statusTerminals()).toEqual([]);
+      await Bun.sleep(5);
+      expect(harness.messages(browser)).toEqual([]);
+      await attach(harness, browser, "t1");
+      expect(harness.connects).toHaveLength(2);
     } finally {
       harness.restore();
     }
