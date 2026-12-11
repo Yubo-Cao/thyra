@@ -301,7 +301,7 @@ struct SSHConnectionStateMachine {
 
         case .userAuthentication(var state):
             // In this state we tolerate receiving user auth messages.
-            guard let message = try state.parser.nextPacket() else {
+            guard let message = try state.parser.nextPacket(keyboardInteractive: state.userAuthStateMachine.isKeyboardInteractive) else {
                 self.state = .userAuthentication(state)
                 return nil
             }
@@ -332,6 +332,11 @@ struct SSHConnectionStateMachine {
                 let result = try state.receiveUserAuthFailure(message)
                 self.state = .userAuthentication(state)
                 return result
+
+            case .userAuthInfoRequest(let challenge):
+                let answers = try state.userAuthStateMachine.receiveUserAuthInfoRequest(challenge)
+                self.state = .userAuthentication(state)
+                return .possibleFutureMessage(answers.map { SSHMultiMessage(.userAuthInfoResponse(.init(answers: $0))) })
 
             case .userAuthBanner(let message):
                 let result = try state.receiveUserAuthBanner(message)
@@ -849,6 +854,11 @@ struct SSHConnectionStateMachine {
 
             case .userAuthFailure(let message):
                 try state.writeUserAuthFailure(message, into: &buffer)
+                self.state = .userAuthentication(state)
+
+            case .userAuthInfoResponse:
+                try state.userAuthStateMachine.sendUserAuthInfoResponse()
+                try state.serializer.serialize(message: message, to: &buffer)
                 self.state = .userAuthentication(state)
 
             case .userAuthPKOK(let message):

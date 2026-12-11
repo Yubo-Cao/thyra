@@ -36,12 +36,18 @@ struct UserAuthenticationStateMachine {
 }
 
 private extension UserAuthenticationStateMachine {
+    enum KeyboardInteractiveRound {
+        case inactive
+        case awaitingChallenge
+        case answering
+    }
+
     enum State {
         /// In this state, we have not received any user auth messages yet
         case idle
         case awaitingServiceAcceptance
         case awaitingNextRequest
-        case awaitingResponses(Int)
+        case awaitingResponses(Int, KeyboardInteractiveRound = .inactive)
         case authenticationSucceeded
         case authenticationFailed
     }
@@ -123,7 +129,7 @@ extension UserAuthenticationStateMachine {
             self.state = .awaitingResponses(1)
             return self.nextAuthResponse(request: message, delegate: delegate)
 
-        case (.server(let delegate), .awaitingResponses(let pending)):
+        case (.server(let delegate), .awaitingResponses(let pending, _)):
             self.state = .awaitingResponses(pending + 1)
             return self.nextAuthResponse(request: message, delegate: delegate)
 
@@ -149,6 +155,8 @@ extension UserAuthenticationStateMachine {
     /// If this method completes without throwing, user auth has completed.
     mutating func receiveUserAuthSuccess() throws {
         switch (self.delegate, self.state) {
+        case (.client, .awaitingResponses(_, .answering)):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "auth success during a challenge")
         case (.client, .awaitingResponses):
             // Great, we got a response, and it's a success! Disregard all future responses
             self.state = .authenticationSucceeded
@@ -169,11 +177,13 @@ extension UserAuthenticationStateMachine {
 
     mutating func receiveUserAuthFailure(_ message: SSHMessage.UserAuthFailureMessage) throws -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?>? {
         switch (self.delegate, self.state) {
-        case (.client(let delegate), .awaitingResponses(let responseCount)):
+        case (.client, .awaitingResponses(_, .answering)):
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "auth failure during a challenge")
+        case (.client(let delegate), .awaitingResponses(let responseCount, _)):
             // Ok, the server didn't like that much. Let's try another one.
             self.state = .awaitingNextRequest
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
-            return self.requestNextAuthRequest(methods: .init(message), delegate: delegate)
+            return self.requestNextAuthRequest(methods: .init(message), partialSuccess: message.partialSuccess, delegate: delegate)
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -187,6 +197,40 @@ extension UserAuthenticationStateMachine {
             // Servers may never receive user auth failure messages.
             throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "client sent user auth failure")
         }
+    }
+
+    var isKeyboardInteractive: Bool {
+        switch self.state {
+        case .awaitingResponses(_, .awaitingChallenge), .awaitingResponses(_, .answering): return true
+        default: return false
+        }
+    }
+
+    mutating func receiveUserAuthInfoRequest(_ challenge: NIOSSHKeyboardInteractiveChallenge) throws -> EventLoopFuture<[String]> {
+        guard case .awaitingResponses(1, .awaitingChallenge) = self.state,
+              case .client(let delegate) = self.delegate,
+              let responder = delegate as? NIOSSHKeyboardInteractiveDelegate else {
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unexpected keyboard-interactive challenge")
+        }
+
+        self.state = .awaitingResponses(1, .answering)
+        let count = challenge.prompts.count
+        guard count > 0 else { return self.loop.makeSucceededFuture([]) }
+        let promise = self.loop.makePromise(of: [String].self)
+        responder.respond(to: challenge, responsePromise: promise)
+        return promise.futureResult.flatMapThrowing { answers in
+            guard answers.count == count else {
+                throw NIOSSHError.invalidSSHMessage(reason: "incorrect keyboard-interactive response count")
+            }
+            return answers
+        }
+    }
+
+    mutating func sendUserAuthInfoResponse() throws {
+        guard case .awaitingResponses(1, .answering) = self.state else {
+            throw NIOSSHError.protocolViolation(protocolName: Self.protocolName, violation: "unexpected keyboard-interactive response")
+        }
+        self.state = .awaitingResponses(1, .awaitingChallenge)
     }
 
     mutating func receiveUserAuthBanner(_: SSHMessage.UserAuthBannerMessage) throws {
@@ -241,10 +285,14 @@ extension UserAuthenticationStateMachine {
         }
     }
 
-    mutating func sendUserAuthRequest(_: SSHMessage.UserAuthRequestMessage) {
+    mutating func sendUserAuthRequest(_ message: SSHMessage.UserAuthRequestMessage) {
         switch (self.delegate, self.state) {
         case (.client, .awaitingNextRequest):
-            self.state = .awaitingResponses(1)
+            if case .keyboardInteractive = message.method {
+                self.state = .awaitingResponses(1, .awaitingChallenge)
+            } else {
+                self.state = .awaitingResponses(1)
+            }
         case (.client, .idle),
              (.client, .awaitingServiceAcceptance):
             preconditionFailure("Sent an auth request without asking us first")
@@ -268,7 +316,7 @@ extension UserAuthenticationStateMachine {
             preconditionFailure("Server sent an auth response prior to receiving an auth request")
         case (.server, .awaitingNextRequest):
             preconditionFailure("Too many auth responses sent")
-        case (.server, .awaitingResponses(let responseCount)):
+        case (.server, .awaitingResponses(let responseCount, _)):
             if responseCount > 1 {
                 self.state = .awaitingResponses(responseCount - 1)
             } else {
@@ -320,7 +368,7 @@ extension UserAuthenticationStateMachine {
             preconditionFailure("Server sent an auth response prior to receiving an auth request")
         case (.server, .awaitingNextRequest):
             preconditionFailure("Too many auth responses sent")
-        case (.server, .awaitingResponses(let responseCount)):
+        case (.server, .awaitingResponses(let responseCount, _)):
             if success {
                 self.state = .authenticationSucceeded
             } else if responseCount > 1 {
@@ -380,9 +428,13 @@ extension UserAuthenticationStateMachine {
 // MARK: Interacting with client delegate
 
 private extension UserAuthenticationStateMachine {
-    func requestNextAuthRequest(methods: NIOSSHAvailableUserAuthenticationMethods, delegate: NIOSSHClientUserAuthenticationDelegate) -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?> {
+    func requestNextAuthRequest(methods: NIOSSHAvailableUserAuthenticationMethods, partialSuccess: Bool = false, delegate: NIOSSHClientUserAuthenticationDelegate) -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?> {
         let promise = self.loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
-        delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+        if let interactive = delegate as? NIOSSHKeyboardInteractiveDelegate {
+            interactive.nextAuthenticationType(availableMethods: methods, partialSuccess: partialSuccess, nextChallengePromise: promise)
+        } else {
+            delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+        }
 
         // The explicit capture list is here to force a copy of the buffer, rather than capturing self.
         return promise.futureResult.flatMapThrowing { [sessionID = self.sessionID] request in
@@ -475,8 +527,8 @@ private extension UserAuthenticationStateMachine {
             // For now we do a shortcut: we just say that all non-certificate keys are acceptable, rather than ask the delegate.
             return self.loop.makeSucceededFuture(.publicKeyOK(.init(key: key)))
 
-        case .publicKey(.unknown):
-            // We don't known the algorithm, the auth attempt has failed.
+        case .keyboardInteractive, .publicKey(.unknown):
+            // The server does not implement this method or key algorithm.
             return self.loop.makeSucceededFuture(.failure(.init(authentications: delegate.supportedAuthenticationMethods.strings, partialSuccess: false)))
 
         case .none:

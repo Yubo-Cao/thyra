@@ -18,7 +18,7 @@ import NIOCore
 /// Note: SSH certificate authentication is supported through the publicKey method,
 /// not as a separate authentication method. When using certificates, the publicKey
 /// method is used with a certified key.
-public struct NIOSSHAvailableUserAuthenticationMethods: OptionSet {
+public struct NIOSSHAvailableUserAuthenticationMethods: OptionSet, Sendable {
     public var rawValue: UInt8
 
     public init(rawValue: UInt8) {
@@ -28,8 +28,9 @@ public struct NIOSSHAvailableUserAuthenticationMethods: OptionSet {
     public static let publicKey: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 0)
     public static let password: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 1)
     public static let hostBased: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 2)
+    public static let keyboardInteractive: NIOSSHAvailableUserAuthenticationMethods = .init(rawValue: 1 << 3)
 
-    public static let all: NIOSSHAvailableUserAuthenticationMethods = [.publicKey, .password, .hostBased]
+    public static let all: NIOSSHAvailableUserAuthenticationMethods = [.publicKey, .password, .hostBased, .keyboardInteractive]
 }
 
 extension NIOSSHAvailableUserAuthenticationMethods {
@@ -42,6 +43,8 @@ extension NIOSSHAvailableUserAuthenticationMethods {
                 self.insert(.publicKey)
             case "password":
                 self.insert(.password)
+            case "keyboard-interactive":
+                self.insert(.keyboardInteractive)
             case "hostbased":
                 self.insert(.hostBased)
             default:
@@ -51,6 +54,7 @@ extension NIOSSHAvailableUserAuthenticationMethods {
         }
     }
 
+    // This list is used for server advertisements. Keyboard-interactive is client-only.
     internal var strings: [Substring] {
         guard self != .init() else {
             return []
@@ -159,6 +163,7 @@ public struct NIOSSHUserAuthenticationOffer {
 
 public extension NIOSSHUserAuthenticationOffer {
     enum Offer {
+        case keyboardInteractive
         case privateKey(PrivateKey)
         case password(Password)
         case hostBased(HostBased)
@@ -206,6 +211,8 @@ extension SSHMessage.UserAuthRequestMessage {
         self.service = "ssh-connection"
 
         switch request.offer {
+        case .keyboardInteractive:
+            self.method = .keyboardInteractive(languageTag: "", submethods: "")
         case .privateKey(let privateKeyRequest):
             let dataToSign = UserAuthSignablePayload(
                 sessionIdentifier: sessionID,

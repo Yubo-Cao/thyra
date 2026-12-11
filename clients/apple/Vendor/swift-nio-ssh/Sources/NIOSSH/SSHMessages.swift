@@ -38,6 +38,8 @@ enum SSHMessage: Equatable {
     case userAuthSuccess
     case userAuthBanner(UserAuthBannerMessage)
     case userAuthPKOK(UserAuthPKOKMessage)
+    case userAuthInfoRequest(NIOSSHKeyboardInteractiveChallenge)
+    case userAuthInfoResponse(UserAuthInfoResponse)
     case globalRequest(GlobalRequestMessage)
     case requestSuccess(RequestSuccessMessage)
     case requestFailure
@@ -146,6 +148,7 @@ extension SSHMessage {
             case none
             case publicKey(PublicKeyAuthType)
             case password(String)
+            case keyboardInteractive(languageTag: String, submethods: String)
         }
 
         enum PublicKeyAuthType: Equatable {
@@ -186,6 +189,12 @@ extension SSHMessage {
         static let id: UInt8 = 60
 
         var key: NIOSSHPublicKey
+    }
+
+    // Protocol errors can interpolate unexpected messages. Never describe credential contents.
+    struct UserAuthInfoResponse: Equatable, CustomDebugStringConvertible {
+        let answers: [String]
+        var debugDescription: String { "SSH_MSG_USERAUTH_INFO_RESPONSE" }
     }
 
     struct GlobalRequestMessage: Equatable {
@@ -365,7 +374,7 @@ extension ByteBuffer {
     ///
     /// This function will consume as many bytes as the message should require. If it cannot read enough bytes,
     /// it will return nil.
-    mutating func readSSHMessage() throws -> SSHMessage? {
+    mutating func readSSHMessage(keyboardInteractive: Bool = false) throws -> SSHMessage? {
         try self.rewindOnNilOrError { `self` in
             guard let type = self.readInteger(as: UInt8.self) else {
                 return nil
@@ -436,6 +445,9 @@ extension ByteBuffer {
                     return nil
                 }
                 return .userAuthBanner(message)
+            // RFC 4256 INFO_REQUEST and RFC 4252 PK_OK both use message number 60.
+            case SSHMessage.UserAuthPKOKMessage.id where keyboardInteractive:
+                return self.readUserAuthInfoRequest().map(SSHMessage.userAuthInfoRequest)
             case SSHMessage.UserAuthPKOKMessage.id:
                 guard let message = try self.readUserAuthPKOKMessage() else {
                     return nil
@@ -676,6 +688,10 @@ extension ByteBuffer {
                 }
 
                 method = .password(password)
+            case "keyboard-interactive":
+                guard let languageTag = self.readSSHStringAsString(),
+                      let submethods = self.readSSHStringAsString() else { return nil }
+                method = .keyboardInteractive(languageTag: languageTag, submethods: submethods)
             case "publickey":
                 guard
                     let expectSignature = self.readSSHBoolean(),
@@ -745,6 +761,22 @@ extension ByteBuffer {
 
             return SSHMessage.UserAuthBannerMessage(message: message, languageTag: languageTag)
         }
+    }
+
+    private mutating func readUserAuthInfoRequest() -> NIOSSHKeyboardInteractiveChallenge? {
+        guard let name = self.readSSHStringAsString(),
+              let instruction = self.readSSHStringAsString(),
+              let languageTag = self.readSSHStringAsString(),
+              let count = self.readInteger(as: UInt32.self),
+              count <= self.readableBytes / 5 else { return nil }
+
+        var prompts: [NIOSSHKeyboardInteractiveChallenge.Prompt] = []
+        for _ in 0..<count {
+            guard let text = self.readSSHStringAsString(), !text.isEmpty,
+                  let echo = self.readSSHBoolean() else { return nil }
+            prompts.append(.init(text: text, echo: echo))
+        }
+        return .init(name: name, instruction: instruction, languageTag: languageTag, prompts: prompts)
     }
 
     mutating func readUserAuthPKOKMessage() throws -> SSHMessage.UserAuthPKOKMessage? {
@@ -1167,6 +1199,22 @@ extension ByteBuffer {
         case .userAuthBanner(let message):
             writtenBytes += self.writeInteger(SSHMessage.UserAuthBannerMessage.id)
             writtenBytes += self.writeUserAuthBannerMessage(message)
+        case .userAuthInfoRequest(let message):
+            writtenBytes += self.writeInteger(60 as UInt8)
+            writtenBytes += self.writeSSHString(message.name.utf8)
+            writtenBytes += self.writeSSHString(message.instruction.utf8)
+            writtenBytes += self.writeSSHString(message.languageTag.utf8)
+            writtenBytes += self.writeInteger(UInt32(message.prompts.count))
+            for prompt in message.prompts {
+                writtenBytes += self.writeSSHString(prompt.text.utf8)
+                writtenBytes += self.writeSSHBoolean(prompt.echo)
+            }
+        case .userAuthInfoResponse(let response):
+            writtenBytes += self.writeInteger(61 as UInt8)
+            writtenBytes += self.writeInteger(UInt32(response.answers.count))
+            for answer in response.answers {
+                writtenBytes += self.writeSSHString(answer.utf8)
+            }
         case .userAuthPKOK(let message):
             writtenBytes += self.writeInteger(SSHMessage.UserAuthPKOKMessage.id)
             writtenBytes += self.writeUserAuthPKOKMessage(message)
@@ -1295,6 +1343,10 @@ extension ByteBuffer {
         writtenBytes += self.writeSSHString(message.service.utf8)
 
         switch message.method {
+        case .keyboardInteractive(let languageTag, let submethods):
+            writtenBytes += self.writeSSHString("keyboard-interactive".utf8)
+            writtenBytes += self.writeSSHString(languageTag.utf8)
+            writtenBytes += self.writeSSHString(submethods.utf8)
         case .none:
             writtenBytes += self.writeSSHString("none".utf8)
         case .password(let password):

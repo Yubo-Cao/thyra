@@ -98,6 +98,10 @@ public final class SSHAuthenticationMethod: NIOSSHClientUserAuthenticationDelega
                     nextChallengePromise.fail(SSHClientError.unsupportedPasswordAuthentication)
                     return
                 }
+            case .keyboardInteractive:
+                // Interactive challenges require a NIOSSHKeyboardInteractiveDelegate.
+                nextChallengePromise.fail(SSHClientError.allAuthenticationOptionsFailed)
+                return
             case .hostBased:
                 guard availableMethods.contains(.hostBased) else {
                     nextChallengePromise.fail(SSHClientError.unsupportedHostBasedAuthentication)

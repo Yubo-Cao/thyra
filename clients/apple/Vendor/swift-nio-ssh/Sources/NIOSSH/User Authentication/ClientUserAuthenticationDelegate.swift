@@ -36,3 +36,33 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
     ///     - nextChallengePromise: An `EventLoopPromise` to be fulfilled with the next authentication offer.
     func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>)
 }
+
+/// A client that offers keyboard-interactive authentication answers one RFC 4256 round at a time.
+public protocol NIOSSHKeyboardInteractiveDelegate: NIOSSHClientUserAuthenticationDelegate {
+    /// A partial success means that the last factor was accepted and the server requires another.
+    func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods, partialSuccess: Bool,
+                                nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>)
+
+    /// Complete with one answer per prompt, in order, or fail the promise to abort the login.
+    func respond(to challenge: NIOSSHKeyboardInteractiveChallenge, responsePromise: EventLoopPromise<[String]>)
+}
+
+public extension NIOSSHKeyboardInteractiveDelegate {
+    func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+                                nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
+        self.nextAuthenticationType(availableMethods: availableMethods, partialSuccess: false,
+                                    nextChallengePromise: nextChallengePromise)
+    }
+}
+
+public struct NIOSSHKeyboardInteractiveChallenge: Equatable, Sendable {
+    public struct Prompt: Equatable, Sendable {
+        public let text: String
+        public let echo: Bool
+    }
+
+    public let name: String
+    public let instruction: String
+    public let languageTag: String
+    public let prompts: [Prompt]
+}
