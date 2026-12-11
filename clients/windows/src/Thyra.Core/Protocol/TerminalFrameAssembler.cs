@@ -12,9 +12,9 @@ public sealed class TerminalFrameAssembler
     private const int InitialCapacity = 1024;
     private const int MaxRetainedBytes = 256 * 1024;
 
-    private sealed class FrameState(int seq, string[] rows, string tail)
+    private sealed class FrameState(long seq, string[] rows, string tail)
     {
-        public int LastSeq = seq;
+        public long LastSeq = seq;
         public string[] Rows = rows;
         public string Tail = tail;
     }
@@ -43,13 +43,16 @@ public sealed class TerminalFrameAssembler
                 return plain.TryGetBytesFromBase64(out var bytes) ? (bytes, false) : (null, true);
             }
 
-            if (frame.Number("frame_seq") is not int seq)
+            if (frame.FrameSequence("frame_seq") is not long seq)
                 return (null, false);
 
+            _frames.TryGetValue(terminalId, out var previous);
             var rows = frame.Field("rows");
             var tail = frame.Field("tail");
             if (rows.ValueKind == JsonValueKind.Array)
             {
+                if (previous is not null && seq <= previous.LastSeq)
+                    return (null, false);
                 if (tail.ValueKind != JsonValueKind.String)
                     return LoseBase(terminalId);
 
@@ -76,8 +79,8 @@ public sealed class TerminalFrameAssembler
             }
 
             var changed = frame.Field("changed");
-            if (!_frames.TryGetValue(terminalId, out var previous)
-                || frame.Number("base_seq") != previous.LastSeq || seq <= previous.LastSeq
+            if (previous is null
+                || frame.FrameSequence("base_seq") != previous.LastSeq || seq <= previous.LastSeq
                 || changed.ValueKind != JsonValueKind.Array
                 || tail.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String))
                 return LoseBase(terminalId);

@@ -68,9 +68,12 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private Cursor? _prevCursor;
     private TerminalThemePalette? _prevPalette;
     private float _prevOpacity;
+    private uint _prevBackground;
+    private uint _prevCursorColor;
     private bool _clearType;
     private bool? _darkTextTheme;
     private nint _monitor;
+    private PixelGeometry _pixelGeometry;
     private IDWriteRenderingParams? _textParams;
     private IDWriteRenderingParams? _atlasParams;
 
@@ -85,6 +88,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private GlyphAtlas? _atlas;
     private SpriteVisual? _compositionVisual;
     private CompositionSurfaceBrush? _compositionBrush;
+    private ICompositionSurface? _compositionSurface;
     private string? _fontFamily;
     private float _fontSize;
     private float _fontHeight;
@@ -99,7 +103,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private bool _warp;
 
     private readonly record struct Cursor(int Column, int Row, int Span, byte Shape);
-    private readonly record struct CachedLayout(string Text, IDWriteTextLayout Layout, bool FitsGrid);
+    private readonly record struct CachedLayout(string Text, IDWriteTextLayout Layout, bool FitsGrid, float Width);
 
     private sealed class LayoutCache
     {
@@ -173,6 +177,15 @@ internal sealed class D2DTerminalRenderer : IDisposable
     public int AtlasKilobytes => _atlas?.Kilobytes ?? 0;
     public bool IsReady => _target is not null;
     public bool IsHardware => IsReady && !_warp;
+
+    public (int Columns, int Rows) GridSize()
+    {
+        int width = (int)_width - 2 * (int)MathF.Round(GridLeft * _scaleX);
+        int height = (int)_height - 2 * (int)MathF.Round(GridTop * _scaleY);
+        int cellWidth = Math.Max(1, (int)MathF.Round(CellWidth * _scaleX));
+        int cellHeight = Math.Max(1, (int)MathF.Round(CellHeight * _scaleY));
+        return (Math.Clamp(width / cellWidth, 2, 1000), Math.Clamp(height / cellHeight, 1, 1000));
+    }
 
     public void SetFont(string family, float size, float lineHeight, float scaleX, float scaleY, bool enableLigatures)
     {
@@ -316,8 +329,8 @@ internal sealed class D2DTerminalRenderer : IDisposable
                     _attached = false;
                 }
                 var compositor = ElementCompositionPreview.GetElementVisual(_compositionHost).Compositor;
-                var surface = GetCompositionSurface(compositor, chain.NativePointer);
-                _compositionBrush = compositor.CreateSurfaceBrush(surface);
+                _compositionSurface = GetCompositionSurface(compositor, chain.NativePointer);
+                _compositionBrush = compositor.CreateSurfaceBrush(_compositionSurface);
                 _compositionBrush.Stretch = CompositionStretch.None;
                 _compositionBrush.HorizontalAlignmentRatio = 0;
                 _compositionBrush.VerticalAlignmentRatio = 0;
@@ -377,18 +390,33 @@ internal sealed class D2DTerminalRenderer : IDisposable
 
     private void ReleaseCompositionVisual()
     {
-        if (_compositionVisual is not null)
+        try
         {
-            ElementCompositionPreview.SetElementChildVisual(_compositionHost, null);
-            _compositionVisual.Brush = null;
-            _compositionVisual.Dispose();
-            _compositionVisual = null;
+            if (_compositionVisual is not null)
+            {
+                ElementCompositionPreview.SetElementChildVisual(_compositionHost, null);
+                _compositionVisual.Brush = null;
+            }
+            if (_compositionBrush is not null)
+                _compositionBrush.Surface = null;
         }
-        if (_compositionBrush is not null)
+        catch (Exception error) when (error is COMException || IsDeviceLoss(error))
         {
-            _compositionBrush.Surface = null;
-            _compositionBrush.Dispose();
+            System.Diagnostics.Debug.WriteLine(error);
+        }
+        finally
+        {
+            _compositionVisual?.Dispose();
+            _compositionBrush?.Dispose();
+            // Each surface was created for this swap chain and has a private projection.
+            if (_compositionSurface is IDisposable closeable)
+                closeable.Dispose();
+            else if (_compositionSurface is WinRT.IWinRTObject projected)
+                projected.NativeObject.Dispose();
+
+            _compositionVisual = null;
             _compositionBrush = null;
+            _compositionSurface = null;
         }
     }
 
@@ -415,13 +443,13 @@ internal sealed class D2DTerminalRenderer : IDisposable
 
     public bool Draw(
         ThyraTermMeta meta, ReadOnlySpan<ThyraTermCell> cells, ReadOnlySpan<byte> utf8, ReadOnlySpan<ulong> rowHashes,
-        TerminalThemePalette theme, float opacity, TerminalSelection? selection, bool focused, bool cursorOn,
+        TerminalThemePalette theme, TerminalFrameColors? colors, float opacity, TerminalSelection? selection, bool focused, bool cursorOn,
         bool enableClearType)
     {
         if (_context is not { } context || _target is null)
             return false;
 
-        ConfigureText(context, !_translucent && enableClearType, theme.IsDark);
+        ConfigureText(context, enableClearType && !_translucent && opacity >= 0.999f, theme.IsDark);
         _sceneBitmap ??= context.CreateBitmap(new SizeI((int)_width, (int)_height), 0, 0,
             new BitmapProperties1(new PixelFormat(BufferFormat,
                 _translucent ? Vortice.DCommon.AlphaMode.Premultiplied : Vortice.DCommon.AlphaMode.Ignore),
@@ -429,12 +457,14 @@ internal sealed class D2DTerminalRenderer : IDisposable
         int cols = (int)meta.Cols;
         int rows = (int)meta.Rows;
         var cursor = GetCursor(meta, cells, focused, cursorOn);
+        uint backgroundArgb = colors?.Background ?? theme.BackgroundArgb;
+        uint cursorColor = colors?.Cursor ?? theme.CursorArgb;
         bool full = !_sceneValid || _prevCols != cols || _prevRows != rows ||
-            _prevPalette != theme || _prevOpacity != opacity;
+            _prevPalette != theme || _prevOpacity != opacity || _prevBackground != backgroundArgb;
         bool haveHashes = rowHashes.Length == rows;
         bool compareHashes = haveHashes && _haveRowHashes;
         bool sceneChanged = false;
-        var background = Color(theme.BackgroundArgb, _translucent ? opacity : 1);
+        var background = Color(backgroundArgb, _translucent ? opacity : 1);
 
         context.Target = _sceneBitmap;
         context.TextAntialiasMode = _clearType ? Vortice.Direct2D1.TextAntialiasMode.Cleartype
@@ -443,9 +473,8 @@ internal sealed class D2DTerminalRenderer : IDisposable
         {
             for (int row = 0; row < rows; row++)
             {
-                bool cursorChanged = cursor != _prevCursor && (cursor?.Row == row || _prevCursor?.Row == row);
                 bool selectionChanged = SelectionInRow(selection, row, cols) != SelectionInRow(_prevSelection, row, cols);
-                if (!full && compareHashes && rowHashes[row] == _prevRowHashes[row] && !cursorChanged && !selectionChanged)
+                if (!full && compareHashes && rowHashes[row] == _prevRowHashes[row] && !selectionChanged)
                     continue;
 
                 if (!sceneChanged)
@@ -480,7 +509,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
                 context.EndDraw().CheckError();
         }
 
-        if (!sceneChanged && cursor == _prevCursor)
+        if (!sceneChanged && cursor == _prevCursor && (cursor is null || cursorColor == _prevCursorColor))
             return false;
 
         context.Target = _target;
@@ -492,7 +521,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
             context.DrawBitmap(_sceneBitmap, null, 1, InterpolationMode.NearestNeighbor, null, null);
             context.PrimitiveBlend = PrimitiveBlend.SourceOver;
             if (cursor is { } visible)
-                DrawCursor(context, visible.Column, visible.Row, visible.Span, visible.Shape, theme.CursorArgb);
+                DrawCursor(context, visible.Column, visible.Row, visible.Span, visible.Shape, cursorColor);
         }
         finally
         {
@@ -508,6 +537,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
         }
         _haveRowHashes = haveHashes;
         _sceneValid = true;
+        (_prevBackground, _prevCursorColor) = (backgroundArgb, cursorColor);
         (_prevCols, _prevRows, _prevPalette, _prevOpacity, _prevSelection, _prevCursor) =
             (cols, rows, theme, opacity, selection, cursor);
         return true;
@@ -542,11 +572,18 @@ internal sealed class D2DTerminalRenderer : IDisposable
         return new Cursor(column, row, span, focused ? meta.CursorShape : (byte)3);
     }
 
-    private void ConfigureText(ID2D1DeviceContext context, bool clearType, bool dark)
+    public bool DisplayChanged() => GetMonitor() != _monitor;
+
+    private nint GetMonitor()
     {
         var island = _panel.XamlRoot?.ContentIslandEnvironment;
         nint hwnd = island is null ? 0 : Microsoft.UI.Win32Interop.GetWindowFromWindowId(island.AppWindowId);
-        nint monitor = MonitorFromWindow(hwnd, 1);
+        return MonitorFromWindow(hwnd, 1);
+    }
+
+    private void ConfigureText(ID2D1DeviceContext context, bool clearType, bool dark)
+    {
+        nint monitor = GetMonitor();
         bool recalibrate = _textParams is null || _monitor != monitor || _darkTextTheme != dark;
         if (!recalibrate && _clearType == clearType)
             return;
@@ -555,6 +592,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
         {
             using var defaults = monitor == 0 ? _writeFactory.CreateRenderingParams()
                 : _writeFactory.CreateMonitorRenderingParams(monitor);
+            _pixelGeometry = defaults.PixelGeometry;
             float gamma = Math.Clamp(defaults.Gamma, 1.8f, 2.0f);
             float contrast = dark ? 0.5f : 0.65f;
             var atlasParams = _writeFactory.CreateCustomRenderingParams(gamma, contrast, contrast, 0,
@@ -566,9 +604,17 @@ internal sealed class D2DTerminalRenderer : IDisposable
 
         var parameters = clearType
             ? _writeFactory.CreateCustomRenderingParams(_atlasParams!.Gamma, dark ? 0.5f : 0.65f,
-                1, PixelGeometry.Rgb, RenderingMode.NaturalSymmetric)
+                1, _pixelGeometry, RenderingMode.NaturalSymmetric)
             : _atlasParams!.QueryInterface<IDWriteRenderingParams>();
-        context.TextRenderingParams = parameters;
+        try
+        {
+            context.TextRenderingParams = parameters;
+        }
+        catch
+        {
+            parameters.Dispose();
+            throw;
+        }
         _textParams?.Dispose();
         _textParams = parameters;
         (_clearType, _darkTextTheme, _monitor) = (clearType, dark, monitor);
@@ -689,7 +735,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
             if (!_enableLigatures)
                 layout.SetTypography(_noLigatures, new TextRange(0, (uint)key.Length));
             bool fits = key.Length > 1 && FitsAsciiGrid(layout, key.Length);
-            cached = new CachedLayout(key, layout, fits);
+            cached = new CachedLayout(key, layout, fits, layout.Metrics.WidthIncludingTrailingWhitespace);
             cache.Add(cached);
             return cached;
         }
@@ -728,7 +774,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private void DrawCell(ID2D1DeviceContext context, ThyraTermCell cell, ReadOnlySpan<byte> text,
         int column, int row, int span)
     {
-        if (Rune.DecodeFromUtf8(text, out var rune, out int length) != OperationStatus.Done || rune.Value == ' ')
+        if (Rune.DecodeFromUtf8(text, out var rune, out int length) != OperationStatus.Done || (rune.Value == ' ' && length == text.Length))
             return;
 
         var brush = Brush(cell.FgArgb);
@@ -771,11 +817,23 @@ internal sealed class D2DTerminalRenderer : IDisposable
                 cluster = GetLayout(characters[..written], style);
             }
 
-            if (atlas is not null && atlas.Rasterize(context, key, color, cluster.Value.Layout, bounds, origin, brush))
+            float offset = span == 2
+                ? MathF.Max(0, Snap((bounds.Right - bounds.Left - cluster.Value.Width) / 2, _scaleX))
+                : 0;
+            var glyphOrigin = origin + new Vector2(offset, 0);
+            if (atlas is not null && atlas.Rasterize(context, key, color, cluster.Value.Layout, bounds, origin, glyphOrigin, brush))
                 return;
 
-            context.DrawTextLayout(origin, cluster.Value.Layout, brush,
-                color ? DrawTextOptions.EnableColorFont : DrawTextOptions.None);
+            context.PushAxisAlignedClip(bounds, AntialiasMode.Aliased);
+            try
+            {
+                context.DrawTextLayout(glyphOrigin, cluster.Value.Layout, brush,
+                    color ? DrawTextOptions.EnableColorFont : DrawTextOptions.None);
+            }
+            finally
+            {
+                context.PopAxisAlignedClip();
+            }
         }
         finally
         {
@@ -844,8 +902,9 @@ internal sealed class D2DTerminalRenderer : IDisposable
 
     private void DrawDecorations(ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line, int row)
     {
+        const ushort patterned = ThyraCellFlags.DottedUnderline | ThyraCellFlags.DashedUnderline;
         const ushort decorationFlags = ThyraCellFlags.Underline | ThyraCellFlags.DoubleUnderline |
-            ThyraCellFlags.Undercurl | ThyraCellFlags.Strikethrough;
+            ThyraCellFlags.Undercurl | ThyraCellFlags.Strikethrough | patterned;
         float thickness = MathF.Max(1 / _scaleY, _fontSize / 16);
         for (int column = 0; column < line.Length; column++)
         {
@@ -866,6 +925,22 @@ internal sealed class D2DTerminalRenderer : IDisposable
                     var point = new Vector2(rect.Left + (rect.Right - rect.Left) * i / (span * 4), y);
                     context.DrawLine(previous, point, brush, thickness);
                     previous = point;
+                }
+            }
+            else if ((cell.Flags & patterned) != 0)
+            {
+                bool dotted = (cell.Flags & ThyraCellFlags.DottedUnderline) != 0;
+                int marks = span * (dotted ? 3 : 2);
+                float step = (rect.Right - rect.Left) / marks;
+                float length = step * (dotted ? 0.4f : 0.68f);
+                float bottom = Snap(rect.Bottom - thickness, _scaleY);
+                float top = bottom - SnapLength(thickness, _scaleY);
+                for (int i = 0; i < marks; i++)
+                {
+                    float left = Snap(rect.Left + step * i, _scaleX);
+                    float right = MathF.Min(rect.Right, left + SnapLength(length, _scaleX));
+                    if (right > left)
+                        context.FillRectangle(new RawRectF(left, top, right, bottom), brush);
                 }
             }
             else if ((cell.Flags & (ThyraCellFlags.Underline | ThyraCellFlags.DoubleUnderline)) != 0)
@@ -971,6 +1046,8 @@ internal sealed class D2DTerminalRenderer : IDisposable
         ClearGlyphs();
         _textParams?.Dispose();
         _textParams = null;
+        _atlasParams?.Dispose();
+        _atlasParams = null;
         _brush?.Dispose();
         _context?.Dispose();
         _swapChain?.Dispose();
@@ -1003,7 +1080,6 @@ internal sealed class D2DTerminalRenderer : IDisposable
         ClearLayouts();
         foreach (var format in _formats)
             format?.Dispose();
-        _atlasParams?.Dispose();
         _noLigatures.Dispose();
         _writeFactory.Dispose();
     }

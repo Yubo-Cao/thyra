@@ -67,6 +67,7 @@ public sealed partial class GpuTerminalControl : UserControl
     private bool _composing;
     private bool _textCommitQueued;
     private bool _clearingText;
+    private uint _inputRevision;
     private int _reportedButtons;
     private int _wheelRemainder;
     private TerminalCellPosition? _lastMousePosition;
@@ -131,6 +132,9 @@ public sealed partial class GpuTerminalControl : UserControl
             ShowStatus(error);
     }
 
+    internal Func<bool>? AcceptsInput { get; set; }
+    private bool CanSendInput => !_disposed && AcceptsInput?.Invoke() != false;
+
     public event Action<byte[]>? InputReady;
     public event Action<int, int>? GridSizeChanged;
     public event Action<int>? ScrollRequested;
@@ -139,9 +143,11 @@ public sealed partial class GpuTerminalControl : UserControl
 
     public int Columns { get; private set; } = 80;
     public int Rows { get; private set; } = 24;
+    internal double TerminalFontSize => _fontSize;
     public bool IsGpuReady => _terminal.Error is null && _renderer?.IsHardware == true;
 
     public event Action<string>? RendererSummaryChanged;
+    internal event Action? FontZoomChanged;
 
     public string RendererSummary => _terminal.Error ?? _rendererSummary;
 
@@ -190,8 +196,44 @@ public sealed partial class GpuTerminalControl : UserControl
     {
         if (_disposed)
             return;
-        ClearSelection();
+        ResetInputState();
         Invalidate();
+    }
+
+    internal void ResetFontZoom() => SetFontZoom(_baseFontSize);
+
+    private void SetFontZoom(double size)
+    {
+        if (_fontSize == size)
+            return;
+        _fontSize = size;
+        FontZoomChanged?.Invoke();
+        Invalidate();
+    }
+
+    internal void RefreshDisplay()
+    {
+        if (_renderer?.DisplayChanged() == true)
+            Invalidate();
+    }
+
+    internal void ResetInputState()
+    {
+        _inputRevision++;
+        _reportedButtons = 0;
+        _lastMousePosition = null;
+        _wheelRemainder = 0;
+        ClearSelection();
+        TerminalRoot.ReleasePointerCaptures();
+        _clearingText = true;
+        try
+        {
+            ImeSink.Text = string.Empty;
+        }
+        finally
+        {
+            _clearingText = false;
+        }
     }
 
     public void ApplyAppearance(TerminalThemePalette palette, string fontFamily, double fontSize,
@@ -256,13 +298,14 @@ public sealed partial class GpuTerminalControl : UserControl
 
     public async Task PasteFromClipboardAsync()
     {
-        if (_disposed || PasteRequested is not { } request)
+        if (!CanSendInput || PasteRequested is not { } request)
             return;
 
+        uint revision = _inputRevision;
         try
         {
             var text = await request();
-            if (!string.IsNullOrEmpty(text) && !_disposed)
+            if (!string.IsNullOrEmpty(text) && revision == _inputRevision && CanSendInput)
             {
                 RefreshMeta();
                 Send(VtInputEncoder.EncodePaste(text, _meta.BracketedPaste != 0));
@@ -291,6 +334,7 @@ public sealed partial class GpuTerminalControl : UserControl
         _power?.Dispose();
         _power = null;
         _backend = null;
+        ResetInputState();
         _focused = false;
         _blinkTimer.Stop();
         CancelFrame();
@@ -405,7 +449,7 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void CheckBackend()
     {
-        if (!_graphicsFailed && ChooseBackend() != _backend)
+        if (!_disposed && _loaded && !_graphicsFailed && ChooseBackend() != _backend)
             Invalidate();
     }
 
@@ -472,7 +516,7 @@ public sealed partial class GpuTerminalControl : UserControl
             _renderer.Resize(GpuPanel.ActualWidth, GpuPanel.ActualHeight, scaleX, scaleY, _backgroundOpacity < 0.999,
                 backend == RenderBackend.Hardware);
             UpdateGrid(_renderer);
-            if (_disposed || !_terminal.CaptureFrame(out _meta, out var cells, out var utf8, out var rowHashes))
+            if (_disposed || !_terminal.CaptureFrame(out _meta, out var cells, out var utf8, out var rowHashes, out var colors))
                 return;
             if (!redraw && !switching && !_visualDirty && _drawnGeneration == _meta.Generation)
                 return;
@@ -483,7 +527,7 @@ public sealed partial class GpuTerminalControl : UserControl
                 ? IncludeWideCells(range, cells, (int)_meta.Cols)
                 : null;
             long start = Stopwatch.GetTimestamp();
-            if (_renderer.Draw(_meta, cells, utf8, rowHashes, _palette, (float)_backgroundOpacity,
+            if (_renderer.Draw(_meta, cells, utf8, rowHashes, _palette, colors, (float)_backgroundOpacity,
                 selection, _focused, !_focused || _blinkOn, _enableClearType))
             {
                 var elapsed = Stopwatch.GetElapsedTime(start);
@@ -538,8 +582,7 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void UpdateGrid(D2DTerminalRenderer renderer)
     {
-        int cols = Math.Clamp((int)((GpuPanel.ActualWidth - 2 * renderer.GridLeft) / renderer.CellWidth), 2, 1000);
-        int rows = Math.Clamp((int)((GpuPanel.ActualHeight - 2 * renderer.GridTop) / renderer.CellHeight), 1, 1000);
+        var (cols, rows) = renderer.GridSize();
         if (cols == Columns && rows == Rows)
             return;
 
@@ -632,7 +675,7 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private async void OnKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (_disposed || _composing)
+        if (_composing || !CanSendInput)
             return;
 
         var modifiers = KeyModifiers();
@@ -658,9 +701,8 @@ public sealed partial class GpuTerminalControl : UserControl
             if (key is 0xbb or 0x6b or 0x6d or 0x30 or 0x60 || (key == 0xbd && !modifiers.Shift))
             {
                 args.Handled = true;
-                _fontSize = key is 0x30 or 0x60 ? _baseFontSize :
-                    Math.Clamp(_fontSize + (key is 0xbd or 0x6d ? -1 : 1), MinFontSize, MaxFontSize);
-                Invalidate();
+                SetFontZoom(key is 0x30 or 0x60 ? _baseFontSize :
+                    Math.Clamp(_fontSize + (key is 0xbd or 0x6d ? -1 : 1), MinFontSize, MaxFontSize));
                 return;
             }
         }
@@ -688,16 +730,13 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void RefreshMeta()
     {
-        if (Volatile.Read(ref _frameQueued) != 0 || _drawnGeneration is null)
-        {
-            if (_terminal.CaptureSnapshot(out var meta, out _, out _))
-                _meta = meta;
-        }
+        if (_terminal.CaptureSnapshot(out var meta, out _, out _))
+            _meta = meta;
     }
 
     private void Send(byte[] bytes)
     {
-        if (!_disposed && bytes.Length != 0)
+        if (CanSendInput && bytes.Length != 0)
         {
             InputReady?.Invoke(bytes);
             if (!_disposed)
@@ -726,6 +765,9 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs args)
     {
+        if (!CanSendInput)
+            return;
+
         FocusTerminal();
         RefreshMeta();
         var point = args.GetCurrentPoint(TerminalRoot);
@@ -753,6 +795,10 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs args)
     {
+        if (!CanSendInput)
+            return;
+        RefreshMeta();
+
         var position = CellAt(args.GetCurrentPoint(TerminalRoot).Position);
         if (_selectionAnchor is { } anchor)
         {
@@ -777,6 +823,10 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void OnPointerReleased(object sender, PointerRoutedEventArgs args)
     {
+        if (!CanSendInput)
+            return;
+        RefreshMeta();
+
         var point = args.GetCurrentPoint(TerminalRoot);
         int button = MouseButton(point.Properties.PointerUpdateKind);
         if (button < 0)
@@ -787,7 +837,8 @@ public sealed partial class GpuTerminalControl : UserControl
         {
             _reportedButtons &= ~(1 << button);
             _lastMousePosition = position;
-            ReportMouse(button, position, false, KeyModifiers());
+            if (ReportsMouse(shift: false))
+                ReportMouse(button, position, false, KeyModifiers());
         }
         else if (button == 0 && _selectionAnchor is { } anchor)
         {
@@ -816,6 +867,10 @@ public sealed partial class GpuTerminalControl : UserControl
 
         int pressed = _reportedButtons;
         _reportedButtons = 0;
+        RefreshMeta();
+        if (!ReportsMouse(shift: false))
+            return;
+
         var point = CellAt(args.GetCurrentPoint(TerminalRoot).Position);
         var modifiers = KeyModifiers();
         for (int button = 0; button < 3; button++)
@@ -827,6 +882,9 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void OnWheel(object sender, PointerRoutedEventArgs args)
     {
+        if (!CanSendInput)
+            return;
+
         RefreshMeta();
         var point = args.GetCurrentPoint(TerminalRoot);
         if (point.Properties.IsHorizontalMouseWheel)
@@ -853,6 +911,9 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
     {
+        if (!CanSendInput)
+            return;
+
         RefreshMeta();
         if (ReportsMouse(IsDown(VirtualKey.Shift)) ||
             !_terminal.CaptureSnapshot(out var meta, out var cells, out var utf8))

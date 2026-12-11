@@ -81,7 +81,8 @@ public sealed class ThyraWsClientTests
              "width":120,"height":36,"full":true,"frame_seq":1,"rows":["ready"],"tail":"\u001b[?7h"}}
             """, ct, fragmented: true);
         var frame = await frames.Reader.ReadAsync(ct);
-        Assert.Equal(1, frame.FrameSeq);
+        Assert.Equal(1L, frame.FrameSeq);
+        Assert.Equal(7, frame.ConnectionGeneration);
         Assert.Contains("ready", Encoding.UTF8.GetString(frame.AnsiBytes));
         var ack = await ReadAsync(server, ct);
         AssertScope(ack, "terminal.frame_ack");
@@ -222,6 +223,39 @@ public sealed class ThyraWsClientTests
     }
 
     [Fact]
+    public async Task UnansweredBurstBoundsReplyTrackingAndDoesNotBlockOrdinaryRpc()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        JsonElement last = default;
+        for (int i = 0; i <= ThyraWsClient.MaxPipelinedReplies; i++)
+        {
+            await client.SendTerminalInputPipelinedAsync("local", 7, "terminal", [42], ct);
+            last = await ReadAsync(server, ct);
+            AssertScope(last, "terminal.input");
+        }
+        Assert.Equal(ThyraWsClient.MaxPipelinedReplies, client.PendingCount);
+        await ReplyAsync(server, last, """{"ok":true}""", ct, scoped: true);
+        var status = client.GetBridgeStatusAsync(ct);
+        await ReplyAsync(server, await ReadAsync(server, ct), """{"ok":true}""", ct);
+        Assert.True((await status).GetProperty("ok").GetBoolean());
+        Assert.Equal(ThyraWsClient.MaxPipelinedReplies, client.PendingCount);
+
+        await client.DisconnectAsync().WaitAsync(ct);
+        Assert.Equal(0, client.PendingCount);
+    }
+
+    [Fact]
     public async Task UnansweredPipelinedInputExpiresAndLateReplyIsIgnored()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -278,6 +312,35 @@ public sealed class ThyraWsClientTests
 
         await Assert.ThrowsAsync<IOException>(() => status.WaitAsync(ct));
         Assert.Equal(0, client.PendingCount);
+    }
+
+    [Fact]
+    public async Task CancelledTerminalActionsDoNotAdvanceTheConnectionGeneration()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        var cancelled = new CancellationToken(canceled: true);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.ScrollTerminalAsync("local", 8, "old", "up", 3, cancellationToken: cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.SendTerminalInputPipelinedAsync("local", 8, "old", [42], cancelled));
+
+        var scroll = client.ScrollTerminalAsync("local", 7, "current", "down", 3, cancellationToken: ct);
+        var request = await ReadAsync(server, ct);
+        AssertScope(request, "terminal.scroll");
+        Assert.Equal("current", request.GetProperty("params").GetProperty("terminal_id").GetString());
+        await ReplyAsync(server, request, """{"ok":true}""", ct, scoped: true);
+        await scroll;
     }
 
     [Fact]

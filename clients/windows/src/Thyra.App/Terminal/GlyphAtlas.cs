@@ -98,7 +98,7 @@ internal sealed class GlyphAtlas : IDisposable
     }
 
     public bool Rasterize(ID2D1DeviceContext context, Key key, bool color, IDWriteTextLayout layout,
-        RawRectF cell, Vector2 origin, ID2D1Brush brush)
+        RawRectF cell, Vector2 origin, Vector2 glyphOrigin, ID2D1Brush brush)
     {
         var page = color ? _color : _mask;
         var offset = new Vector2(cell.Left, cell.Top) - origin;
@@ -116,7 +116,7 @@ internal sealed class GlyphAtlas : IDisposable
         try
         {
             _rasterizer.Clear(new Color4(0, 0, 0, 0));
-            _rasterizer.DrawTextLayout(new Vector2(slot.Source.Left, slot.Source.Top) - offset,
+            _rasterizer.DrawTextLayout(new Vector2(slot.Source.Left, slot.Source.Top) - offset + (glyphOrigin - origin),
                 layout, _white, color ? DrawTextOptions.EnableColorFont : DrawTextOptions.None);
         }
         finally
@@ -147,7 +147,7 @@ internal sealed class GlyphAtlas : IDisposable
         // Atlas rects are physical-pixel aligned. Aliased mode is required for FillOpacityMask.
         var mode = context.AntialiasMode;
         context.AntialiasMode = AntialiasMode.Aliased;
-        ((ID2D1RenderTarget)context).FillOpacityMask(bitmap, brush, OpacityMaskContent.TextNatural, destination, source);
+        context.FillOpacityMask(bitmap, brush, destination, source);
         context.AntialiasMode = mode;
     }
 

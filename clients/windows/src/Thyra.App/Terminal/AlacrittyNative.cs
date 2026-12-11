@@ -19,6 +19,8 @@ internal static class ThyraCellFlags
     public const ushort WideSpacer = 1 << 9;
     public const ushort Hidden = 1 << 10;
     public const ushort HasBg = 1 << 11;
+    public const ushort DottedUnderline = 1 << 12;
+    public const ushort DashedUnderline = 1 << 13;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -40,6 +42,8 @@ internal struct ThyraTermCell
     public uint BgArgb;
     public uint UnderlineArgb;
 }
+
+internal readonly record struct TerminalFrameColors(uint Background, uint Cursor);
 
 [StructLayout(LayoutKind.Sequential)]
 internal struct ThyraTermMeta
@@ -101,6 +105,9 @@ internal static unsafe class AlacrittyNative
     [DllImport(Library, EntryPoint = "thyra_term_row_hashes", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern int RowHashes(AlacrittyHandle handle, ulong* hashes, nuint capacity);
 
+    [DllImport(Library, EntryPoint = "thyra_term_frame_colors", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern ulong FrameColors(AlacrittyHandle handle);
+
     [DllImport(Library, EntryPoint = "thyra_term_extract_text", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern int ExtractText(
         AlacrittyHandle handle, uint startCol, uint startRow, uint endCol, uint endRow, byte* output, nuint capacity);
@@ -118,6 +125,9 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
     private byte[] _selectionText = [];
     private ulong[] _rowHashes = [];
     private bool _hasRowHashes = true;
+    private bool _hasFrameColors = true;
+    private bool _snapshotCurrent;
+    private ThyraTermMeta _snapshotMeta;
     private bool? _mouseReporting;
 
     public AlacrittyTerminalEngine(int cols, int rows)
@@ -157,14 +167,16 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
                 return;
 
             if (resetBeforeFeed)
-                Reset();
-            if (mouseReporting is bool enabled && _mouseReporting != enabled)
-            {
-                Feed(_handle, enabled ? "\u001b[?1006h\u001b[?1002h"u8 : "\u001b[?1002l\u001b[?1006l"u8);
-                _mouseReporting = enabled;
-            }
+                AlacrittyNative.Reset(_handle);
+            if (input.IsEmpty && _mouseReporting == mouseReporting && !resetBeforeFeed)
+                return;
 
+            // The bridge reports mouse mode independently of the ANSI grid. Treat
+            // it as metadata so resets or private modes in the byte stream cannot
+            // undo it. Legacy byte streams still use their native ANSI modes.
+            _mouseReporting = mouseReporting;
             Feed(_handle, input);
+            _snapshotCurrent = false;
             frameReady();
         }
     }
@@ -182,7 +194,10 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
         lock (_gate)
         {
             if (_handle is { IsClosed: false })
+            {
                 AlacrittyNative.Resize(_handle, (uint)cols, (uint)rows);
+                _snapshotCurrent = false;
+            }
         }
     }
 
@@ -191,6 +206,7 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
         lock (_gate)
         {
             _mouseReporting = null;
+            _snapshotCurrent = false;
             if (_handle is { IsClosed: false })
                 AlacrittyNative.Reset(_handle);
         }
@@ -210,7 +226,10 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
         lock (_gate)
         {
             if (_handle is { IsClosed: false })
+            {
                 AlacrittyNative.SetPalette(_handle, &palette);
+                _snapshotCurrent = false;
+            }
         }
     }
 
@@ -225,19 +244,30 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
             if (_handle is null || _handle.IsClosed)
                 return false;
 
-            ThyraTermMeta captured = default;
-            int result = ReadSnapshot(_handle, &captured);
-            if (result == 1)
+            if (!_snapshotCurrent)
             {
-                Grow(ref _cells, checked((int)captured.CellCount));
-                Grow(ref _utf8, checked((int)captured.Utf8BytesNeeded));
-                result = ReadSnapshot(_handle, &captured);
+                ThyraTermMeta captured = default;
+                int result = ReadSnapshot(_handle, &captured);
+                if (result == 1)
+                {
+                    Grow(ref _cells, checked((int)captured.CellCount));
+                    Grow(ref _utf8, checked((int)captured.Utf8BytesNeeded));
+                    result = ReadSnapshot(_handle, &captured);
+                }
+
+                if (result != 0)
+                    return false;
+
+                if (_mouseReporting is bool enabled)
+                {
+                    captured.MouseMode = enabled ? (byte)2 : (byte)0;
+                    captured.SgrMouse = enabled ? (byte)1 : (byte)0;
+                }
+                _snapshotMeta = captured;
+                _snapshotCurrent = true;
             }
 
-            if (result != 0)
-                return false;
-
-            meta = captured;
+            meta = _snapshotMeta;
             cells = _cells.AsSpan(0, checked((int)meta.CellCount));
             utf8 = _utf8.AsSpan(0, checked((int)meta.Utf8BytesNeeded));
             return true;
@@ -245,15 +275,28 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
     }
 
     public bool CaptureFrame(out ThyraTermMeta meta, out ReadOnlySpan<ThyraTermCell> cells,
-        out ReadOnlySpan<byte> utf8, out ReadOnlySpan<ulong> rowHashes)
+        out ReadOnlySpan<byte> utf8, out ReadOnlySpan<ulong> rowHashes, out TerminalFrameColors? colors)
     {
         lock (_gate)
         {
             rowHashes = default;
+            colors = null;
             if (!CaptureSnapshot(out meta, out cells, out utf8))
                 return false;
 
             TryCaptureRowHashes((int)meta.Rows, out rowHashes);
+            if (_hasFrameColors)
+            {
+                try
+                {
+                    ulong packed = AlacrittyNative.FrameColors(_handle!);
+                    colors = new TerminalFrameColors((uint)packed, (uint)(packed >> 32));
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    _hasFrameColors = false;
+                }
+            }
             return true;
         }
     }
@@ -324,6 +367,12 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
     public void Dispose()
     {
         lock (_gate)
+        {
             _handle?.Dispose();
+            _cells = [];
+            _utf8 = [];
+            _rowHashes = [];
+            _selectionText = [];
+        }
     }
 }

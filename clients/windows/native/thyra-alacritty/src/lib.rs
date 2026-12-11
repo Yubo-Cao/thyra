@@ -34,6 +34,8 @@ pub const THYRA_CELL_WIDE: u16 = 1 << 8;
 pub const THYRA_CELL_WIDE_SPACER: u16 = 1 << 9;
 pub const THYRA_CELL_HIDDEN: u16 = 1 << 10;
 pub const THYRA_CELL_HAS_BG: u16 = 1 << 11;
+pub const THYRA_CELL_DOTTED_UNDERLINE: u16 = 1 << 12;
+pub const THYRA_CELL_DASHED_UNDERLINE: u16 = 1 << 13;
 
 /// Colors packed as 0xAARRGGBB.
 #[repr(C)]
@@ -297,6 +299,9 @@ pub unsafe extern "C" fn thyra_term_resize(handle: *mut c_void, cols: u32, rows:
     ffi((), || {
         if let Some(terminal) = unsafe { terminal_mut(handle) } {
             let size = Size::new(cols, rows);
+            if size.cols == terminal.term.columns() && size.rows == terminal.term.screen_lines() {
+                return;
+            }
             terminal.changed();
             terminal
                 .frame
@@ -416,27 +421,48 @@ impl PaletteTable {
 
 const WIDE_SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
 
+const CELL_FLAG_MAP: [(Flags, u16); 13] = [
+    (Flags::BOLD, THYRA_CELL_BOLD),
+    (Flags::ITALIC, THYRA_CELL_ITALIC),
+    (Flags::DIM, THYRA_CELL_DIM),
+    (Flags::INVERSE, THYRA_CELL_INVERSE),
+    (Flags::UNDERLINE, THYRA_CELL_UNDERLINE),
+    (Flags::DOUBLE_UNDERLINE, THYRA_CELL_DOUBLE_UNDERLINE),
+    (Flags::UNDERCURL, THYRA_CELL_UNDERCURL),
+    (Flags::DOTTED_UNDERLINE, THYRA_CELL_DOTTED_UNDERLINE),
+    (Flags::DASHED_UNDERLINE, THYRA_CELL_DASHED_UNDERLINE),
+    (Flags::STRIKEOUT, THYRA_CELL_STRIKETHROUGH),
+    (Flags::WIDE_CHAR, THYRA_CELL_WIDE),
+    (WIDE_SPACERS, THYRA_CELL_WIDE_SPACER),
+    (Flags::HIDDEN, THYRA_CELL_HIDDEN),
+];
+
+const fn flag_table(shift: usize) -> [u16; 256] {
+    let mut table = [0; 256];
+    let mut byte = 0;
+    while byte < table.len() {
+        let bits = (byte as u16) << shift;
+        let mut index = 0;
+        while index < CELL_FLAG_MAP.len() {
+            let (native, abi) = CELL_FLAG_MAP[index];
+            if bits & native.bits() != 0 {
+                table[byte] |= abi;
+            }
+            index += 1;
+        }
+        byte += 1;
+    }
+    table
+}
+
+// Translate the ABI flags with two small lookups in the per-cell hot path.
+static LOW_FLAGS: [u16; 256] = flag_table(0);
+static HIGH_FLAGS: [u16; 256] = flag_table(8);
+
 #[inline]
 fn render_cell(cell: &Cell, colors: &PaletteTable) -> ThyraTermCell {
-    let mut flags = 0;
-    for (native, abi) in [
-        (Flags::BOLD, THYRA_CELL_BOLD),
-        (Flags::ITALIC, THYRA_CELL_ITALIC),
-        (Flags::DIM, THYRA_CELL_DIM),
-        (Flags::INVERSE, THYRA_CELL_INVERSE),
-        (Flags::UNDERLINE, THYRA_CELL_UNDERLINE),
-        (Flags::DOUBLE_UNDERLINE, THYRA_CELL_DOUBLE_UNDERLINE),
-        (Flags::UNDERCURL, THYRA_CELL_UNDERCURL),
-        (Flags::STRIKEOUT, THYRA_CELL_STRIKETHROUGH),
-        (Flags::WIDE_CHAR, THYRA_CELL_WIDE),
-        (WIDE_SPACERS, THYRA_CELL_WIDE_SPACER),
-        (Flags::HIDDEN, THYRA_CELL_HIDDEN),
-    ] {
-        if cell.flags.intersects(native) {
-            flags |= abi;
-        }
-    }
-
+    let [low, high] = cell.flags.bits().to_le_bytes();
+    let mut flags = LOW_FLAGS[usize::from(low)] | HIGH_FLAGS[usize::from(high)];
     let mut fg = colors.resolve(cell.fg, flags & THYRA_CELL_DIM != 0);
     let mut bg = colors.resolve(cell.bg, false);
     if flags & THYRA_CELL_INVERSE != 0 {
@@ -500,6 +526,25 @@ pub unsafe extern "C" fn thyra_term_row_hashes(
         terminal.prepare_frame();
         unsafe { ptr::copy_nonoverlapping(terminal.frame.row_hashes.as_ptr(), out_hashes, rows) };
         rows as i32
+    })
+}
+
+/// Returns the resolved default background in the low 32 bits and cursor color
+/// in the high 32 bits. A null or invalid handle returns zero.
+///
+/// # Safety
+///
+/// A non-null handle must be live and unused by any other call.
+#[no_mangle]
+pub unsafe extern "C" fn thyra_term_frame_colors(handle: *mut c_void) -> u64 {
+    ffi(0, || {
+        let Some(terminal) = (unsafe { terminal_mut(handle) }) else {
+            return 0;
+        };
+        terminal.prepare_frame();
+        let colors = &terminal.frame.colors.0;
+        u64::from(colors[NamedColor::Background as usize])
+            | (u64::from(colors[NamedColor::Cursor as usize]) << 32)
     })
 }
 
@@ -952,6 +997,22 @@ mod tests {
     }
 
     #[test]
+    fn dotted_and_dashed_underlines_have_distinct_flags_and_hashes() {
+        let term = TestTerminal::new(8, 2);
+        term.feed(b"A");
+        let plain = term.row_hashes(2);
+        term.feed(b"\r\x1b[4:4mA");
+        let dotted = term.row_hashes(2);
+        assert_ne!(plain[0], dotted[0]);
+        assert_eq!(term.snapshot().cells[0].flags, THYRA_CELL_DOTTED_UNDERLINE);
+        term.feed(b"\r\x1b[4:5mA");
+        let dashed = term.row_hashes(2);
+        assert_ne!(dotted[0], dashed[0]);
+        assert_eq!(dotted[1], dashed[1]);
+        assert_eq!(term.snapshot().cells[0].flags, THYRA_CELL_DASHED_UNDERLINE);
+    }
+
+    #[test]
     fn cjk_width_and_combining_text_across_feeds() {
         let term = TestTerminal::new(8, 2);
         let bytes = "中文e\u{301} \u{308}".as_bytes();
@@ -1264,6 +1325,38 @@ mod tests {
         assert_ne!(term.row_hashes(2), recolored);
         term.feed(b"\x1b]104;1\x07\x1b]110\x07\x1b]112\x07");
         assert_eq!(term.row_hashes(2), initial);
+    }
+
+    #[test]
+    fn osc_background_and_cursor_are_exported_and_invalidate_all_rows() {
+        let term = TestTerminal::new(8, 2);
+        let initial_hashes = term.row_hashes(2);
+        let colors = || unsafe { thyra_term_frame_colors(term.0) };
+        let initial_colors = colors();
+        term.feed(b"\x1b]11;#102030\x07");
+        assert_ne!(term.row_hashes(2), initial_hashes);
+        assert_eq!(colors() as u32, 0xff102030);
+        assert_eq!(colors() >> 32, initial_colors >> 32);
+
+        let background_hashes = term.row_hashes(2);
+        term.feed(b"\x1b]12;#405060\x07");
+        assert_ne!(term.row_hashes(2), background_hashes);
+        assert_eq!(colors(), 0xff405060_ff102030);
+
+        unsafe { thyra_term_reset(term.0) };
+        assert_eq!(colors(), initial_colors);
+        assert_eq!(term.row_hashes(2), initial_hashes);
+    }
+
+    #[test]
+    fn same_size_resize_preserves_the_generation() {
+        let term = TestTerminal::new(8, 2);
+        term.feed(b"ready");
+        let before = term.snapshot();
+        unsafe { thyra_term_resize(term.0, 8, 2) };
+        let after = term.snapshot();
+        assert_eq!(before.meta.generation, after.meta.generation);
+        assert_eq!(before.text, after.text);
     }
 
     #[test]

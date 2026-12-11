@@ -39,6 +39,23 @@ public sealed class TerminalFrameAssemblerTests
     }
 
     [Fact]
+    public void LargeSequencesAndAnOlderKeyframeKeepTheCurrentBase()
+    {
+        var (keyframe, resync) = Assemble("t",
+            """{"frame_seq":2147483648,"rows":["latest"],"tail":""}""");
+        Assert.False(resync);
+        Assert.Contains("latest", Encoding.UTF8.GetString(keyframe!));
+
+        Assert.Equal((null, false), Assemble("t",
+            """{"frame_seq":2147483647,"rows":["older"],"tail":""}"""));
+
+        var (delta, deltaResync) = Assemble("t",
+            """{"frame_seq":2147483649,"base_seq":2147483648,"changed":[[0,"new"]]}""");
+        Assert.False(deltaResync);
+        Assert.EndsWith("new", Encoding.UTF8.GetString(delta!));
+    }
+
+    [Fact]
     public void GapDropsTheBaseAndAcceptsTheNextKeyframe()
     {
         Assemble("t", """{"frame_seq":1,"rows":["old"],"tail":"\u001b[?7h"}""");

@@ -9,8 +9,9 @@ internal sealed class PowerMonitor : IDisposable
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _poll;
     private readonly Action _refresh;
+    private readonly EventHandler<object> _energySaverChanged;
     private bool _subscribed;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public PowerMonitor(DispatcherQueue dispatcher, Action refresh)
     {
@@ -20,9 +21,15 @@ internal sealed class PowerMonitor : IDisposable
         _poll = dispatcher.CreateTimer();
         _poll.Interval = TimeSpan.FromSeconds(5);
         _poll.Tick += OnPoll;
+        var reference = new WeakReference<PowerMonitor>(this);
+        _energySaverChanged = (_, _) =>
+        {
+            if (reference.TryGetTarget(out var monitor) && !monitor._disposed)
+                monitor._dispatcher.TryEnqueue(monitor.Check);
+        };
         try
         {
-            PowerManager.EnergySaverStatusChanged += OnEnergySaverChanged;
+            PowerManager.EnergySaverStatusChanged += _energySaverChanged;
             _subscribed = true;
         }
         catch (Exception error) when (IsPowerApiUnavailable(error))
@@ -33,9 +40,6 @@ internal sealed class PowerMonitor : IDisposable
     }
 
     public bool EnergySaver { get; private set; }
-
-    private void OnEnergySaverChanged(object? sender, object args) =>
-        _dispatcher.TryEnqueue(Check);
 
     private void OnPoll(DispatcherQueueTimer sender, object args) => Check();
 
@@ -67,11 +71,23 @@ internal sealed class PowerMonitor : IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+            return;
+
         _disposed = true;
         _poll.Stop();
         _poll.Tick -= OnPoll;
         if (_subscribed)
-            PowerManager.EnergySaverStatusChanged -= OnEnergySaverChanged;
+        {
+            try
+            {
+                PowerManager.EnergySaverStatusChanged -= _energySaverChanged;
+            }
+            catch (Exception error) when (IsPowerApiUnavailable(error))
+            {
+                System.Diagnostics.Debug.WriteLine(error);
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -3,6 +3,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <IsTestProject>true</IsTestProject>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NativeEngine>..\..\src\Thyra.App\native\bin\x64\thyra_alacritty.dll</NativeEngine>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
@@ -12,5 +14,8 @@
     </PackageReference>
     <ProjectReference Include="..\..\src\Thyra.Core\Thyra.Core.csproj" />
     <Using Include="Xunit" />
+    <Compile Include="..\..\src\Thyra.App\Terminal\AlacrittyNative.cs" Link="AlacrittyNative.cs" />
+    <None Include="$(NativeEngine)" Condition="Exists('$(NativeEngine)')"
+          Link="thyra_alacritty.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

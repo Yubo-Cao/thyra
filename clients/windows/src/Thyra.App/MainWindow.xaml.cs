@@ -26,7 +26,7 @@ public sealed partial class MainWindow : Window
 {
     private sealed record ConnectionScope(string Id, int Generation, long Session);
     private sealed record TerminalTarget(ConnectionScope Scope, string PaneId, string TerminalId);
-    private sealed record TerminalHandoff(string OldTerminalId, string NewTerminalId);
+    private sealed record TerminalHandoff(HashSet<string> ReplacedIds, string NewTerminalId);
 
     private sealed record WorkspaceRowView(Grid Root, Button Toggle, Button Add, FontIcon Chevron,
         TextBlock Title, TextBlock Branch, TextBlock Count, Border CountPill)
@@ -68,10 +68,10 @@ public sealed partial class MainWindow : Window
     private long _bridgeSession;
     private readonly object _frameGate = new();
     private volatile TerminalTarget? _activeTarget;
-    private bool _pendingResetOnNextFrame;
+    private volatile bool _pendingResetOnNextFrame;
     private bool _showPreviousFrame;
-    private long _pendingScrollLines;
-    private bool _scrollInFlight;
+    private CancellationTokenSource? _attachmentInput;
+    private TerminalScrollCoalescer? _scroll;
     private int _pendingServerSwitches;
     private Task _operations = Task.CompletedTask;
     private RectInt32 _restoreBounds;
@@ -87,7 +87,7 @@ public sealed partial class MainWindow : Window
     private string? _paneId;
     private string? _connectionError;
     private bool _ready;
-    private bool _closed;
+    private volatile bool _closed;
     private bool _forceClose;
     private bool _active;
     private bool _settingsOpen;
@@ -206,10 +206,11 @@ public sealed partial class MainWindow : Window
 
     private void WireTerminal()
     {
+        TerminalView.AcceptsInput = () => InteractiveTarget() is not null;
         TerminalView.InputReady += bytes =>
         {
-            if (InteractiveTarget() is { } target)
-                _ = SendInputAsync(target, bytes);
+            if (InteractiveTarget() is { } target && _attachmentInput is { } input)
+                _ = SendInputAsync(target, bytes, input.Token);
         };
         TerminalView.GridSizeChanged += (_, _) =>
         {
@@ -219,28 +220,27 @@ public sealed partial class MainWindow : Window
         };
         TerminalView.ScrollRequested += delta =>
         {
-            if (delta == 0 || InteractiveTarget() is null)
-                return;
-            _pendingScrollLines = Math.Clamp(_pendingScrollLines + delta, -int.MaxValue, int.MaxValue);
-            if (!_scrollInFlight)
-                _ = DrainScrollAsync();
+            if (InteractiveTarget() is not null)
+                _scroll?.Enqueue(delta);
         };
         TerminalView.RendererSummaryChanged += summary => OnUi(() => UpdateRendererStatus(summary));
+        TerminalView.FontZoomChanged += UpdateStatus;
         TerminalView.CopyRequested += text => _ = WriteClipboardAsync(text);
-        TerminalView.PasteRequested += ReadClipboardAsync;
+        TerminalView.PasteRequested += ReadTerminalClipboardAsync;
         TerminalView.Loaded += (_, _) => OnUi(UpdateStatus);
     }
 
     private TerminalTarget? InteractiveTarget() =>
         !_settingsOpen && _activeDialog is null && _pendingServerSwitches == 0 &&
-        _activeTarget is { } target && target.Scope.Id == _connectionId && IsCurrent(target) ? target : null;
+        !_pendingResetOnNextFrame && _activeTarget is { } target &&
+        target.Scope.Id == _connectionId && IsCurrent(target) ? target : null;
 
-    private async Task SendInputAsync(TerminalTarget target, byte[] bytes)
+    private async Task SendInputAsync(TerminalTarget target, byte[] bytes, CancellationToken cancellationToken)
     {
         try
         {
             await _client.SendTerminalInputPipelinedAsync(target.Scope.Id, target.Scope.Generation,
-                target.TerminalId, bytes);
+                target.TerminalId, bytes, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -248,30 +248,17 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task DrainScrollAsync()
+    private async Task SendScrollAsync(TerminalTarget target, string direction, int lines, CancellationToken cancellationToken)
     {
-        _scrollInFlight = true;
         try
         {
-            while (_pendingScrollLines != 0 && InteractiveTarget() is { } target)
-            {
-                int delta = (int)_pendingScrollLines;
-                _pendingScrollLines = 0;
-                try
-                {
-                    await _client.ScrollTerminalAsync(target.Scope.Id, target.Scope.Generation,
-                        target.TerminalId, delta > 0 ? "up" : "down", Math.Abs(delta));
-                }
-                catch (Exception exception)
-                {
-                    ReportTerminalError(target, exception);
-                }
-            }
+            await _client.ScrollTerminalAsync(target.Scope.Id, target.Scope.Generation,
+                target.TerminalId, direction, lines, cancellationToken: cancellationToken).ConfigureAwait(false);
         }
-        finally
+        catch (Exception exception)
         {
-            _pendingScrollLines = 0;
-            _scrollInFlight = false;
+            if (!cancellationToken.IsCancellationRequested)
+                OnUi(() => ReportTerminalError(target, exception));
         }
     }
 
@@ -356,44 +343,62 @@ public sealed partial class MainWindow : Window
     private void OnFrame(TerminalFrameData frame)
     {
         var target = _activeTarget;
-        if (target is null || target.Scope.Id != frame.ConnectionId || target.TerminalId != frame.TerminalId)
+        if (target is null || target.Scope.Id != frame.ConnectionId || target.TerminalId != frame.TerminalId
+            || target.Scope.Generation != frame.ConnectionGeneration)
             return;
 
         lock (_frameGate)
         {
             // A pane switch may have invalidated this frame while it waited for the renderer.
-            if (!ReferenceEquals(_activeTarget, target))
+            if (_closed || !ReferenceEquals(_activeTarget, target))
                 return;
             TerminalView.FeedFrame(frame.AnsiBytes, frame.MouseReporting, _pendingResetOnNextFrame);
             _pendingResetOnNextFrame = false;
         }
     }
 
-    private void OnClipboard(TerminalClipboardInfo clipboard) => OnUi(() =>
+    private void OnClipboard(TerminalClipboardInfo clipboard)
     {
-        if (_active && !_settingsOpen && _attachReady && Matches(clipboard.ConnectionId, clipboard.TerminalId))
-            _ = WriteClipboardAsync(clipboard.Text);
-    });
-
-    private void OnTerminalClosed(TerminalClosedInfo closed) => OnUi(() =>
-    {
-        if (!Matches(closed.ConnectionId, closed.TerminalId) || _activeTarget is not { } target)
+        var target = _activeTarget;
+        if (target?.Scope.Id != clipboard.ConnectionId || target.TerminalId != clipboard.TerminalId)
             return;
 
-        bool replacing = closed.Reason == "terminal_replaced" && closed.ReplacementTerminalId is { Length: > 0 };
-        ClearAttachment(preserveFrame: replacing);
-        if (closed.Reason == "terminal_replaced" && closed.ReplacementTerminalId is { Length: > 0 } replacement)
+        OnUi(() =>
         {
-            var paneId = closed.PaneId ?? target.PaneId;
-            _handoffs[paneId] = new(closed.TerminalId, replacement);
-            _ = RunAsync(async () =>
+            if (_active && ReferenceEquals(InteractiveTarget(), target))
+                _ = WriteClipboardAsync(clipboard.Text);
+        });
+    }
+
+    private void OnTerminalClosed(TerminalClosedInfo closed)
+    {
+        var target = _activeTarget;
+        if (target?.Scope.Id != closed.ConnectionId || target.TerminalId != closed.TerminalId)
+            return;
+
+        OnUi(() =>
+        {
+            if (!ReferenceEquals(_activeTarget, target) || !IsCurrent(target.Scope))
+                return;
+
+            bool replacing = closed.Reason == "terminal_replaced" && closed.ReplacementTerminalId is { Length: > 0 };
+            ClearAttachment(preserveFrame: replacing);
+            if (replacing && closed.ReplacementTerminalId is { } replacement)
             {
-                if (IsCurrent(target.Scope) && _paneId == paneId)
-                    await AttachAsync(target with { PaneId = paneId, TerminalId = replacement }, focus: false);
-            });
-        }
-        ScheduleRefresh();
-    });
+                var paneId = closed.PaneId ?? target.PaneId;
+                var replaced = _handoffs.TryGetValue(paneId, out var previous) && previous.NewTerminalId == closed.TerminalId
+                    ? previous.ReplacedIds : new HashSet<string>(StringComparer.Ordinal);
+                replaced.Add(closed.TerminalId);
+                _handoffs[paneId] = new(replaced, replacement);
+                _ = RunAsync(async () =>
+                {
+                    if (IsCurrent(target.Scope) && _paneId == paneId && _activeTarget is null)
+                        await AttachAsync(target with { PaneId = paneId, TerminalId = replacement }, focus: false);
+                });
+            }
+            ScheduleRefresh();
+        });
+    }
 
     private void ScheduleRefresh()
     {
@@ -450,7 +455,7 @@ public sealed partial class MainWindow : Window
         if (scopeChanged)
         {
             await DetachAsync();
-            if (_closed || _client.State != BridgeConnectionState.Connected)
+            if (_closed || session != _bridgeSession || _client.State != BridgeConnectionState.Connected)
                 return;
             if (_scope?.Id != scope?.Id)
                 UpdateTopology([], []);
@@ -527,10 +532,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool Matches(string connectionId, string terminalId) =>
-        _activeTarget is { } target && IsCurrent(target.Scope)
-        && target.Scope.Id == connectionId && target.TerminalId == terminalId;
-
     private bool IsCurrent(ConnectionScope scope) =>
         !_closed && _scope == scope && scope.Session == _bridgeSession && _client.State == BridgeConnectionState.Connected;
 
@@ -545,7 +546,7 @@ public sealed partial class MainWindow : Window
         string terminal = pane.TerminalId;
         if (_handoffs.TryGetValue(pane.PaneId, out var handoff))
         {
-            if (terminal == handoff.OldTerminalId)
+            if (handoff.ReplacedIds.Contains(terminal))
                 terminal = handoff.NewTerminalId;
             else
                 _handoffs.Remove(pane.PaneId);
@@ -608,6 +609,8 @@ public sealed partial class MainWindow : Window
 
         if (!ReferenceEquals(_activeTarget, target) || !IsCurrent(target.Scope))
             return;
+        _attachmentInput = new CancellationTokenSource();
+        _scroll = new TerminalScrollCoalescer((direction, lines, token) => SendScrollAsync(target, direction, lines, token));
         _attachReady = true;
         _showPreviousFrame = false;
         UpdateStatus();
@@ -644,15 +647,23 @@ public sealed partial class MainWindow : Window
         bool hadTarget = _activeTarget is not null || _showPreviousFrame;
         _showPreviousFrame = preserveFrame && (_attachReady || _showPreviousFrame);
         _attachReady = false;
-        _pendingScrollLines = 0;
+        _attachmentInput?.Cancel();
+        _attachmentInput?.Dispose();
+        _attachmentInput = null;
+        _scroll?.Dispose();
+        _scroll = null;
         _resize.Stop();
         lock (_frameGate)
         {
             _activeTarget = null;
-            _pendingResetOnNextFrame = preserveFrame;
-            if (hadTarget && !preserveFrame && !_closed)
-                TerminalView.ResetTerminal();
+            _pendingResetOnNextFrame = false;
         }
+        if (_closed)
+            return;
+        if (hadTarget && !preserveFrame)
+            TerminalView.ResetTerminal();
+        else
+            TerminalView.ResetInputState();
     }
 
     private (int Columns, int Rows) CurrentGrid() => (Math.Max(1, TerminalView.Columns), Math.Max(1, TerminalView.Rows));
@@ -712,7 +723,7 @@ public sealed partial class MainWindow : Window
         }
 
         _pendingServerSwitches++;
-        _pendingScrollLines = 0;
+        _scroll?.Reset();
         try
         {
             await RunAsync(async () =>
@@ -729,7 +740,7 @@ public sealed partial class MainWindow : Window
                 UpdateStatus();
                 try
                 {
-                    await DetachAsync();
+                    ClearAttachment();
                     await _client.DisconnectAsync();
                     if (_closed)
                         return;
@@ -930,6 +941,8 @@ public sealed partial class MainWindow : Window
         var toggle = RowButton(header);
         toggle.Click += (_, _) =>
         {
+            if (!IsCurrent(scope))
+                return;
             if (!_collapsedWorkspaces.Add(workspaceId))
                 _collapsedWorkspaces.Remove(workspaceId);
             if (FilterBox.Text.Trim().Length != 0)
@@ -1498,7 +1511,7 @@ public sealed partial class MainWindow : Window
             : workspace is null ? PaneTitle(pane) : $"{workspace.Label} / {PaneTitle(pane)}");
         var grid = CurrentGrid();
         SetText(GridStatus, $"{grid.Columns} × {grid.Rows}");
-        var font = $"{Settings.TerminalFontSize:0.#} pt";
+        var font = $"{TerminalView.TerminalFontSize:0.#} px";
         if (!Equals(FontStatus.Content, font))
             FontStatus.Content = font;
         UpdateRendererStatus(TerminalView.RendererSummary);
@@ -1614,7 +1627,7 @@ public sealed partial class MainWindow : Window
         if (_settingsOpen || _activeDialog is not null)
             return;
         _settingsOpen = true;
-        _pendingScrollLines = 0;
+        _scroll?.Reset();
         MainSplitView.IsEnabled = false;
         SettingsLayer.Visibility = Visibility.Visible;
         SettingsPanel.Open();
@@ -1660,6 +1673,16 @@ public sealed partial class MainWindow : Window
             Debug.WriteLine(exception);
             ReportStatus("Could not write to the Windows clipboard.", InfoBarSeverity.Warning);
         }
+    }
+
+    private async Task<string?> ReadTerminalClipboardAsync()
+    {
+        var target = InteractiveTarget();
+        if (target is null)
+            return null;
+
+        var text = await ReadClipboardAsync();
+        return ReferenceEquals(InteractiveTarget(), target) ? text : null;
     }
 
     private async Task<string?> ReadClipboardAsync()
@@ -1778,6 +1801,7 @@ public sealed partial class MainWindow : Window
     private void ResetFontClicked(object sender, RoutedEventArgs args)
     {
         Settings.TerminalFontSize = new AppSettings().TerminalFontSize;
+        TerminalView.ResetFontZoom();
         _app.SettingsChanged();
         RestoreFocus();
     }
@@ -1845,6 +1869,8 @@ public sealed partial class MainWindow : Window
     private async void WindowClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        ClearAttachment();
+        AppWindow.Changed -= WindowChanged;
         if (Shell.XamlRoot is { } root)
             root.Changed -= XamlRootChanged;
         _topologyDebounce.Stop();
@@ -1852,7 +1878,6 @@ public sealed partial class MainWindow : Window
         _resize.Stop();
         SettingsPanel.Dismiss();
         _activeDialog?.Hide();
-        ClearAttachment();
         TerminalView.DisposeTerminal();
         var shutdown = _client.DisposeAsync();
         _app.WindowClosed(this);
@@ -1902,6 +1927,11 @@ public sealed partial class MainWindow : Window
             CaptionInset.Width = captionWidth;
         SetVisible(CaptionDivider, inset > 0);
         SetVisible(BrandBadge, Shell.ActualWidth >= 600);
+        double clientTitleWidth = Shell.ActualWidth - inset;
+        SetVisible(TitleReconnect, clientTitleWidth >= 315);
+        SetVisible(TitleFullscreen, clientTitleWidth >= 280);
+        SetVisible(PromptToggle, clientTitleWidth >= 245);
+        SetVisible(SchemeSwitcher, clientTitleWidth >= 210);
         double serverWidth = Math.Clamp(Shell.ActualWidth - inset - (BrandBadge.Visibility == Visibility.Visible ? 315 : 250), 72, 165);
         if (ServerSwitcher.MaxWidth != serverWidth)
             ServerSwitcher.MaxWidth = serverWidth;
@@ -1975,6 +2005,8 @@ public sealed partial class MainWindow : Window
     {
         if (args.DidSizeChange || args.DidPresenterChange)
             UpdateLayoutMetrics();
+        if (args.DidPositionChange)
+            TerminalView.RefreshDisplay();
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             if (presenter.State == OverlappedPresenterState.Maximized)

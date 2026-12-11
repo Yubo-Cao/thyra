@@ -23,8 +23,8 @@ public sealed record PaneInfo(
     string? TerminalTitleStripped);
 
 public sealed record TerminalFrameData(
-    string ConnectionId, string TerminalId, int Width, int Height, bool Full, bool MouseReporting,
-    bool Follow, byte[] AnsiBytes, int? FrameSeq);
+    string ConnectionId, string TerminalId, int Width, int Height, bool Full, bool? MouseReporting,
+    bool Follow, byte[] AnsiBytes, long? FrameSeq, int? ConnectionGeneration = null);
 
 public sealed record TerminalClosedInfo(
     string ConnectionId, string TerminalId, string? Reason, string? PaneId, string? ReplacementTerminalId);
@@ -52,6 +52,20 @@ internal static class ProtocolJson
         var value = item.Field(name);
         return value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) ? number : null;
     }
+
+    internal static long? FrameSequence(this JsonElement item, string name)
+    {
+        var value = item.Field(name);
+        return value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
+            && number is > 0 and <= 9_007_199_254_740_991 ? number : null;
+    }
+
+    internal static bool? OptionalFlag(this JsonElement item, string name) => item.Field(name).ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
 
     internal static bool Flag(this JsonElement item, string name) => item.Field(name).ValueKind == JsonValueKind.True;
 
@@ -99,7 +113,7 @@ internal static class ProtocolJson
     internal static TerminalFrameData ReadFrame(
         string connectionId, string terminalId, JsonElement item, byte[] ansiBytes) =>
         new(connectionId, terminalId, item.RequiredNumber("width"), item.RequiredNumber("height"), item.Flag("full"),
-            item.Flag("mouse_reporting"), item.Flag("follow"), ansiBytes, item.Number("frame_seq"));
+            item.OptionalFlag("mouse_reporting"), item.Flag("follow"), ansiBytes, item.FrameSequence("frame_seq"));
 
     internal static TerminalClosedInfo ReadTerminalClosed(string connectionId, JsonElement item) =>
         new(connectionId, item.RequiredText("terminal_id"), item.Text("reason"), item.Text("pane_id"),

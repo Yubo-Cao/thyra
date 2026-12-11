@@ -13,7 +13,7 @@ public sealed class TerminalScrollCoalescerTests
     private readonly Channel<Scroll> _requests = Channel.CreateUnbounded<Scroll>();
 
     [Fact]
-    public async Task CoalescesSignedDeltasAndCapsEachRequest()
+    public async Task CoalescesAdjacentDeltasAndPreservesReversals()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var coalescer = new TerminalScrollCoalescer(ScrollAsync);
@@ -22,24 +22,18 @@ public sealed class TerminalScrollCoalescerTests
         Assert.Equal(("up", 1), (first.Direction, first.Lines));
 
         coalescer.Enqueue(10);
-        coalescer.Enqueue(-100);
         coalescer.Enqueue(12);
+        coalescer.Enqueue(-100);
+        coalescer.Enqueue(3);
         Assert.False(_requests.Reader.TryRead(out _));
         first.Completion.SetResult();
 
-        var second = await _requests.Reader.ReadAsync(timeout.Token);
-        Assert.Equal(("down", 60), (second.Direction, second.Lines));
-        second.Completion.SetResult();
-        var third = await _requests.Reader.ReadAsync(timeout.Token);
-        Assert.Equal(("down", 18), (third.Direction, third.Lines));
-
-        coalescer.Enqueue(-3);
-        coalescer.Enqueue(3);
-        coalescer.Enqueue(2);
-        third.Completion.SetResult();
-        var fourth = await _requests.Reader.ReadAsync(timeout.Token);
-        Assert.Equal(("up", 2), (fourth.Direction, fourth.Lines));
-        fourth.Completion.SetResult();
+        foreach (var expected in new[] { ("up", 22), ("down", 60), ("down", 40), ("up", 3) })
+        {
+            var request = await _requests.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(expected, (request.Direction, request.Lines));
+            request.Completion.SetResult();
+        }
     }
 
     [Fact]

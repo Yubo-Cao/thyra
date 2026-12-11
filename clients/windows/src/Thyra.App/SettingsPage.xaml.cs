@@ -72,7 +72,7 @@ public sealed partial class SettingsPage : UserControl
         };
         TerminalCards.Children.Add(MakeCard("\uE8D2", "Font family", "Choose a font or enter an installed family name.", font));
         AddSlider(TerminalCards, "\uE8E9", "Font size", "Set the terminal text size.",
-            10, 24, 1, () => Settings.TerminalFontSize, value => Settings.TerminalFontSize = value, value => $"{value:0} pt");
+            10, 24, 1, () => Settings.TerminalFontSize, value => Settings.TerminalFontSize = value, value => $"{value:0} px");
         AddSlider(TerminalCards, "\uE8E4", "Line height", "Set the spacing between lines.",
             1, 1.6, 0.05, () => Settings.TerminalLineHeight, value => Settings.TerminalLineHeight = value, value => $"{value:0.00}");
         AddToggle(TerminalCards, "\uE8A1", "Programming ligatures", "Use the font's combined glyphs for programming operators.",
@@ -234,14 +234,7 @@ public sealed partial class SettingsPage : UserControl
             buttons.Children.Add(test);
             buttons.Children.Add(actions);
 
-            var row = MakeCard("\uE968", server.Name, server.Url, buttons);
-            var grid = (Grid)row.Child;
-            Grid.SetColumn(status, 1);
-            Grid.SetRow(status, 1);
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.Children.Add(status);
-            ServerCards.Children.Add(row);
+            ServerCards.Children.Add(MakeCard("\uE968", server.Name, server.Url, buttons, status));
         }
     }
 
@@ -421,7 +414,7 @@ public sealed partial class SettingsPage : UserControl
         section.Children.Add(MakeCard(glyph, title, details, controls));
     }
 
-    private static Border MakeCard(string glyph, string title, string details, FrameworkElement? control)
+    private static Border MakeCard(string glyph, string title, string details, FrameworkElement? control, TextBlock? status = null)
     {
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -435,6 +428,8 @@ public sealed partial class SettingsPage : UserControl
             Text = details,
             Style = (Style)Application.Current.Resources["SecondaryTextStyle"],
         });
+        if (status is not null)
+            copy.Children.Add(status);
         Grid.SetColumn(copy, 1);
         grid.Children.Add(copy);
         if (control is not null)

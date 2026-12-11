@@ -66,11 +66,11 @@
                               AutomationProperties.Name="Quick prompt" ToolTipService.ToolTip="Quick prompt">
                     <FontIcon Glyph="&#xE8BD;" FontSize="16" />
                 </ToggleButton>
-                <Button Style="{StaticResource TitleBarIconButtonStyle}" Click="ReconnectClicked"
+                <Button x:Name="TitleReconnect" Style="{StaticResource TitleBarIconButtonStyle}" Click="ReconnectClicked"
                         AutomationProperties.Name="Reconnect" ToolTipService.ToolTip="Reconnect">
                     <FontIcon Glyph="&#xE72C;" FontSize="16" />
                 </Button>
-                <Button Style="{StaticResource TitleBarIconButtonStyle}" Click="FullscreenClicked"
+                <Button x:Name="TitleFullscreen" Style="{StaticResource TitleBarIconButtonStyle}" Click="FullscreenClicked"
                         AutomationProperties.Name="Toggle fullscreen" ToolTipService.ToolTip="Toggle fullscreen (F11)">
                     <FontIcon Glyph="&#xE740;" FontSize="16" />
                 </Button>
@@ -168,10 +168,15 @@
                             <Border Style="{StaticResource SettingsCardBorderStyle}" MaxWidth="480"
                                     Margin="16,24" HorizontalAlignment="Center">
                                 <StackPanel Spacing="12">
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
                                         <ProgressRing x:Name="ConnectionProgress" Width="22" Height="22" />
-                                        <TextBlock x:Name="OverlayTitle" FontSize="20" FontWeight="SemiBold" />
-                                    </StackPanel>
+                                        <TextBlock x:Name="OverlayTitle" Grid.Column="1" FontSize="20" FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" />
+                                    </Grid>
                                     <TextBlock x:Name="OverlayDetails" Style="{StaticResource SecondaryTextStyle}" />
                                     <TextBox x:Name="QuickServerUrl" Header="Server address" InputScope="Url"
                                              PlaceholderText="https://dev.yubo.fun" TextChanged="QuickServerUrlChanged" />

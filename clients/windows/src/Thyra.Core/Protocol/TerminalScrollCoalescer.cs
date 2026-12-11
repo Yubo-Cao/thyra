@@ -5,13 +5,17 @@ namespace Thyra.Core.Protocol;
 public sealed class TerminalScrollCoalescer(Func<string, int, CancellationToken, Task> scrollAsync) : IDisposable
 {
     private const int MaxLinesPerRequest = 60;
+    private const int MaxPendingRuns = 64;
+    private const int MaxPendingRunLines = 600;
 
     private readonly object _gate = new();
     private readonly Func<string, int, CancellationToken, Task> _scrollAsync =
         scrollAsync ?? throw new ArgumentNullException(nameof(scrollAsync));
     private CancellationTokenSource? _inFlight;
     private Task? _cancellation;
-    private long _pending;
+    private readonly int[] _pending = new int[MaxPendingRuns];
+    private int _head;
+    private int _count;
     private bool _draining;
     private bool _disposed;
 
@@ -22,7 +26,18 @@ public sealed class TerminalScrollCoalescer(Func<string, int, CancellationToken,
             if (_disposed || delta == 0)
                 return;
 
-            _pending += delta;
+            // Reversals cannot cancel: scrolling is clamped at each end of history.
+            int tail = (_head + _count - 1 + MaxPendingRuns) % MaxPendingRuns;
+            if (_count > 0 && Math.Sign(_pending[tail]) == Math.Sign(delta))
+            {
+                _pending[tail] = (int)Math.Clamp((long)_pending[tail] + delta, -MaxPendingRunLines, MaxPendingRunLines);
+            }
+            else if (_count < MaxPendingRuns)
+            {
+                _pending[(_head + _count) % MaxPendingRuns] = Math.Clamp(delta, -MaxPendingRunLines, MaxPendingRunLines);
+                _count++;
+            }
+
             if (_draining)
                 return;
 
@@ -48,7 +63,7 @@ public sealed class TerminalScrollCoalescer(Func<string, int, CancellationToken,
 
     private void ResetPending()
     {
-        _pending = 0;
+        _head = _count = 0;
         if (_inFlight is not null)
             _cancellation ??= _inFlight.CancelAsync();
     }
@@ -61,14 +76,19 @@ public sealed class TerminalScrollCoalescer(Func<string, int, CancellationToken,
             CancellationTokenSource request;
             lock (_gate)
             {
-                if (_pending == 0)
+                if (_count == 0)
                 {
                     _draining = false;
                     return;
                 }
 
-                delta = (int)Math.Clamp(_pending, -MaxLinesPerRequest, MaxLinesPerRequest);
-                _pending -= delta;
+                delta = Math.Clamp(_pending[_head], -MaxLinesPerRequest, MaxLinesPerRequest);
+                _pending[_head] -= delta;
+                if (_pending[_head] == 0)
+                {
+                    _head = (_head + 1) % MaxPendingRuns;
+                    _count--;
+                }
                 _inFlight = request = new CancellationTokenSource();
             }
 

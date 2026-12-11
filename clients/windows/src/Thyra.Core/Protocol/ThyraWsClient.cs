@@ -30,8 +30,11 @@ public sealed class ThyraWsClient : IAsyncDisposable
 
     private const int SocketBufferSize = 64 * 1024;
     internal const int MaxMessageSize = 16 * 1024 * 1024;
+    internal const int MaxPipelinedReplies = 512;
+    private const int MaxQueuedInputs = 256;
+    private const int MaxQueuedInputBytes = 8 * 1024 * 1024;
 
-    private readonly record struct TerminalWrite(string? Id, byte[]? Data = null, int? Seq = null, bool Resync = false);
+    private readonly record struct TerminalWrite(string? Id, byte[]? Data = null, long? Seq = null, bool Resync = false);
 
     private readonly record struct Request(
         long Id, string Method, string? ConnectionId, int? Generation, object? Params, TerminalWrite Terminal = default);
@@ -59,6 +62,9 @@ public sealed class ThyraWsClient : IAsyncDisposable
     private sealed class Transport
     {
         private readonly Dictionary<long, PendingRequest> _pending = new();
+        private int _pipelinedReplies;
+        private int _queuedInputs;
+        private long _queuedInputBytes;
         private IOException? _disconnectError;
         public volatile bool IsStopping;
 
@@ -109,9 +115,15 @@ public sealed class ThyraWsClient : IAsyncDisposable
                         return false;
                     throw new BridgeRpcException(request.Method, "Stale Thyra connection generation.");
                 }
-                if (request.Id != 0)
+                // Input completes on socket write. Reply tracking is diagnostic and must
+                // not grow without bound when a peer reads writes without answering.
+                if (request.Id != 0 && (reply is not null || _pipelinedReplies < MaxPipelinedReplies))
+                {
                     _pending.Add(request.Id, new(request.Method, request.ConnectionId, request.Generation,
                         (request.Params as TerminalDetach)?.TerminalId, reply, Stopwatch.GetTimestamp()));
+                    if (reply is null)
+                        _pipelinedReplies++;
+                }
                 return true;
             }
         }
@@ -119,7 +131,29 @@ public sealed class ThyraWsClient : IAsyncDisposable
         public bool Remove(long id, out PendingRequest request)
         {
             lock (_pending)
-                return _pending.Remove(id, out request);
+            {
+                if (!_pending.Remove(id, out request))
+                    return false;
+                if (request.Reply is null)
+                    _pipelinedReplies--;
+                return true;
+            }
+        }
+
+        public bool ReserveInput(int bytes)
+        {
+            int count = Interlocked.Increment(ref _queuedInputs);
+            long size = Interlocked.Add(ref _queuedInputBytes, bytes);
+            if (count <= MaxQueuedInputs && size <= MaxQueuedInputBytes)
+                return true;
+            ReleaseInput(bytes);
+            return false;
+        }
+
+        public void ReleaseInput(int bytes)
+        {
+            Interlocked.Add(ref _queuedInputBytes, -bytes);
+            Interlocked.Decrement(ref _queuedInputs);
         }
 
         public void ExpirePipelinedReplies(TimeSpan timeout)
@@ -132,6 +166,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                     if (request.Reply is null && Stopwatch.GetElapsedTime(request.SentAt, now) >= timeout)
                     {
                         _pending.Remove(id);
+                        _pipelinedReplies--;
                         Debug.WriteLine($"Thyra did not reply to {request.Method} ({id}) in time.");
                     }
                 }
@@ -146,6 +181,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                 foreach (var request in _pending.Values)
                     request.Reply?.TrySetException(error);
                 _pending.Clear();
+                _pipelinedReplies = 0;
             }
         }
     }
@@ -288,7 +324,9 @@ public sealed class ThyraWsClient : IAsyncDisposable
         string method, object? parameters = null, string? connectionId = null, int? connectionGeneration = null,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var transport = _transport ?? throw new InvalidOperationException("Thyra is disconnected.");
+        cancellationToken.ThrowIfCancellationRequested();
         if (connectionId is not null && connectionGeneration is null
             && transport.Generations.TryGetValue(connectionId, out var generation))
             connectionGeneration = generation;
@@ -446,18 +484,26 @@ public sealed class ThyraWsClient : IAsyncDisposable
         string connectionId, int generation, string terminalId, byte[] data,
         CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var transport = GetInputTransport(connectionId, generation, terminalId, data);
-        using var linked = cancellationToken.CanBeCanceled
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, transport.Token)
-            : null;
-        var request = new Request(NextRequestId(), "terminal.input", connectionId, generation, null, new(terminalId, data));
+        if (!transport.ReserveInput(data.Length))
+            throw new InvalidOperationException("The terminal input queue is full or the input is too large.");
+
         try
         {
+            using var linked = cancellationToken.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, transport.Token)
+                : null;
+            var request = new Request(NextRequestId(), "terminal.input", connectionId, generation, null, new(terminalId, data));
             await SendAsync(transport, request, linked?.Token ?? transport.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && transport.Token.IsCancellationRequested)
         {
             throw transport.Disconnected(ex);
+        }
+        finally
+        {
+            transport.ReleaseInput(data.Length);
         }
     }
 
@@ -766,7 +812,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
             writer.WriteString("terminal_id"u8, terminalId);
             if (request.Terminal.Data is byte[] data)
                 writer.WriteBase64String("data"u8, data);
-            if (request.Terminal.Seq is int seq)
+            if (request.Terminal.Seq is long seq)
                 writer.WriteNumber("seq"u8, seq);
             if (request.Terminal.Resync)
                 writer.WriteBoolean("resync"u8, true);
@@ -898,9 +944,9 @@ public sealed class ThyraWsClient : IAsyncDisposable
             return Task.CompletedTask;
 
         scope.ResyncSent.Remove(terminalId);
-        var frame = ProtocolJson.ReadFrame(connectionId, terminalId, terminal, bytes);
+        var frame = ProtocolJson.ReadFrame(connectionId, terminalId, terminal, bytes) with { ConnectionGeneration = generation };
         Publish(TerminalFrameReceived, frame);
-        if (frame.FrameSeq is not int seq)
+        if (frame.FrameSeq is not long seq)
             return Task.CompletedTask;
 
         var parameters = new TerminalWrite(terminalId, Seq: seq);
