@@ -233,6 +233,8 @@ export function TerminalView({
       navigationLoading:
         terminalNavigationLoading(state) ||
         (state.lastRefresh === 0 && !state.connectionPaused),
+      refreshed: state.lastRefresh > 0,
+      noWorkspaces: state.workspaces.length === 0,
       error: state.error,
     })),
   );
@@ -884,15 +886,20 @@ export function TerminalView({
   );
 
   if (!pane) {
+    // Only a settled empty state asks whether Herdr is installed: a failed
+    // refresh, or a refreshed connection without workspaces. A new browser
+    // window or tab waiting for its first snapshot or pane shows no check.
+    const setupCheck =
+      !s.connectionPaused &&
+      s.activeConnectionId === s.defaultConnectionId &&
+      (!!s.error ||
+        (s.status === "connected" &&
+          s.refreshed &&
+          !s.navigationLoading &&
+          s.noWorkspaces));
     const empty = (
       <div className="terminal-empty">
-        <HerdrSetupCard
-          key={connectionScopeKey}
-          enabled={
-            !s.connectionPaused &&
-            s.activeConnectionId === s.defaultConnectionId
-          }
-        >
+        <HerdrSetupCard key={connectionScopeKey} enabled={setupCheck}>
           {s.error ? (
             <div className="terminal-empty-stack" role="alert">
               <span>{s.error}</span>

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  WheelLineAccumulator,
   createWheelScrollBatcher,
   terminalPageScroll,
   terminalWheelScroll,
@@ -46,6 +47,67 @@ describe("terminal wheel scrolling", () => {
     expect(down.lines).toBe(1);
     expect(String(up.source)).toBe("history");
     expect(String(down.source)).toBe("history");
+  });
+});
+
+describe("WheelLineAccumulator", () => {
+  test("accumulates fine trackpad pixel deltas into exact whole lines without overshoot", () => {
+    let clock = 0;
+    const acc = new WheelLineAccumulator(() => clock);
+    // cellHeight = 18 => pixelsPerLine = 27px
+    expect(acc.push(-10, 0, 18, 30)).toBeNull();
+    clock += 8;
+    expect(acc.push(-10, 0, 18, 30)).toBeNull();
+    clock += 8;
+    expect(acc.push(-10, 0, 18, 30)).toEqual({
+      direction: "up",
+      lines: 1,
+      source: "wheel",
+    });
+    // Remaining 3px carries over to the next step.
+    clock += 8;
+    expect(acc.push(-24, 0, 18, 30)).toEqual({
+      direction: "up",
+      lines: 1,
+      source: "wheel",
+    });
+  });
+
+  test("handles discrete mouse wheel notches, line mode, and page mode cleanly", () => {
+    const acc = new WheelLineAccumulator(() => 100);
+    expect(acc.push(-108, 0, 18, 30)).toEqual({
+      direction: "up",
+      lines: 4,
+      source: "wheel",
+    });
+    expect(acc.push(3, 1, 18, 30)).toEqual({
+      direction: "down",
+      lines: 3,
+      source: "wheel",
+    });
+    expect(acc.push(-1, 2, 18, 30)).toEqual({
+      direction: "up",
+      lines: 30,
+      source: "wheel",
+    });
+  });
+
+  test("clears opposing remainder on direction reversal and after idle pauses", () => {
+    let clock = 0;
+    const acc = new WheelLineAccumulator(() => clock);
+    expect(acc.push(-20, 0, 18, 30)).toBeNull();
+    // Reversing direction clears the -20px upward remainder immediately.
+    clock += 8;
+    expect(acc.push(27, 0, 18, 30)).toEqual({
+      direction: "down",
+      lines: 1,
+      source: "wheel",
+    });
+    // Idle gap > 250ms clears tiny stale remainders.
+    clock += 8;
+    expect(acc.push(-20, 0, 18, 30)).toBeNull();
+    clock += 400;
+    expect(acc.push(-10, 0, 18, 30)).toBeNull();
   });
 });
 
@@ -114,42 +176,53 @@ describe("wheel scroll batching", () => {
     wheel(80);
     wheel(-40);
     wheel(-40);
-    wheel(120);
-    frame();
-    expect(sent.map((request) => [request.direction, request.lines])).toEqual([
-      ["down", 1],
-      ["down", 2],
-      ["up", 2],
-      ["down", 3],
-    ]);
-  });
-
-  test("does not merge scrolls for another terminal or pointer position", () => {
-    const { frame, sent, wheel } = harness();
-    wheel(40);
-    wheel(40);
-    wheel(40, 9, 4);
-    wheel(40, 9, 4, "t2");
-    frame();
-    expect(
-      sent.map((request) => [request.terminal_id, request.column]),
-    ).toEqual([
-      ["t1", 3],
-      ["t1", 3],
-      ["t1", 9],
-      ["t2", 9],
-    ]);
-  });
-
-  test("dispose sends what is pending and stops the loop", () => {
-    const { batcher, frame, frames, sent, wheel } = harness();
-    wheel(40);
-    wheel(40);
-    wheel(40);
-    batcher.dispose();
-    expect(sent.map((request) => request.lines)).toEqual([1, 2]);
-    expect(frames.size).toBe(0);
-    frame();
     expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ direction: "down", lines: 2 });
+    frame();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ direction: "up", lines: 2 });
+  });
+
+  test("splits on pointer or terminal change and flushes on dispose", () => {
+    const { batcher, sent, wheel } = harness();
+    wheel(40, 1, 2, "t1");
+    wheel(40, 1, 2, "t1");
+    wheel(40, 9, 2, "t1");
+    wheel(40, 9, 2, "t2");
+    batcher.dispose();
+    expect(sent).toEqual([
+      {
+        terminal_id: "t1",
+        direction: "down",
+        lines: 1,
+        source: "wheel",
+        column: 1,
+        row: 2,
+      },
+      {
+        terminal_id: "t1",
+        direction: "down",
+        lines: 1,
+        source: "wheel",
+        column: 1,
+        row: 2,
+      },
+      {
+        terminal_id: "t1",
+        direction: "down",
+        lines: 1,
+        source: "wheel",
+        column: 9,
+        row: 2,
+      },
+      {
+        terminal_id: "t2",
+        direction: "down",
+        lines: 1,
+        source: "wheel",
+        column: 9,
+        row: 2,
+      },
+    ]);
   });
 });

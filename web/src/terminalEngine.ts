@@ -116,6 +116,9 @@ class Emitter<T> {
     this.listeners.add(listener);
     return { dispose: () => this.listeners.delete(listener) };
   };
+  get size() {
+    return this.listeners.size;
+  }
   fire(value: T) {
     for (const listener of [...this.listeners]) listener(value);
   }
@@ -280,6 +283,9 @@ export class TerminalTextScreen {
   private row = 0;
   private style: TerminalTextStyle = {};
 
+  /** `maxRow`: the last row kept; later lines land on it. */
+  constructor(private readonly maxRow = 500) {}
+
   write(text: string) {
     // CSI (with its parameters), OSC/DCS/APC strings, other escapes, text.
     const tokens =
@@ -323,7 +329,7 @@ export class TerminalTextScreen {
   }
 
   private moveTo(row: number) {
-    this.row = Math.max(0, Math.min(row, 500));
+    this.row = Math.max(0, Math.min(row, this.maxRow));
     this.cursor.row = this.row;
     this.cursor.col = 0;
     while (this.lines.length <= this.row) this.lines.push([]);
@@ -654,6 +660,11 @@ async function engineFonts(preset: string, coverage: boolean) {
 const WIDE_CHARACTER =
   /([\u1100-\u115f\u2e80-\u303e\u3041-\u33ff\u3400-\u4dbf\u4e00-\u9fff\ua000-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1f64f}\u{1f900}-\u{1f9ff}\u{20000}-\u{3fffd}])/u;
 
+/** Whether a character takes two cells, as the text preview lays it out. */
+export function isWideTerminalCharacter(char: string) {
+  return WIDE_CHARACTER.test(char);
+}
+
 let measure: CanvasRenderingContext2D | null | undefined;
 
 /** The advance of a font's "0" as DOM text draws it now (0 if unknown). */
@@ -758,10 +769,17 @@ export class TerminalEngine {
   private readonly scrollEmitter = new Emitter<number>();
   private readonly selectionEmitter = new Emitter<void>();
   private readonly metricsEmitter = new Emitter<void>();
+  private readonly syncRenderEmitter = new Emitter<RenderState | null>();
   private metrics = "";
   /** Bytes the terminal sends: keys, IME text, paste, mouse reports. */
   readonly onData = this.dataEmitter.event;
   readonly onRender = this.renderEmitter.event;
+  /**
+   * Runs inside the engine's draw, before the canvas shows the state it is
+   * given: DOM changes made here land in the same composited frame as it.
+   * Listeners must not write to the terminal.
+   */
+  readonly onSyncRender = this.syncRenderEmitter.event;
   readonly onWriteParsed = this.writeEmitter.event;
   readonly onResize = this.resizeEmitter.event;
   readonly onScroll = this.scrollEmitter.event;
@@ -929,12 +947,14 @@ export class TerminalEngine {
     const rendered = new Promise<void>((resolve) => (firstRender = resolve));
     this.host.onRender(() => {
       firstRender();
-      // Swaps inside the frame that draws the screen the preview showed.
-      if (this.previewDone) this.removePreview();
+      // Swaps inside the frame that draws the screen the preview showed,
+      // before the render listeners below read `drawing`.
+      if (this.previewDone && !unresolved) this.removePreview();
       this.rendered();
       // Not every pixel ratio change reports a media query change.
       if (this.host?.grid().dpr !== window.devicePixelRatio)
         requestAnimationFrame(this.refit);
+      if (this.syncRenderEmitter.size) this.fireSyncRender();
     });
     runtime.events.subscribe((event) => {
       if (event.type !== "term-size") return;
@@ -971,14 +991,20 @@ export class TerminalEngine {
     this.pending = "";
     if (pending) this.transportCallbacks?.onData?.(pending);
     this.writeEmitter.fire();
-    await rendered;
     // Characters beyond the core slices keep the text preview up until
-    // their fonts are in; plain screens swap at once, before this frame shows.
+    // their fonts are in; plain screens swap inside the frame that draws
+    // them, so its render listeners already see the engine drawing.
+    this.previewDone = !unresolved;
+    await rendered;
     const lateSlices = unresolved
       ? startLateFonts().then(this.reloadFonts)
       : null;
     void startLateFonts();
-    if (!lateSlices) return this.removePreview();
+    if (!lateSlices) {
+      this.previewDone = true;
+      if (this.preview) this.host?.requestRender();
+      return;
+    }
     await lateSlices;
     this.previewDone = true;
     this.host?.requestRender();
@@ -1115,6 +1141,46 @@ export class TerminalEngine {
       }
       this.renderEmitter.fire();
     });
+  }
+
+  private fireSyncRender() {
+    // A throwing listener must not abort the engine's draw.
+    try {
+      this.syncRenderEmitter.fire(this.currentRenderState());
+    } catch (error) {
+      console.error("[term] render listener failed", error);
+    }
+  }
+
+  /** The screen as drawn last; views die with the next write or render. */
+  currentRenderState(): RenderState | null {
+    if (this.stateCache?.generation !== this.stateGeneration)
+      this.stateCache = {
+        generation: this.stateGeneration,
+        state: this.host?.renderState() ?? null,
+      };
+    return this.stateCache.state;
+  }
+
+  /** Asks the engine to draw on its next frame. */
+  requestRender() {
+    this.host?.requestRender();
+  }
+
+  /** Whether the engine draws the canvas (its text preview is gone). */
+  get drawing(): boolean {
+    return !!this.host && !this.preview && !this.disposed;
+  }
+
+  /** The engine's cell grid in device pixels, once it runs. */
+  deviceGrid(): { cellW: number; cellH: number; dpr: number } | null {
+    const grid = this.host?.grid();
+    if (!grid?.cellW || !grid.cellH) return null;
+    return {
+      cellW: grid.cellW,
+      cellH: grid.cellH,
+      dpr: grid.dpr || window.devicePixelRatio || 1,
+    };
   }
 
   write(text: string, callback?: () => void, startupSnapshot?: () => string) {
@@ -1508,14 +1574,7 @@ export class TerminalEngine {
   private alternateBuffer = this.screenBuffer("alternate");
 
   private screenBuffer(type: "normal" | "alternate") {
-    const state = () => {
-      if (this.stateCache?.generation !== this.stateGeneration)
-        this.stateCache = {
-          generation: this.stateGeneration,
-          state: this.host?.renderState() ?? null,
-        };
-      return this.stateCache.state;
-    };
+    const state = () => this.currentRenderState();
     const bar = () => this.host?.scrollbar() ?? null;
     const viewportY = () => bar()?.offset ?? 0;
     const line = (y: number): TerminalBufferLine | undefined => {

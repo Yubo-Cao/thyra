@@ -85,6 +85,19 @@
   touch-action: none !important;
 }
 
+/*
+ * Rows a smooth scroll uncovers beyond the screen, laid over the gap the
+ * shifted (and grid-clipped) canvas leaves. Script sizes and places it.
+ */
+.terminal-scroll-overscan {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+.terminal-scroll-overscan[hidden] {
+  display: none;
+}
+
 /* Keys, IME and paste land here; the engine moves it to the cursor. */
 .terminal-engine-input {
   position: absolute;

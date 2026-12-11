@@ -42,6 +42,84 @@ export function terminalWheelScroll(
   };
 }
 
+/**
+ * Accumulates fractional trackpad and high-resolution mouse wheel deltas into
+ * exact whole-line scroll requests without speculative canvas transforms.
+ *
+ * Unlike `terminalWheelScroll` (which rounds every tiny 2px trackpad event up
+ * to a full line), this carries fractional travel across events, clears stale
+ * remainder on direction reversal or idle pause, and emits crisp 1-line steps
+ * for both scrollback panes and alternate-screen TUIs (e.g. Claude Code).
+ */
+export class WheelLineAccumulator {
+  static readonly IDLE_RESET_MS = 250;
+  static readonly MIN_PIXEL_STEP = 24;
+  static readonly CELL_HEIGHT_MULTIPLIER = 1.5;
+
+  private remainderLines = 0;
+  private lastEventAt: number | null = null;
+
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  push(
+    deltaY: number,
+    deltaMode: number,
+    cellHeightPx: number,
+    rows: number,
+  ): TerminalWheelScroll | null {
+    if (!Number.isFinite(deltaY) || deltaY === 0) return null;
+
+    const current = this.now();
+    if (
+      this.lastEventAt !== null &&
+      current - this.lastEventAt > WheelLineAccumulator.IDLE_RESET_MS
+    ) {
+      this.remainderLines = 0;
+    }
+    this.lastEventAt = current;
+
+    let deltaLines: number;
+    if (deltaMode === DOM_DELTA_PAGE) {
+      deltaLines = deltaY * Math.max(1, rows);
+    } else if (deltaMode === DOM_DELTA_LINE) {
+      deltaLines = deltaY;
+    } else {
+      const safeCell =
+        Number.isFinite(cellHeightPx) && cellHeightPx > 0 ? cellHeightPx : 18;
+      const pixelsPerLine = Math.max(
+        WheelLineAccumulator.MIN_PIXEL_STEP,
+        safeCell * WheelLineAccumulator.CELL_HEIGHT_MULTIPLIER,
+      );
+      deltaLines = deltaY / pixelsPerLine;
+    }
+
+    if (
+      this.remainderLines !== 0 &&
+      Math.sign(this.remainderLines) !== Math.sign(deltaLines)
+    ) {
+      this.remainderLines = 0;
+    }
+
+    this.remainderLines += deltaLines;
+    const whole = Math.trunc(this.remainderLines);
+    if (whole === 0) return null;
+
+    this.remainderLines -= whole;
+    if (Math.abs(this.remainderLines) < 1e-6) this.remainderLines = 0;
+
+    return {
+      direction: whole < 0 ? "up" : "down",
+      lines: Math.abs(whole),
+      source: "wheel",
+    };
+  }
+
+  reset(): void {
+    this.remainderLines = 0;
+    this.lastEventAt = null;
+  }
+}
+
 export type TerminalWheelRequest = TerminalWheelScroll & {
   terminal_id: string;
   column?: number;

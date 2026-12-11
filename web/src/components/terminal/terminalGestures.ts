@@ -8,6 +8,7 @@ import {
   terminalTouchShouldDismissInput,
 } from "../../terminalFocus";
 import {
+  WheelLineAccumulator,
   createWheelScrollBatcher,
   terminalCellAtPoint,
   terminalWheelScroll,
@@ -78,6 +79,8 @@ export function installTerminalGestures(
   const { client, refs, ui, container, term } = session;
   const { desiredTerminal } = refs;
   const { signal, applePlatform, presentation, history, touch } = session;
+  const { smoothScroll } = session;
+  const wheelAccumulator = new WheelLineAccumulator();
   const { openTerminalInput, closeTerminalInput } = session;
   let lastPointerType = "";
   // WebKit lacks sourceCapabilities. Compatibility mouse events retain the
@@ -105,6 +108,8 @@ export function installTerminalGestures(
     ui.setFileLinkMenu(null);
     touch.reset();
     history.reset();
+    wheelAccumulator.reset();
+    smoothScroll.reset();
     if (presentation.selectionDrag) onSelectionBlur();
     term.clearSelection();
     presentation.cancelSelection();
@@ -177,6 +182,8 @@ export function installTerminalGestures(
     appDragStart = null;
     if (e.button !== 0) return;
     selectionDragActive = true;
+    // A selection maps cells as drawn: unshift before it starts.
+    smoothScroll.snap(false);
     history.reset();
     // Frames hold while the drag selects, so it copies what was displayed.
     presentation.beginSelection(() => {});
@@ -270,6 +277,8 @@ export function installTerminalGestures(
         (e.buttons & 1) === 1 || presentation.selectionDrag,
       )
     ) {
+      wheelAccumulator.reset();
+      smoothScroll.snap(false);
       cancelEvent(e);
       return;
     }
@@ -282,14 +291,19 @@ export function installTerminalGestures(
         cancelEvent(e);
         return;
       }
-      // Let the engine produce pane-local SGR coordinates and modifiers.
+      // Let the engine produce pane-local SGR coordinates and modifiers. It
+      // carries a trackpad's sub-cell travel over, one report per cell.
       if (
         presentation.mouseReporting &&
         term.modes.mouseTrackingMode !== "none"
       ) {
-        if (session.acceptsInput()) return;
+        if (session.acceptsInput()) {
+          smoothScroll.noteTuiWheel(e.deltaY);
+          return;
+        }
         swallowEvent(e);
         if (!session.acceptsEndpointInput()) return;
+        smoothScroll.noteTuiWheel(e.deltaY);
         // Let the engine encode only this wheel event, not keyboard input.
         session.replayingWheel = true;
         try {
@@ -300,15 +314,43 @@ export function installTerminalGestures(
         return;
       }
     }
-    const scroll = terminalWheelScroll(e.deltaY, e.deltaMode, term.rows);
     const terminalId = desiredTerminal.current;
     if (
-      !scroll ||
       !terminalId ||
       store.terminalScrollReason(terminalId, presentation.mouseReporting)
-    )
+    ) {
+      smoothScroll.snap(false);
       return;
-    wheelScroll.push(terminalId, scroll, { x: e.clientX, y: e.clientY });
+    }
+    if (e.deltaY === 0) return;
+    const point = { x: e.clientX, y: e.clientY };
+    // Scrollback glides by the pixel; full-screen apps take whole lines.
+    const lines = smoothScroll.wheel(e.deltaY, e.deltaMode);
+    if (lines !== null) {
+      wheelAccumulator.reset();
+      if (lines)
+        wheelScroll.push(
+          terminalId,
+          {
+            direction: lines > 0 ? "up" : "down",
+            lines: Math.abs(lines),
+            source: "wheel",
+          },
+          point,
+        );
+      cancelEvent(e);
+      return;
+    }
+    const scroll = wheelAccumulator.push(
+      e.deltaY,
+      e.deltaMode,
+      term.cellSize().height,
+      term.rows,
+    );
+    if (scroll) {
+      smoothScroll.noteTuiWheel(e.deltaY);
+      wheelScroll.push(terminalId, scroll, point);
+    }
     cancelEvent(e);
   };
   container.addEventListener("wheel", onWheel, { ...capture, passive: false });
@@ -352,6 +394,8 @@ export function installTerminalGestures(
     touchScrolls = true;
     touchMoved = false;
     touchSelectionBeforeTouch = touch.active;
+    wheelAccumulator.reset();
+    smoothScroll.snap(false);
     scroll.begin(at.y, at, performance.now());
     touch.start(at);
   };

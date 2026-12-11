@@ -132,6 +132,7 @@ export function useTerminalBindings(
       const term = refs.term.current;
       if (!term) return;
       if (shouldAvoidVirtualKeyboard()) term.textarea.blur();
+      refs.smoothScroll.current?.snap(false);
       const targetTerminalId =
         refs.desiredTerminal.current ?? refs.paneTerminalId.current;
       if (
