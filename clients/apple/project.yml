@@ -38,6 +38,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSUserActivityTypes: [fun.yubo.thyra.move-terminal]
         UILaunchScreen: {}
+        UIUserInterfaceStyle: Automatic
         ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~iphone: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]

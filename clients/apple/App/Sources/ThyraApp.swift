@@ -68,7 +68,7 @@ struct TerminalWindow: View {
     var body: some View {
         @Bindable var window = model
         Group {
-            if width == .compact {
+            if UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
                 NavigationStack {
                     Sidebar(model: model)
                         .navigationDestination(isPresented: $window.showTerminal) {

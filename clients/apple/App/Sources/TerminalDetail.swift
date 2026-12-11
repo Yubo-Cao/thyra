@@ -191,6 +191,7 @@ private struct TerminalPage: View {
 // The host stays with the tab when NavigationStack pops or another tab becomes visible.
 // Reattaching the same controller preserves scrollback, selection and the backend event consumer.
 private struct PersistentSurface: UIViewControllerRepresentable {
+    @Environment(\.colorScheme) private var scheme
     let tab: OpenTerminal
     let model: AppEnvironment
 
@@ -211,8 +212,10 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         #else
             content = realSurface(appearance)
         #endif
-        let host = tab.controller ?? UIHostingController(rootView: content)
-        host.rootView = content
+        let styled = AnyView(content.environment(\.colorScheme, scheme))
+        let host = tab.controller ?? UIHostingController(rootView: styled)
+        host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        host.rootView = styled
         tab.controller = host
         guard host.parent !== parent else { return }
         if host.parent != nil {
@@ -272,6 +275,7 @@ private final class ShortcutHost: UIViewController {
 
 #if DEBUG
     private struct FakeConsole: View {
+        @Environment(\.colorScheme) private var scheme
         @Bindable var session: FakeSession
         @FocusState private var typing: Bool
         let appearance: TerminalAppearance
@@ -292,6 +296,7 @@ private final class ShortcutHost: UIViewController {
                         HStack(spacing: 8) {
                             Text("❯").foregroundStyle(Color.terminalAccent)
                             TextField("", text: $session.input).accessibilityLabel("Terminal input")
+                                .accessibilityIdentifier(scheme == .dark ? "terminal.dark" : "terminal.light")
                                 .focused($typing)
                                 .overlay(alignment: .leading) {
                                     if !typing && session.input.isEmpty {
