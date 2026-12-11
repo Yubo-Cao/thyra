@@ -98,6 +98,9 @@ internal static unsafe class AlacrittyNative
     internal static extern int Snapshot(
         AlacrittyHandle handle, ThyraTermMeta* meta, ThyraTermCell* cells, nuint cellCount, byte* utf8, nuint utf8Length);
 
+    [DllImport(Library, EntryPoint = "thyra_term_row_hashes", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    internal static extern int RowHashes(AlacrittyHandle handle, ulong* hashes, nuint capacity);
+
     [DllImport(Library, EntryPoint = "thyra_term_extract_text", CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     internal static extern int ExtractText(
         AlacrittyHandle handle, uint startCol, uint startRow, uint endCol, uint endRow, byte* output, nuint capacity);
@@ -113,6 +116,9 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
     private ThyraTermCell[] _cells = [];
     private byte[] _utf8 = [];
     private byte[] _selectionText = [];
+    private ulong[] _rowHashes = [];
+    private bool _hasRowHashes = true;
+    private bool? _mouseReporting;
 
     public AlacrittyTerminalEngine(int cols, int rows)
     {
@@ -143,16 +149,32 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
 
     public string? Error { get; }
 
-    public void Feed(ReadOnlySpan<byte> input)
+    public void FeedFrame(ReadOnlySpan<byte> input, bool? mouseReporting, bool resetBeforeFeed, Action frameReady)
     {
         lock (_gate)
         {
-            if (_handle is null || _handle.IsClosed || input.IsEmpty)
+            if (_handle is null || _handle.IsClosed)
                 return;
 
-            fixed (byte* bytes = input)
-                AlacrittyNative.Feed(_handle, bytes, (nuint)input.Length);
+            if (resetBeforeFeed)
+                Reset();
+            if (mouseReporting is bool enabled && _mouseReporting != enabled)
+            {
+                Feed(_handle, enabled ? "\u001b[?1006h\u001b[?1002h"u8 : "\u001b[?1002l\u001b[?1006l"u8);
+                _mouseReporting = enabled;
+            }
+
+            Feed(_handle, input);
+            frameReady();
         }
+    }
+
+    private static void Feed(AlacrittyHandle handle, ReadOnlySpan<byte> input)
+    {
+        if (input.IsEmpty)
+            return;
+        fixed (byte* bytes = input)
+            AlacrittyNative.Feed(handle, bytes, (nuint)input.Length);
     }
 
     public void Resize(int cols, int rows)
@@ -168,6 +190,7 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
     {
         lock (_gate)
         {
+            _mouseReporting = null;
             if (_handle is { IsClosed: false })
                 AlacrittyNative.Reset(_handle);
         }
@@ -219,6 +242,47 @@ internal sealed unsafe class AlacrittyTerminalEngine : IDisposable
             utf8 = _utf8.AsSpan(0, checked((int)meta.Utf8BytesNeeded));
             return true;
         }
+    }
+
+    public bool CaptureFrame(out ThyraTermMeta meta, out ReadOnlySpan<ThyraTermCell> cells,
+        out ReadOnlySpan<byte> utf8, out ReadOnlySpan<ulong> rowHashes)
+    {
+        lock (_gate)
+        {
+            rowHashes = default;
+            if (!CaptureSnapshot(out meta, out cells, out utf8))
+                return false;
+
+            TryCaptureRowHashes((int)meta.Rows, out rowHashes);
+            return true;
+        }
+    }
+
+    // Called under the same lock as the snapshot so the hashes describe its exact contents.
+    private bool TryCaptureRowHashes(int rows, out ReadOnlySpan<ulong> hashes)
+    {
+        hashes = default;
+        if (!_hasRowHashes || _handle is null)
+            return false;
+
+        Grow(ref _rowHashes, rows);
+        try
+        {
+            fixed (ulong* buffer = _rowHashes)
+            {
+                int written = AlacrittyNative.RowHashes(_handle, buffer, (nuint)_rowHashes.Length);
+                if (written != rows)
+                    return false;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _hasRowHashes = false;
+            return false;
+        }
+
+        hashes = _rowHashes.AsSpan(0, rows);
+        return true;
     }
 
     private int ReadSnapshot(AlacrittyHandle handle, ThyraTermMeta* meta)

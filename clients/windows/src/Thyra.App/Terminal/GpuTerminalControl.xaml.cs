@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
@@ -7,6 +8,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SharpGen.Runtime;
+using Thyra.Core.Models;
 using Thyra.Core.Protocol;
 using Thyra.Core.Themes;
 using Windows.Foundation;
@@ -21,10 +23,16 @@ public sealed partial class GpuTerminalControl : UserControl
     private const double MaxFontSize = 72;
     private const int WheelNotch = 120;
     private const int LinesPerNotch = 3;
+    private static readonly TimeSpan FrameTimerLead = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan FramePacingTolerance = TimeSpan.FromMilliseconds(1);
 
     private readonly AlacrittyTerminalEngine _terminal;
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _blinkTimer;
+    private readonly DispatcherQueueTimer _frameTimer;
+    private readonly DispatcherQueueHandler _queueFrame;
+    private readonly Action _scheduleFrame;
+    private readonly RenderBackendPolicy _backendPolicy = new();
     private readonly MenuFlyout _menu = new();
     private readonly MenuFlyoutItem _copyItem = new() { Text = "Copy" };
     private readonly MenuFlyoutItem _pasteItem = new() { Text = "Paste" };
@@ -43,7 +51,15 @@ public sealed partial class GpuTerminalControl : UserControl
     private bool _renderingSubscribed;
     private int _frameQueued;
     private bool _visualDirty = true;
-    private bool _deviceRecoveryPending;
+    private PowerMonitor? _power;
+    private RenderBackend? _backend;
+    private TerminalRenderMode _renderMode;
+    private bool _enableLigatures = true;
+    private bool _enableClearType = true;
+    private bool _softwareRecoveryPending;
+    private long? _lastFrameStart;
+    private double _frameMilliseconds;
+    private string _rendererSummary = "Alacritty \u00b7 Direct2D starting";
     private bool _graphicsFailed;
     private ulong? _drawnGeneration;
     private bool _focused;
@@ -64,6 +80,12 @@ public sealed partial class GpuTerminalControl : UserControl
         _terminal = new AlacrittyTerminalEngine(Columns, Rows);
         _terminal.SetPalette(_palette);
         _dispatcher = DispatcherQueue;
+        _queueFrame = SubscribeFrame;
+        _scheduleFrame = ScheduleFrame;
+        _frameTimer = _dispatcher.CreateTimer();
+        _frameTimer.IsRepeating = false;
+        _frameTimer.Tick += OnFrameTimer;
+        ActualThemeChanged += (_, _) => Invalidate();
         _blinkTimer = _dispatcher.CreateTimer();
         _blinkTimer.Interval = TimeSpan.FromMilliseconds(530);
         _blinkTimer.Tick += OnBlink;
@@ -119,18 +141,35 @@ public sealed partial class GpuTerminalControl : UserControl
     public int Rows { get; private set; } = 24;
     public bool IsGpuReady => _terminal.Error is null && _renderer?.IsHardware == true;
 
-    public string RendererSummary => _terminal.Error ?? (_graphicsFailed
-        ? StatusText.Text
-        : _renderer is { IsReady: true } renderer
-            ? renderer.IsHardware ? "Alacritty Core \u00b7 Direct2D GPU" : "Alacritty Core \u00b7 Direct2D WARP"
-            : "Alacritty Core \u00b7 Direct2D starting");
+    public event Action<string>? RendererSummaryChanged;
 
-    public void FeedAnsi(ReadOnlySpan<byte> bytes)
+    public string RendererSummary => _terminal.Error ?? _rendererSummary;
+
+    public string DiagnosticsSummary
     {
-        if (_disposed || bytes.IsEmpty || _terminal.Error is not null)
+        get
+        {
+            if (_backend is not { } backend || _renderer is not { IsReady: true } renderer)
+                return RendererSummary;
+
+            string cap = backend switch
+            {
+                RenderBackend.PowerSaver => " \u00b7 30 fps cap",
+                RenderBackend.Cpu or RenderBackend.GpuFallback => " \u00b7 60 fps cap",
+                _ => "",
+            };
+            return $"{BackendLabel(backend)} \u00b7 {_frameMilliseconds:F1} ms/frame \u00b7 Atlas {renderer.AtlasKilobytes} KB \u00b7 {Columns}x{Rows}{cap}";
+        }
+    }
+
+    public void FeedAnsi(ReadOnlySpan<byte> bytes) => FeedFrame(bytes);
+
+    public void FeedFrame(ReadOnlySpan<byte> ansiBytes, bool? mouseReporting = null, bool resetBeforeFeed = false)
+    {
+        if (_disposed || _terminal.Error is not null || (ansiBytes.IsEmpty && mouseReporting is null && !resetBeforeFeed))
             return;
-        _terminal.Feed(bytes);
-        ScheduleFrame();
+
+        _terminal.FeedFrame(ansiBytes, mouseReporting, resetBeforeFeed, _scheduleFrame);
     }
 
     public void ResetTerminal()
@@ -156,18 +195,23 @@ public sealed partial class GpuTerminalControl : UserControl
     }
 
     public void ApplyAppearance(TerminalThemePalette palette, string fontFamily, double fontSize,
-        double lineHeight, double backgroundOpacity)
+        double lineHeight, double backgroundOpacity, bool enableLigatures = true, bool enableClearType = true,
+        TerminalRenderMode renderMode = TerminalRenderMode.Auto)
     {
         if (!_dispatcher.HasThreadAccess)
         {
-            _dispatcher.TryEnqueue(() => ApplyAppearance(palette, fontFamily, fontSize, lineHeight, backgroundOpacity));
+            _dispatcher.TryEnqueue(() => ApplyAppearance(palette, fontFamily, fontSize, lineHeight, backgroundOpacity,
+                enableLigatures, enableClearType, renderMode));
             return;
         }
         if (_disposed)
             return;
 
-        _palette = palette;
-        _terminal.SetPalette(palette);
+        if (_palette != palette)
+        {
+            _palette = palette;
+            _terminal.SetPalette(palette);
+        }
         string family = string.IsNullOrWhiteSpace(fontFamily) ? "Cascadia Mono" : fontFamily.Trim();
         double size = ClampFinite(fontSize, MinFontSize, MaxFontSize, 14);
         if (_fontFamily != family || _baseFontSize != size)
@@ -176,6 +220,14 @@ public sealed partial class GpuTerminalControl : UserControl
         _baseFontSize = size;
         _lineHeight = ClampFinite(lineHeight, 0.5, 3, 1.25);
         _backgroundOpacity = ClampFinite(backgroundOpacity, 0, 1, 0.88);
+        _enableLigatures = enableLigatures;
+        _enableClearType = enableClearType;
+        if (_renderMode != renderMode)
+        {
+            _renderMode = renderMode;
+            _graphicsFailed = false;
+            _softwareRecoveryPending = false;
+        }
         Invalidate();
     }
 
@@ -228,19 +280,24 @@ public sealed partial class GpuTerminalControl : UserControl
             return;
         _loaded = true;
         _graphicsFailed = false;
-        _deviceRecoveryPending = false;
+        _softwareRecoveryPending = false;
+        _power ??= new PowerMonitor(_dispatcher, CheckBackend);
         Invalidate();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs args)
     {
         _loaded = false;
+        _power?.Dispose();
+        _power = null;
+        _backend = null;
         _focused = false;
         _blinkTimer.Stop();
         CancelFrame();
         _renderer?.Dispose();
         _renderer = null;
         _drawnGeneration = null;
+        PublishSummary("Alacritty \u00b7 Direct2D starting");
     }
 
     public void DisposeTerminal()
@@ -253,6 +310,9 @@ public sealed partial class GpuTerminalControl : UserControl
         if (_disposed)
             return;
         _disposed = true;
+        _power?.Dispose();
+        _power = null;
+        _frameTimer.Tick -= OnFrameTimer;
         _blinkTimer.Stop();
         _blinkTimer.Tick -= OnBlink;
         CancelFrame();
@@ -281,7 +341,7 @@ public sealed partial class GpuTerminalControl : UserControl
 
         if (_dispatcher.HasThreadAccess)
             SubscribeFrame();
-        else if (!_dispatcher.TryEnqueue(SubscribeFrame))
+        else if (!_dispatcher.TryEnqueue(_queueFrame))
             Interlocked.Exchange(ref _frameQueued, 0);
     }
 
@@ -292,10 +352,37 @@ public sealed partial class GpuTerminalControl : UserControl
             Interlocked.Exchange(ref _frameQueued, 0);
             return;
         }
-        if (_renderingSubscribed)
+        if (_renderingSubscribed || _frameTimer.IsRunning)
             return;
+
+        var remaining = TimeUntilNextFrame();
+        if (remaining > FrameTimerLead)
+            ArmFrameTimer(remaining - FrameTimerLead);
+        else
+            SubscribeCompositionFrame();
+    }
+
+    private TimeSpan TimeUntilNextFrame() =>
+        _backend is { } backend && _lastFrameStart is long start
+            ? RenderBackendPolicy.FrameInterval(backend) - Stopwatch.GetElapsedTime(start)
+            : TimeSpan.Zero;
+
+    private void ArmFrameTimer(TimeSpan delay)
+    {
+        _frameTimer.Interval = delay;
+        _frameTimer.Start();
+    }
+
+    private void SubscribeCompositionFrame()
+    {
         CompositionTarget.Rendering += OnRender;
         _renderingSubscribed = true;
+    }
+
+    private void OnFrameTimer(DispatcherQueueTimer sender, object args)
+    {
+        sender.Stop();
+        SubscribeFrame();
     }
 
     private void UnsubscribeFrame()
@@ -308,76 +395,151 @@ public sealed partial class GpuTerminalControl : UserControl
 
     private void CancelFrame()
     {
+        _frameTimer.Stop();
         UnsubscribeFrame();
         Interlocked.Exchange(ref _frameQueued, 0);
     }
 
+    private RenderBackend ChooseBackend() =>
+        _backendPolicy.Choose(_renderMode, _power?.EnergySaver == true, Stopwatch.GetTimestamp());
+
+    private void CheckBackend()
+    {
+        if (!_graphicsFailed && ChooseBackend() != _backend)
+            Invalidate();
+    }
+
+    private static string BackendLabel(RenderBackend backend) => backend switch
+    {
+        RenderBackend.Hardware => "Direct2D GPU",
+        RenderBackend.PowerSaver => "CPU (Power Saver)",
+        RenderBackend.GpuFallback => "CPU (GPU Fallback)",
+        _ => "CPU",
+    };
+
+    private void PublishSummary(string summary)
+    {
+        if (_rendererSummary == summary)
+            return;
+        _rendererSummary = summary;
+        RendererSummaryChanged?.Invoke(summary);
+    }
+
     private void OnRender(object? sender, object args)
     {
-        Interlocked.Exchange(ref _frameQueued, 0);
+        UnsubscribeFrame();
         if (!_loaded || _disposed || GpuPanel.ActualWidth <= 0 || GpuPanel.ActualHeight <= 0)
         {
-            UnsubscribeFrame();
+            Interlocked.Exchange(ref _frameQueued, 0);
             return;
         }
 
+        var remaining = TimeUntilNextFrame();
+        if (remaining > FramePacingTolerance)
+        {
+            // Subscribe ahead of the deadline so the next compositor pass can present.
+            // Large waits use a timer and never keep the composition callback active.
+            if (remaining > FrameTimerLead)
+                ArmFrameTimer(remaining - FrameTimerLead);
+            else
+                SubscribeCompositionFrame();
+            return;
+        }
+
+        Interlocked.Exchange(ref _frameQueued, 0);
         bool redraw = _visualDirty;
         _visualDirty = false;
+        var backend = ChooseBackend();
+        bool switching = _backend != backend;
         try
         {
             _renderer ??= new D2DTerminalRenderer(GpuPanel, CompositionHost);
-            _renderer.SetFont(_fontFamily, (float)_fontSize, (float)_lineHeight);
-            _renderer.Resize(GpuPanel.ActualWidth, GpuPanel.ActualHeight,
-                GpuPanel.CompositionScaleX, GpuPanel.CompositionScaleY, _backgroundOpacity < 1);
+            if (switching)
+            {
+                // The two software reasons share a device. Crossing the hardware boundary
+                // detaches and releases the old swap chain before allocating its replacement.
+                if (_backend is null || (_backend == RenderBackend.Hardware) != (backend == RenderBackend.Hardware))
+                    _renderer.ReleaseGraphics();
+                _backend = backend;
+                _lastFrameStart = null;
+                _frameMilliseconds = 0;
+                _backendPolicy.ResetTiming();
+            }
+
+            float scaleX = GpuPanel.CompositionScaleX;
+            float scaleY = GpuPanel.CompositionScaleY;
+            _renderer.SetFont(_fontFamily, (float)_fontSize, (float)_lineHeight, scaleX, scaleY, _enableLigatures);
+            _renderer.Resize(GpuPanel.ActualWidth, GpuPanel.ActualHeight, scaleX, scaleY, _backgroundOpacity < 0.999,
+                backend == RenderBackend.Hardware);
             UpdateGrid(_renderer);
-            if (_disposed || !_terminal.CaptureSnapshot(out _meta, out var cells, out var utf8))
-            {
-                UnsubscribeFrame();
+            if (_disposed || !_terminal.CaptureFrame(out _meta, out var cells, out var utf8, out var rowHashes))
                 return;
-            }
-            if (!redraw && !_visualDirty && _drawnGeneration == _meta.Generation)
-            {
-                // Keep the callback during a burst, then detach on the first clean frame.
-                UnsubscribeFrame();
+            if (!redraw && !switching && !_visualDirty && _drawnGeneration == _meta.Generation)
                 return;
-            }
 
             if (_drawnGeneration != _meta.Generation)
                 _blinkOn = true;
             TerminalSelection? selection = _selection is { } range
                 ? IncludeWideCells(range, cells, (int)_meta.Cols)
                 : null;
-            _renderer.Draw(_meta, cells, utf8, _palette, (float)_backgroundOpacity,
-                selection, _focused, !_focused || _blinkOn);
+            long start = Stopwatch.GetTimestamp();
+            if (_renderer.Draw(_meta, cells, utf8, rowHashes, _palette, (float)_backgroundOpacity,
+                selection, _focused, !_focused || _blinkOn, _enableClearType))
+            {
+                var elapsed = Stopwatch.GetElapsedTime(start);
+                _lastFrameStart = start;
+                _frameMilliseconds = _frameMilliseconds == 0
+                    ? elapsed.TotalMilliseconds
+                    : 0.85 * _frameMilliseconds + 0.15 * elapsed.TotalMilliseconds;
+                if (backend == RenderBackend.Hardware && _backendPolicy.ObserveFrame(start, elapsed))
+                    RecoverGraphics(backend);
+            }
             UpdateImePosition();
             UpdateBlinkTimer();
             _drawnGeneration = _meta.Generation;
-            _deviceRecoveryPending = false;
+            _softwareRecoveryPending = false;
             StatusText.Visibility = Visibility.Collapsed;
-        }
-        catch (Exception error) when (D2DTerminalRenderer.IsDeviceLoss(error) && !_deviceRecoveryPending)
-        {
-            _renderer?.ReleaseGraphics();
-            _deviceRecoveryPending = true;
-            Invalidate();
+            if (_backend == backend && switching)
+                PublishSummary($"Alacritty \u00b7 {BackendLabel(backend)}");
         }
         catch (Exception error) when (error is SharpGenException or System.Runtime.InteropServices.COMException or
             DllNotFoundException or EntryPointNotFoundException || D2DTerminalRenderer.IsDeviceLoss(error))
         {
+            Debug.WriteLine(error);
+            if (backend == RenderBackend.Hardware || (D2DTerminalRenderer.IsDeviceLoss(error) && !_softwareRecoveryPending))
+            {
+                RecoverGraphics(backend);
+                return;
+            }
+
             _renderer?.Dispose();
             _renderer = null;
+            _backend = null;
             _blinkTimer.Stop();
             _graphicsFailed = true;
             CancelFrame();
-            ShowStatus($"Direct2D initialization or rendering failed (0x{error.HResult:X8}).");
-            System.Diagnostics.Debug.WriteLine(error);
+            string message = $"Direct2D initialization or rendering failed (0x{error.HResult:X8}).";
+            ShowStatus(message);
+            PublishSummary(message);
         }
+    }
+
+    private void RecoverGraphics(RenderBackend backend)
+    {
+        if (backend == RenderBackend.Hardware)
+            _backendPolicy.RecordFailure(Stopwatch.GetTimestamp());
+        else
+            _softwareRecoveryPending = true;
+        _renderer?.ReleaseGraphics();
+        _backend = null;
+        _lastFrameStart = null;
+        Invalidate();
     }
 
     private void UpdateGrid(D2DTerminalRenderer renderer)
     {
-        int cols = Math.Clamp((int)((GpuPanel.ActualWidth - 2 * D2DTerminalRenderer.PaddingX) / renderer.CellWidth), 2, 1000);
-        int rows = Math.Clamp((int)((GpuPanel.ActualHeight - 2 * D2DTerminalRenderer.PaddingY) / renderer.CellHeight), 1, 1000);
+        int cols = Math.Clamp((int)((GpuPanel.ActualWidth - 2 * renderer.GridLeft) / renderer.CellWidth), 2, 1000);
+        int rows = Math.Clamp((int)((GpuPanel.ActualHeight - 2 * renderer.GridTop) / renderer.CellHeight), 1, 1000);
         if (cols == Columns && rows == Rows)
             return;
 
@@ -392,8 +554,8 @@ public sealed partial class GpuTerminalControl : UserControl
     private void UpdateImePosition()
     {
         var renderer = _renderer!;
-        double x = D2DTerminalRenderer.PaddingX + Math.Min(_meta.CursorCol, (uint)(Columns - 1)) * renderer.CellWidth;
-        double y = D2DTerminalRenderer.PaddingY + Math.Min(_meta.CursorRow, (uint)(Rows - 1)) * renderer.CellHeight;
+        double x = renderer.GridLeft + Math.Min(_meta.CursorCol, (uint)(Columns - 1)) * renderer.CellWidth;
+        double y = renderer.GridTop + Math.Min(_meta.CursorRow, (uint)(Rows - 1)) * renderer.CellHeight;
         Canvas.SetLeft(ImeSink, x);
         Canvas.SetTop(ImeSink, y);
         ImeSink.Height = renderer.CellHeight;
@@ -550,8 +712,8 @@ public sealed partial class GpuTerminalControl : UserControl
         float width = Math.Max(1, _renderer?.CellWidth ?? 8);
         float height = Math.Max(1, _renderer?.CellHeight ?? 18);
         return new(
-            Math.Clamp((int)Math.Floor((point.X - D2DTerminalRenderer.PaddingX) / width), 0, Columns - 1),
-            Math.Clamp((int)Math.Floor((point.Y - D2DTerminalRenderer.PaddingY) / height), 0, Rows - 1));
+            Math.Clamp((int)Math.Floor((point.X - (_renderer?.GridLeft ?? D2DTerminalRenderer.PaddingX)) / width), 0, Columns - 1),
+            Math.Clamp((int)Math.Floor((point.Y - (_renderer?.GridTop ?? D2DTerminalRenderer.PaddingY)) / height), 0, Rows - 1));
     }
 
     private static int MouseButton(PointerUpdateKind update) => update switch
