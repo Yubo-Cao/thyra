@@ -1,0 +1,96 @@
+import SessionKit
+import SwiftUI
+
+struct AppCommand: Identifiable, Hashable {
+    let id: String
+    let title: String
+    let chord: String
+    static let newSession = Self(id: "new", title: "New Session", chord: "cmd+t")
+    static let settings = Self(id: "settings", title: "Settings", chord: "cmd+,")
+    static let all: [Self] =
+        [
+            newSession,
+            .init(id: "close", title: "Close Session", chord: "cmd+w"),
+            .init(id: "search", title: "Command Palette", chord: "cmd+k"),
+            settings,
+            .init(id: "previous", title: "Previous Session", chord: "cmd+shift+["),
+            .init(id: "next", title: "Next Session", chord: "cmd+shift+]"),
+            .init(id: "larger", title: "Increase Font Size", chord: "cmd++"),
+            .init(id: "smaller", title: "Decrease Font Size", chord: "cmd+-"),
+            .init(id: "reset", title: "Reset Font Size", chord: "cmd+0"),
+            .init(id: "local", title: "New Local Shell", chord: "prefix+l"),
+        ] + (1...9).map { .init(id: "tab\($0)", title: "Session \($0)", chord: "cmd+\($0)") }
+    static let bindings = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.chord) })
+}
+
+struct Chord: Equatable {
+    let key: Character
+    let mods: TerminalKey.Modifiers
+
+    init?(_ string: String, prefix: String) {
+        var pieces = string.lowercased().components(separatedBy: "+")
+        if string.hasSuffix("++") {
+            pieces.removeLast(2)
+            pieces.append("+")
+        }
+        guard let last = pieces.popLast(), last.count == 1, let key = last.first else { return nil }
+        let expanded = pieces.flatMap { $0 == "prefix" ? prefix.lowercased().components(separatedBy: "+") : [$0] }
+        guard let mods = Self.modifiers(expanded), !mods.isEmpty else { return nil }
+        self.key = key
+        self.mods = mods
+    }
+
+    static func modifiers(_ tokens: [String]) -> TerminalKey.Modifiers? {
+        let names: [String: TerminalKey.Modifiers] = [
+            "cmd": .command, "ctrl": .control, "opt": .option, "shift": .shift,
+        ]
+        var mods = TerminalKey.Modifiers()
+        for token in tokens {
+            guard let flag = names[token], !mods.contains(flag) else { return nil }
+            mods.insert(flag)
+        }
+        return mods
+    }
+
+    var shortcut: KeyboardShortcut {
+        var result = EventModifiers()
+        if mods.contains(.command) { result.insert(.command) }
+        if mods.contains(.control) { result.insert(.control) }
+        if mods.contains(.shift) { result.insert(.shift) }
+        if mods.contains(.option) { result.insert(.option) }
+        return KeyboardShortcut(KeyEquivalent(key), modifiers: result)
+    }
+
+    func matches(_ event: TerminalKey) -> Bool {
+        var text = event.key.lowercased()
+        var flags = event.modifiers
+        if flags.contains(.shift) {
+            if text == "{" { text = "[" }
+            if text == "}" { text = "]" }
+            if text == "+" && key == "+" && !mods.contains(.shift) { flags.remove(.shift) }
+        }
+        return text == String(key) && flags == mods
+    }
+}
+
+struct TerminalCommands: Commands {
+    @FocusedValue(\.terminalWindow) var window
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) { item(.newSession) }
+        CommandGroup(replacing: .appSettings) { item(.settings) }
+        CommandMenu("Terminal") {
+            ForEach(AppCommand.all.filter { $0 != .newSession && $0 != .settings }) { command in item(command) }
+        }
+    }
+
+    @ViewBuilder private func item(_ command: AppCommand) -> some View {
+        let binding = window?.settings.value.keybindings[command.id] ?? command.chord
+        Button(command.title) { window?.perform(command.id) }
+            .keyboardShortcut(Chord(binding, prefix: window?.settings.value.prefix ?? "ctrl+opt+cmd")?.shortcut)
+            .disabled(window == nil)
+    }
+}
+
+extension FocusedValues {
+    @Entry var terminalWindow: AppEnvironment?
+}
