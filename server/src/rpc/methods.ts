@@ -1,3 +1,5 @@
+import type { BridgeCapability } from "../../../shared/protocol/generated";
+
 /** Methods whose completion is always logged, however fast. */
 export const IMPORTANT_RPC_METHODS = new Set([
   "bridge.pause_others",
@@ -49,11 +51,13 @@ export const ONE_WAY_RPC_METHODS = new Set(["terminal.frame_ack"]);
 export const TERMINAL_RPC_CAPABILITIES = {
   /** Input may be sent before the previous input's reply; order is kept. */
   terminal_input_pipeline: true,
+  /** Sequenced VT repaints in terminal.bytes on an opted-in stream. */
+  terminal_stream_ansi: true,
   /** `terminal.frame_ack` is accepted without an `id` and gets no reply. */
   terminal_frame_ack_notify: true,
-} as const;
+} as const satisfies Partial<Record<BridgeCapability, true>>;
 /** Bridge features announced in the hello's `capabilities`. */
 export const BRIDGE_RPC_CAPABILITIES = {
   /** `agent_session.*` is served (see `shared/agentSession.ts`). */
   agent_sessions: true,
-} as const;
+} as const satisfies Partial<Record<BridgeCapability, true>>;

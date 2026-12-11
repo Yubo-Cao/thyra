@@ -1774,6 +1774,54 @@ describe("warm background terminals", () => {
       .map((terminal) => terminal.terminal_id)
       .sort();
 
+  test("ANSI attach, stream upgrades and resync are private to one viewer", async () => {
+    const harness = offlineBridge();
+    const other = {} as ServerWebSocket<unknown>;
+    const last = (ws: ServerWebSocket<unknown>) =>
+      JSON.parse(harness.frames(ws).at(-1)!).terminal;
+    try {
+      await attach(harness, browser, "t1", { encoding: "ansi" });
+      await attach(harness, other, "t1", { frame_delta: true });
+      const [session] = harness.sessions;
+      session.emit("terminal", screen("first"));
+      const first = last(browser);
+      expect(first.bytes).toBe(screen("first").bytes.toString("base64"));
+      expect(first.base_seq).toBeUndefined();
+      expect(last(other).rows).toEqual(
+        frameToAnsiParts(screen("first").frame).rows,
+      );
+      session.emit("terminal", screen("next"));
+      expect(last(browser).base_seq).toBe(first.frame_seq);
+      expect(last(other).changed).toHaveLength(1);
+      await harness.call(browser, "terminal.frame_ack", {
+        terminal_id: "t1",
+        resync: true,
+      });
+      expect(last(browser).base_seq).toBeUndefined();
+      expect(last(browser).bytes).toBe(screen("next").bytes.toString("base64"));
+      await harness.call(browser, "terminal.stream", {
+        terminal_id: "t1",
+        encoding: "rows",
+      });
+      expect(last(browser).rows).toBeArray();
+      expect(last(browser).bytes).toBeUndefined();
+      await detach(harness, browser, "t1");
+      await attach(harness, browser, "t1");
+      expect(last(browser).frame_seq).toBeUndefined();
+      await harness.call(browser, "terminal.stream", { encoding: "ansi" });
+      expect(last(browser).frame_seq).toBeNumber();
+      expect(last(browser).bytes).toBe(screen("next").bytes.toString("base64"));
+      await expect(
+        harness.call(browser, "terminal.stream", { encoding: "other" }),
+      ).rejects.toThrow("encoding");
+      await expect(
+        attach(harness, browser, "t1", { encoding: null }),
+      ).rejects.toThrow("encoding");
+    } finally {
+      harness.restore();
+    }
+  });
+
   test("switching back serves the live screen without reconnecting or resizing", async () => {
     const harness = offlineBridge();
     try {
