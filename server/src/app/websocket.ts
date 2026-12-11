@@ -1,3 +1,4 @@
+import type { BridgeHello } from "../../../shared/protocol/generated";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { isInstanceAdmin, principalView } from "../auth/principal";
 import type { ClientRegistry } from "../bridge/client-registry";
@@ -156,7 +157,7 @@ export function createSocketTransports(deps: {
             ...TERMINAL_RPC_CAPABILITIES,
             ...BRIDGE_RPC_CAPABILITIES,
           },
-        }),
+        } satisfies BridgeHello),
         "hello",
       );
     },

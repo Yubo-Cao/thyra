@@ -1,10 +1,5 @@
-export interface EndpointCreationSource {
-  workspace_id: string;
-  tab_id: string;
-  pane_id: string;
-  terminal_id: string;
-}
-
+import type { EndpointCreationSource } from "../../../shared/protocol/generated";
+export type { EndpointCreationSource } from "../../../shared/protocol/generated";
 /** Thyra-only creation context; never forward this field to Herdr. */
 export function parseEndpointCreationSource(
   value: unknown,

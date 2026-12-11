@@ -1,102 +1,29 @@
+import type {
+  CollaborationParticipant,
+  CollaborationFocus,
+  CollaborationPerson,
+  CollaborationDevice,
+  CollaborationSelfIdentity,
+  CollaborationDisplayOwner,
+  CollaborationSnapshot as WireSnapshot,
+} from "../../shared/protocol/generated";
+export type {
+  CollaborationParticipant,
+  CollaborationFocus,
+  CollaborationIdentityMatch,
+  CollaborationPerson,
+  CollaborationDevice,
+  CollaborationSelfIdentity,
+  CollaborationPaneClaim,
+  CollaborationDisplayOwner,
+} from "../../shared/protocol/generated";
 import { bridge, type ConnectionClient, type HerdrEventMsg } from "./api";
 import { thyraLocalStorage } from "./browserStorage";
 import { t } from "./i18n";
 import type { State } from "./store";
 
-export type CollaborationParticipant = {
-  participant_id: string;
-  display_name: string;
-  color: string;
-  role: "owner" | "editor" | "viewer";
-  activity: "active" | "idle" | "away";
-  surface: string;
-  workspace_id?: string;
-  tab_id?: string;
-  pane_id?: string;
-  typing?: boolean;
-  typing_expires_at_unix_ms?: number;
-  updated_at_unix_ms: number;
-  expires_at_unix_ms: number;
-  /** Opaque bridge-assigned ids; keys of the snapshot's people/devices. */
-  person_id?: string;
-  device_id?: string;
-};
-
-/** A `collaboration.focus` event: one participant moved (ids only). */
-export type CollaborationFocus = Pick<
-  CollaborationParticipant,
-  "participant_id" | "workspace_id" | "tab_id" | "pane_id" | "activity"
->;
-
-/** How the bridge recognized a device (see docs/ARCHITECTURE.md). */
-export type CollaborationIdentityMatch =
-  | "tailscale"
-  | "tailnet-address"
-  | "cookie"
-  | "device-hints";
-
-export type CollaborationPerson = {
-  display_name: string;
-  color: string;
-  avatar_url?: string;
-};
-
-export type CollaborationDevice = {
-  name: string;
-  os?: string;
-  match?: CollaborationIdentityMatch;
-};
-
-/** This browser's identity as resolved by the bridge (`bridge.identity`). */
-export type CollaborationSelfIdentity = {
-  person_id: string;
-  device_id: string;
-  display_name: string | null;
-  custom_name: boolean;
-  color: string;
-  device_name: string;
-  match: CollaborationIdentityMatch;
-  os?: string;
-  avatar_url?: string;
-  login?: string;
-};
-
-export type CollaborationPaneClaim = {
-  pane_id: string;
-  participant_id: string;
-  acquired_at_unix_ms: number;
-  updated_at_unix_ms: number;
-  expires_at_unix_ms: number;
-  protected_until_unix_ms?: number;
-};
-
-/**
- * The device whose viewport sizes a pane (see docs/ARCHITECTURE.md). Kept by
- * the bridge; other devices type and preview without resizing the pane.
- */
-export type CollaborationDisplayOwner = {
-  pane_id: string;
-  participant_id: string;
-  /** "Display on this device": sticky for the device, not just this page. */
-  pinned: boolean;
-  since_unix_ms: number;
-};
-
-export type CollaborationSnapshot = {
-  participants: CollaborationParticipant[];
-  pane_claims: CollaborationPaneClaim[];
-  display_owners?: CollaborationDisplayOwner[];
-  lease_ttl_ms: number;
-  people?: Record<string, CollaborationPerson>;
-  devices?: Record<string, CollaborationDevice>;
-  /** The server's clock when it sent this; absent from an older server. */
-  server_now_unix_ms?: number;
-  /**
-   * Set on receipt, not sent: the server's clock minus this browser's. The
-   * snapshot's `*_unix_ms` deadlines are on the server's clock.
-   */
-  clock_offset_ms?: number;
-};
+/** The browser records its clock offset when the wire snapshot arrives. */
+export type CollaborationSnapshot = WireSnapshot & { clock_offset_ms?: number };
 
 /**
  * This moment on the clock the snapshot's deadlines use. The browser's own

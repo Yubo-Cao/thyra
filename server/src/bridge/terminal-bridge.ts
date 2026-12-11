@@ -1,4 +1,9 @@
 import {
+  STREAM_ENCODINGS,
+  type StreamEncoding,
+  type TerminalHistoryResult,
+} from "../../../shared/protocol/generated";
+import {
   EndpointCreationDeadline,
   parseEndpointCreationSource,
   type EndpointCreationSource,
@@ -238,12 +243,12 @@ export function createTerminalBridge(args: {
   readPaneHistory?: (
     paneId: string,
     lines: number,
-  ) => Promise<{ text: string; truncated: boolean }>;
+  ) => Promise<TerminalHistoryResult>;
   /** A pane's last lines as plain text, read without sending it input. */
   readPaneText?: (
     paneId: string,
     lines: number,
-  ) => Promise<{ text: string; truncated: boolean }>;
+  ) => Promise<TerminalHistoryResult>;
   onPaneInput?: (paneId: string) => void;
   onPaneAlternateScreen?: (paneId: string, active: boolean) => void;
   /** How long an unviewed stream stays open; 0 closes it with its last viewer. */
@@ -1350,6 +1355,31 @@ export function createTerminalBridge(args: {
     );
   }
 
+  function ensureFrameStream(ws: ServerWebSocket<unknown>, terminalId: string) {
+    const streams =
+      frameStreams.get(ws) ?? new Map<string, TerminalFrameStream>();
+    const existing = streams.get(terminalId);
+    if (existing) return existing;
+    // A held legacy repaint must not arrive after the first sequenced frame.
+    args.dropCoalesced?.(ws, terminalCoalesceKey(terminalId));
+    const stream = new TerminalFrameStream((terminal) => {
+      const follow = terminalViewers.get(ws)?.get(terminalId)?.follow;
+      const payload = serialize({
+        terminal: {
+          terminal_id: terminalId,
+          ...terminal,
+          ...(follow ? { follow: true } : {}),
+        },
+      });
+      if (args.safeSend(ws, payload, "terminal-frame")) return payload.length;
+      detachTerminalViewer(ws, terminalId);
+      return null;
+    });
+    streams.set(terminalId, stream);
+    frameStreams.set(ws, streams);
+    return stream;
+  }
+
   async function handleTerminalRpc(
     ws: ServerWebSocket<unknown>,
     id: string,
@@ -1451,6 +1481,16 @@ export function createTerminalBridge(args: {
         return reply(result);
       }
 
+      let encoding: StreamEncoding | undefined;
+      if (
+        (method === "terminal.attach" || method === "terminal.stream") &&
+        params.encoding !== undefined
+      ) {
+        encoding = STREAM_ENCODINGS.find(
+          (candidate) => candidate === params.encoding,
+        );
+        if (!encoding) return fail("encoding must be rows or ansi");
+      }
       if (method === "terminal.attach") {
         const terminalId = optionalString(params, "terminal_id") ?? "";
         let cols = terminalDimension(params, "cols", 100, TERMINAL_MAX_COLS);
@@ -1542,7 +1582,9 @@ export function createTerminalBridge(args: {
           existingShared && !existingShared.thin.isClosed ? "reused" : "new";
         const viewed = terminalViewers.get(ws) ?? new Map();
         const needsInitialFrame =
-          !viewed.has(terminalId) || params.frame_delta === true;
+          !viewed.has(terminalId) ||
+          params.frame_delta === true ||
+          encoding !== undefined;
         terminals.set(ws, { terminalId, cols, rows });
         viewed.set(terminalId, {
           cols,
@@ -1550,39 +1592,15 @@ export function createTerminalBridge(args: {
           ...(preserveSize ? { follow: true } : {}),
         });
         terminalViewers.set(ws, viewed);
-        const streams = frameStreams.get(ws) ?? new Map();
-        const existingStream = streams.get(terminalId);
-        if (params.frame_delta === true) {
-          if (existingStream) existingStream.reset();
-          else
-            streams.set(
-              terminalId,
-              new TerminalFrameStream((terminal) => {
-                // `follow`: another viewer sizes this stream, so the page
-                // mirrors the frame's size instead of sending its own.
-                const follow =
-                  terminalViewers.get(ws)?.get(terminalId)?.follow === true;
-                const payload = serialize({
-                  terminal: {
-                    terminal_id: terminalId,
-                    ...terminal,
-                    ...(follow ? { follow: true } : {}),
-                  },
-                });
-                if (args.safeSend(ws, payload, "terminal-frame"))
-                  return payload.length;
-                detachTerminalViewer(ws, terminalId, shared);
-                return null;
-              }),
-            );
+        if (params.frame_delta === true || encoding !== undefined) {
+          const stream = ensureFrameStream(ws, terminalId);
+          stream.reset(encoding ?? "rows");
           if (frameInterval !== undefined)
-            streams
-              .get(terminalId)
-              ?.configure({ minIntervalMs: frameInterval });
-          frameStreams.set(ws, streams);
-        } else if (existingStream) {
-          existingStream.dispose();
-          streams.delete(terminalId);
+            stream.configure({ minIntervalMs: frameInterval });
+        } else {
+          const streams = frameStreams.get(ws);
+          streams?.get(terminalId)?.dispose();
+          streams?.delete(terminalId);
         }
         const tokens = attachmentTokens.get(ws) ?? new Map<string, object>();
         const token = {};
@@ -1828,7 +1846,7 @@ export function createTerminalBridge(args: {
       if (method === "terminal.stream") {
         // Thin this browser's frames, e.g. a phone previewing a pane that
         // another device displays. Other viewers keep their full rate.
-        const stream = requestedTerminalId
+        let stream = requestedTerminalId
           ? frameStreams.get(ws)?.get(requestedTerminalId)
           : undefined;
         const interval =
@@ -1843,14 +1861,24 @@ export function createTerminalBridge(args: {
           return fail("paused must be a boolean");
         if (params.resync !== undefined && typeof params.resync !== "boolean")
           return fail("resync must be a boolean");
-        if (!stream) return reply({ ok: false });
+        const upgrading = !stream;
+        if (!stream) {
+          if (!encoding || !shared || !requestedTerminalId)
+            return reply({ ok: false });
+          stream = ensureFrameStream(ws, requestedTerminalId);
+        }
         // Resuming sends only changed rows; `resync` asks for a full frame
         // from a viewer that discarded its screen while paused.
         stream.configure({
+          encoding,
           minIntervalMs: interval,
           paused: params.paused as boolean | undefined,
           resync: params.resync === true,
         });
+        if (upgrading && requestedTerminalId) {
+          const viewport = terminalViewers.get(ws)?.get(requestedTerminalId);
+          if (viewport) shared?.replayFrame?.(ws, viewport);
+        }
         return reply({ ok: true, ...stream.settings });
       }
       if (method === "terminal.input" || method === "terminal.key") {

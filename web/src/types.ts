@@ -1,41 +1,22 @@
-// Shapes confirmed against a running Herdr 0.7.0 server (protocol 14).
-
-export interface WorktreeInfo {
-  repo_key: string;
-  repo_name: string;
-  repo_root: string;
-  checkout_path: string;
-  is_linked_worktree: boolean;
-  // Added by Thyra when a linked worktree was created from a specific
-  // workspace. Herdr itself currently exposes repository identity only.
-  parent_workspace_id?: string;
-  gui_settings_key?: string;
-  git_status?: GitStatusSummary;
-}
-
-export interface GitStatusSummary {
-  branch?: string;
-  upstream?: string;
-  ahead: number;
-  behind: number;
-  staged: number;
-  unstaged: number;
-  untracked: number;
-  conflicted: number;
-  dirty: boolean;
-  error?: string;
-}
-
-export interface ExistingWorktree {
-  path: string;
-  branch?: string;
-  is_bare: boolean;
-  is_detached: boolean;
-  is_prunable: boolean;
-  is_linked_worktree: boolean;
-  open_workspace_id?: string;
-  label: string;
-}
+import type { EventWorktree as ExistingWorktree } from "../../shared/protocol/events";
+export type { EventWorktree as ExistingWorktree } from "../../shared/protocol/events";
+export type {
+  WorktreeInfo,
+  GitStatusSummary,
+  Workspace,
+  WorkspaceAccess,
+  WorkspaceCapability,
+  Tab,
+  PaneMemoryIncident,
+  Pane,
+  Rect,
+  LayoutPane,
+  LayoutSplit,
+  PaneLayout,
+  FileExplorerEntry,
+  FileExplorerList,
+  FilePreview,
+} from "../../shared/protocol/generated";
 
 export interface WorktreeList {
   type: "worktree_list";
@@ -47,142 +28,6 @@ export interface WorktreeList {
     source_workspace_id?: string;
   };
   worktrees: ExistingWorktree[];
-}
-
-export interface Workspace {
-  workspace_id: string;
-  number: number;
-  label: string;
-  focused: boolean;
-  pane_count: number;
-  tab_count: number;
-  cwd?: string;
-  active_tab_id?: string;
-  agent_status: string;
-  worktree?: WorktreeInfo;
-  /** The caller's role here: owners share it, viewers only watch. */
-  access?: WorkspaceAccess;
-  /** What the bridge lets the caller do here (see capabilities.ts). */
-  capabilities?: WorkspaceCapability[];
-}
-
-export type WorkspaceAccess = "owner" | "editor" | "viewer";
-/** `edit`: layout, input, files and Git; `manage`: rename, close, share. */
-export type WorkspaceCapability = "edit" | "manage";
-
-export interface Tab {
-  tab_id: string;
-  workspace_id: string;
-  number: number;
-  label: string;
-  focused: boolean;
-  pane_count: number;
-  agent_status: string;
-}
-
-/** What a memory limit did to a pane's process tree. */
-export interface PaneMemoryIncident {
-  processes: number;
-  limit_bytes: number;
-}
-
-export interface Pane {
-  pane_id: string;
-  terminal_id: string;
-  workspace_id: string;
-  tab_id: string;
-  focused: boolean;
-  cwd?: string;
-  foreground_cwd?: string;
-  agent?: string;
-  agent_status: string;
-  /** User-assigned pane name from `herdr pane rename`. */
-  label?: string;
-  /** Terminal title with agent spinners and status glyphs stripped. */
-  terminal_title_stripped?: string;
-  /**
-   * Present while this pane's last process tree is known to have been killed
-   * for exceeding its memory limit. A killed tree exits with no status and no
-   * output, so without this the pane is indistinguishable from one whose agent
-   * simply finished.
-   */
-  memory_incident?: PaneMemoryIncident;
-  /** Herdr agent.list state-change sequence, scoped to this server lifetime. */
-  state_change_seq?: number;
-  /** Session file modification time in epoch milliseconds, from the bridge. */
-  last_activity_at?: number;
-  revision: number;
-}
-
-export interface Rect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface LayoutPane {
-  pane_id: string;
-  focused: boolean;
-  rect: Rect;
-}
-
-export interface LayoutSplit {
-  id: string;
-  direction: "right" | "down";
-  ratio: number;
-  rect: Rect;
-}
-
-export interface PaneLayout {
-  workspace_id: string;
-  tab_id: string;
-  zoomed: boolean;
-  area: Rect;
-  focused_pane_id: string;
-  panes: LayoutPane[];
-  splits: LayoutSplit[];
-}
-
-export interface FileExplorerEntry {
-  name: string;
-  path: string;
-  type: "directory" | "file" | "symlink";
-  symlink_target_type?: "directory" | "file";
-  symlink_status?: "internal" | "external" | "broken";
-  size: number;
-  mtime_ms: number;
-  hidden: boolean;
-  ignored?: boolean;
-}
-
-export interface FileExplorerList {
-  workspace_id: string;
-  repo_name?: string;
-  checkout_path: string;
-  root: string;
-  path: string;
-  entries: FileExplorerEntry[];
-  truncated: boolean;
-}
-
-export interface FilePreview {
-  workspace_id: string;
-  repo_name?: string;
-  checkout_path: string;
-  root: string;
-  path: string;
-  // Omitted for regular files; "directory" targets have no previewable
-  // content and always report a null text.
-  type?: "file" | "directory";
-  size: number;
-  mtime_ms: number;
-  text: string | null;
-  binary: boolean;
-  mime_type?: string;
-  image_data_url?: string;
-  truncated: boolean;
-  resource_revision?: number;
 }
 
 export type GitDiffKind =

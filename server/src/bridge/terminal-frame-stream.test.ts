@@ -28,6 +28,37 @@ afterEach(() => {
 });
 
 describe("TerminalFrameStream", () => {
+  test("sequenced ANSI sends exact full, changed, cursor-only and metadata-only VT bytes", () => {
+    const { frames, sent } = stream();
+    const bytes = () =>
+      Buffer.from(sent.at(-1)!.bytes as string, "base64").toString("utf8");
+    const tail = "\x1b[?7h";
+    try {
+      frames.configure({ encoding: "ansi" });
+      frames.offer(parts(["one", "二"], tail), meta);
+      expect(bytes()).toBe("\x1b[0m\x1b[H\x1b[2J\x1b[?7lone\x1b[2;1H二" + tail);
+      frames.offer(parts(["one", ""], tail), meta);
+      expect(bytes()).toBe("\x1b[0m\x1b[?7l\x1b[2;1H\x1b[0m\x1b[2K" + tail);
+      expect(sent[1].base_seq).toBe(sent[0].frame_seq);
+      frames.offer(parts(["one", ""], tail + "!"), meta);
+      expect(bytes()).toBe("\x1b[0m\x1b[?7l" + tail + "!");
+      frames.offer(parts(["one", ""], tail + "!"), { ...meta, follow: true });
+      expect(bytes()).toBe("");
+      frames.offer(parts(["pending", ""], tail), meta);
+      expect(sent).toHaveLength(4);
+      frames.ack(sent[3].frame_seq as number);
+      expect(sent[4].base_seq).toBe(sent[3].frame_seq);
+      frames.configure({ paused: true });
+      frames.offer(parts(["resized"], tail), { ...meta, width: 1 });
+      expect(sent).toHaveLength(5);
+      frames.configure({ paused: false });
+      expect(sent[5].base_seq).toBeUndefined();
+      expect(bytes()).toBe("\x1b[0m\x1b[H\x1b[2J\x1b[?7lresized" + tail);
+    } finally {
+      frames.dispose();
+    }
+  });
+
   test("sends image bytes once, rehydrates before coalescing, and includes them on resync", () => {
     const { frames, sent } = stream();
     const store = new TerminalGraphicsStore();

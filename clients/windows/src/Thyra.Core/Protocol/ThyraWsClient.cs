@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Buffers;
 using System.Buffers.Text;
 using System.Collections.Concurrent;
@@ -77,7 +78,6 @@ public sealed class ThyraWsClient : IAsyncDisposable
     private readonly record struct Request(
         long Id, string Method, string? ConnectionId, int? Generation, object? Params, TerminalWrite Terminal = default);
 
-    private sealed record TerminalDetach(string TerminalId);
 
     private readonly record struct PendingRequest(
         string Method, string? ConnectionId, int? Generation, string? DetachedTerminalId,
@@ -166,6 +166,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                 _pendingAcks.Remove(new TerminalAckKey(connectionId, generation, terminalId));
         }
 
+        public bool StreamAnsi { get; set; }
         public bool NotifyFrameAck { get; set; }
         public bool RequiresReplyGeneration { get; set; }
 
@@ -393,7 +394,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                 if (request.Id != 0 && (reply is not null || _pipelinedReplies < MaxPipelinedReplies))
                 {
                     _pending.Add(request.Id, new(request.Method, request.ConnectionId, request.Generation,
-                        (request.Params as TerminalDetach)?.TerminalId, reply, Stopwatch.GetTimestamp()));
+                        (request.Params as Wire.TerminalDetachParams)?.TerminalId, reply, Stopwatch.GetTimestamp()));
                     if (reply is null)
                         _pipelinedReplies++;
                 }
@@ -655,10 +656,10 @@ public sealed class ThyraWsClient : IAsyncDisposable
 
     private Task<JsonElement> CallWithTimeoutAsync(
         string method, object? parameters, string? connectionId, int? connectionGeneration, TimeSpan timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Transport? transport = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var transport = _transport ?? throw new InvalidOperationException("Thyra is disconnected.");
+        transport ??= _transport ?? throw new InvalidOperationException("Thyra is disconnected.");
         cancellationToken.ThrowIfCancellationRequested();
         if (connectionId is not null && connectionGeneration is null
             && transport.Generations.TryGetValue(connectionId, out var generation))
@@ -678,7 +679,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var transport = _transport ?? throw new InvalidOperationException("Thyra is disconnected.");
-        var result = await CallOnAsync(transport, "connections.list", null, null, null, RequestTimeout, cancellationToken)
+        var result = await CallOnAsync(transport, Wire.RpcMethod.ConnectionsList, null, null, null, RequestTimeout, cancellationToken)
             .ConfigureAwait(false);
         var connections = ProtocolJson.ReadConnections(result);
         foreach (var connection in connections)
@@ -688,62 +689,62 @@ public sealed class ThyraWsClient : IAsyncDisposable
     }
 
     public Task<JsonElement> GetBridgeStatusAsync(CancellationToken cancellationToken = default) =>
-        CallAsync("bridge.status", cancellationToken: cancellationToken);
+        CallAsync(Wire.RpcMethod.BridgeStatus, cancellationToken: cancellationToken);
 
     public async Task<IReadOnlyList<WorkspaceInfo>> ListWorkspacesAsync(
         string connectionId, int generation, CancellationToken cancellationToken = default) =>
-        ProtocolJson.ReadWorkspaces(await CallAsync("workspace.list", null, connectionId, generation, cancellationToken)
+        ProtocolJson.ReadWorkspaces(await CallAsync(Wire.RpcMethod.WorkspaceList, null, connectionId, generation, cancellationToken)
             .ConfigureAwait(false));
 
     public async Task<IReadOnlyList<TabInfo>> ListTabsAsync(
         string connectionId, int generation, CancellationToken cancellationToken = default) =>
-        ProtocolJson.ReadTabs(await CallAsync("tab.list", null, connectionId, generation, cancellationToken)
+        ProtocolJson.ReadTabs(await CallAsync(Wire.RpcMethod.TabList, null, connectionId, generation, cancellationToken)
             .ConfigureAwait(false));
 
     public async Task<IReadOnlyList<PaneInfo>> ListPanesAsync(
         string connectionId, int generation, CancellationToken cancellationToken = default) =>
-        ProtocolJson.ReadPanes(await CallAsync("pane.list", null, connectionId, generation, cancellationToken)
+        ProtocolJson.ReadPanes(await CallAsync(Wire.RpcMethod.PaneList, null, connectionId, generation, cancellationToken)
             .ConfigureAwait(false));
 
     public Task<JsonElement> CreateWorkspaceAsync(
         string connectionId, int generation, string? label = null, string? cwd = null,
         CancellationToken cancellationToken = default) =>
-        CallAsync("workspace.create", OptionalParams(("label", label), ("cwd", cwd)),
+        CallAsync(Wire.RpcMethod.WorkspaceCreate, new Wire.WorkspaceCreateParams { Label = label, Cwd = cwd },
             connectionId, generation, cancellationToken);
 
     public Task<JsonElement> RenameWorkspaceAsync(
         string connectionId, int generation, string workspaceId, string label,
         CancellationToken cancellationToken = default) =>
-        CallAsync("workspace.rename", new { workspaceId, label }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.WorkspaceRename, new Wire.WorkspaceRenameParams { WorkspaceId = workspaceId, Label = label }, connectionId, generation, cancellationToken);
 
     public Task<JsonElement> CloseWorkspaceAsync(
         string connectionId, int generation, string workspaceId, CancellationToken cancellationToken = default) =>
-        CallAsync("workspace.close", new { workspaceId }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.WorkspaceClose, new Wire.WorkspaceCloseParams { WorkspaceId = workspaceId }, connectionId, generation, cancellationToken);
 
     public Task<JsonElement> CreateTabAsync(
         string connectionId, int generation, string workspaceId, string? label = null,
         CancellationToken cancellationToken = default) =>
-        CallAsync("tab.create", OptionalParams(("workspace_id", workspaceId), ("label", label)),
+        CallAsync(Wire.RpcMethod.TabCreate, new Wire.TabCreateParams { WorkspaceId = workspaceId, Label = label },
             connectionId, generation, cancellationToken);
 
     public Task<JsonElement> SplitPaneAsync(
         string connectionId, int generation, string paneId, string direction,
         CancellationToken cancellationToken = default) =>
-        CallAsync("pane.split", new { paneId, direction }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.PaneSplit, new Wire.PaneSplitParams { TargetPaneId = paneId, Direction = direction }, connectionId, generation, cancellationToken);
 
     public Task<JsonElement> RenamePaneAsync(
         string connectionId, int generation, string paneId, string label,
         CancellationToken cancellationToken = default) =>
-        CallAsync("pane.rename", new { paneId, label }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.PaneRename, new Wire.PaneRenameParams { PaneId = paneId, Label = label }, connectionId, generation, cancellationToken);
 
     public Task<JsonElement> ClosePaneAsync(
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default) =>
-        CallAsync("pane.close", new { paneId }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.PaneClose, new Wire.PaneCloseParams { PaneId = paneId }, connectionId, generation, cancellationToken);
 
     public async Task<PaneLayoutInfo?> GetPaneLayoutAsync(
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default)
     {
-        var result = await CallAsync("pane.layout", new { paneId }, connectionId, generation, cancellationToken)
+        var result = await CallAsync(Wire.RpcMethod.PaneLayout, new Wire.PaneLayoutParams { PaneId = paneId }, connectionId, generation, cancellationToken)
             .ConfigureAwait(false);
         return ProtocolJson.ReadPaneLayout(result);
     }
@@ -751,28 +752,28 @@ public sealed class ThyraWsClient : IAsyncDisposable
     public Task<JsonElement> ResizePaneAsync(
         string connectionId, int generation, string paneId, string direction, double amount,
         CancellationToken cancellationToken = default) =>
-        CallAsync("pane.resize", new { paneId, direction, amount = Math.Clamp(amount, 0.01, 0.5) },
+        CallAsync(Wire.RpcMethod.PaneResize, new Wire.PaneResizeParams { PaneId = paneId, Direction = direction, Amount = Math.Clamp(amount, 0.01, 0.5) },
             connectionId, generation, cancellationToken);
 
     public Task<JsonElement> ZoomPaneAsync(
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default) =>
-        CallAsync("pane.zoom", new { paneId }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.PaneZoom, new Wire.PaneZoomParams { PaneId = paneId }, connectionId, generation, cancellationToken);
 
     /// <remarks>The bridge authorizes swaps only when both panes are named as source and target.</remarks>
     public Task<JsonElement> SwapPanesAsync(
         string connectionId, int generation, string paneId, string targetPaneId,
         CancellationToken cancellationToken = default) =>
-        CallAsync("pane.swap", new { sourcePaneId = paneId, targetPaneId }, connectionId, generation,
+        CallAsync(Wire.RpcMethod.PaneSwap, new Wire.PaneSwapParams { SourcePaneId = paneId, TargetPaneId = targetPaneId }, connectionId, generation,
             cancellationToken);
 
     public Task<JsonElement> FocusPaneDirectionAsync(
         string connectionId, int generation, string paneId, string direction,
         CancellationToken cancellationToken = default) =>
-        CallAsync("pane.focus_direction", new { paneId, direction }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.PaneFocusDirection, new Wire.PaneFocusDirectionParams { PaneId = paneId, Direction = direction }, connectionId, generation, cancellationToken);
 
     public Task<JsonElement> FocusTerminalAsync(
         string connectionId, int generation, string terminalId, CancellationToken cancellationToken = default) =>
-        CallAsync("terminal.focus", new { terminalId }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.TerminalFocus, new Wire.TerminalFocusParams { TerminalId = terminalId }, connectionId, generation, cancellationToken);
 
     /// <summary>
     /// The link under a cell of the frame named by <paramref name="linkFrame"/> (<see cref="TerminalFrameData.LinkFrame"/>).
@@ -787,12 +788,12 @@ public sealed class ThyraWsClient : IAsyncDisposable
             return null;
         try
         {
-            var result = await CallWithTimeoutAsync("terminal.link.resolve", new Dictionary<string, object>
+            var result = await CallWithTimeoutAsync(Wire.RpcMethod.TerminalLinkResolve, new Wire.TerminalLinkResolveParams
             {
-                ["terminal_id"] = terminalId,
-                ["frame"] = linkFrame,
-                ["row"] = row,
-                ["col"] = col,
+                TerminalId = terminalId,
+                Frame = linkFrame,
+                Row = row,
+                Col = col,
             }, connectionId, generation, LinkResolveTimeout, cancellationToken).ConfigureAwait(false);
             return ProtocolJson.ReadResolvedTerminalLink(result);
         }
@@ -802,12 +803,12 @@ public sealed class ThyraWsClient : IAsyncDisposable
         }
     }
 
-    public async Task<TerminalHistoryData> GetTerminalHistoryAsync(
+    public async Task<Wire.TerminalHistoryData> GetTerminalHistoryAsync(
         string connectionId, int generation, string paneId, int lines = 300,
         CancellationToken cancellationToken = default)
     {
         var clamped = Math.Clamp(lines, 1, 1000);
-        var result = await CallAsync("terminal.history", new { paneId, lines = clamped }, connectionId, generation,
+        var result = await CallAsync(Wire.RpcMethod.TerminalHistory, new Wire.TerminalHistoryParams { PaneId = paneId, Lines = clamped }, connectionId, generation,
                 cancellationToken)
             .ConfigureAwait(false);
         return ProtocolJson.ReadTerminalHistory(result);
@@ -825,17 +826,12 @@ public sealed class ThyraWsClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(terminalId);
-        var parameters = new Dictionary<string, object>
+        var parameters = new Wire.TerminalStreamParams
         {
-            ["terminal_id"] = terminalId,
+            TerminalId = terminalId, Paused = paused, Resync = resync ? true : null,
+            MinFrameIntervalMs = minFrameIntervalMs is int interval ? Math.Clamp(interval, 0, 10000) : null,
         };
-        if (minFrameIntervalMs is int interval)
-            parameters["min_frame_interval_ms"] = Math.Clamp(interval, 0, 10000);
-        if (paused is bool isPaused)
-            parameters["paused"] = isPaused;
-        if (resync)
-            parameters["resync"] = true;
-        return CallAsync("terminal.stream", parameters, connectionId, generation, cancellationToken);
+        return CallAsync(Wire.RpcMethod.TerminalStream, parameters, connectionId, generation, cancellationToken);
     }
 
     public Task<JsonElement> ScrollTerminalAsync(
@@ -843,23 +839,17 @@ public sealed class ThyraWsClient : IAsyncDisposable
         int? column = null, int? row = null, string source = "wheel",
         CancellationToken cancellationToken = default)
     {
-        var parameters = new Dictionary<string, object>
+        var parameters = new Wire.TerminalScrollParams
         {
-            ["terminal_id"] = terminalId,
-            ["direction"] = direction == "up" ? "up" : "down",
-            ["lines"] = Math.Max(1, lines),
-            ["source"] = source,
+            TerminalId = terminalId, Direction = direction == "up" ? "up" : "down",
+            Lines = Math.Max(1, lines), Source = source, Column = column, Row = row,
         };
-        if (column is int col)
-            parameters["column"] = col;
-        if (row is int r)
-            parameters["row"] = r;
-        return CallAsync("terminal.scroll", parameters, connectionId, generation, cancellationToken);
+        return CallAsync(Wire.RpcMethod.TerminalScroll, parameters, connectionId, generation, cancellationToken);
     }
 
     public Task<JsonElement> SendPaneTextAsync(
         string connectionId, int generation, string paneId, string text, CancellationToken cancellationToken = default) =>
-        CallAsync("pane.send_text", new { paneId, text }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.PaneSendText, new Wire.PaneSendTextParams { PaneId = paneId, Text = text }, connectionId, generation, cancellationToken);
 
     /// <summary>
     /// Pastes text the way the web terminal does: Herdr applies bracketed paste from the PTY's own mode,
@@ -867,7 +857,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     /// </summary>
     public Task<JsonElement> SendPaneInputTextAsync(
         string connectionId, int generation, string paneId, string text, CancellationToken cancellationToken = default) =>
-        CallAsync("pane.send_input", new { paneId, text = NormalizePasteLineEndings(text), keys = Array.Empty<string>() },
+        CallAsync(Wire.RpcMethod.PaneSendInput, new Wire.PaneSendInputParams { PaneId = paneId, Text = NormalizePasteLineEndings(text), Keys = Array.Empty<string>() },
             connectionId, generation, cancellationToken);
 
     public static string NormalizePasteLineEndings(string text) => VtInputEncoder.NormalizePasteLineEndings(text);
@@ -881,34 +871,34 @@ public sealed class ThyraWsClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         theme ??= TerminalThemePresets.Resolve(null, isSystemDark: true);
-        return CallAsync("terminal.attach", new
+        cancellationToken.ThrowIfCancellationRequested();
+        var transport = _transport ?? throw new InvalidOperationException("Thyra is disconnected.");
+        var parameters = new Wire.TerminalAttachParams
         {
-            terminalId,
-            paneId,
-            cols,
-            rows,
-            frameDelta = true,
-            follow,
-            preserveSize,
-            hostTheme = new
+            TerminalId = terminalId, PaneId = paneId, Cols = cols, Rows = rows,
+            FrameDelta = true, Encoding = transport.StreamAnsi ? Wire.StreamEncoding.Ansi : null,
+            Follow = follow, PreserveSize = preserveSize,
+            HostTheme = new Wire.HostTheme
             {
-                appearance = theme.IsDark ? "dark" : "light",
-                foreground = TerminalThemePresets.ToHexRgb(theme.ForegroundArgb),
-                background = TerminalThemePresets.ToHexRgb(theme.BackgroundArgb),
-                cursor = TerminalThemePresets.ToHexRgb(theme.CursorArgb),
-                palette = theme.Ansi16Argb.Select(TerminalThemePresets.ToHexRgb).ToArray(),
+                Appearance = theme.IsDark ? "dark" : "light",
+                Foreground = TerminalThemePresets.ToHexRgb(theme.ForegroundArgb),
+                Background = TerminalThemePresets.ToHexRgb(theme.BackgroundArgb),
+                Cursor = TerminalThemePresets.ToHexRgb(theme.CursorArgb),
+                Palette = theme.Ansi16Argb.Select(TerminalThemePresets.ToHexRgb).ToArray(),
             },
-        }, connectionId, generation, cancellationToken);
+        };
+        return CallWithTimeoutAsync(Wire.RpcMethod.TerminalAttach, parameters, connectionId, generation,
+            RequestTimeout, cancellationToken, transport);
     }
 
     public Task<JsonElement> DetachTerminalAsync(
         string connectionId, int generation, string terminalId, CancellationToken cancellationToken = default) =>
-        CallAsync("terminal.detach", new TerminalDetach(terminalId), connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.TerminalDetach, new Wire.TerminalDetachParams { TerminalId = terminalId }, connectionId, generation, cancellationToken);
 
     public Task<JsonElement> ResizeTerminalAsync(
         string connectionId, int generation, string terminalId, int cols, int rows,
         CancellationToken cancellationToken = default) =>
-        CallAsync("terminal.resize", new { terminalId, cols, rows }, connectionId, generation, cancellationToken);
+        CallAsync(Wire.RpcMethod.TerminalResize, new Wire.TerminalResizeParams { TerminalId = terminalId, Cols = cols, Rows = rows }, connectionId, generation, cancellationToken);
 
     /// <summary>
     /// Asks the bridge which person and device this client is (call after every hello) and raises
@@ -916,7 +906,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     /// </summary>
     public async Task<BridgeIdentityInfo?> GetBridgeIdentityAsync(CancellationToken cancellationToken = default)
     {
-        var result = await CallAsync("bridge.identity", new Dictionary<string, object> { ["hints"] = DeviceHints() },
+        var result = await CallAsync(Wire.RpcMethod.BridgeIdentity, new Wire.BridgeIdentityParams { Hints = DeviceHints() },
             cancellationToken: cancellationToken).ConfigureAwait(false);
         if (ProtocolJson.ReadBridgeIdentity(result) is not { } identity)
             return null;
@@ -935,9 +925,9 @@ public sealed class ThyraWsClient : IAsyncDisposable
     public async Task<CollaborationSnapshotInfo> GetCollaborationSnapshotAsync(
         string connectionId, int generation, CancellationToken cancellationToken = default)
     {
-        var result = await CallAsync("collaboration.list", null, connectionId, generation, cancellationToken)
+        var result = await CallAsync(Wire.RpcMethod.CollaborationList, null, connectionId, generation, cancellationToken)
             .ConfigureAwait(false);
-        return AcceptSnapshotReply("collaboration.list", connectionId, generation, result);
+        return AcceptSnapshotReply(Wire.RpcMethod.CollaborationList, connectionId, generation, result);
     }
 
     /// <summary>
@@ -952,25 +942,18 @@ public sealed class ThyraWsClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(participantId);
-        var parameters = new Dictionary<string, object>
+        var parameters = new Wire.CollaborationUpdateParams
         {
-            ["participant_id"] = participantId,
-            ["display_name"] = displayName,
-            ["color"] = color,
-            ["role"] = "editor",
-            ["activity"] = activity is "idle" or "away" ? activity : "active",
-            ["surface"] = CollaborationSurface,
-            ["typing"] = typing,
+            ParticipantId = participantId, DisplayName = displayName, Color = color, Role = "editor",
+            Activity = activity is "idle" or "away" ? activity : "active", Surface = CollaborationSurface,
+            Typing = typing,
+            WorkspaceId = string.IsNullOrEmpty(workspaceId) ? null : workspaceId,
+            TabId = string.IsNullOrEmpty(tabId) ? null : tabId,
+            PaneId = string.IsNullOrEmpty(paneId) ? null : paneId,
         };
-        if (!string.IsNullOrEmpty(workspaceId))
-            parameters["workspace_id"] = workspaceId;
-        if (!string.IsNullOrEmpty(tabId))
-            parameters["tab_id"] = tabId;
-        if (!string.IsNullOrEmpty(paneId))
-            parameters["pane_id"] = paneId;
-        var result = await CallAsync("collaboration.update", parameters, connectionId, generation, cancellationToken)
+        var result = await CallAsync(Wire.RpcMethod.CollaborationUpdate, parameters, connectionId, generation, cancellationToken)
             .ConfigureAwait(false);
-        return AcceptSnapshotReply("collaboration.update", connectionId, generation, result);
+        return AcceptSnapshotReply(Wire.RpcMethod.CollaborationUpdate, connectionId, generation, result);
     }
 
     /// <summary>
@@ -989,12 +972,12 @@ public sealed class ThyraWsClient : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(paneId);
         ArgumentException.ThrowIfNullOrEmpty(participantId);
-        var result = await CallAsync("collaboration.claim", new Dictionary<string, object>
+        var result = await CallAsync(Wire.RpcMethod.CollaborationClaim, new Wire.CollaborationClaimParams
         {
-            ["pane_id"] = paneId,
-            ["participant_id"] = participantId,
-            ["takeover"] = true,
-            ["protect_ms"] = PaneControlProtectMs,
+            PaneId = paneId,
+            ParticipantId = participantId,
+            Takeover = true,
+            ProtectMs = PaneControlProtectMs,
         }, connectionId, generation, cancellationToken).ConfigureAwait(false);
         if (!result.Flag("granted"))
             return new PaneClaimResult(false, null, null);
@@ -1015,10 +998,10 @@ public sealed class ThyraWsClient : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(paneId);
         ArgumentException.ThrowIfNullOrEmpty(participantId);
-        var result = await CallAsync("collaboration.release", new Dictionary<string, object>
+        var result = await CallAsync(Wire.RpcMethod.CollaborationRelease, new Wire.CollaborationReleaseParams
         {
-            ["pane_id"] = paneId,
-            ["participant_id"] = participantId,
+            PaneId = paneId,
+            ParticipantId = participantId,
         }, connectionId, generation, cancellationToken).ConfigureAwait(false);
         await GetCollaborationSnapshotAsync(connectionId, generation, cancellationToken).ConfigureAwait(false);
         return result.Flag("released");
@@ -1041,13 +1024,13 @@ public sealed class ThyraWsClient : IAsyncDisposable
         string connectionId, int generation, string paneId, string action, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(paneId);
-        var result = await CallAsync("terminal.display", new Dictionary<string, object>
+        var result = await CallAsync(Wire.RpcMethod.TerminalDisplay, new Wire.TerminalDisplayParams
         {
-            ["pane_id"] = paneId,
-            ["action"] = action,
+            PaneId = paneId,
+            Action = action,
         }, connectionId, generation, cancellationToken).ConfigureAwait(false);
         var owners = ProtocolJson.ReadDisplayOwners(result.Field("display_owners"))
-            ?? throw new BridgeRpcException("terminal.display", "Thyra returned invalid display owners.");
+            ?? throw new BridgeRpcException(Wire.RpcMethod.TerminalDisplay, "Thyra returned invalid display owners.");
         PublishDisplayOwners(connectionId, generation, owners);
         return owners;
     }
@@ -1058,15 +1041,12 @@ public sealed class ThyraWsClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(workspaceId);
-        var parameters = new Dictionary<string, object>
+        var parameters = new Wire.FileListParams
         {
-            ["workspace_id"] = workspaceId,
-            ["path"] = path ?? "",
-            ["show_hidden"] = showHidden,
+            WorkspaceId = workspaceId, Path = path ?? "", ShowHidden = showHidden,
+            Scope = IsFilesystemPath(path) ? "filesystem" : null,
         };
-        if (IsFilesystemPath(path))
-            parameters["scope"] = "filesystem";
-        return ProtocolJson.ReadFileList(await CallAsync("file.list", parameters, connectionId, generation,
+        return ProtocolJson.ReadFileList(await CallAsync(Wire.RpcMethod.FileList, parameters, connectionId, generation,
             cancellationToken).ConfigureAwait(false));
     }
 
@@ -1077,14 +1057,11 @@ public sealed class ThyraWsClient : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(workspaceId);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var parameters = new Dictionary<string, object>
+        var parameters = new Wire.FileReadParams
         {
-            ["workspace_id"] = workspaceId,
-            ["path"] = path,
+            WorkspaceId = workspaceId, Path = path, Scope = IsFilesystemPath(path) ? "filesystem" : null,
         };
-        if (IsFilesystemPath(path))
-            parameters["scope"] = "filesystem";
-        return ProtocolJson.ReadFilePreview(await CallAsync("file.read", parameters, connectionId, generation,
+        return ProtocolJson.ReadFilePreview(await CallAsync(Wire.RpcMethod.FileRead, parameters, connectionId, generation,
             cancellationToken).ConfigureAwait(false));
     }
 
@@ -1112,10 +1089,10 @@ public sealed class ThyraWsClient : IAsyncDisposable
         var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
         if (candidates.Length == 0)
             return resolved;
-        var result = await CallAsync("file.resolve", new Dictionary<string, object>
+        var result = await CallAsync(Wire.RpcMethod.FileResolve, new Wire.FileResolveParams
         {
-            ["workspace_id"] = workspaceId,
-            ["paths"] = candidates,
+            WorkspaceId = workspaceId,
+            Paths = candidates,
         }, connectionId, generation, cancellationToken).ConfigureAwait(false);
         foreach (var file in ProtocolJson.ReadResolvedWorkspaceFiles(result))
             if (candidates.Contains(file.Candidate, StringComparer.Ordinal))
@@ -1358,7 +1335,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var transport = GetInputTransport(connectionId, generation, terminalId, data);
-        return CallOnAsync(transport, "terminal.input", null, connectionId, generation, RequestTimeout, cancellationToken,
+        return CallOnAsync(transport, Wire.RpcMethod.TerminalInput, null, connectionId, generation, RequestTimeout, cancellationToken,
             new(terminalId, data));
     }
 
@@ -1381,7 +1358,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                     using var linked = cancellationToken.CanBeCanceled
                         ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, transport.Token)
                         : null;
-                    var request = new Request(NextRequestId(), "terminal.input", connectionId, generation, null,
+                    var request = new Request(NextRequestId(), Wire.RpcMethod.TerminalInput, connectionId, generation, null,
                         new(terminalId, data));
                     await SendHeldAsync(transport, request, linked?.Token ?? transport.Token).ConfigureAwait(false);
                 }
@@ -1725,8 +1702,9 @@ public sealed class ThyraWsClient : IAsyncDisposable
         DefaultConnectionId = hello.RequiredText("default_connection_id");
         ParticipantId = hello.Text("participant_id");
         var capabilities = hello.Field("capabilities");
-        transport.NotifyFrameAck = capabilities.Flag("terminal_frame_ack_notify");
-        transport.RequiresReplyGeneration = capabilities.Flag("connection_runtime_generation");
+        transport.StreamAnsi = capabilities.Flag(Wire.Capability.TerminalStreamAnsi);
+        transport.NotifyFrameAck = capabilities.Flag(Wire.Capability.TerminalFrameAckNotify);
+        transport.RequiresReplyGeneration = capabilities.Flag(Wire.Capability.ConnectionRuntimeGeneration);
     }
 
     private void ClearConnectionInfo()
@@ -1772,7 +1750,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
             while (!transport.Token.IsCancellationRequested)
             {
                 var start = Stopwatch.GetTimestamp();
-                var result = await CallOnAsync(transport, "bridge.ping", null, null, null, HeartbeatTimeout,
+                var result = await CallOnAsync(transport, Wire.RpcMethod.BridgePing, null, null, null, HeartbeatTimeout,
                         transport.Token, limitSocketWrite: true, sampleRtt: false)
                     .ConfigureAwait(false);
                 transport.Token.ThrowIfCancellationRequested();
@@ -1832,7 +1810,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                                 try
                                 {
                                     await SendHeldAsync(transport,
-                                        new(0, "terminal.frame_ack", key.ConnectionId, key.Generation, null, parameters),
+                                        new(0, Wire.RpcMethod.TerminalFrameAck, key.ConnectionId, key.Generation, null, parameters),
                                         transport.Token).ConfigureAwait(false);
                                 }
                                 catch (Exception ex) when (ex is IOException or WebSocketException
@@ -1900,7 +1878,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
                             break;
 
                         var first = batch[0];
-                        var request = new Request(NextRequestId(), "terminal.input", first.ConnectionId,
+                        var request = new Request(NextRequestId(), Wire.RpcMethod.TerminalInput, first.ConnectionId,
                             first.Generation, null, new(first.TerminalId, payload));
                         await SendHeldAsync(transport, request, transport.Token).ConfigureAwait(false);
                     }
@@ -2232,20 +2210,17 @@ public sealed class ThyraWsClient : IAsyncDisposable
     private static long NowUnixMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     /// <summary>Coarse hints that let the bridge recognize this device; no fingerprinting.</summary>
-    private static Dictionary<string, object> DeviceHints()
+    private static Wire.DeviceHints DeviceHints()
     {
-        var hints = new Dictionary<string, object>
-        {
-            ["platform"] = OperatingSystem.IsWindows() ? "Windows" : Environment.OSVersion.Platform.ToString(),
-            ["language"] = CultureInfo.CurrentUICulture.Name,
-            ["standalone"] = true,
-        };
         var zone = TimeZoneInfo.Local;
-        if (zone.HasIanaId)
-            hints["timezone"] = zone.Id;
-        else if (TimeZoneInfo.TryConvertWindowsIdToIanaId(zone.Id, out var iana))
-            hints["timezone"] = iana;
-        return hints;
+        return new()
+        {
+            Platform = OperatingSystem.IsWindows() ? "Windows" : Environment.OSVersion.Platform.ToString(),
+            Language = CultureInfo.CurrentUICulture.Name,
+            Standalone = true,
+            Timezone = zone.HasIanaId ? zone.Id
+                : TimeZoneInfo.TryConvertWindowsIdToIanaId(zone.Id, out var iana) ? iana : null,
+        };
     }
 
     private void DispatchFrame(
@@ -2284,7 +2259,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     {
         try
         {
-            await CallOnAsync(transport, "terminal.frame_ack", null, connectionId, generation, HeartbeatTimeout,
+            await CallOnAsync(transport, Wire.RpcMethod.TerminalFrameAck, null, connectionId, generation, HeartbeatTimeout,
                 transport.Token, parameters, sampleRtt: false).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException
@@ -2424,9 +2399,6 @@ public sealed class ThyraWsClient : IAsyncDisposable
             throw new InvalidOperationException("Thyra's image upload response included an invalid path.");
         return path;
     }
-
-    private static Dictionary<string, string> OptionalParams(params (string Name, string? Value)[] entries) =>
-        entries.Where(entry => entry.Value is not null).ToDictionary(entry => entry.Name, entry => entry.Value!);
 
     private static string? DecodeClipboard(string data)
     {

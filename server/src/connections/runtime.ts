@@ -1,3 +1,4 @@
+import type { Events } from "../../../shared/protocol/generated";
 import {
   createTaskEventTracker,
   type TaskEvent,
@@ -100,7 +101,7 @@ const DEFAULT_EVENTS = [
   "worktree.created",
   "worktree.opened",
   "worktree.removed",
-];
+] satisfies (keyof Events)[];
 const COLLABORATION_EVENTS = ["collaboration.updated"];
 export const COLLABORATION_FORWARD_INTERVAL_MS = 1000;
 
