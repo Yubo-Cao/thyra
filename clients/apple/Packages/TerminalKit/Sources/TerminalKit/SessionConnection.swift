@@ -22,7 +22,7 @@ final class SessionConnection {
         self.clock = clock
         let batch = OutputBatch(feed: { engine.feed(byteArray: $0) }, requestFrame: { [weak clock] in
             Task { @MainActor in clock?.schedule() }
-        })
+        }, nextFrame: { [weak clock] in await clock?.nextFrame() })
         clock.tick = { Task { await batch.displayFrame() } }
 
         let stream = session.events
@@ -82,6 +82,8 @@ final class SessionConnection {
 private final class FrameClock: NSObject {
     var tick: () -> Void = {}
     private var link: CADisplayLink?
+    private var producer: CheckedContinuation<Void, Never>?
+    private var fallback: Task<Void, Never>?
     private var stopped = false
     func schedule() {
         guard !stopped else { return }
@@ -91,12 +93,36 @@ private final class FrameClock: NSObject {
         self.link = link
         link.add(to: .main, forMode: .common)
     }
+    // There is a single ordered event reader. Offscreen scenes can stop receiving
+    // display ticks, so allow that reader to keep draining at a reduced rate.
+    func nextFrame() async {
+        guard !stopped else { return }
+        await withCheckedContinuation { continuation in
+            producer = continuation
+            schedule()
+            fallback = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                if !Task.isCancelled { self?.frame() }
+            }
+        }
+    }
+
+    private func releaseProducer() {
+        fallback?.cancel()
+        fallback = nil
+        let waiting = producer
+        producer = nil
+        waiting?.resume()
+    }
+
     @objc private func frame() {
         link?.isPaused = true
         tick()
+        releaseProducer()
     }
     func invalidate() {
         stopped = true
+        releaseProducer()
         link?.invalidate()
         link = nil
     }

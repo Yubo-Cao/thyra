@@ -24,6 +24,18 @@ import Testing
     #expect(chunks.withLock { $0 } == [[0, 1, 2, 3], [4, 5, 6, 7], [8], [9, 10]])
 }
 
+@Test func aSingleLargeWriteYieldsBetweenFrameBudgets() async {
+    let frames = Mutex(0)
+    let bytes = Mutex<[UInt8]>([])
+    let batch = OutputBatch(capacity: 4, frameBudget: 8, feed: { chunk in bytes.withLock { $0 += chunk } },
+                            requestFrame: {}, nextFrame: { frames.withLock { $0 += 1 } })
+    let input = Data(0..<25)
+    await batch.append(input)
+    await batch.displayFrame()
+    #expect(frames.withLock { $0 } == 3)
+    #expect(bytes.withLock { $0 } == Array(input))
+}
+
 #if DEBUG
 @Test func previewReplaysRawBytesAndClosesOnce() async throws {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
