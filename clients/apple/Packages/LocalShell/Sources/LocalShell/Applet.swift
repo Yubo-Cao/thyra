@@ -173,6 +173,8 @@ public struct AppletRegistry: Sendable {
   public static var standard: Self {
     var result = Self()
     registerUtilities(&result)
+    registerFiles(&result)
+    registerFilters(&result)
     return result
   }
 }
