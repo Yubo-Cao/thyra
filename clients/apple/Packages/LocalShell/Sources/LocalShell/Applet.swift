@@ -177,6 +177,7 @@ public struct AppletRegistry: Sendable {
     registerFilters(&result)
     registerEditors(&result)
     registerTransfers(&result)
+    registerArchives(&result)
     return result
   }
 }
