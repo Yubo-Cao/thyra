@@ -1,0 +1,444 @@
+import type {
+  ResolvedWorkspaceFile,
+  TerminalHistoryData,
+  AgentInfo,
+  CollaborationDisplayOwner,
+  CollaborationPaneClaim,
+  CollaborationParticipant,
+  CollaborationSelfIdentity,
+  CollaborationSnapshot,
+  ConnectionSummary,
+  EndpointCreationSource,
+  EndpointWelcome,
+  FileExplorerList,
+  FilePreview,
+  FrameAck,
+  HostTheme,
+  Integer,
+  Pane,
+  PaneLayout,
+  StreamEncoding,
+  Tab,
+  TerminalKey,
+  Workspace,
+} from "./models";
+
+/** Field names here are the actual JSON keys, including legacy camelCase results. */
+type Empty = Record<string, never>;
+type Ok = { ok: boolean };
+type HerdrOk = { type: "ok" };
+type PaneId = { pane_id: string };
+type TerminalTarget = { terminal_id?: string };
+type WorkspaceFilter = { workspace_id?: string };
+type Direction = "left" | "right" | "up" | "down";
+type SplitDirection = "right" | "down";
+type LayoutChange = { changed: boolean; reason?: string; layout: PaneLayout };
+type CreateParams = {
+  cwd?: string;
+  label?: string;
+  focus?: boolean;
+  env?: Record<string, string>;
+};
+
+export type DeviceHints = {
+  platform?: string;
+  language?: string;
+  timezone?: string;
+  standalone?: boolean;
+};
+type FileLocation = {
+  workspace_id: string;
+  path: string;
+  scope?: "filesystem" | "workspace";
+};
+type DisplayOwners = { display_owners: CollaborationDisplayOwner[] };
+type SnapshotResult = {
+  type?: "collaboration_snapshot";
+  snapshot: CollaborationSnapshot;
+};
+
+/**
+ * One entry per RPC. The first sentence documents the operation. Failures are
+ * returned as RpcFailure (including authorization, routing and Herdr errors).
+ */
+export interface Methods {
+  /** Round-trip heartbeat, answered by the bridge process. */
+  "bridge.ping": { params: Empty; result: Ok };
+  /** Identify this socket's person and device. Fails when its identity is unavailable.
+   * @throws The bridge could not identify this client.
+   */
+  "bridge.identity": {
+    params: {
+      hints?: DeviceHints;
+      legacy_profile?: { display_name?: string; color?: string };
+    };
+    result: { identity: CollaborationSelfIdentity; migrated: boolean };
+  };
+  /** Report clients, devices, attached terminals and the caller's visible connections. */
+  "bridge.status": {
+    params: Empty;
+    result: {
+      clients: Integer;
+      devices: Integer;
+      terminals: { terminal_id: string; viewers: Integer }[];
+      default_connection_id: string;
+      connections: ConnectionSummary[];
+    };
+  };
+  /** List connection profiles visible to the principal. Use their current generations on scoped calls. */
+  "connections.list": {
+    params: Empty;
+    result: { default_connection_id: string; connections: ConnectionSummary[] };
+  };
+
+  /** List visible workspaces enriched with checkout status and endpoint advertisements. */
+  "workspace.list": {
+    params: Empty;
+    result: {
+      type?: "workspace_list";
+      workspaces: Workspace[];
+      endpoint_availability?: Record<string, EndpointWelcome | null>;
+    };
+  };
+  /** Create a workspace. An attached browser source must still refer to the same pane.
+   * @throws Herdr could not create the workspace, or the browser source moved or disconnected.
+   */
+  "workspace.create": {
+    params: CreateParams & {
+      source_workspace_id?: string;
+      browser_source?: EndpointCreationSource | null;
+    };
+    result: {
+      type?: "workspace_created";
+      workspace: Workspace;
+      tab: Tab;
+      root_pane: Pane;
+    };
+  };
+  /** Rename the identified workspace.
+   * @throws The workspace no longer exists.
+   */
+  "workspace.rename": {
+    params: { workspace_id: string; label: string };
+    result: { type?: "workspace_info"; workspace: Workspace };
+  };
+  /** Close a workspace. Herdr can require explicit confirmation to close a group.
+   * @throws The workspace belongs to a group that must be closed explicitly.
+   */
+  "workspace.close": {
+    params: { workspace_id: string; close_group?: boolean };
+    result: HerdrOk;
+  };
+  /** List tabs, optionally within one workspace. */
+  "tab.list": {
+    params: WorkspaceFilter;
+    result: { type?: "tab_list"; tabs: Tab[] };
+  };
+  /** Create a tab and its root pane. A browser source must belong to the target workspace.
+   * @throws The workspace or attached creation source is unavailable.
+   */
+  "tab.create": {
+    params: CreateParams &
+      WorkspaceFilter & { browser_source?: EndpointCreationSource };
+    result: { type?: "tab_created"; tab: Tab; root_pane: Pane };
+  };
+  /** List panes and their current terminal identities. */
+  "pane.list": {
+    params: WorkspaceFilter;
+    result: { type?: "pane_list"; panes: Pane[] };
+  };
+  /** Read the target tab's split geometry in terminal cells. */
+  "pane.layout": {
+    params: { pane_id?: string };
+    result: { type?: "pane_layout"; layout: PaneLayout };
+  };
+  /** Split beside the target pane. Herdr uses target_pane_id for the split target.
+   * @throws The target pane or requested working directory is unavailable.
+   */
+  "pane.split": {
+    params: CreateParams &
+      WorkspaceFilter & {
+        target_pane_id?: string;
+        direction: SplitDirection;
+        ratio?: number;
+      };
+    result: { type?: "pane_info"; pane: Pane };
+  };
+  /** Set the pane's custom label. A null label clears it.
+   * @throws The named pane no longer exists.
+   */
+  "pane.rename": {
+    params: PaneId & { label: string | null };
+    result: { type?: "pane_info"; pane: Pane };
+  };
+  /** Close a pane and its terminal.
+   * @throws The named pane no longer exists.
+   */
+  "pane.close": { params: PaneId; result: HerdrOk };
+  /** Move a split boundary in the given direction and return the resulting layout.
+   * @throws The pane or resize direction is invalid.
+   */
+  "pane.resize": {
+    params: { pane_id?: string; direction: Direction; amount?: number };
+    result: {
+      type?: "pane_resize";
+      resize: LayoutChange & PaneId & { focused_pane_id: string };
+    };
+  };
+  /** Zoom or restore the pane. The default mode toggles. */
+  "pane.zoom": {
+    params: { pane_id?: string; mode?: "toggle" | "on" | "off" };
+    result: {
+      type?: "pane_zoom";
+      zoom: LayoutChange &
+        PaneId & {
+          focused_pane_id: string;
+          zoomed: boolean;
+          zoom_changed: boolean;
+          focus_changed: boolean;
+        };
+    };
+  };
+  /** Exchange two named panes. The bridge rejects directional swaps.
+   * @throws Both source_pane_id and target_pane_id must name visible panes.
+   */
+  "pane.swap": {
+    params: { source_pane_id: string; target_pane_id: string };
+    result: {
+      type?: "pane_swap";
+      swap: LayoutChange & {
+        source_pane_id: string;
+        target_pane_id?: string;
+        focused_pane_id: string;
+      };
+    };
+  };
+  /** Focus the neighboring pane, returning whether focus moved.
+   * @throws The pane or direction is invalid.
+   */
+  "pane.focus_direction": {
+    params: { pane_id?: string; direction: Direction };
+    result: {
+      type?: "pane_focus_direction";
+      focus: LayoutChange & {
+        source_pane_id: string;
+        focused_pane_id?: string;
+      };
+    };
+  };
+  /** Send literal text to the addressed pane.
+   * @throws The pane is unavailable or another participant holds its input claim.
+   */
+  "pane.send_text": { params: PaneId & { text: string }; result: HerdrOk };
+  /** Send paste text and/or named keys in order using the pane's input modes.
+   * @throws The pane is unavailable or another participant holds its input claim.
+   */
+  "pane.send_input": {
+    params: PaneId & { text?: string; keys?: string[] };
+    result: HerdrOk;
+  };
+  /** List agents, with last_activity_at when a native session file could be identified. */
+  "agent.list": {
+    params: Empty;
+    result: { type?: "agent_list"; agents: AgentInfo[] };
+  };
+
+  /** Open a viewport. With frame_delta or explicit encoding, acknowledge sequenced frames. Stale terminal identities fail and may receive terminal_closed.
+   * @throws Missing terminal_id, invalid surface dimensions or encoding, and failed endpoint negotiation are errors.
+   */
+  "terminal.attach": {
+    params: {
+      terminal_id: string;
+      pane_id?: string;
+      cols?: Integer;
+      rows?: Integer;
+      surface_cols?: Integer;
+      surface_rows?: Integer;
+      preserve_size?: boolean;
+      follow?: boolean;
+      host_theme?: HostTheme;
+      frame_delta?: boolean;
+      encoding?: StreamEncoding;
+      min_frame_interval_ms?: FrameInterval;
+    };
+    result: { ok: boolean; endpoint: EndpointWelcome | null };
+  };
+  /** Release this viewer's attachment. Omitting terminal_id selects its most recent attachment. */
+  "terminal.detach": { params: TerminalTarget; result: Ok };
+  /** Configure an attached sequenced stream. A changed encoding or resync starts with a complete repaint. An absent stream returns ok=false.
+   * @throws Invalid encoding, interval, paused or resync values fail before changing the stream.
+   */
+  "terminal.stream": {
+    params: TerminalTarget & {
+      encoding?: StreamEncoding;
+      min_frame_interval_ms?: FrameInterval;
+      paused?: boolean;
+      resync?: boolean;
+    };
+    result: { ok: boolean; minIntervalMs?: Integer; paused?: boolean };
+  };
+  /** Write nonempty standard base64 input. Malformed data or a missing attachment fails.
+   * @throws Invalid base64, empty input or a missing attachment fails.
+   */
+  "terminal.input": {
+    params: TerminalTarget & { data: Base64Input };
+    result: Ok;
+  };
+  /** Send 1 to 256 semantic keys. Herdr encodes them for the pane's keyboard mode. Invalid keys fail.
+   * @throws Malformed key events or a missing attachment fails.
+   */
+  "terminal.key": {
+    params: TerminalTarget & { keys: TerminalKeys };
+    result: Ok;
+  };
+  /** Resize a pane viewport. Another display owner or sizing viewer can cause a successful skip.
+   * @throws The terminal is detached or its attachment changed.
+   */
+  "terminal.resize": {
+    params: TerminalTarget & { cols?: Integer; rows?: Integer };
+    result: {
+      ok: boolean;
+      skipped?: boolean;
+      reason?: "follow" | "display_owner";
+    };
+  };
+  /** Deliver a wheel or page key to the pane, or scroll its history. Missing attachments fail.
+   * @throws No live terminal is attached.
+   */
+  "terminal.scroll": {
+    params: TerminalTarget & {
+      direction?: "up" | "down";
+      lines?: Integer;
+      column?: Integer;
+      row?: Integer;
+      source?: "wheel" | "page-key" | "history";
+    };
+    result: Ok;
+  };
+  /** Acknowledge frame_seq in seq or request a complete repaint with resync. May omit id when terminal_frame_ack_notify is true. */
+  "terminal.frame_ack": { params: FrameAck; result: Ok };
+  /** Pin or take display ownership, or release it. Requires a pane and a recognized device.
+   * @throws The device, pane or action is unavailable.
+   */
+  "terminal.display": {
+    params: PaneId & { action: "pin" | "take" | "release" };
+    result: DisplayOwners;
+  };
+  /** Focus an attached terminal unless another device owns its display.
+   * @throws The terminal is detached or the attachment changed during focus.
+   */
+  "terminal.focus": {
+    params: TerminalTarget;
+    result: { ok: boolean; skipped?: boolean };
+  };
+  /** Read local-view scrollback as ANSI text. Lines must be between 1 and 1000.
+   * @throws The pane, history reader or requested line count is invalid.
+   */
+  "terminal.history": {
+    params: PaneId & { lines?: HistoryLines };
+    result: TerminalHistoryData;
+  };
+  /** Read up to 200 plain-text lines without sending pane input.
+   * @throws The pane, preview reader or requested line count is invalid.
+   */
+  "terminal.preview_text": {
+    params: PaneId & { lines?: PreviewLines };
+    result: TerminalHistoryData;
+  };
+  /** Set host colors for the attached viewer. Invalid foreground, background or appearance fails.
+   * @throws Appearance or RGB colors are invalid.
+   */
+  "terminal.host_theme": { params: HostTheme; result: Ok };
+  /** Resolve the link under a zero-based cell of link_frame. A stale frame or out-of-range cell fails.
+   * @throws The frame changed, the cell is outside the viewport, or the terminal is detached.
+   */
+  "terminal.link.resolve": {
+    params: TerminalTarget & { frame: string; row: Integer; col: Integer };
+    result: {
+      uri?: string;
+      url: string | null;
+      regions: { row: Integer; start_col: Integer; end_col: Integer }[];
+    };
+  };
+
+  /** Read the current presence and pane-control snapshot. */
+  "collaboration.list": { params: Empty; result: SnapshotResult };
+  /** Refresh this socket's presence. The bridge assigns identity and role. */
+  "collaboration.update": {
+    params: Partial<CollaborationParticipant>;
+    result: SnapshotResult;
+  };
+  /** Try to take control of a pane. An existing protected claim may deny takeover. */
+  "collaboration.claim": {
+    params: PaneId & {
+      participant_id?: string;
+      takeover?: boolean;
+      protect_ms?: Integer;
+    };
+    result: {
+      type?: "collaboration_claim";
+      granted: boolean;
+      claim: CollaborationPaneClaim;
+    };
+  };
+  /** Release this participant's pane claim. */
+  "collaboration.release": {
+    params: PaneId & { participant_id?: string };
+    result: { type?: "collaboration_released"; released: boolean };
+  };
+  /** List one directory in the checkout or host filesystem.
+   * @throws The workspace or requested directory is unavailable.
+   */
+  "file.list": {
+    params: {
+      workspace_id: string;
+      path?: string;
+      scope?: "filesystem" | "workspace";
+      show_hidden?: boolean;
+      preview?: boolean;
+    };
+    result: FileExplorerList;
+  };
+  /** Read a bounded file preview from the selected workspace or host path.
+   * @throws The workspace, path or preview is unavailable.
+   */
+  "file.read": {
+    params: FileLocation & { inspector?: boolean };
+    result: FilePreview;
+  };
+  /** Resolve candidate paths from terminal output to existing files.
+   * @throws The workspace directory is unavailable.
+   */
+  "file.resolve": {
+    params: { workspace_id: string; paths: string[] };
+    result: {
+      workspace_id: string;
+      checkout_path?: string;
+      files: ResolvedWorkspaceFile[];
+    };
+  };
+}
+
+/** @asType integer
+ * @minimum 0
+ * @maximum 10000
+ */
+type FrameInterval = number;
+/** @asType integer
+ * @minimum 1
+ * @maximum 1000
+ */
+type HistoryLines = number;
+/** @asType integer
+ * @minimum 1
+ * @maximum 200
+ */
+type PreviewLines = number;
+/** @minItems 1
+ * @maxItems 256
+ */
+type TerminalKeys = TerminalKey[];
+/** @minLength 4
+ * @pattern ^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
+ */
+type Base64Input = string;
