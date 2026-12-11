@@ -88,6 +88,7 @@ struct ServerEditor: View {
 
 struct HostEditor: View {
     let model: AppEnvironment
+    private var identities: HostIdentities { HostIdentities(provider: .init(source: model.credentials)) }
     let original: SSHHostProfile
     @State private var host: SSHHostProfile
     @State private var password = ""
@@ -117,7 +118,8 @@ struct HostEditor: View {
                     Text("Automatic").tag(SSHHostProfile.Auth.automatic)
                     Text("Password").tag(SSHHostProfile.Auth.password)
                     ForEach(keys, id: \.self) { key in
-                        Text("Ed25519 · \(key.suffix(8))").tag(SSHHostProfile.Auth.key(id: key))
+                        Text(key.hasPrefix("ed25519/") ? "Ed25519 · \(key.suffix(8))" : key).tag(
+                            SSHHostProfile.Auth.key(id: key))
                     }
                 }
                 if host.auth == .password {
@@ -125,11 +127,13 @@ struct HostEditor: View {
                     if original.auth == .password { Toggle("Forget Saved Password", isOn: $forgetPassword) }
                 }
                 Button("Generate Ed25519 Key", systemImage: "key") {
-                    do {
-                        let id = try model.credentials.secrets.generateIdentity()
-                        keys = try model.credentials.secrets.identities()
-                        host.auth = .key(id: id)
-                    } catch { model.error = error.localizedDescription }
+                    Task {
+                        do {
+                            let id = try await identities.generate()
+                            keys = try await identities.ids()
+                            host.auth = .key(id: id)
+                        } catch { model.error = error.localizedDescription }
+                    }
                 }
                 if !publicKey.isEmpty {
                     Text(publicKey).font(.caption.monospaced()).textSelection(.enabled)
@@ -166,15 +170,17 @@ struct HostEditor: View {
                         || !(1...65535).contains(host.port) || !host.localForwards.allSatisfy(\.valid))
             }
         }
-        .onAppear {
-            do { keys = try model.credentials.secrets.identities() } catch { model.error = error.localizedDescription }
+        .task {
+            do { keys = try await identities.ids() } catch { model.error = error.localizedDescription }
             if case .key(let id) = host.auth, !keys.contains(id) { keys.append(id) }
         }
-        .onChange(of: host.auth, initial: true) {
+        .task(id: host.auth) {
+            publicKey = ""
             if case .key(let id) = host.auth {
-                publicKey = (try? model.credentials.secrets.publicKey(id: id)) ?? ""
-            } else {
-                publicKey = ""
+                do {
+                    let key = try await identities.publicKey(id)
+                    if !Task.isCancelled { publicKey = key }
+                } catch { if !Task.isCancelled { model.error = error.localizedDescription } }
             }
         }
         .confirmationDialog("Delete \(original.name)?", isPresented: $deleting) {

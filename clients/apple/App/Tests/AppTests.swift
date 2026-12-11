@@ -244,6 +244,9 @@ private actor ViewportRecorder: TerminalSession {
         })
     #expect(await source.authCookie(serverID: server.id) == "test=value")
     #expect(await source.prompt(.init(profileName: "remote", message: "Password:", isSecret: true)) == "test-password")
+    #expect(
+        await source.prompt(.init(profileName: "remote", message: "Password for user@test.invalid", isSecret: true))
+            == "test-password")
     let json = try String(contentsOf: file, encoding: .utf8)
     #expect(!json.contains("test-password") && !json.contains("test=value"))
 }
@@ -262,4 +265,22 @@ private actor ViewportRecorder: TerminalSession {
     ports.finish()
     #expect(ports.begin(using: source))
     ports.finish()
+}
+
+@MainActor @Test func hostEditorSelectsAndSharesAProviderIdentity() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let source = Credentials(settings: SettingsStore(file: file))
+    let identities = HostIdentities(provider: SSHSessionProvider(source: source))
+    let id = try await identities.generate()
+    do {
+        let keys = try await identities.ids()
+        let exported = try await identities.publicKey(id)
+        #expect(keys.contains(id))
+        #expect(exported.hasPrefix("ssh-ed25519 "))
+    } catch {
+        try? await identities.remove(id)
+        throw error
+    }
+    try await identities.remove(id)
 }

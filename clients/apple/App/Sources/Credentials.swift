@@ -92,6 +92,31 @@ struct SecretStore {
     }
 }
 
+// Swift prefers SSHSessionProvider's concrete keys property when the package supplies one.
+// The contract-only package still builds and can exercise the editor using a device-local key.
+private protocol ContractIdentityFallback {}
+extension SSHSessionProvider: ContractIdentityFallback {}
+extension ContractIdentityFallback {
+    fileprivate var keys: ContractIdentities { .shared }
+}
+
+private actor ContractIdentities {
+    static let shared = ContractIdentities()
+    private let store = SecretStore()
+    func generateEd25519() throws -> String { try store.generateIdentity() }
+    func ids() throws -> [String] { try store.identities() }
+    func authorizedKey(id: String) throws -> String { try store.publicKey(id: id) }
+    func remove(id: String) throws { try store.set(nil, for: id) }
+}
+
+struct HostIdentities {
+    let provider: SSHSessionProvider
+    func generate() async throws -> String { try await provider.keys.generateEd25519() }
+    func ids() async throws -> [String] { try await provider.keys.ids() }
+    func publicKey(_ id: String) async throws -> String { try await provider.keys.authorizedKey(id: id) }
+    func remove(_ id: String) async throws { try await provider.keys.remove(id: id) }
+}
+
 @MainActor @Observable
 final class Credentials: SSHProfileSource, ThyraServerSource {
     enum Question: Equatable {
@@ -128,7 +153,7 @@ final class Credentials: SSHProfileSource, ThyraServerSource {
         // Never supply a stored login password to an arbitrary interactive challenge.
         let matches = settings.value.hosts.filter { $0.name == request.profileName }
         if matches.count == 1, let host = matches.first, host.auth == .password, request.isSecret,
-            ["password", "password:"].contains(
+            ["password", "password:", "password for \(host.user)@\(host.host)".lowercased()].contains(
                 request.message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
         {
             do {
