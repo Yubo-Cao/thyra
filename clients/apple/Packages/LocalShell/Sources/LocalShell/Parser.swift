@@ -171,7 +171,8 @@ enum Redirect: String, Sendable {
   case merge = "2>&1"
 }
 indirect enum Node: Sendable {
-  case simple([Word], [(Redirect, Word?)])
+  case simple([Word])
+  case redirected(Node, [(Redirect, Word?)])
   case pipeline([Node])
   case list([Node])
   case and(Node, Node)
@@ -260,7 +261,7 @@ struct Parser {
         no = try list(until: ["fi"])
       }
       try require("fi")
-      return .conditional(test, yes, no)
+      return try redirectCompound(.conditional(test, yes, no))
     case "for":
       i += 1
       guard let name = keyword, validName(name) else { throw expected("loop variable") }
@@ -276,14 +277,14 @@ struct Parser {
       try require("do")
       let body = try list(until: ["done"])
       try require("done")
-      return .each(name, values, body)
+      return try redirectCompound(.each(name, values, body))
     case "while":
       i += 1
       let test = try list(until: ["do"])
       try require("do")
       let body = try list(until: ["done"])
       try require("done")
-      return .loop(test, body)
+      return try redirectCompound(.loop(test, body))
     case "then", "else", "fi", "do", "done":
       throw SyntaxIssue.invalid("unexpected \(keyword ?? "")")
     default: break
@@ -294,20 +295,28 @@ struct Parser {
       if case .word(let word) = token {
         words.append(word)
         i += 1
-      } else if case .symbol(let op) = token, let redirect = Redirect(rawValue: op) {
-        i += 1
-        if redirect == .merge {
-          redirects.append((redirect, nil))
-          continue
-        }
-        guard case .word(let path) = current else { throw expected("redirection path") }
-        i += 1
-        redirects.append((redirect, path))
+      } else if let redirect = try redirect() {
+        redirects.append(redirect)
       } else {
         break
       }
     }
     guard !words.isEmpty || !redirects.isEmpty else { throw expected("command") }
-    return .simple(words, redirects)
+    return redirects.isEmpty ? .simple(words) : .redirected(.simple(words), redirects)
+  }
+
+  private mutating func redirect() throws -> (Redirect, Word?)? {
+    guard case .symbol(let op) = current, let redirect = Redirect(rawValue: op) else { return nil }
+    i += 1
+    if redirect == .merge { return (.merge, nil) }
+    guard case .word(let path) = current else { throw expected("redirection path") }
+    i += 1
+    return (redirect, path)
+  }
+
+  private mutating func redirectCompound(_ node: Node) throws -> Node {
+    var redirects: [(Redirect, Word?)] = []
+    while let item = try redirect() { redirects.append(item) }
+    return redirects.isEmpty ? node : .redirected(node, redirects)
   }
 }
