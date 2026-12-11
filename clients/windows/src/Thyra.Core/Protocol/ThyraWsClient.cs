@@ -1,10 +1,11 @@
+using System.Buffers;
+using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Thyra.Core.Services;
 using Thyra.Core.Themes;
 
@@ -27,29 +28,168 @@ public sealed class ThyraWsClient : IAsyncDisposable
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
     };
 
-    private sealed record Request(
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id,
-        string Method,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ConnectionId,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ConnectionGeneration,
-        object Params);
+    private const int SocketBufferSize = 64 * 1024;
+    internal const int MaxMessageSize = 16 * 1024 * 1024;
+
+    private readonly record struct TerminalWrite(string? Id, byte[]? Data = null, int? Seq = null, bool Resync = false);
+
+    private readonly record struct Request(
+        long Id, string Method, string? ConnectionId, int? Generation, object? Params, TerminalWrite Terminal = default);
 
     private sealed record TerminalDetach(string TerminalId);
 
-    private sealed record PendingRequest(Request Request, TaskCompletionSource<JsonElement> Reply);
+    private readonly record struct PendingRequest(
+        string Method, string? ConnectionId, int? Generation, string? DetachedTerminalId,
+        TaskCompletionSource<JsonElement>? Reply, long SentAt);
 
-    private sealed class Transport(ClientWebSocket socket, CancellationToken token)
+    // Accessed only by the receive loop.
+    private sealed class FrameScope(int generation)
     {
-        public ClientWebSocket Socket { get; } = socket;
-        public CancellationToken Token { get; } = token;
+        public int Generation { get; } = generation;
+        public TerminalFrameAssembler Assembler { get; } = new();
+        public Dictionary<string, long> ResyncSent { get; } = new(StringComparer.Ordinal);
+
+        public void Clear(string terminalId)
+        {
+            Assembler.Clear(terminalId);
+            ResyncSent.Remove(terminalId);
+        }
+    }
+
+    private sealed class Transport
+    {
+        private readonly Dictionary<long, PendingRequest> _pending = new();
+        private IOException? _disconnectError;
+        public volatile bool IsStopping;
+
+        public Transport(ClientWebSocket socket, CancellationToken token)
+        {
+            Socket = socket;
+            Token = token;
+            Writer = new(SendBuffer);
+        }
+
+        public ClientWebSocket Socket { get; }
+        public CancellationToken Token { get; }
+        // All writers use the async queue and hold the gate only until the socket write completes.
         public SemaphoreSlim SendGate { get; } = new(1);
-        public ConcurrentDictionary<string, PendingRequest> Pending { get; } = new();
+        public ArrayBufferWriter<byte> SendBuffer { get; set; } = new();
+        public Utf8JsonWriter Writer { get; }
         public ConcurrentDictionary<string, int> Generations { get; } = new(StringComparer.Ordinal);
-        public Dictionary<(string ConnectionId, int Generation), TerminalFrameAssembler> Frames { get; } = new();
-        public Dictionary<(string ConnectionId, int Generation, string TerminalId), long> ResyncSent { get; } = new();
+        public Dictionary<string, FrameScope> Frames { get; } = new(StringComparer.Ordinal);
+
+        public void ClearFrame(string connectionId, int generation, string terminalId)
+        {
+            if (Frames.TryGetValue(connectionId, out var scope) && scope.Generation == generation)
+                scope.Clear(terminalId);
+        }
         public bool NotifyFrameAck { get; set; }
         public bool RequiresReplyGeneration { get; set; }
+
+        public int PendingCount
+        {
+            get { lock (_pending) return _pending.Count; }
+        }
+
+        public bool IsStale(string? connectionId, int? generation) =>
+            connectionId is not null && Generations.TryGetValue(connectionId, out var current) && generation < current;
+
+        public IOException Disconnected(Exception? cause = null) =>
+            new("Thyra's WebSocket disconnected.", Volatile.Read(ref _disconnectError)?.InnerException ?? cause);
+
+        public bool Track(Request request, TaskCompletionSource<JsonElement>? reply)
+        {
+            lock (_pending)
+            {
+                if (_disconnectError is not null)
+                    throw Disconnected();
+                if (IsStale(request.ConnectionId, request.Generation))
+                {
+                    if (request.Id == 0)
+                        return false;
+                    throw new BridgeRpcException(request.Method, "Stale Thyra connection generation.");
+                }
+                if (request.Id != 0)
+                    _pending.Add(request.Id, new(request.Method, request.ConnectionId, request.Generation,
+                        (request.Params as TerminalDetach)?.TerminalId, reply, Stopwatch.GetTimestamp()));
+                return true;
+            }
+        }
+
+        public bool Remove(long id, out PendingRequest request)
+        {
+            lock (_pending)
+                return _pending.Remove(id, out request);
+        }
+
+        public void ExpirePipelinedReplies(TimeSpan timeout)
+        {
+            var now = Stopwatch.GetTimestamp();
+            lock (_pending)
+            {
+                foreach (var (id, request) in _pending)
+                {
+                    if (request.Reply is null && Stopwatch.GetElapsedTime(request.SentAt, now) >= timeout)
+                    {
+                        _pending.Remove(id);
+                        Debug.WriteLine($"Thyra did not reply to {request.Method} ({id}) in time.");
+                    }
+                }
+            }
+        }
+
+        public void FailPending(IOException error)
+        {
+            lock (_pending)
+            {
+                Volatile.Write(ref _disconnectError, error);
+                foreach (var request in _pending.Values)
+                    request.Reply?.TrySetException(error);
+                _pending.Clear();
+            }
+        }
     }
+
+    private sealed class ReceiveBuffer
+    {
+        private byte[] _bytes = new byte[SocketBufferSize];
+
+        public async Task<JsonDocument> ReadMessageAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+        {
+            var length = 0;
+            while (true)
+            {
+                if (length == _bytes.Length)
+                    Array.Resize(ref _bytes, Math.Min(_bytes.Length * 2, MaxMessageSize + 1));
+
+                var result = await socket.ReceiveAsync(_bytes.AsMemory(length), cancellationToken).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close)
+                    throw new IOException("Thyra closed the WebSocket.");
+                if (result.MessageType != WebSocketMessageType.Text)
+                    throw new IOException("Thyra sent an invalid WebSocket message.");
+
+                length += result.Count;
+                if (length > MaxMessageSize)
+                    throw new IOException("Thyra exceeded the WebSocket message size limit.");
+                if (result.EndOfMessage)
+                {
+                    var document = JsonDocument.Parse(_bytes.AsMemory(0, length));
+                    // The document owns this view until dispatch completes.
+                    if (_bytes.Length > SocketBufferSize)
+                        _bytes = new byte[SocketBufferSize];
+                    return document;
+                }
+            }
+        }
+    }
+
+    private readonly TimeSpan _pipelinedReplyTimeout;
+
+    public ThyraWsClient() : this(RequestTimeout) { }
+
+    internal ThyraWsClient(TimeSpan pipelinedReplyTimeout) => _pipelinedReplyTimeout = pipelinedReplyTimeout;
+
+    internal int PendingCount => _transport?.PendingCount ?? 0;
 
     private readonly SemaphoreSlim _lifecycle = new(1);
     private CancellationTokenSource? _lifetime;
@@ -101,7 +241,11 @@ public sealed class ThyraWsClient : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             var lifetime = new CancellationTokenSource();
             _lifetime = lifetime;
-            initialCancellation = cancellationToken.Register(() => TryCancel(lifetime));
+            initialCancellation = cancellationToken.Register(() =>
+            {
+                if (initialHello.TrySetCanceled(cancellationToken))
+                    TryCancel(lifetime);
+            });
             _connectionLoop = Task.Run(() => RunAsync(endpoint, origin, cookie, initialHello, lifetime.Token));
         }
         finally
@@ -110,7 +254,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         }
 
         using (initialCancellation)
-            await initialHello.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await initialHello.Task.ConfigureAwait(false);
     }
 
     public async Task DisconnectAsync()
@@ -153,7 +297,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
             throw new ArgumentException("Scoped RPCs require a connection ID and generation.");
 
         if (connectionId is not null && connectionGeneration is int scopedGeneration)
-            transport.Generations.AddOrUpdate(connectionId, scopedGeneration, (_, known) => Math.Max(known, scopedGeneration));
+            ObserveGeneration(transport, connectionId, scopedGeneration);
 
         return CallOnAsync(transport, method, parameters, connectionId, connectionGeneration, RequestTimeout,
             cancellationToken);
@@ -168,8 +312,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         var connections = ProtocolJson.ReadConnections(result);
         foreach (var connection in connections)
             if (connection.Generation > 0)
-                transport.Generations.AddOrUpdate(connection.Id, connection.Generation,
-                    (_, current) => Math.Max(current, connection.Generation));
+                ObserveGeneration(transport, connection.Id, connection.Generation);
         return connections;
     }
 
@@ -292,8 +435,51 @@ public sealed class ThyraWsClient : IAsyncDisposable
 
     public Task<JsonElement> SendTerminalInputAsync(
         string connectionId, int generation, string terminalId, byte[] data,
-        CancellationToken cancellationToken = default) =>
-        CallAsync("terminal.input", new { terminalId, data }, connectionId, generation, cancellationToken);
+        CancellationToken cancellationToken = default)
+    {
+        var transport = GetInputTransport(connectionId, generation, terminalId, data);
+        return CallOnAsync(transport, "terminal.input", null, connectionId, generation, RequestTimeout, cancellationToken,
+            new(terminalId, data));
+    }
+
+    public async Task SendTerminalInputPipelinedAsync(
+        string connectionId, int generation, string terminalId, byte[] data,
+        CancellationToken cancellationToken = default)
+    {
+        var transport = GetInputTransport(connectionId, generation, terminalId, data);
+        using var linked = cancellationToken.CanBeCanceled
+            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, transport.Token)
+            : null;
+        var request = new Request(NextRequestId(), "terminal.input", connectionId, generation, null, new(terminalId, data));
+        try
+        {
+            await SendAsync(transport, request, linked?.Token ?? transport.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && transport.Token.IsCancellationRequested)
+        {
+            throw transport.Disconnected(ex);
+        }
+    }
+
+    private Transport GetInputTransport(string connectionId, int generation, string terminalId, byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(connectionId);
+        ArgumentNullException.ThrowIfNull(terminalId);
+        ArgumentNullException.ThrowIfNull(data);
+        var transport = _transport ?? throw new InvalidOperationException("Thyra is disconnected.");
+        ObserveGeneration(transport, connectionId, generation);
+        return transport;
+    }
+
+    private static void ObserveGeneration(Transport transport, string connectionId, int generation)
+    {
+        // The overwhelmingly common case avoids AddOrUpdate and its delegate entirely.
+        if (!transport.Generations.TryGetValue(connectionId, out var known) || generation > known)
+            transport.Generations.AddOrUpdate(connectionId, static (_, value) => value,
+                static (_, current, value) => Math.Max(current, value), generation);
+    }
+
+    private long NextRequestId() => Interlocked.Increment(ref _requestId);
 
     private async Task RunAsync(
         Uri endpoint, string origin, string? cookie, TaskCompletionSource initialHello, CancellationToken cancellationToken)
@@ -308,19 +494,21 @@ public sealed class ThyraWsClient : IAsyncDisposable
                 using var transportLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 var transport = new Transport(socket, transportLifetime.Token);
                 Task? heartbeat = null;
+                Task? expiry = null;
+                Exception? transportError = null;
                 try
                 {
+                    socket.Options.KeepAliveInterval = HeartbeatInterval;
                     socket.Options.SetRequestHeader("Origin", origin);
                     if (cookie is not null)
                         socket.Options.SetRequestHeader("Cookie", cookie);
 
-                    using var buffer = new MemoryStream();
-                    var receiveBuffer = new byte[16384];
+                    var receiveBuffer = new ReceiveBuffer();
                     using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(transport.Token))
                     {
                         handshake.CancelAfter(ConnectTimeout);
                         await socket.ConnectAsync(endpoint, WebSocketHttp, handshake.Token).ConfigureAwait(false);
-                        using var hello = await ReadMessageAsync(socket, buffer, receiveBuffer, handshake.Token)
+                        using var hello = await receiveBuffer.ReadMessageAsync(socket, handshake.Token)
                             .ConfigureAwait(false);
                         AcceptHello(transport, hello.RootElement);
                     }
@@ -332,18 +520,20 @@ public sealed class ThyraWsClient : IAsyncDisposable
                     Publish(HelloReceived, Principal!);
                     initialHello.TrySetResult();
                     heartbeat = RunHeartbeatAsync(transport, transportLifetime);
+                    expiry = ExpirePipelinedRepliesAsync(transport);
 
                     while (!transport.Token.IsCancellationRequested)
                     {
-                        using var message = await ReadMessageAsync(socket, buffer, receiveBuffer, transport.Token)
+                        using var message = await receiveBuffer.ReadMessageAsync(socket, transport.Token)
                             .ConfigureAwait(false);
                         await DispatchAsync(transport, message.RootElement).ConfigureAwait(false);
                     }
                 }
-                catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException
-                    or JsonException or FormatException or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException or HttpRequestException
+                    or JsonException or FormatException or ArgumentException or InvalidOperationException or BridgeRpcException)
                 {
-                    if (!cancellationToken.IsCancellationRequested)
+                    transportError = ex;
+                    if (!cancellationToken.IsCancellationRequested && !transport.IsStopping)
                     {
                         var failure = ex is OperationCanceledException && !transport.Token.IsCancellationRequested
                             ? new TimeoutException("Timed out waiting for Thyra's WebSocket hello.", ex)
@@ -354,16 +544,21 @@ public sealed class ThyraWsClient : IAsyncDisposable
                 }
                 finally
                 {
+                    transport.FailPending(new IOException("Thyra's WebSocket disconnected.", transportError));
                     _transport = null;
+                    if (socket.State == WebSocketState.CloseReceived)
+                        await SendCloseAsync(transport).ConfigureAwait(false);
                     transportLifetime.Cancel();
                     socket.Abort();
                     if (heartbeat is not null)
                         await heartbeat.ConfigureAwait(false);
+                    if (expiry is not null)
+                        await expiry.ConfigureAwait(false);
 
                     ClearConnectionInfo();
                 }
 
-                if (cancellationToken.IsCancellationRequested)
+                if (cancellationToken.IsCancellationRequested || transport.IsStopping)
                     break;
 
                 SetState(initialHello.Task.IsFaulted ? BridgeConnectionState.Error : BridgeConnectionState.Reconnecting);
@@ -386,6 +581,14 @@ public sealed class ThyraWsClient : IAsyncDisposable
     {
         if (_lifetime is not null)
         {
+            var transport = _transport;
+            if (transport is not null)
+            {
+                transport.IsStopping = true;
+                transport.FailPending(transport.Disconnected());
+                await SendCloseAsync(transport).ConfigureAwait(false);
+            }
+
             _lifetime.Cancel();
             try
             {
@@ -433,8 +636,10 @@ public sealed class ThyraWsClient : IAsyncDisposable
             while (await timer.WaitForNextTickAsync(transport.Token).ConfigureAwait(false))
             {
                 var start = Stopwatch.GetTimestamp();
-                var result = await CallOnAsync(transport, "bridge.ping", null, null, null, HeartbeatTimeout, transport.Token)
+                var result = await CallOnAsync(transport, "bridge.ping", null, null, null, HeartbeatTimeout, transport.Token,
+                    limitSocketWrite: true)
                     .ConfigureAwait(false);
+                transport.Token.ThrowIfCancellationRequested();
                 if (!result.Flag("ok"))
                     throw new IOException("Thyra returned an invalid heartbeat reply.");
 
@@ -455,73 +660,165 @@ public sealed class ThyraWsClient : IAsyncDisposable
         }
     }
 
-    private async Task<JsonElement> CallOnAsync(
-        Transport transport, string method, object? parameters, string? connectionId, int? generation, TimeSpan timeout,
-        CancellationToken cancellationToken)
+    private async Task ExpirePipelinedRepliesAsync(Transport transport)
     {
-        var id = Interlocked.Increment(ref _requestId).ToString(CultureInfo.InvariantCulture);
-        var pending = new PendingRequest(new(id, method, connectionId, generation, parameters ?? new { }),
-            new(TaskCreationOptions.RunContinuationsAsynchronously));
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(transport.Token, cancellationToken);
-        deadline.CancelAfter(timeout);
-        deadline.Token.ThrowIfCancellationRequested();
-        transport.Pending[id] = pending;
         try
         {
-            await SendAsync(transport, pending.Request, deadline.Token).ConfigureAwait(false);
-            return await pending.Reply.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
+            using var timer = new PeriodicTimer(TimeSpan.FromTicks(Math.Min(TimeSpan.TicksPerSecond, _pipelinedReplyTimeout.Ticks)));
+            while (await timer.WaitForNextTickAsync(transport.Token).ConfigureAwait(false))
+                transport.ExpirePipelinedReplies(_pipelinedReplyTimeout);
+        }
+        catch (OperationCanceledException) when (transport.Token.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task<JsonElement> CallOnAsync(
+        Transport transport, string method, object? parameters, string? connectionId, int? generation, TimeSpan timeout,
+        CancellationToken cancellationToken, TerminalWrite terminal = default, bool limitSocketWrite = false)
+    {
+        var request = new Request(NextRequestId(), method, connectionId, generation, parameters, terminal);
+        var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(transport.Token, cancellationToken);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            await SendAsync(transport, request, deadline.Token, reply, limitSocketWrite ? deadline.Token : transport.Token)
+                .ConfigureAwait(false);
+            return await reply.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
             if (transport.Token.IsCancellationRequested)
-                throw new IOException("Thyra's WebSocket disconnected.", ex);
+                throw transport.Disconnected(ex);
 
             throw new TimeoutException($"Thyra did not reply to {method} in time.", ex);
         }
         finally
         {
-            transport.Pending.TryRemove(id, out _);
+            transport.Remove(request.Id, out _);
+            // Sending may have failed concurrently with dispatch or transport shutdown.
+            reply.TrySetCanceled();
+            _ = reply.Task.Exception;
         }
     }
 
-    private static async Task SendAsync(Transport transport, Request request, CancellationToken cancellationToken)
+    private static async Task SendAsync(
+        Transport transport, Request request, CancellationToken cancellationToken, TaskCompletionSource<JsonElement>? reply = null,
+        CancellationToken socketCancellation = default)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(request, WireOptions);
         await transport.SendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var buffer = transport.SendBuffer;
+        var writer = transport.Writer;
         try
         {
-            await transport.Socket.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, cancellationToken)
-                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            writer.Reset(buffer);
+            WriteRequest(writer, request);
+            writer.Flush();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!transport.Track(request, reply))
+                return;
+            try
+            {
+                // Canceling an active WebSocket write can abort the entire transport.
+                // Caller cancellation applies until the frame is committed to the socket.
+                await transport.Socket.SendAsync(buffer.WrittenMemory, WebSocketMessageType.Text, true,
+                    socketCancellation.CanBeCanceled ? socketCancellation : transport.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                transport.Remove(request.Id, out _);
+                throw;
+            }
         }
         finally
         {
+            buffer.Clear();
+            if (buffer.Capacity > SocketBufferSize)
+            {
+                transport.SendBuffer = new();
+                writer.Reset(transport.SendBuffer);
+            }
+
             transport.SendGate.Release();
         }
     }
 
-    private static async Task<JsonDocument> ReadMessageAsync(
-        ClientWebSocket socket, MemoryStream buffer, byte[] fragment, CancellationToken cancellationToken)
+    private static void WriteRequest(Utf8JsonWriter writer, Request request)
     {
-        buffer.SetLength(0);
-        while (true)
+        writer.WriteStartObject();
+        if (request.Id != 0)
         {
-            var result = await socket.ReceiveAsync(fragment.AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (result.MessageType == WebSocketMessageType.Close)
-                throw new IOException("Thyra closed the WebSocket.");
-            if (result.MessageType != WebSocketMessageType.Text)
-                throw new IOException("Thyra sent an invalid WebSocket message.");
+            Span<byte> id = stackalloc byte[20];
+            Utf8Formatter.TryFormat(request.Id, id, out var length);
+            writer.WriteString("id"u8, id[..length]);
+        }
+        writer.WriteString("method"u8, request.Method);
+        if (request.ConnectionId is string connectionId)
+            writer.WriteString("connection_id"u8, connectionId);
+        if (request.Generation is int generation)
+            writer.WriteNumber("connection_generation"u8, generation);
+        writer.WritePropertyName("params"u8);
+        if (request.Terminal.Id is string terminalId)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("terminal_id"u8, terminalId);
+            if (request.Terminal.Data is byte[] data)
+                writer.WriteBase64String("data"u8, data);
+            if (request.Terminal.Seq is int seq)
+                writer.WriteNumber("seq"u8, seq);
+            if (request.Terminal.Resync)
+                writer.WriteBoolean("resync"u8, true);
+            writer.WriteEndObject();
+        }
+        else if (request.Params is object parameters)
+        {
+            JsonSerializer.Serialize(writer, parameters, WireOptions);
+        }
+        else
+        {
+            writer.WriteStartObject();
+            writer.WriteEndObject();
+        }
+        writer.WriteEndObject();
+    }
 
-            buffer.Write(fragment, 0, result.Count);
-            if (result.EndOfMessage)
-                return JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
+    private static async Task SendCloseAsync(Transport transport)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+        try
+        {
+            await transport.SendGate.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try
+            {
+                if (transport.Socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived))
+                    return;
+                var status = transport.Socket.CloseStatus;
+                await transport.Socket.CloseOutputAsync(
+                    status is null or WebSocketCloseStatus.Empty ? WebSocketCloseStatus.NormalClosure : status.Value,
+                    null, deadline.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                transport.SendGate.Release();
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or InvalidOperationException)
+        {
+            Debug.WriteLine(ex.Message);
         }
     }
 
     private async Task DispatchAsync(Transport transport, JsonElement message)
     {
-        if (message.Text("id") is string id)
+        var replyId = message.Field("id");
+        if (replyId.ValueKind == JsonValueKind.String)
         {
-            if (transport.Pending.TryRemove(id, out var pending))
+            var text = replyId.GetString()!;
+            if (text.Length > 0 && text[0] != '0'
+                && long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                && transport.Remove(id, out var pending))
                 CompleteReply(transport, pending, message);
             return;
         }
@@ -558,11 +855,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         if (closed.Text("terminal_id") is { Length: > 0 } closedId)
         {
             if (generation is int closedGeneration)
-            {
-                if (transport.Frames.TryGetValue((connectionId, closedGeneration), out var assembler))
-                    assembler.Clear(closedId);
-                transport.ResyncSent.Remove((connectionId, closedGeneration, closedId));
-            }
+                transport.ClearFrame(connectionId, closedGeneration, closedId);
             Publish(TerminalClosed, ProtocolJson.ReadTerminalClosed(connectionId, closed));
             return;
         }
@@ -586,19 +879,17 @@ public sealed class ThyraWsClient : IAsyncDisposable
             || terminal.Field("full").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             return Task.CompletedTask;
 
-        var scope = (connectionId, generation);
-        if (!transport.Frames.TryGetValue(scope, out var assembler))
-            transport.Frames[scope] = assembler = new();
+        if (!transport.Frames.TryGetValue(connectionId, out var scope) || scope.Generation != generation)
+            transport.Frames[connectionId] = scope = new(generation);
 
-        var (bytes, needsResync) = assembler.Assemble(terminalId, terminal);
-        var resyncKey = (connectionId, generation, terminalId);
+        var (bytes, needsResync) = scope.Assembler.Assemble(terminalId, terminal);
         if (needsResync)
         {
-            if (!transport.ResyncSent.TryGetValue(resyncKey, out var sent)
+            if (!scope.ResyncSent.TryGetValue(terminalId, out var sent)
                 || Stopwatch.GetElapsedTime(sent) >= TimeSpan.FromSeconds(2))
             {
-                transport.ResyncSent[resyncKey] = Stopwatch.GetTimestamp();
-                _ = SendAckRequestAsync(transport, connectionId, generation, new { terminalId, resync = true });
+                scope.ResyncSent[terminalId] = Stopwatch.GetTimestamp();
+                _ = SendAckRequestAsync(transport, connectionId, generation, new(terminalId, Resync: true));
             }
             return Task.CompletedTask;
         }
@@ -606,26 +897,26 @@ public sealed class ThyraWsClient : IAsyncDisposable
         if (bytes is null)
             return Task.CompletedTask;
 
-        transport.ResyncSent.Remove(resyncKey);
+        scope.ResyncSent.Remove(terminalId);
         var frame = ProtocolJson.ReadFrame(connectionId, terminalId, terminal, bytes);
         Publish(TerminalFrameReceived, frame);
         if (frame.FrameSeq is not int seq)
             return Task.CompletedTask;
 
-        var parameters = new { terminalId, seq };
+        var parameters = new TerminalWrite(terminalId, Seq: seq);
         if (transport.NotifyFrameAck)
-            return SendAsync(transport, new(null, "terminal.frame_ack", connectionId, generation, parameters), transport.Token);
+            return SendAsync(transport, new(0, "terminal.frame_ack", connectionId, generation, null, parameters), transport.Token);
 
         _ = SendAckRequestAsync(transport, connectionId, generation, parameters);
         return Task.CompletedTask;
     }
 
-    private async Task SendAckRequestAsync(Transport transport, string connectionId, int generation, object parameters)
+    private async Task SendAckRequestAsync(Transport transport, string connectionId, int generation, TerminalWrite parameters)
     {
         try
         {
-            await CallOnAsync(transport, "terminal.frame_ack", parameters, connectionId, generation, HeartbeatTimeout,
-                transport.Token).ConfigureAwait(false);
+            await CallOnAsync(transport, "terminal.frame_ack", null, connectionId, generation, HeartbeatTimeout,
+                transport.Token, parameters).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or WebSocketException or OperationCanceledException
             or TimeoutException or BridgeRpcException or InvalidOperationException)
@@ -636,35 +927,39 @@ public sealed class ThyraWsClient : IAsyncDisposable
 
     private static void CompleteReply(Transport transport, PendingRequest pending, JsonElement message)
     {
-        var request = pending.Request;
         var connectionId = message.Text("connection_id");
+        var generationField = message.Field("connection_generation");
         var generation = message.Number("connection_generation");
         var result = message.Field("result");
         var error = message.Field("error");
 
         // Routing failures can report the current server generation or omit it.
+        string? failure = null;
         if (error.Text("message") is string errorMessage
-            && (connectionId == request.ConnectionId || connectionId is null))
-            pending.Reply.TrySetException(new BridgeRpcException(request.Method, errorMessage));
+            && (connectionId == pending.ConnectionId || connectionId is null))
+            failure = errorMessage;
         else if (result.ValueKind == JsonValueKind.Undefined || error.ValueKind != JsonValueKind.Undefined
-            || connectionId != request.ConnectionId
-            || (request.ConnectionId is null && generation is not null)
-            || (request.ConnectionId is not null && transport.RequiresReplyGeneration
-                && generation != request.ConnectionGeneration))
-            pending.Reply.TrySetException(new BridgeRpcException(request.Method, "Invalid or stale Thyra RPC reply."));
-        else
-        {
-            if (request.Method == "terminal.detach" && request.ConnectionId is string scope
-                && request.ConnectionGeneration is int version
-                && request.Params is TerminalDetach detach)
-            {
-                if (transport.Frames.TryGetValue((scope, version), out var assembler))
-                    assembler.Clear(detach.TerminalId);
-                transport.ResyncSent.Remove((scope, version, detach.TerminalId));
-            }
+            || connectionId != pending.ConnectionId
+            || transport.IsStale(pending.ConnectionId, pending.Generation)
+            || (generationField.ValueKind != JsonValueKind.Undefined
+                && (generation is null || generation != pending.Generation))
+            || (pending.Generation is not null && transport.RequiresReplyGeneration && generation is null))
+            failure = "Invalid or stale Thyra RPC reply.";
 
-            pending.Reply.TrySetResult(result.Clone());
+        if (failure is not null)
+        {
+            if (pending.Reply is not null)
+                pending.Reply.TrySetException(new BridgeRpcException(pending.Method, failure));
+            else
+                Debug.WriteLine($"Thyra {pending.Method}: {failure}");
+            return;
         }
+
+        if (pending.DetachedTerminalId is string terminalId && pending.ConnectionId is string scope
+            && pending.Generation is int version)
+            transport.ClearFrame(scope, version, terminalId);
+
+        pending.Reply?.TrySetResult(result.Clone());
     }
 
     private static (Uri Endpoint, string Origin) GetEndpoint(string serverUrl)

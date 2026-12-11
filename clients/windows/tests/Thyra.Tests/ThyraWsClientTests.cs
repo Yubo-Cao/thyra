@@ -172,6 +172,209 @@ public sealed class ThyraWsClientTests
         Assert.Equal("new-participant", client.ParticipantId);
     }
 
+    [Fact]
+    public async Task PipelinedInputFlushesFiftyKeystrokesInOrderBeforeAnyReplies()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        var writes = Enumerable.Range(0, 50)
+            .Select(key => client.SendTerminalInputPipelinedAsync("local", 7, "terminal", [(byte)key]))
+            .ToArray();
+
+        var requests = new List<JsonElement>();
+        for (byte key = 0; key < writes.Length; key++)
+        {
+            var request = await ReadAsync(server, ct);
+            AssertScope(request, "terminal.input");
+            var parameters = request.GetProperty("params");
+            Assert.Equal("terminal", parameters.GetProperty("terminal_id").GetString());
+            Assert.Equal(new[] { key }, parameters.GetProperty("data").GetBytesFromBase64());
+            requests.Add(request);
+        }
+
+        await Task.WhenAll(writes).WaitAsync(ct);
+        Assert.Equal(50, client.PendingCount);
+        Assert.Equal(50, requests.Select(request => request.GetProperty("id").GetString()).Distinct().Count());
+
+        // Reply in a different order and include one RPC error.
+        requests.Reverse();
+        foreach (var request in requests.Take(49))
+            await ReplyAsync(server, request, """{"ok":true}""", ct, scoped: true);
+        var errorId = requests[^1].GetProperty("id").GetString();
+        await SendAsync(server, $$"""
+            {"id":"{{errorId}}","connection_id":"local","connection_generation":7,"error":{"message":"denied"} }
+            """, ct);
+
+        var barrier = client.GetBridgeStatusAsync(ct);
+        await ReplyAsync(server, await ReadAsync(server, ct), """{"ok":true}""", ct);
+        await barrier;
+        Assert.Equal(0, client.PendingCount);
+    }
+
+    [Fact]
+    public async Task UnansweredPipelinedInputExpiresAndLateReplyIsIgnored()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient(TimeSpan.FromMilliseconds(300));
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        await client.SendTerminalInputPipelinedAsync("local", 7, "terminal", [42], ct);
+        var input = await ReadAsync(server, ct);
+        while (client.PendingCount != 0)
+            await Task.Delay(10, ct);
+
+        await ReplyAsync(server, input, """{"ok":true}""", ct, scoped: true);
+        var status = client.GetBridgeStatusAsync(ct);
+        await ReplyAsync(server, await ReadAsync(server, ct), """{"ok":true}""", ct);
+        Assert.True((await status).GetProperty("ok").GetBoolean());
+        Assert.Equal(0, client.PendingCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisconnectImmediatelyFailsPendingCallsAndClearsPipelinedInput(bool localDisconnect)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        await client.SendTerminalInputPipelinedAsync("local", 7, "terminal", [42]);
+        AssertScope(await ReadAsync(server, ct), "terminal.input");
+        var status = client.GetBridgeStatusAsync();
+        await ReadAsync(server, ct);
+        Assert.Equal(2, client.PendingCount);
+
+        if (localDisconnect)
+            await client.DisconnectAsync().WaitAsync(ct);
+        else
+            peer.Client.Shutdown(SocketShutdown.Send);
+
+        await Assert.ThrowsAsync<IOException>(() => status.WaitAsync(ct));
+        Assert.Equal(0, client.PendingCount);
+    }
+
+    [Fact]
+    public async Task ScopedRepliesAndInputFromAnOldGenerationAreRejected()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        var old = client.SendTerminalInputAsync("local", 7, "terminal", [7], ct);
+        var oldRequest = await ReadAsync(server, ct);
+        await client.SendTerminalInputPipelinedAsync("local", 8, "terminal", [8], ct);
+        var current = await ReadAsync(server, ct);
+        Assert.Equal(8, current.GetProperty("connection_generation").GetInt32());
+
+        await Assert.ThrowsAsync<BridgeRpcException>(
+            () => client.SendTerminalInputPipelinedAsync("local", 7, "terminal", [7], ct));
+        await ReplyAsync(server, oldRequest, """{"ok":true}""", ct, scoped: true);
+        await Assert.ThrowsAsync<BridgeRpcException>(() => old.WaitAsync(ct));
+    }
+
+    [Fact]
+    public async Task LargeFragmentedMessageDoesNotPreventFollowingRepliesAndOversizeDisconnects()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        await using var client = new ThyraWsClient();
+        var connecting = client.ConnectAsync(origin, cancellationToken: ct);
+        using var peer = await listener.AcceptTcpClientAsync(ct);
+        using var server = await UpgradeAsync(peer, origin, null, ct);
+        await SendAsync(server, Hello, ct);
+        await connecting;
+
+        var large = client.GetBridgeStatusAsync();
+        var request = await ReadAsync(server, ct);
+        var id = request.GetProperty("id").GetString();
+        var payload = new string('x', 160_000);
+        await SendAsync(server, $$"""{"id":"{{id}}","result":{"payload":"{{payload}}"} }""", ct, fragmented: true);
+        Assert.Equal(payload, (await large.WaitAsync(ct)).GetProperty("payload").GetString());
+
+        var small = client.GetBridgeStatusAsync();
+        await ReplyAsync(server, await ReadAsync(server, ct), """{"ok":true}""", ct);
+        Assert.True((await small.WaitAsync(ct)).GetProperty("ok").GetBoolean());
+
+        var pending = client.GetBridgeStatusAsync();
+        await ReadAsync(server, ct);
+        var fragment = Encoding.ASCII.GetBytes(new string(' ', 64 * 1024));
+        for (var written = 0; written < ThyraWsClient.MaxMessageSize; written += fragment.Length)
+            await server.SendAsync(fragment.AsMemory(), WebSocketMessageType.Text, false, ct);
+        await server.SendAsync(fragment.AsMemory(0, 1), WebSocketMessageType.Text, false, ct);
+
+        var error = await Assert.ThrowsAsync<IOException>(() => pending.WaitAsync(ct));
+        Assert.Contains("message size limit", error.InnerException?.Message);
+    }
+
+    [Fact]
+    public async Task ReplacingAnUnfinishedConnectLeavesOnlyTheNewTransportActive()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var connectCancellation = new CancellationTokenSource();
+        var ct = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+        var client = new ThyraWsClient();
+        await using var scope = client;
+        var firstConnect = client.ConnectAsync(origin, cancellationToken: ct);
+        using var firstPeer = await listener.AcceptTcpClientAsync(ct);
+        using var first = await UpgradeAsync(firstPeer, origin, null, ct);
+
+        var secondConnect = client.ConnectAsync(origin, cancellationToken: connectCancellation.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstConnect.WaitAsync(ct));
+        using var secondPeer = await listener.AcceptTcpClientAsync(ct);
+        using var second = await UpgradeAsync(secondPeer, origin, null, ct);
+        await SendAsync(second, Hello, ct);
+        await secondConnect.WaitAsync(ct);
+        connectCancellation.Cancel();
+
+        var status = client.GetBridgeStatusAsync();
+        await ReplyAsync(second, await ReadAsync(second, ct), """{"ok":true}""", ct);
+        await status.WaitAsync(ct);
+        await client.DisposeAsync();
+        Assert.Equal(BridgeConnectionState.Disconnected, client.State);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => client.ConnectAsync(origin));
+    }
+
     private static async Task<WebSocket> UpgradeAsync(
         TcpClient peer, string origin, string? cookie, CancellationToken cancellationToken)
     {

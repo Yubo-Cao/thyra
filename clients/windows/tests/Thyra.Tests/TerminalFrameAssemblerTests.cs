@@ -75,6 +75,131 @@ public sealed class TerminalFrameAssemblerTests
         Assert.Equal((null, true), Assemble("second", """{"frame_seq":3,"base_seq":2,"changed":[]}"""));
     }
 
+    [Fact]
+    public void AppliesAThousandConsecutiveDeltas()
+    {
+        Assemble("t", """{"frame_seq":1,"rows":["start"],"tail":""}""");
+
+        for (var seq = 2; seq <= 1001; seq++)
+        {
+            var (bytes, needsResync) = Assemble("t",
+                $$"""{"frame_seq":{{seq}},"base_seq":{{seq - 1}},"changed":[[0,"row {{seq}}"]]}""");
+
+            Assert.False(needsResync);
+            Assert.Equal($"\x1b[0m\x1b[?7l\x1b[1;1H\x1b[0m\x1b[2Krow {seq}", Encoding.UTF8.GetString(bytes!));
+        }
+    }
+
+    [Fact]
+    public void ReusesEmptyOutputAndAdvancesSequenceForUnchangedRows()
+    {
+        Assemble("t", """{"frame_seq":1,"rows":["same"],"tail":"tail"}""");
+
+        var (empty, resync) = Assemble("t", """{"frame_seq":2,"base_seq":1,"changed":[]}""");
+        Assert.False(resync);
+        Assert.Same(Array.Empty<byte>(), empty);
+        var (unchanged, unchangedResync) = Assemble("t",
+            """{"frame_seq":3,"base_seq":2,"changed":[[0,"\u0073ame"]],"tail":"tail"}""");
+        Assert.False(unchangedResync);
+        Assert.Same(empty, unchanged);
+        var (tailOnly, tailResync) = Assemble("t", """{"frame_seq":4,"base_seq":3,"changed":[],"tail":"end"}""");
+        Assert.False(tailResync);
+        Assert.Equal("\x1b[0m\x1b[?7lend", Encoding.UTF8.GetString(tailOnly!));
+    }
+
+    [Fact]
+    public void EmptyDeltasAllocateNoManagedMemory()
+    {
+        Assemble("t", """{"frame_seq":1,"rows":["same"],"tail":""}""");
+        var documents = Enumerable.Range(2, 1_001)
+            .Select(seq => JsonDocument.Parse($$"""{"frame_seq":{{seq}},"base_seq":{{seq - 1}},"changed":[]}"""))
+            .ToArray();
+
+        try
+        {
+            // Warm the empty-delta path before measuring the assembly alone.
+            _assembler.Assemble("t", documents[0].RootElement);
+            var emptyCount = 0;
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 1; i < documents.Length; i++)
+            {
+                if (_assembler.Assemble("t", documents[i].RootElement).AnsiBytes is { Length: 0 })
+                    emptyCount++;
+            }
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(1_000, emptyCount);
+            Assert.Equal(0, allocated);
+        }
+        finally
+        {
+            foreach (var document in documents)
+                document.Dispose();
+        }
+    }
+
+    [Fact]
+    public void DuplicateChangesKeepTheFinalValue()
+    {
+        Assemble("t", """{"frame_seq":1,"rows":["same"],"tail":""}""");
+
+        var (bytes, needsResync) = Assemble("t",
+            """{"frame_seq":2,"base_seq":1,"changed":[[0,"other"],[0,"same"]]}""");
+
+        Assert.False(needsResync);
+        Assert.Same(Array.Empty<byte>(), bytes);
+    }
+
+    [Theory]
+    [InlineData("""{"bytes":"invalid base64 !"}""")]
+    [InlineData("""{"frame_seq":2,"rows":[null],"tail":""}""")]
+    [InlineData("""{"frame_seq":2,"rows":["row"]}""")]
+    [InlineData("""{"frame_seq":2,"base_seq":1,"changed":[[-1,"row"]]}""")]
+    [InlineData("""{"frame_seq":2,"base_seq":1,"changed":[[4294967296,"row"]]}""")]
+    [InlineData("""{"frame_seq":2,"base_seq":1,"changed":[[0,4]]}""")]
+    [InlineData("""{"frame_seq":2,"base_seq":1,"changed":[[0,"row","extra"]]}""")]
+    [InlineData("""{"frame_seq":2,"base_seq":1,"changed":[],"tail":5}""")]
+    [InlineData("""{"frame_seq":1,"base_seq":1,"changed":[]}""")]
+    public void MalformedFramesInvalidateTheBase(string json)
+    {
+        Assemble("t", """{"frame_seq":1,"rows":["old"],"tail":""}""");
+
+        Assert.Equal((null, true), Assemble("t", json));
+        Assert.Equal((null, true), Assemble("t", """{"frame_seq":3,"base_seq":1,"changed":[]}"""));
+    }
+
+    [Fact]
+    public void TrimsScratchBuffersAfterLargeUnicodeFrame()
+    {
+        var row = string.Concat(Enumerable.Repeat("a\U0001F642", 65_537));
+        var (large, needsResync) = Assemble("t",
+            JsonSerializer.Serialize(new { frame_seq = 1, rows = new[] { row }, tail = "" }));
+
+        Assert.False(needsResync);
+        Assert.Equal(Head + row, Encoding.UTF8.GetString(large!));
+        Assert.InRange(_assembler.RetainedScratchBytes, 0, 256 * 1024);
+        var (small, smallResync) = Assemble("t", """{"frame_seq":2,"base_seq":1,"changed":[[0,"small"]]}""");
+        Assert.False(smallResync);
+        Assert.Equal("\x1b[0m\x1b[?7l\x1b[1;1H\x1b[0m\x1b[2Ksmall", Encoding.UTF8.GetString(small!));
+    }
+
+    [Fact]
+    public void ParallelTerminalsDoNotShareState()
+    {
+        Parallel.For(0, 32, index =>
+        {
+            var id = index.ToString();
+            var row = $"terminal {id}";
+            var (initial, needsResync) = Assemble(id,
+                $$"""{"frame_seq":1,"rows":["{{row}}"],"tail":""}""");
+            Assert.False(needsResync);
+            Assert.Equal(Head + row, Encoding.UTF8.GetString(initial!));
+            Assert.Same(Array.Empty<byte>(), Assemble(id,
+                $$"""{"frame_seq":2,"base_seq":1,"changed":[[0,"{{row}}"]]}""").AnsiBytes);
+            _assembler.Clear(id);
+        });
+    }
+
     private (byte[]? AnsiBytes, bool NeedsResync) Assemble(string terminal, string json)
     {
         using var document = JsonDocument.Parse(json);

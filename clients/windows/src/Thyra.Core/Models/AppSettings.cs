@@ -2,6 +2,8 @@ namespace Thyra.Core.Models;
 
 public enum AppThemePreference { System = 0, Light = 1, Dark = 2 }
 
+public enum TerminalRenderMode { Auto = 0, Gpu = 1, Cpu = 2 }
+
 public enum BackdropPreference { MicaAlt = 0, Mica = 1, Acrylic = 2, None = 3 }
 
 public class ServerProfile
@@ -52,11 +54,14 @@ public class AppSettings
     public int ActiveTabIndex { get; set; } = 0;
     public WindowPlacementState Window { get; set; } = new();
 
-    public string TerminalFontFamily { get; set; } = "Cascadia Mono";
+    public string TerminalFontFamily { get; set; } = "Cascadia Code";
     public double TerminalFontSize { get; set; } = 14.0;
     public double TerminalLineHeight { get; set; } = 1.25;
     public string TerminalThemeId { get; set; } = "auto";
-    public double TerminalBackgroundOpacity { get; set; } = 0.88;
+    public double TerminalBackgroundOpacity { get; set; } = 0.92;
+    public bool TerminalEnableLigatures { get; set; } = true;
+    public bool TerminalClearType { get; set; } = true;
+    public TerminalRenderMode TerminalRenderMode { get; set; } = TerminalRenderMode.Auto;
     public bool SidebarOpen { get; set; } = true;
     public double SidebarWidth { get; set; } = 280.0;
     public bool ShowQuickPromptBar { get; set; } = false;

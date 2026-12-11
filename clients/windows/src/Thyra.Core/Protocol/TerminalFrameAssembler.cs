@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -8,10 +9,25 @@ public sealed class TerminalFrameAssembler
     private const string FrameHead = "\x1b[0m\x1b[H\x1b[2J\x1b[?7l";
     private const string RowUpdateHead = "\x1b[0m\x1b[?7l";
     private const string ClearRow = "\x1b[0m\x1b[2K";
+    private const int InitialCapacity = 1024;
+    private const int MaxRetainedBytes = 256 * 1024;
 
-    private sealed record FrameState(int LastSeq, string[] Rows, string Tail);
+    private sealed class FrameState(int seq, string[] rows, string tail)
+    {
+        public int LastSeq = seq;
+        public string[] Rows = rows;
+        public string Tail = tail;
+    }
 
-    private readonly Dictionary<string, FrameState> _frames = new();
+    private readonly Dictionary<string, FrameState> _frames = new(StringComparer.Ordinal);
+    private StringBuilder _output = new(InitialCapacity);
+    private byte[] _utf8 = new byte[InitialCapacity];
+    private readonly Encoder _encoder = Encoding.UTF8.GetEncoder();
+
+    internal int RetainedScratchBytes
+    {
+        get { lock (_frames) return _utf8.Length + _output.Capacity * sizeof(char); }
+    }
 
     public (byte[]? AnsiBytes, bool NeedsResync) Assemble(JsonElement frame) =>
         Assemble(frame.RequiredText("terminal_id"), frame);
@@ -20,68 +36,95 @@ public sealed class TerminalFrameAssembler
     {
         lock (_frames)
         {
-            if (frame.Text("bytes") is string plainBytes)
+            var plain = frame.Field("bytes");
+            if (plain.ValueKind == JsonValueKind.String)
             {
                 _frames.Remove(terminalId);
-                return (Convert.FromBase64String(plainBytes), false);
+                return plain.TryGetBytesFromBase64(out var bytes) ? (bytes, false) : (null, true);
             }
 
             if (frame.Number("frame_seq") is not int seq)
                 return (null, false);
 
             var rows = frame.Field("rows");
-            var tail = frame.Text("tail");
+            var tail = frame.Field("tail");
             if (rows.ValueKind == JsonValueKind.Array)
             {
-                if (tail is null || rows.EnumerateArray().Any(row => row.ValueKind != JsonValueKind.String))
+                if (tail.ValueKind != JsonValueKind.String)
                     return LoseBase(terminalId);
 
-                var lines = rows.EnumerateArray().Select(row => row.GetString()!).ToArray();
-                var output = new StringBuilder(FrameHead);
-                for (var index = 0; index < lines.Length; index++)
+                var lines = new string[rows.GetArrayLength()];
+                var index = 0;
+                foreach (var row in rows.EnumerateArray())
                 {
-                    if (index > 0)
-                        AppendPosition(output, index);
-                    output.Append(lines[index]);
+                    if (row.ValueKind != JsonValueKind.String)
+                        return LoseBase(terminalId);
+                    lines[index++] = row.GetString()!;
                 }
 
-                _frames[terminalId] = new(seq, lines, tail);
-                return (Encoding.UTF8.GetBytes(output.Append(tail).ToString()), false);
+                var tailText = tail.GetString()!;
+                _output.Append(FrameHead);
+                for (index = 0; index < lines.Length; index++)
+                {
+                    if (index > 0)
+                        AppendPosition(index);
+                    _output.Append(lines[index]);
+                }
+
+                _frames[terminalId] = new(seq, lines, tailText);
+                return (EncodeOutput(tailText), false);
             }
 
             var changed = frame.Field("changed");
             if (!_frames.TryGetValue(terminalId, out var previous)
-                || frame.Number("base_seq") != previous.LastSeq || changed.ValueKind != JsonValueKind.Array)
+                || frame.Number("base_seq") != previous.LastSeq || seq <= previous.LastSeq
+                || changed.ValueKind != JsonValueKind.Array
+                || tail.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String))
                 return LoseBase(terminalId);
 
-            var next = (string[])previous.Rows.Clone();
+            string[]? next = null;
             foreach (var entry in changed.EnumerateArray())
             {
                 if (entry.ValueKind != JsonValueKind.Array || entry.GetArrayLength() != 2
                     || entry[0].ValueKind != JsonValueKind.Number || !entry[0].TryGetInt32(out var index)
-                    || index < 0 || index >= next.Length || entry[1].ValueKind != JsonValueKind.String)
+                    || (uint)index >= (uint)previous.Rows.Length || entry[1].ValueKind != JsonValueKind.String)
                     return LoseBase(terminalId);
 
-                next[index] = entry[1].GetString()!;
-            }
-
-            tail ??= previous.Tail;
-            _frames[terminalId] = new(seq, next, tail);
-            StringBuilder? update = null;
-            for (var index = 0; index < next.Length; index++)
-            {
-                if (next[index] == previous.Rows[index])
+                var row = entry[1];
+                if (row.ValueEquals((next ?? previous.Rows)[index]))
                     continue;
 
-                update ??= new(RowUpdateHead);
-                AppendPosition(update, index).Append(ClearRow).Append(next[index]);
+                next ??= (string[])previous.Rows.Clone();
+                next[index] = row.GetString()!;
             }
 
-            if (update is null && tail == previous.Tail)
-                return ([], false);
+            var tailChanged = tail.ValueKind == JsonValueKind.String && !tail.ValueEquals(previous.Tail);
+            if (next is not null)
+            {
+                for (var index = 0; index < next.Length; index++)
+                {
+                    if (string.Equals(next[index], previous.Rows[index], StringComparison.Ordinal))
+                        continue;
 
-            update ??= new(RowUpdateHead);
-            return (Encoding.UTF8.GetBytes(update.Append(tail).ToString()), false);
+                    if (_output.Length == 0)
+                        _output.Append(RowUpdateHead);
+                    AppendPosition(index);
+                    _output.Append(ClearRow).Append(next[index]);
+                }
+
+                if (_output.Length != 0)
+                    previous.Rows = next;
+            }
+
+            previous.LastSeq = seq;
+            if (_output.Length == 0 && !tailChanged)
+                return (Array.Empty<byte>(), false);
+
+            if (_output.Length == 0)
+                _output.Append(RowUpdateHead);
+            if (tailChanged)
+                previous.Tail = tail.GetString()!;
+            return (EncodeOutput(previous.Tail), false);
         }
     }
 
@@ -103,6 +146,33 @@ public sealed class TerminalFrameAssembler
         return (null, true);
     }
 
-    private static StringBuilder AppendPosition(StringBuilder output, int row) =>
-        output.Append(FormattableString.Invariant($"\x1b[{row + 1};1H"));
+    private void AppendPosition(int row)
+    {
+        Span<char> digits = stackalloc char[10];
+        (row + 1).TryFormat(digits, out var written, provider: CultureInfo.InvariantCulture);
+        _output.Append("\x1b[").Append(digits[..written]).Append(";1H");
+    }
+
+    private byte[] EncodeOutput(string tail)
+    {
+        _output.Append(tail);
+        var capacity = Encoding.UTF8.GetMaxByteCount(_output.Length);
+        if (_utf8.Length < capacity)
+            _utf8 = new byte[capacity];
+
+        var written = 0;
+        foreach (var chunk in _output.GetChunks())
+            written += _encoder.GetBytes(chunk.Span, _utf8.AsSpan(written), flush: false);
+        written += _encoder.GetBytes(ReadOnlySpan<char>.Empty, _utf8.AsSpan(written), flush: true);
+        var result = _utf8.AsSpan(0, written).ToArray();
+
+        if (_utf8.Length > MaxRetainedBytes)
+            _utf8 = new byte[InitialCapacity];
+        if (_output.Capacity > MaxRetainedBytes / sizeof(char))
+            _output = new(InitialCapacity);
+        else
+            _output.Clear();
+
+        return result;
+    }
 }

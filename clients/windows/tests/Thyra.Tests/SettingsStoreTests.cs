@@ -19,11 +19,14 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal(AppThemePreference.System, settings.Theme);
         Assert.Equal(BackdropPreference.MicaAlt, settings.Backdrop);
         Assert.True(settings.FullKeyboardCapture);
-        Assert.Equal("Cascadia Mono", settings.TerminalFontFamily);
+        Assert.Equal("Cascadia Code", settings.TerminalFontFamily);
         Assert.Equal(14, settings.TerminalFontSize);
         Assert.Equal(1.25, settings.TerminalLineHeight);
         Assert.Equal("auto", settings.TerminalThemeId);
-        Assert.Equal(0.88, settings.TerminalBackgroundOpacity);
+        Assert.Equal(0.92, settings.TerminalBackgroundOpacity);
+        Assert.True(settings.TerminalEnableLigatures);
+        Assert.True(settings.TerminalClearType);
+        Assert.Equal(TerminalRenderMode.Auto, settings.TerminalRenderMode);
         Assert.True(settings.SidebarOpen);
         Assert.Equal(280, settings.SidebarWidth);
         Assert.False(settings.ShowQuickPromptBar);
@@ -73,6 +76,9 @@ public sealed class SettingsStoreTests : IDisposable
         settings.TerminalLineHeight = 1.4;
         settings.TerminalThemeId = "github-light";
         settings.TerminalBackgroundOpacity = 0.75;
+        settings.TerminalEnableLigatures = false;
+        settings.TerminalClearType = false;
+        settings.TerminalRenderMode = TerminalRenderMode.Gpu;
         settings.SidebarOpen = false;
         settings.SidebarWidth = 340;
         settings.ShowQuickPromptBar = true;
@@ -167,7 +173,7 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Theory]
-    [InlineData("-20", 8, 1, 0.35, 200)]
+    [InlineData("-20", 8, 1, 0.4, 200)]
     [InlineData("1000", 36, 2, 1, 440)]
     [InlineData("1e300", 36, 2, 1, 440)]
     public void ClampsTerminalAndSidebarBounds(
@@ -189,15 +195,39 @@ public sealed class SettingsStoreTests : IDisposable
     [Fact]
     public void ExistingSettingsUseDefaultsForMissingNativePreferences()
     {
-        WriteSettings("""{"theme":2,"fullKeyboardCapture":false}""");
+        WriteSettings("""
+            {"theme":2,"fullKeyboardCapture":false,
+             "terminalFontFamily":"Cascadia Mono","terminalBackgroundOpacity":0.88}
+            """);
 
         var settings = Store.Load();
 
         Assert.Equal(AppThemePreference.Dark, settings.Theme);
         Assert.False(settings.FullKeyboardCapture);
         Assert.Equal("Cascadia Mono", settings.TerminalFontFamily);
+        Assert.Equal(0.88, settings.TerminalBackgroundOpacity);
+        Assert.True(settings.TerminalEnableLigatures);
+        Assert.True(settings.TerminalClearType);
+        Assert.Equal(TerminalRenderMode.Auto, settings.TerminalRenderMode);
         Assert.Equal("auto", settings.TerminalThemeId);
         Assert.True(settings.SidebarOpen);
+    }
+
+    [Theory]
+    [InlineData(2, TerminalRenderMode.Cpu)]
+    [InlineData(-1, TerminalRenderMode.Auto)]
+    [InlineData(99, TerminalRenderMode.Auto)]
+    public void NormalizesInvalidRenderModesWithoutDroppingOtherPreferences(int mode, TerminalRenderMode expected)
+    {
+        WriteSettings($$"""
+            {"terminalRenderMode":{{mode}},"terminalEnableLigatures":false,"terminalClearType":false}
+            """);
+
+        var settings = Store.Load();
+
+        Assert.Equal(expected, settings.TerminalRenderMode);
+        Assert.False(settings.TerminalEnableLigatures);
+        Assert.False(settings.TerminalClearType);
     }
 
     private void WriteSettings(string json)
