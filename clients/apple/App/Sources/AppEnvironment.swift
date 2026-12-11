@@ -189,7 +189,7 @@ final class AppEnvironment {
     let settings: SettingsStore
     let registry = SessionRegistry()
     let credentials: Credentials
-    let tunnels: SSHTunnels
+    let portPool: PortPool
     let fake: Bool
     var tabs: [OpenTerminal] = []
     var selected: UUID?
@@ -204,11 +204,11 @@ final class AppEnvironment {
         WindowArchive(tabs: tabs.map { .init(descriptor: $0.session.descriptor, id: $0.id) }, selected: selected)
     }
 
-    init(settings: SettingsStore, fake: Bool = false) {
+    init(settings: SettingsStore, fake: Bool = false, portPool: PortPool = PortPool()) {
         self.settings = settings
         self.fake = fake
         credentials = Credentials(settings: settings)
-        tunnels = SSHTunnels(source: credentials)
+        self.portPool = portPool
         registry.register(RoutedProvider(kind: .thyra, source: credentials) { ThyraSessionProvider(source: $0) })
         registry.register(RoutedProvider(kind: .ssh, source: credentials) { SSHSessionProvider(source: $0) })
         let home = settings.file.deletingLastPathComponent()
