@@ -309,7 +309,8 @@ public final class SSHConnection: Sendable {
             throw SSHError.configuration("Invalid forwarding endpoint")
         }
         let address = try SocketAddress(ipAddress: "127.0.0.1", port: 0)
-        return try await open(.directTCPIP(.init(targetHost: host, targetPort: port, originatorAddress: address))) {
+        let target = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
+        return try await open(.directTCPIP(.init(targetHost: target, targetPort: port, originatorAddress: address))) {
             child in
             do { try child.pipeline.syncOperations.addHandler(DirectBytes()) } catch {
                 return child.eventLoop.makeFailedFuture(error)

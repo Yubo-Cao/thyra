@@ -30,7 +30,7 @@ public enum SSHConfigParser {
         }
         let ids = Dictionary(uniqueKeysWithValues: aliases.map { ($0.lowercased(), UUID()) })
         var jumps: [UUID: String] = [:]
-        var profiles = aliases.map { alias in
+        func makeProfile(_ alias: String, id: UUID) -> SSHHostProfile {
             var options: [String: [String]] = [:]
             var forwards: [PortForward] = []
             var env: [String: String] = [:]
@@ -57,7 +57,7 @@ public enum SSHConfigParser {
                 }
             }
             var profile = SSHHostProfile(
-                id: ids[alias.lowercased()]!, name: alias,
+                id: id, name: alias,
                 host: (options["hostname"]?.first ?? alias).replacingOccurrences(of: "%h", with: alias),
                 port: options["port"]?.first.flatMap(validPort) ?? 22,
                 user: options["user"]?.first ?? defaultUser, localForwards: forwards, environment: env)
@@ -75,14 +75,16 @@ public enum SSHConfigParser {
         // A jump can be a literal endpoint or a chain. Materialize those hops so a descriptor
         // always routes through its declared bastion, including when only the destination had a Host block.
         var resolved: [String: UUID] = [:]
-        for index in profiles.indices {
+        var profiles = aliases.map { makeProfile($0, id: ids[$0.lowercased()]!) }
+        var index = 0
+        while index < profiles.count {
+            defer { index += 1 }
             guard let spec = jumps[profiles[index].id] else { continue }
             var previous: UUID?
             for part in spec.split(separator: ",") {
                 let (user, host, port) = jumpEndpoint(String(part))
-                let base = ids[host.lowercased()].flatMap { id in profiles.first { $0.id == id } }
-                if let base, user == nil, port == nil, previous == nil {
-                    previous = base.id
+                if let id = ids[host.lowercased()], user == nil, port == nil, previous == nil {
+                    previous = id
                     continue
                 }
                 let name = String(part)
@@ -91,12 +93,14 @@ public enum SSHConfigParser {
                     previous = id
                     continue
                 }
-                var hop = base ?? SSHHostProfile(name: name, host: host, user: defaultUser)
-                hop.id = UUID()
+                var hop = makeProfile(host, id: UUID())
                 hop.name = name
                 if let user { hop.user = user }
                 if let port { hop.port = port }
-                if let previous { hop.jumpHostID = previous }
+                if let previous {
+                    hop.jumpHostID = previous
+                    jumps.removeValue(forKey: hop.id)
+                }
                 profiles.append(hop)
                 resolved[route] = hop.id
                 previous = hop.id

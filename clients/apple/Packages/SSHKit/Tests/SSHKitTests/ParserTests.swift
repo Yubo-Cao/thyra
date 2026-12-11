@@ -81,3 +81,20 @@ import Testing
     #expect(profiles[2].jumpHostID == profiles[1].id)
     #expect(profiles[2].user == "alice" && profiles[2].host == "::1" && profiles[2].port == 2222)
 }
+
+@Test func jumpUserOverrideRetainsNestedRouteAndDefaults() throws {
+    let profiles = SSHConfigParser.parse(
+        """
+        Host target
+          ProxyJump ops@bastion
+        Host bastion
+          ProxyJump ingress
+        Host *
+          IdentityFile ~/.ssh/id_work
+          User default-user
+        """)
+    let overridden = try #require(profiles.first { $0.id == profiles[0].jumpHostID })
+    let ingress = try #require(profiles.first { $0.id == overridden.jumpHostID })
+    #expect(overridden.user == "ops" && overridden.host == "bastion")
+    #expect(ingress.host == "ingress" && ingress.user == "default-user" && ingress.auth == .key(id: "id_work"))
+}
