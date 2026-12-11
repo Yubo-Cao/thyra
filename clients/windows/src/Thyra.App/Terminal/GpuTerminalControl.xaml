@@ -13,7 +13,7 @@
         <Canvas IsHitTestVisible="False">
             <TextBox x:Name="ImeSink"
                      AutomationProperties.Name="Terminal input"
-                     Width="4"
+                     Width="120"
                      Height="16"
                      MinWidth="0"
                      MinHeight="0"
@@ -21,8 +21,11 @@
                      BorderThickness="0"
                      Opacity="0"
                      IsTabStop="True"
+                     AcceptsReturn="False"
+                     TextWrapping="NoWrap"
+                     InputScope="Text"
                      IsSpellCheckEnabled="False"
-                     IsTextPredictionEnabled="False" />
+                     IsTextPredictionEnabled="True" />
         </Canvas>
         <TextBlock x:Name="StatusText"
                    Margin="10,8"

@@ -7,41 +7,43 @@
     Title="Thyra">
     <Grid x:Name="Shell" Background="Transparent" PreviewKeyDown="ShellKeyDown">
         <Grid.RowDefinitions>
-            <RowDefinition Height="44" />
+            <RowDefinition Height="42" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
         <Border x:Name="SolidBackground" Grid.RowSpan="2"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" Visibility="Collapsed" />
 
-        <Grid Grid.Row="0" ColumnSpacing="4">
+        <Grid Grid.Row="0" ColumnSpacing="6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition x:Name="CaptionInset" Width="0" />
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="6" Margin="6,0,0,0" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="2" Margin="6,0,0,0" VerticalAlignment="Center">
                 <Button Style="{StaticResource TitleBarIconButtonStyle}" Click="ToggleSidebarClicked"
                         AutomationProperties.Name="Toggle sidebar" ToolTipService.ToolTip="Toggle sidebar (Ctrl+Shift+B)">
-                    <FontIcon Glyph="&#xE700;" FontSize="16" />
+                    <FontIcon Glyph="&#xE700;" FontSize="14" />
                 </Button>
-                <Border x:Name="BrandBadge" Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                        CornerRadius="6" Padding="7,4">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <FontIcon Glyph="&#xE756;" Foreground="{ThemeResource AccentFillColorDefaultBrush}" FontSize="12" />
-                        <TextBlock Text="Thyra" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Border>
-                <DropDownButton x:Name="ServerSwitcher" MaxWidth="165" Margin="2,0,0,0"
+                <StackPanel x:Name="BrandBadge" Orientation="Horizontal" Spacing="6" Margin="6,0,8,0"
+                            VerticalAlignment="Center" IsHitTestVisible="False">
+                    <FontIcon Glyph="&#xE756;" FontSize="13" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <TextBlock Text="Thyra" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"
+                               CharacterSpacing="10" />
+                </StackPanel>
+                <DropDownButton x:Name="ServerSwitcher" MaxWidth="185"
                                 Style="{StaticResource TitleBarDropDownStyle}"
                                 AutomationProperties.Name="Switch server" ToolTipService.ToolTip="Switch server">
-                    <DropDownButton.ContentTemplate>
-                        <DataTemplate>
-                            <TextBlock Text="{Binding}" MaxWidth="123" TextTrimming="CharacterEllipsis" />
-                        </DataTemplate>
-                    </DropDownButton.ContentTemplate>
+                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                        <Ellipse x:Name="ServerStateDot" Width="7" Height="7" VerticalAlignment="Center" />
+                        <TextBlock x:Name="ServerSwitcherText" Text="Servers" MaxWidth="126"
+                                   FontSize="12" FontWeight="Medium" TextTrimming="CharacterEllipsis"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   VerticalAlignment="Center" />
+                    </StackPanel>
                 </DropDownButton>
+                <Border Style="{StaticResource ShellDividerStyle}" Margin="6,0,2,0" />
             </StackPanel>
 
             <Grid x:Name="TitleCenter" Grid.Column="1" ColumnSpacing="4">
@@ -52,95 +54,223 @@
                 <ScrollViewer x:Name="PaneStripScroll" HorizontalScrollMode="Enabled"
                               HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled"
                               VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
-                    <StackPanel x:Name="PaneStrip" Orientation="Horizontal" Spacing="4" />
+                    <StackPanel x:Name="PaneStrip" Orientation="Horizontal" Spacing="2" />
                 </ScrollViewer>
                 <Grid x:Name="DragRegion" Grid.Column="1" Background="Transparent" />
             </Grid>
 
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" Margin="0,0,4,0" VerticalAlignment="Center">
-                <DropDownButton x:Name="SchemeSwitcher" Style="{StaticResource TitleBarDropDownStyle}" AutomationProperties.Name="Terminal color scheme"
+            <StackPanel x:Name="TitleBarActions" Grid.Column="2" Orientation="Horizontal" Spacing="1" Margin="0,0,6,0"
+                        VerticalAlignment="Center">
+                <StackPanel x:Name="ControlCluster" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                            Visibility="Collapsed" AutomationProperties.Name="Pane control">
+                    <Button x:Name="ControlStatusBadge" Style="{StaticResource StatusPillButtonStyle}" Height="26"
+                            Padding="8,0,9,0" CornerRadius="6" Click="ControlStatusClicked">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <Ellipse x:Name="ControlStatusDot" Width="6" Height="6" VerticalAlignment="Center" />
+                            <TextBlock x:Name="ControlStatusText" FontSize="11.5" FontWeight="Medium" MaxWidth="160"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="ControlActionButton" Height="26" MinWidth="0" MinHeight="0" Padding="9,0,10,0"
+                            CornerRadius="6" VerticalAlignment="Center" Visibility="Collapsed"
+                            Click="ControlActionClicked">
+                        <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <FontIcon x:Name="ControlActionGlyph" Glyph="&#xE7C9;" FontSize="12" />
+                            <TextBlock x:Name="ControlActionText" FontSize="12" FontWeight="Medium"
+                                       VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <Border x:Name="ControlSeparator" Width="1" Height="16" Margin="6,0" Opacity="0.15"
+                        VerticalAlignment="Center" Visibility="Collapsed"
+                        Background="{ThemeResource TextFillColorPrimaryBrush}" />
+                <Button x:Name="VoiceButton" Style="{StaticResource TitleBarIconButtonStyle}" Width="30" Height="28"
+                        CornerRadius="6" Click="VoiceButtonClicked"
+                        AutomationProperties.Name="Voice input" ToolTipService.ToolTip="Voice input (Ctrl+Shift+M)">
+                    <FontIcon x:Name="VoiceButtonGlyph" Glyph="&#xE720;" FontSize="14" />
+                </Button>
+                <Button x:Name="InspectorToggle" Style="{StaticResource TitleBarIconButtonStyle}" Width="30" Height="28"
+                        CornerRadius="6" Click="InspectorToggleClicked"
+                        AutomationProperties.Name="Workspace Inspector"
+                        ToolTipService.ToolTip="Workspace Inspector (Ctrl+Shift+I)">
+                    <FontIcon x:Name="InspectorGlyph" Glyph="&#xE8A5;" FontSize="14" />
+                </Button>
+                <Border x:Name="ToolsDivider" Style="{StaticResource ShellDividerStyle}" Margin="5,0" />
+                <Button x:Name="SplitRightButton" Style="{StaticResource TitleBarIconButtonStyle}" Click="SplitRightClicked"
+                        AutomationProperties.Name="Split right" ToolTipService.ToolTip="Split right (Ctrl+Shift+D)">
+                    <Grid Width="15" Height="13" IsHitTestVisible="False">
+                        <Rectangle Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.25"
+                                   RadiusX="2.5" RadiusY="2.5" />
+                        <Rectangle Width="1.25" Margin="0,1" HorizontalAlignment="Center"
+                                   Fill="{ThemeResource TextFillColorPrimaryBrush}" />
+                    </Grid>
+                </Button>
+                <Button x:Name="SplitDownButton" Style="{StaticResource TitleBarIconButtonStyle}" Click="SplitDownClicked"
+                        AutomationProperties.Name="Split down" ToolTipService.ToolTip="Split down (Ctrl+Shift+E)">
+                    <Grid Width="15" Height="13" IsHitTestVisible="False">
+                        <Rectangle Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.25"
+                                   RadiusX="2.5" RadiusY="2.5" />
+                        <Rectangle Height="1.25" Margin="1,0" VerticalAlignment="Center"
+                                   Fill="{ThemeResource TextFillColorPrimaryBrush}" />
+                    </Grid>
+                </Button>
+                <Button x:Name="ZoomPaneButton" Style="{StaticResource TitleBarIconButtonStyle}" Click="ZoomPaneClicked"
+                        Visibility="Collapsed"
+                        AutomationProperties.Name="Zoom pane" ToolTipService.ToolTip="Zoom pane (Ctrl+Shift+Z)">
+                    <FontIcon x:Name="ZoomPaneGlyph" Glyph="&#xE8A3;" FontSize="14" />
+                </Button>
+                <Border x:Name="ToolbarDivider" Style="{StaticResource ShellDividerStyle}" Margin="5,0" />
+                <DropDownButton x:Name="SchemeSwitcher" Style="{StaticResource TitleBarDropDownStyle}"
+                                AutomationProperties.Name="Terminal color scheme"
                                 ToolTipService.ToolTip="Terminal color scheme">
-                    <FontIcon Glyph="&#xE790;" FontSize="15" />
+                    <FontIcon Glyph="&#xE790;" FontSize="14" />
                 </DropDownButton>
                 <ToggleButton x:Name="PromptToggle" Style="{StaticResource TitleBarToggleStyle}" Click="TogglePrompt"
                               AutomationProperties.Name="Quick prompt" ToolTipService.ToolTip="Quick prompt">
-                    <FontIcon Glyph="&#xE8BD;" FontSize="16" />
+                    <FontIcon Glyph="&#xE8BD;" FontSize="14" />
                 </ToggleButton>
                 <Button x:Name="TitleReconnect" Style="{StaticResource TitleBarIconButtonStyle}" Click="ReconnectClicked"
                         AutomationProperties.Name="Reconnect" ToolTipService.ToolTip="Reconnect">
-                    <FontIcon Glyph="&#xE72C;" FontSize="16" />
+                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
                 </Button>
                 <Button x:Name="TitleFullscreen" Style="{StaticResource TitleBarIconButtonStyle}" Click="FullscreenClicked"
                         AutomationProperties.Name="Toggle fullscreen" ToolTipService.ToolTip="Toggle fullscreen (F11)">
-                    <FontIcon Glyph="&#xE740;" FontSize="16" />
+                    <FontIcon Glyph="&#xE740;" FontSize="14" />
                 </Button>
-                <Button Style="{StaticResource TitleBarIconButtonStyle}" Click="SettingsClicked"
+                <Button x:Name="TitleSettings" Style="{StaticResource TitleBarIconButtonStyle}" Click="SettingsClicked"
+                        Visibility="Collapsed"
                         AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings (Ctrl+,)">
-                    <FontIcon Glyph="&#xE713;" FontSize="16" />
+                    <FontIcon Glyph="&#xE713;" FontSize="14" />
                 </Button>
                 <Border x:Name="CaptionDivider" Style="{StaticResource ShellDividerStyle}" Margin="5,0,1,0" />
             </StackPanel>
         </Grid>
 
         <SplitView x:Name="MainSplitView" Grid.Row="1" DisplayMode="Inline" IsPaneOpen="True"
-                   OpenPaneLength="276" PaneBackground="Transparent">
+                   OpenPaneLength="296" PaneBackground="Transparent">
             <SplitView.Pane>
-                <Grid Padding="10,4,10,10" RowSpacing="7">
+                <Grid Padding="8,2,8,8" RowSpacing="8">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Border x:Name="SidebarOverlayBackground" Grid.RowSpan="5" Margin="-10,-4,-10,-10"
+                    <Border x:Name="SidebarOverlayBackground" Grid.RowSpan="5" Margin="-8,-2,-8,-8"
                             Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
                             Visibility="Collapsed" />
-                    <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            CornerRadius="8" Padding="3">
-                        <Grid ColumnSpacing="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox x:Name="ConnectionPicker" SelectionChanged="ConnectionPicked"
-                                      HorizontalAlignment="Stretch" AutomationProperties.Name="Herdr connection"
-                                      Background="Transparent" BorderBrush="Transparent" MinHeight="30"
-                                      PlaceholderText="Herdr connection" />
-                            <Button Grid.Column="1" Style="{StaticResource TitleBarIconButtonStyle}" Click="RefreshClicked"
-                                    AutomationProperties.Name="Refresh connections" ToolTipService.ToolTip="Refresh connections">
-                                <FontIcon Glyph="&#xE72C;" FontSize="14" />
-                            </Button>
-                        </Grid>
-                    </Border>
-                    <TextBox x:Name="FilterBox" Grid.Row="1" PlaceholderText="Filter workspaces &amp; panes..."
-                             AutomationProperties.Name="Filter workspaces and panes" TextChanged="FilterChanged"
-                             MinHeight="30" Padding="8,4" FontSize="12" />
-                    <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel x:Name="WorkspaceTree" Spacing="2" />
-                    </ScrollViewer>
-                    <Border Grid.Row="3" BorderThickness="0,1,0,0" Padding="0,8,0,0"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                        <Grid ColumnSpacing="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <Button x:Name="NewWorkspace" Click="NewWorkspaceClicked" HorizontalAlignment="Stretch"
-                                    HorizontalContentAlignment="Left" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <FontIcon Glyph="&#xE710;" FontSize="14" />
-                                    <TextBlock Text="New Workspace" />
+                    <Grid ColumnSpacing="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="ConnectionPicker" SelectionChanged="ConnectionPicked"
+                                  HorizontalAlignment="Stretch" AutomationProperties.Name="Herdr connection"
+                                  Height="32" MinHeight="32" CornerRadius="6" FontSize="12.5"
+                                  PlaceholderText="Herdr connection" />
+                        <Button Grid.Column="1" Style="{StaticResource TitleBarIconButtonStyle}" Click="RefreshClicked"
+                                Width="32" Height="32"
+                                AutomationProperties.Name="Refresh connections" ToolTipService.ToolTip="Refresh connections">
+                            <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                        </Button>
+                    </Grid>
+                    <Grid Grid.Row="1">
+                        <TextBox x:Name="FilterBox" PlaceholderText="Filter workspaces &amp; panes"
+                                 AutomationProperties.Name="Filter workspaces and panes" TextChanged="FilterChanged"
+                                 MinHeight="30" Padding="29,5,8,5" FontSize="12" CornerRadius="6" />
+                        <FontIcon Glyph="&#xE721;" FontSize="12" HorizontalAlignment="Left" VerticalAlignment="Center"
+                                  Margin="10,0,0,0" IsHitTestVisible="False"
+                                  Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    </Grid>
+                    <ScrollViewer x:Name="AgentSummaryStrip" Grid.Row="2" Visibility="Collapsed"
+                                  HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden"
+                                  VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <Button x:Name="SummaryBlockedChip" Style="{StaticResource SummaryChipButtonStyle}"
+                                    Tag="Blocked" Click="SummaryChipClicked" Visibility="Collapsed"
+                                    AutomationProperties.Name="Filter blocked agents"
+                                    ToolTipService.ToolTip="Filter by agents needing input">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <Ellipse x:Name="SummaryBlockedDot" Width="6" Height="6" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SummaryBlockedText" FontSize="11" FontWeight="Medium"
+                                               VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button Grid.Column="1" Style="{StaticResource TitleBarIconButtonStyle}" Click="SettingsClicked"
-                                    AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings (Ctrl+,)">
-                                <FontIcon Glyph="&#xE713;" FontSize="16" />
+                            <Button x:Name="SummaryWorkingChip" Style="{StaticResource SummaryChipButtonStyle}"
+                                    Tag="Working" Click="SummaryChipClicked" Visibility="Collapsed"
+                                    AutomationProperties.Name="Filter working agents"
+                                    ToolTipService.ToolTip="Filter by working agents">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <Ellipse x:Name="SummaryWorkingDot" Width="6" Height="6" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SummaryWorkingText" FontSize="11" FontWeight="Medium"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
                             </Button>
-                        </Grid>
+                            <Button x:Name="SummaryIdleChip" Style="{StaticResource SummaryChipButtonStyle}"
+                                    Tag="Idle" Click="SummaryChipClicked" Visibility="Collapsed"
+                                    AutomationProperties.Name="Filter idle agents"
+                                    ToolTipService.ToolTip="Filter by idle agents">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <Ellipse x:Name="SummaryIdleDot" Width="6" Height="6" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SummaryIdleText" FontSize="11" FontWeight="Medium"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SummaryDoneChip" Style="{StaticResource SummaryChipButtonStyle}"
+                                    Tag="Done" Click="SummaryChipClicked" Visibility="Collapsed"
+                                    AutomationProperties.Name="Filter completed agents"
+                                    ToolTipService.ToolTip="Filter by completed agents">
+                                <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                                    <Ellipse x:Name="SummaryDoneDot" Width="6" Height="6" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="SummaryDoneText" FontSize="11" FontWeight="Medium"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <ScrollViewer Grid.Row="3" HorizontalScrollBarVisibility="Disabled" Margin="-8,-2,-8,0">
+                        <StackPanel x:Name="WorkspaceTree" Spacing="1" Padding="8,0,14,6" />
+                    </ScrollViewer>
+                    <Border Grid.Row="4" BorderThickness="0,1,0,0" Padding="0,6,0,0" Margin="-8,0"
+                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+                        <StackPanel Spacing="4" Margin="8,0">
+                            <Grid ColumnSpacing="2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="NewWorkspace" Click="NewWorkspaceClicked" HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Left" CornerRadius="6" Padding="9,0" Height="32"
+                                        Background="Transparent" BorderBrush="Transparent" BorderThickness="0"
+                                        AutomationProperties.Name="New workspace">
+                                    <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE710;" FontSize="12"
+                                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <TextBlock Text="New Workspace" FontSize="12.5" FontWeight="Medium"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Column="1" Style="{StaticResource TitleBarIconButtonStyle}" Click="SettingsClicked"
+                                        Height="32"
+                                        AutomationProperties.Name="Settings" ToolTipService.ToolTip="Settings (Ctrl+,)">
+                                    <FontIcon Glyph="&#xE713;" FontSize="14"
+                                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Button>
+                            </Grid>
+                            <Grid x:Name="FooterStatus" ColumnSpacing="7" Margin="10,0,4,0" Background="Transparent">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Ellipse x:Name="FooterStatusDot" Width="7" Height="7" VerticalAlignment="Center" />
+                                <TextBlock x:Name="FooterStatusText" Grid.Column="1" FontSize="11"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                            </Grid>
+                        </StackPanel>
                     </Border>
-                    <TextBlock x:Name="IdentityText" Grid.Row="4" FontSize="12" TextTrimming="CharacterEllipsis"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <Thumb Grid.RowSpan="5" Width="7" Margin="0,0,-9,0" HorizontalAlignment="Right"
                            AutomationProperties.Name="Resize sidebar"
                            DragDelta="SidebarDragDelta" DragCompleted="SidebarDragCompleted">
@@ -154,103 +284,178 @@
             </SplitView.Pane>
 
             <SplitView.Content>
-                <Border BorderThickness="1,1,0,0" CornerRadius="8,0,0,0"
+                <Border x:Name="ContentFrame" BorderThickness="1,1,0,0" CornerRadius="8,0,0,0"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
-                            <RowDefinition Height="28" />
                         </Grid.RowDefinitions>
-                        <terminal:GpuTerminalControl x:Name="TerminalView" />
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition x:Name="InspectorColumn" Width="0" />
+                        </Grid.ColumnDefinitions>
+                        <terminal:SplitPaneHost x:Name="PaneHost" />
+                        <Border x:Name="InspectorHost" Grid.Column="1" Grid.RowSpan="2" Visibility="Collapsed" />
+                        <Button x:Name="ScrollToLiveButton" Style="{StaticResource FloatingPillButtonStyle}"
+                                HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,14"
+                                Click="JumpToLiveClicked" Visibility="Collapsed"
+                                AutomationProperties.Name="Jump to live bottom"
+                                ToolTipService.ToolTip="Jump back to live terminal output">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <TextBlock x:Name="ScrollToLiveText" FontSize="11.5" VerticalAlignment="Center" />
+                                <TextBlock x:Name="ScrollToLiveSeparator" Text="&#x00B7;" FontSize="11.5"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="ScrollToLiveAction" Text="Jump to bottom" FontSize="11.5"
+                                           FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                         <ScrollViewer x:Name="ConnectionOverlay" Background="{ThemeResource LayerFillColorDefaultBrush}">
-                            <Border Style="{StaticResource SettingsCardBorderStyle}" MaxWidth="480"
-                                    Margin="16,24" HorizontalAlignment="Center">
-                                <StackPanel Spacing="12">
+                            <Border CornerRadius="8" Padding="24,22" MaxWidth="460" Margin="20,36"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                <StackPanel Spacing="14">
+                                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE756;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" FontSize="13" />
+                                        <TextBlock Text="Thyra" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
                                     <Grid ColumnSpacing="10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <ProgressRing x:Name="ConnectionProgress" Width="22" Height="22" />
+                                        <ProgressRing x:Name="ConnectionProgress" Width="22" Height="22" VerticalAlignment="Center" />
                                         <TextBlock x:Name="OverlayTitle" Grid.Column="1" FontSize="20" FontWeight="SemiBold"
-                                                   TextWrapping="Wrap" />
+                                                   TextWrapping="Wrap" VerticalAlignment="Center" />
                                     </Grid>
                                     <TextBlock x:Name="OverlayDetails" Style="{StaticResource SecondaryTextStyle}" />
-                                    <TextBox x:Name="QuickServerUrl" Header="Server address" InputScope="Url"
-                                             PlaceholderText="https://dev.yubo.fun" TextChanged="QuickServerUrlChanged" />
-                                    <Expander x:Name="QuickCookieExpander" Header="Auth cookie (optional)"
-                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                        <PasswordBox x:Name="QuickCookie" AutomationProperties.Name="Auth cookie" />
-                                    </Expander>
-                                    <Button x:Name="QuickConnectButton" Content="Reconnect" Click="QuickConnectClicked"
-                                            Style="{StaticResource AccentButtonStyle}" />
-                                    <VariableSizedWrapGrid x:Name="SavedServerButtons" Orientation="Horizontal" />
+                                    <StackPanel x:Name="ConnectionFormPanel" Spacing="14">
+                                        <TextBox x:Name="QuickServerUrl" Header="Server address" InputScope="Url"
+                                                 PlaceholderText="https://dev.yubo.fun" TextChanged="QuickServerUrlChanged" />
+                                        <Expander x:Name="QuickCookieExpander" Header="Auth cookie (optional)"
+                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                            <PasswordBox x:Name="QuickCookie" AutomationProperties.Name="Auth cookie" />
+                                        </Expander>
+                                        <Button x:Name="QuickConnectButton" Content="Reconnect" Click="QuickConnectClicked"
+                                                Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" />
+                                        <StackPanel Spacing="6">
+                                            <TextBlock Text="Saved servers" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <VariableSizedWrapGrid x:Name="SavedServerButtons" Orientation="Horizontal" />
+                                        </StackPanel>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                         </ScrollViewer>
-                        <Grid x:Name="QuickPromptBar" Grid.Row="1" Padding="8,6" ColumnSpacing="8" Visibility="Collapsed">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBox x:Name="PromptText" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="140"
-                                     PreviewKeyDown="PromptKeyDown" PlaceholderText="Send a prompt (Shift+Enter for a new line)"
-                                     AutomationProperties.Name="Quick prompt text" />
-                            <Button x:Name="PromptSend" Grid.Column="1" Content="Send" Click="SendPromptClicked"
-                                    VerticalAlignment="Bottom" Style="{StaticResource AccentButtonStyle}" />
-                        </Grid>
-                        <Border Grid.Row="2" BorderThickness="0,1,0,0"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                            <Grid Padding="8,0" ColumnSpacing="6">
+                        <Border x:Name="VoiceDictationBar" Visibility="Collapsed" HorizontalAlignment="Center"
+                                VerticalAlignment="Bottom" Margin="16,0,16,18" MaxWidth="560" Padding="12,8,8,8"
+                                CornerRadius="8" BorderThickness="1"
+                                Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
+                                BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                                AutomationProperties.Name="Voice dictation">
+                            <Grid>
+                                <StackPanel x:Name="VoiceRecordingPanel" Orientation="Horizontal" Spacing="10"
+                                            VerticalAlignment="Center" Visibility="Collapsed">
+                                    <Ellipse x:Name="VoiceRecordingDot" Width="8" Height="8" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="VoiceRecordingText" Text="Listening&#x2026; 0:00" FontSize="12.5"
+                                               FontWeight="Medium" MinWidth="104" VerticalAlignment="Center" />
+                                    <Border x:Name="VoiceLevelTrack" Width="72" Height="4" CornerRadius="2"
+                                            VerticalAlignment="Center"
+                                            Background="{ThemeResource ControlStrongFillColorDisabledBrush}">
+                                        <Border x:Name="VoiceLevelFill" Width="0" HorizontalAlignment="Left"
+                                                CornerRadius="2"
+                                                Background="{ThemeResource AccentFillColorDefaultBrush}" />
+                                    </Border>
+                                    <Button x:Name="VoiceStopButton" Style="{StaticResource AccentButtonStyle}"
+                                            Height="28" MinHeight="0" Padding="12,0" CornerRadius="6" FontSize="12"
+                                            Click="VoiceStopClicked"
+                                            AutomationProperties.Name="Stop and transcribe"
+                                            ToolTipService.ToolTip="Stop and transcribe (Ctrl+Shift+M)">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <FontIcon Glyph="&#xE71A;" FontSize="10" />
+                                            <TextBlock Text="Stop" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Button Style="{StaticResource TitleBarIconButtonStyle}" Width="28" Height="28"
+                                            Click="VoiceCancelClicked"
+                                            AutomationProperties.Name="Cancel recording"
+                                            ToolTipService.ToolTip="Cancel (Esc)">
+                                        <FontIcon Glyph="&#xE711;" FontSize="11" />
+                                    </Button>
+                                </StackPanel>
+                                <StackPanel x:Name="VoiceBusyPanel" Orientation="Horizontal" Spacing="10"
+                                            VerticalAlignment="Center" Visibility="Collapsed">
+                                    <ProgressRing x:Name="VoiceBusyRing" Width="16" Height="16" IsActive="False" />
+                                    <TextBlock x:Name="VoiceBusyText" Text="Transcribing&#x2026;" FontSize="12.5"
+                                               FontWeight="Medium" VerticalAlignment="Center" />
+                                    <Button Content="Cancel" Height="28" MinHeight="0" Padding="12,0" CornerRadius="6"
+                                            FontSize="12" Click="VoiceCancelClicked"
+                                            AutomationProperties.Name="Cancel transcription" />
+                                </StackPanel>
+                                <Grid x:Name="VoiceDraftPanel" RowSpacing="8" Visibility="Collapsed">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBox x:Name="VoiceDraftBox" MinWidth="300" MaxWidth="420" MaxHeight="140"
+                                             AcceptsReturn="True" TextWrapping="Wrap" CornerRadius="6" FontSize="13"
+                                             Margin="0,0,4,0" PreviewKeyDown="VoiceDraftKeyDown"
+                                             AutomationProperties.Name="Dictated text"
+                                             PlaceholderText="Enter inserts, Ctrl+Enter sends, Esc discards" />
+                                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6"
+                                                HorizontalAlignment="Right">
+                                        <Button x:Name="VoiceCleanupButton" Content="Clean up" Height="28" MinHeight="0"
+                                                Padding="12,0" CornerRadius="6" FontSize="12"
+                                                Visibility="Collapsed" Click="VoiceCleanupClicked"
+                                                AutomationProperties.Name="Clean up dictated text"
+                                                ToolTipService.ToolTip="Fix punctuation and filler words" />
+                                        <Button Content="Insert" Height="28" MinHeight="0" Padding="12,0" CornerRadius="6"
+                                                FontSize="12" Click="VoiceInsertClicked"
+                                                AutomationProperties.Name="Insert into terminal"
+                                                ToolTipService.ToolTip="Paste into the terminal (Enter)" />
+                                        <Button Style="{StaticResource AccentButtonStyle}" Content="Send &#x21B5;"
+                                                Height="28" MinHeight="0" Padding="12,0" CornerRadius="6" FontSize="12"
+                                                Click="VoiceSendClicked"
+                                                AutomationProperties.Name="Send to terminal"
+                                                ToolTipService.ToolTip="Paste and press Enter (Ctrl+Enter)" />
+                                        <Button Style="{StaticResource TitleBarIconButtonStyle}" Width="28" Height="28"
+                                                Click="VoiceCancelClicked"
+                                                AutomationProperties.Name="Discard dictation"
+                                                ToolTipService.ToolTip="Discard (Esc)">
+                                            <FontIcon Glyph="&#xE711;" FontSize="11" />
+                                        </Button>
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel x:Name="VoiceErrorPanel" Orientation="Horizontal" Spacing="10"
+                                            VerticalAlignment="Center" Visibility="Collapsed">
+                                    <FontIcon x:Name="VoiceErrorGlyph" Glyph="&#xE7BA;" FontSize="13"
+                                              VerticalAlignment="Center" />
+                                    <TextBlock x:Name="VoiceErrorText" FontSize="12.5" MaxWidth="400"
+                                               TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <Button Style="{StaticResource TitleBarIconButtonStyle}" Width="28" Height="28"
+                                            Click="VoiceCancelClicked"
+                                            AutomationProperties.Name="Dismiss" ToolTipService.ToolTip="Dismiss">
+                                        <FontIcon Glyph="&#xE711;" FontSize="11" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <Border x:Name="QuickPromptBar" Grid.Row="1" BorderThickness="0,1,0,0"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                Padding="10,8" Visibility="Collapsed">
+                            <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="1*" MaxWidth="168" />
+                                    <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="1.4*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="1.15*" MaxWidth="192" />
                                 </Grid.ColumnDefinitions>
-                                <Border Style="{StaticResource StatusBadgeStyle}">
-                                    <TextBlock x:Name="ServerStatus" Style="{StaticResource StatusTextStyle}" />
-                                </Border>
-                                <StackPanel x:Name="LatencyBadge" Grid.Column="1" Orientation="Horizontal" Spacing="6">
-                                    <Border Style="{StaticResource ShellDividerStyle}" />
-                                    <Border Style="{StaticResource StatusBadgeStyle}">
-                                        <TextBlock x:Name="LatencyStatus" Style="{StaticResource StatusTextStyle}"
-                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                                    </Border>
-                                </StackPanel>
-                                <Grid Grid.Column="2" ColumnSpacing="6">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Style="{StaticResource ShellDividerStyle}" />
-                                    <TextBlock x:Name="PaneStatus" Grid.Column="1" Style="{StaticResource StatusTextStyle}" />
-                                </Grid>
-                                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6">
-                                    <Border Style="{StaticResource ShellDividerStyle}" />
-                                    <TextBlock x:Name="GridStatus" Style="{StaticResource StatusTextStyle}" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6">
-                                    <Border Style="{StaticResource ShellDividerStyle}" />
-                                    <Button x:Name="FontStatus" FontSize="11" Padding="5,0" MinHeight="0" Height="21"
-                                            Background="Transparent" BorderBrush="Transparent" VerticalAlignment="Center"
-                                            Click="ResetFontClicked" AutomationProperties.Name="Reset terminal font size"
-                                            ToolTipService.ToolTip="Reset font size" />
-                                </StackPanel>
-                                <Grid Grid.Column="5" ColumnSpacing="6">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <Border Style="{StaticResource ShellDividerStyle}" />
-                                    <Border Grid.Column="1" Style="{StaticResource StatusBadgeStyle}">
-                                        <TextBlock x:Name="RendererStatus" Style="{StaticResource StatusTextStyle}" />
-                                    </Border>
-                                </Grid>
+                                <TextBox x:Name="PromptText" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="140"
+                                         CornerRadius="6"
+                                         PreviewKeyDown="PromptKeyDown" PlaceholderText="Send a prompt (Shift+Enter for a new line)"
+                                         AutomationProperties.Name="Quick prompt text" />
+                                <Button x:Name="PromptSend" Grid.Column="1" Content="Send" Click="SendPromptClicked"
+                                        CornerRadius="6" VerticalAlignment="Bottom" Style="{StaticResource AccentButtonStyle}" />
                             </Grid>
                         </Border>
                     </Grid>
@@ -268,6 +473,6 @@
             </Border>
         </Grid>
         <InfoBar x:Name="ShellStatus" Grid.Row="1" VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                 Margin="12,8,12,38" MaxWidth="620" />
+                 Margin="12,8,12,16" MaxWidth="620" />
     </Grid>
 </Window>

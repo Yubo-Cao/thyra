@@ -55,8 +55,12 @@ public static class VtInputEncoder
 
     public static byte[] EncodeText(string text) => Encoding.UTF8.GetBytes(text);
 
+    /// <summary>xterm's paste normalization: every line ending becomes the carriage return Enter sends.</summary>
+    public static string NormalizePasteLineEndings(string text) => text.Replace("\r\n", "\r").Replace('\n', '\r');
+
     public static byte[] EncodePaste(string text, bool bracketedPaste)
     {
+        text = NormalizePasteLineEndings(text);
         if (!bracketedPaste)
             return EncodeText(text);
 

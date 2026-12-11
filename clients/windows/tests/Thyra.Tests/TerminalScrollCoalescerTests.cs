@@ -13,6 +13,26 @@ public sealed class TerminalScrollCoalescerTests
     private readonly Channel<Scroll> _requests = Channel.CreateUnbounded<Scroll>();
 
     [Fact]
+    public async Task DispatchesOneLineIncrementalScrollsImmediatelyAndIgnoresZero()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var coalescer = new TerminalScrollCoalescer(ScrollAsync);
+
+        coalescer.Enqueue(0);
+        Assert.False(_requests.Reader.TryRead(out _));
+
+        coalescer.Enqueue(1);
+        var up = await _requests.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(("up", 1), (up.Direction, up.Lines));
+        up.Completion.SetResult();
+
+        coalescer.Enqueue(-1);
+        var down = await _requests.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(("down", 1), (down.Direction, down.Lines));
+        down.Completion.SetResult();
+    }
+
+    [Fact]
     public async Task CoalescesAdjacentDeltasAndPreservesReversals()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -34,6 +54,41 @@ public sealed class TerminalScrollCoalescerTests
             Assert.Equal(expected, (request.Direction, request.Lines));
             request.Completion.SetResult();
         }
+    }
+
+    [Fact]
+    public async Task CoalescesIntoRemainingChunkAndClampsExtremeDeltas()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var coalescer = new TerminalScrollCoalescer(ScrollAsync);
+
+        coalescer.Enqueue(100);
+        var first = await _requests.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(("up", 60), (first.Direction, first.Lines));
+
+        // Merge additional same-direction scrolls into the remaining 40-line run.
+        coalescer.Enqueue(5);
+        coalescer.Enqueue(10);
+        first.Completion.SetResult();
+
+        var second = await _requests.Reader.ReadAsync(timeout.Token);
+        Assert.Equal(("up", 55), (second.Direction, second.Lines));
+        second.Completion.SetResult();
+
+        // Extreme delta is clamped to 600 lines (10 x 60).
+        coalescer.Enqueue(int.MinValue);
+        int totalDown = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            var chunk = await _requests.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(("down", 60), (chunk.Direction, chunk.Lines));
+            totalDown += chunk.Lines;
+            chunk.Completion.SetResult();
+        }
+
+        Assert.Equal(600, totalDown);
+        using var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _requests.Reader.ReadAsync(quiet.Token).AsTask());
     }
 
     [Fact]

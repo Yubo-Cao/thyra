@@ -60,6 +60,12 @@
                             <TextBlock x:Name="MemoryDiagnostics" Style="{StaticResource SecondaryTextStyle}" />
                         </StackPanel>
                     </Border>
+                    <Border Style="{StaticResource SettingsCardBorderStyle}">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Network &amp; transport" FontWeight="SemiBold" />
+                            <TextBlock x:Name="NetworkDiagnostics" Style="{StaticResource SecondaryTextStyle}" />
+                        </StackPanel>
+                    </Border>
                     <StackPanel x:Name="DiagnosticCards" Spacing="6" />
                 </StackPanel>
             </StackPanel>

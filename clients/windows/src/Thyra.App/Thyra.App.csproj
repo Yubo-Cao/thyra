@@ -33,6 +33,10 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <Content Include="Assets\Agents\*.svg">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="native\bin\x64\thyra_alacritty.dll" Condition="Exists('native\bin\x64\thyra_alacritty.dll')">
       <Link>thyra_alacritty.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

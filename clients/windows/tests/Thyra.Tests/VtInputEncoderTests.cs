@@ -82,8 +82,8 @@ public sealed class VtInputEncoderTests
     {
         const string input = "λ\n\x1b[2\x1b[201~01~text\x1b[201~";
         Assert.Equal(Encoding.UTF8.GetBytes("λ"), VtInputEncoder.EncodeText("λ"));
-        Assert.Equal(input, Encoding.UTF8.GetString(VtInputEncoder.EncodePaste(input, false)));
-        Assert.Equal("\x1b[200~λ\ntext\x1b[201~", Encoding.UTF8.GetString(VtInputEncoder.EncodePaste(input, true)));
+        Assert.Equal(input.Replace('\n', '\r'), Encoding.UTF8.GetString(VtInputEncoder.EncodePaste(input, false)));
+        Assert.Equal("\x1b[200~λ\rtext\x1b[201~", Encoding.UTF8.GetString(VtInputEncoder.EncodePaste(input, true)));
     }
 
     [Theory]

@@ -169,10 +169,13 @@ public sealed partial class SettingsPage : UserControl
             return;
         var summary = _window.TerminalDiagnostics;
         var memory = $"Working set: {Environment.WorkingSet / (1024 * 1024)} MB";
+        var network = _window.NetworkDiagnostics;
         if (RendererDiagnostics.Text != summary)
             RendererDiagnostics.Text = summary;
         if (MemoryDiagnostics.Text != memory)
             MemoryDiagnostics.Text = memory;
+        if (NetworkDiagnostics.Text != network)
+            NetworkDiagnostics.Text = network;
     }
 
     internal void SyncControls()

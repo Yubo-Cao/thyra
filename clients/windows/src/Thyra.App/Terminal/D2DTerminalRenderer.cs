@@ -6,6 +6,8 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using SharpGen.Runtime;
+using Thyra.Core.Protocol;
+using Thyra.Core.Terminal;
 using Thyra.Core.Themes;
 using Vortice;
 using Vortice.DCommon;
@@ -35,6 +37,106 @@ internal readonly record struct TerminalSelection(int Start, int End)
     }
 }
 
+/// <summary>
+/// Region-pinned smooth scroll for a full-screen TUI: rows <see cref="RegionTop"/>..<see cref="RegionBottom"/> are
+/// drawn shifted by <see cref="OffsetPx"/> (physical pixels) inside a clip while the rows outside stay still.
+/// Exiting rows are stored top-to-bottom and sit directly below <see cref="RegionBottom"/> when the offset is
+/// negative, or directly above <see cref="RegionTop"/> when it is positive.
+/// </summary>
+internal sealed class TuiRegionSmoothState
+{
+    private ThyraTermCell[] _cells = [];
+    private ThyraTermCell[] _scratchCells = [];
+    private byte[] _utf8 = [];
+    private byte[] _scratchUtf8 = [];
+    private int _utf8Count;
+
+    public float OffsetPx { get; set; }
+    public int RegionTop { get; set; }
+    public int RegionBottom { get; set; }
+    public int ExitingCols { get; private set; }
+    public int ExitingRowCount { get; private set; }
+    public long Version { get; private set; }
+    public ReadOnlySpan<ThyraTermCell> ExitingCells => _cells.AsSpan(0, ExitingRowCount * ExitingCols);
+    public ReadOnlySpan<byte> ExitingUtf8 => _utf8.AsSpan(0, _utf8Count);
+
+    /// <summary>
+    /// Records rows <paramref name="firstRow"/>.. of the previous frame as exiting. With <paramref name="append"/>,
+    /// rows still exiting from the running animation are kept beyond them, farthest from the region edge.
+    /// </summary>
+    public void CaptureExiting(ReadOnlySpan<ThyraTermCell> prevCells, ReadOnlySpan<byte> prevUtf8, int cols,
+        int firstRow, int count, int direction, bool append, int maxRows)
+    {
+        int oldRows = append && cols == ExitingCols ? ExitingRowCount : 0;
+        if (cols <= 0 || count <= 0 || maxRows <= 0 || firstRow < 0 || (firstRow + count) * cols > prevCells.Length)
+        {
+            Clear();
+            return;
+        }
+
+        int sequence = oldRows + count;
+        int total = Math.Min(sequence, maxRows);
+        int skip = direction > 0 ? sequence - total : 0;
+        if (_scratchCells.Length < total * cols)
+            _scratchCells = new ThyraTermCell[Math.Max(total * cols, 256)];
+
+        int utf8Written = 0;
+        for (int i = 0; i < total; i++)
+        {
+            int index = skip + i;
+            bool fromPrev = direction > 0 ? index >= oldRows : index < count;
+            if (fromPrev)
+            {
+                int row = firstRow + (direction > 0 ? index - oldRows : index);
+                AppendRow(prevCells.Slice(row * cols, cols), prevUtf8, i * cols, ref utf8Written);
+            }
+            else
+            {
+                int row = direction > 0 ? index : index - count;
+                AppendRow(_cells.AsSpan(row * cols, cols), ExitingUtf8, i * cols, ref utf8Written);
+            }
+        }
+
+        (_cells, _scratchCells) = (_scratchCells, _cells);
+        (_utf8, _scratchUtf8) = (_scratchUtf8, _utf8);
+        _utf8Count = utf8Written;
+        ExitingCols = cols;
+        ExitingRowCount = total;
+        Version++;
+    }
+
+    public void Clear()
+    {
+        OffsetPx = 0f;
+        ExitingRowCount = 0;
+        ExitingCols = 0;
+        _utf8Count = 0;
+        Version++;
+    }
+
+    private void AppendRow(ReadOnlySpan<ThyraTermCell> row, ReadOnlySpan<byte> utf8, int destIndex, ref int utf8Written)
+    {
+        for (int c = 0; c < row.Length; c++)
+        {
+            var cell = row[c];
+            if (cell.Utf8Len > 0 && cell.Utf8Offset + cell.Utf8Len <= (uint)utf8.Length)
+            {
+                if (_scratchUtf8.Length < utf8Written + cell.Utf8Len)
+                    Array.Resize(ref _scratchUtf8, Math.Max(1024, (utf8Written + cell.Utf8Len) * 2));
+                utf8.Slice((int)cell.Utf8Offset, cell.Utf8Len).CopyTo(_scratchUtf8.AsSpan(utf8Written));
+                cell.Utf8Offset = (uint)utf8Written;
+                utf8Written += cell.Utf8Len;
+            }
+            else
+            {
+                cell.Utf8Offset = 0;
+                cell.Utf8Len = 0;
+            }
+            _scratchCells[destIndex + c] = cell;
+        }
+    }
+}
+
 internal sealed class D2DTerminalRenderer : IDisposable
 {
     public const float PaddingX = 10;
@@ -47,6 +149,9 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private const int DeviceReset = unchecked((int)0x887A0007);
     private const int RecreateTarget = unchecked((int)0x8899000C);
     private const ushort TextStyle = ThyraCellFlags.Bold | ThyraCellFlags.Italic;
+    private const uint HoverLinkDarkArgb = 0xFF60A5FA;
+    private const uint HoverLinkLightArgb = 0xFF0067C0;
+    private const float HoverLinkThickness = 1.25f;
 
     private static readonly Guid PanelNativeId = new("63aad0b8-7c24-40ff-85a8-640d944cc325");
     private static readonly Guid CompositorSwapChainId = new("fc084699-67d8-40e1-ade7-08901d84ffda");
@@ -70,6 +175,14 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private float _prevOpacity;
     private uint _prevBackground;
     private uint _prevCursorColor;
+    private float _prevSnappedScrollPx;
+    private float _prevScrollOffsetPx;
+    private float _prevScrollbarOpacity;
+    private TerminalHistoryMeta? _prevHistory;
+    private long _prevScrollCacheVersion;
+    private float _prevTuiSnappedPx;
+    private long _prevTuiVersion;
+    private TerminalLinkRegion[] _prevLinkRegions = [];
     private bool _clearType;
     private bool? _darkTextTheme;
     private nint _monitor;
@@ -172,6 +285,9 @@ internal sealed class D2DTerminalRenderer : IDisposable
 
     public float CellWidth { get; private set; }
     public float CellHeight { get; private set; }
+    public float CellHeightPx => MathF.Max(1f, MathF.Round(CellHeight * (_scaleY > 0 ? _scaleY : 1f)));
+    public float ScaleX => _scaleX > 0 ? _scaleX : 1f;
+    public float ScaleY => _scaleY > 0 ? _scaleY : 1f;
     public float GridLeft { get; private set; }
     public float GridTop { get; private set; }
     public int AtlasKilobytes => _atlas?.Kilobytes ?? 0;
@@ -444,7 +560,9 @@ internal sealed class D2DTerminalRenderer : IDisposable
     public bool Draw(
         ThyraTermMeta meta, ReadOnlySpan<ThyraTermCell> cells, ReadOnlySpan<byte> utf8, ReadOnlySpan<ulong> rowHashes,
         TerminalThemePalette theme, TerminalFrameColors? colors, float opacity, TerminalSelection? selection, bool focused, bool cursorOn,
-        bool enableClearType)
+        bool enableClearType,
+        float scrollOffsetPx = 0f, ScrollbackRowCache? scrollCache = null, TerminalHistoryMeta? history = null, float scrollbarOpacity = 0f,
+        TuiRegionSmoothState? tuiSmooth = null, IReadOnlyList<TerminalLinkRegion>? hoveredLinkRegions = null)
     {
         if (_context is not { } context || _target is null)
             return false;
@@ -485,17 +603,16 @@ internal sealed class D2DTerminalRenderer : IDisposable
                         context.Clear(background);
                 }
 
-                var band = CellRect(0, row, cols);
-                context.PushAxisAlignedClip(new RawRectF(0, band.Top, _width / _scaleX, band.Bottom), AntialiasMode.Aliased);
+                float rowTop = Snap(GridTop + row * CellHeight, _scaleY);
+                float rowBottom = Snap(rowTop + CellHeight, _scaleY);
+                context.PushAxisAlignedClip(new RawRectF(0, rowTop, _width / _scaleX, rowBottom), AntialiasMode.Aliased);
                 try
                 {
                     if (!full)
                         context.Clear(background);
                     int index = row * cols;
                     var line = cells.Slice(index, cols);
-                    DrawBackgrounds(context, line, row, index, theme.SelectionArgb, selection);
-                    DrawText(context, line, utf8, row);
-                    DrawDecorations(context, line, row);
+                    DrawRowAt(context, line, utf8, rowTop, index, theme.SelectionArgb, selection, allowClearType: _clearType);
                 }
                 finally
                 {
@@ -509,7 +626,35 @@ internal sealed class D2DTerminalRenderer : IDisposable
                 context.EndDraw().CheckError();
         }
 
-        if (!sceneChanged && cursor == _prevCursor && (cursor is null || cursorColor == _prevCursorColor))
+        bool hasScrollOffset = MathF.Abs(scrollOffsetPx) >= 0.05f;
+        float snappedScrollPx = hasScrollOffset ? MathF.Round(scrollOffsetPx) : 0f;
+        bool effectiveScroll = MathF.Abs(snappedScrollPx) >= 1f;
+        float offsetDip = effectiveScroll ? snappedScrollPx / _scaleY : 0f;
+        bool showScrollbar = history is { Total: > 0 } hm && hm.Total > hm.Rows && scrollbarOpacity > 0.01f;
+        float clampedScrollbarOpacity = showScrollbar ? Math.Clamp(scrollbarOpacity, 0f, 1f) : 0f;
+        long cacheVersion = scrollCache?.Version ?? 0;
+
+        float tuiSnappedPx = !effectiveScroll && tuiSmooth is { } smooth && MathF.Abs(smooth.OffsetPx) >= 0.35f &&
+            smooth.RegionTop >= 0 && smooth.RegionTop <= smooth.RegionBottom && smooth.RegionBottom < rows
+                ? MathF.Round(smooth.OffsetPx)
+                : 0f;
+        bool tuiActive = MathF.Abs(tuiSnappedPx) >= 1f;
+        long tuiVersion = tuiActive ? tuiSmooth!.Version : 0;
+        bool linkHoverChanged = !SameRegions(hoveredLinkRegions, _prevLinkRegions);
+
+        bool compositeChanged =
+            sceneChanged ||
+            linkHoverChanged ||
+            cursor != _prevCursor ||
+            (cursor is not null && cursorColor != _prevCursorColor) ||
+            MathF.Abs(snappedScrollPx - _prevSnappedScrollPx) >= 0.5f ||
+            tuiSnappedPx != _prevTuiSnappedPx ||
+            tuiVersion != _prevTuiVersion ||
+            MathF.Abs(clampedScrollbarOpacity - _prevScrollbarOpacity) >= 0.005f ||
+            (showScrollbar && (history != _prevHistory || MathF.Abs(scrollOffsetPx - _prevScrollOffsetPx) >= 0.1f)) ||
+            (effectiveScroll && cacheVersion != _prevScrollCacheVersion);
+
+        if (!compositeChanged)
             return false;
 
         context.Target = _target;
@@ -517,11 +662,113 @@ internal sealed class D2DTerminalRenderer : IDisposable
         context.BeginDraw();
         try
         {
-            context.PrimitiveBlend = PrimitiveBlend.Copy;
-            context.DrawBitmap(_sceneBitmap, null, 1, InterpolationMode.NearestNeighbor, null, null);
-            context.PrimitiveBlend = PrimitiveBlend.SourceOver;
-            if (cursor is { } visible)
-                DrawCursor(context, visible.Column, visible.Row, visible.Span, visible.Shape, cursorColor);
+            if (tuiActive)
+            {
+                DrawTuiRegionScroll(context, tuiSmooth!, tuiSnappedPx / _scaleY, cols, background, theme.SelectionArgb,
+                    cursor, cursorColor);
+                DrawLinkHover(context, hoveredLinkRegions, cells, cols, rows, theme.IsDark,
+                    tuiSmooth!.RegionTop, tuiSmooth.RegionBottom, tuiSnappedPx / _scaleY);
+            }
+            else if (!effectiveScroll)
+            {
+                context.PrimitiveBlend = PrimitiveBlend.Copy;
+                context.DrawBitmap(_sceneBitmap, null, 1, InterpolationMode.NearestNeighbor, null, null);
+                context.PrimitiveBlend = PrimitiveBlend.SourceOver;
+                if (cursor is { } visible)
+                    DrawCursor(context, visible.Column, visible.Row, visible.Span, visible.Shape, cursorColor, 0f);
+                DrawLinkHover(context, hoveredLinkRegions, cells, cols, rows, theme.IsDark, 0, -1, 0f);
+            }
+            else
+            {
+                context.PrimitiveBlend = PrimitiveBlend.Copy;
+                context.Clear(background);
+                context.PrimitiveBlend = PrimitiveBlend.SourceOver;
+
+                float gridLeft = GridLeft;
+                float gridTop = GridTop;
+                float gridRight = Snap(GridLeft + cols * CellWidth, _scaleX);
+                float gridBottom = Snap(GridTop + rows * CellHeight, _scaleY);
+                float gridHeight = gridBottom - gridTop;
+                var viewportClip = new RawRectF(gridLeft, gridTop, gridRight, gridBottom);
+
+                context.PushAxisAlignedClip(viewportClip, AntialiasMode.Aliased);
+                try
+                {
+                    if (offsetDip > 0f && offsetDip < gridHeight)
+                    {
+                        float dstTop = Snap(gridTop + offsetDip, _scaleY);
+                        float visibleHeight = gridBottom - dstTop;
+                        if (visibleHeight > 0f)
+                        {
+                            var srcRect = new RawRectF(gridLeft, gridTop, gridRight, gridTop + visibleHeight);
+                            var dstRect = new RawRectF(gridLeft, dstTop, gridRight, gridBottom);
+                            context.PrimitiveBlend = PrimitiveBlend.Copy;
+                            context.DrawBitmap(_sceneBitmap, dstRect, 1f, InterpolationMode.NearestNeighbor, srcRect, null);
+                            context.PrimitiveBlend = PrimitiveBlend.SourceOver;
+                        }
+                    }
+                    else if (offsetDip < 0f && -offsetDip < gridHeight)
+                    {
+                        float shiftDip = -offsetDip;
+                        float srcTop = Snap(gridTop + shiftDip, _scaleY);
+                        float visibleHeight = gridBottom - srcTop;
+                        if (visibleHeight > 0f)
+                        {
+                            var srcRect = new RawRectF(gridLeft, srcTop, gridRight, gridBottom);
+                            var dstRect = new RawRectF(gridLeft, gridTop, gridRight, gridTop + visibleHeight);
+                            context.PrimitiveBlend = PrimitiveBlend.Copy;
+                            context.DrawBitmap(_sceneBitmap, dstRect, 1f, InterpolationMode.NearestNeighbor, srcRect, null);
+                            context.PrimitiveBlend = PrimitiveBlend.SourceOver;
+                        }
+                    }
+
+                    if (scrollCache is not null && CellHeight > 0f)
+                    {
+                        int firstRelRow;
+                        int lastRelRow;
+                        if (offsetDip > 0f)
+                        {
+                            int exposed = (int)MathF.Ceiling(offsetDip / CellHeight);
+                            firstRelRow = -exposed;
+                            lastRelRow = -1;
+                        }
+                        else
+                        {
+                            int exposed = (int)MathF.Ceiling(-offsetDip / CellHeight);
+                            firstRelRow = rows;
+                            lastRelRow = rows + exposed - 1;
+                        }
+
+                        for (int relRow = firstRelRow; relRow <= lastRelRow; relRow++)
+                        {
+                            float rowTop = Snap(gridTop + relRow * CellHeight + offsetDip, _scaleY);
+                            if (rowTop + CellHeight <= gridTop || rowTop >= gridBottom)
+                                continue;
+
+                            if (scrollCache.TryGetRow(relRow, history, rows, cols, out var cachedRow))
+                            {
+                                int lineCols = Math.Min(cols, cachedRow.Cells.Length);
+                                if (lineCols > 0)
+                                {
+                                    DrawRowAt(context, cachedRow.Cells.AsSpan(0, lineCols), cachedRow.Utf8, rowTop,
+                                        firstIndex: 0, theme.SelectionArgb, selection: null, allowClearType: false);
+                                }
+                            }
+                        }
+                    }
+
+                    if (cursor is { } visible)
+                        DrawCursor(context, visible.Column, visible.Row, visible.Span, visible.Shape, cursorColor, offsetDip);
+                    DrawLinkHover(context, hoveredLinkRegions, cells, cols, rows, theme.IsDark, 0, rows - 1, offsetDip);
+                }
+                finally
+                {
+                    context.PopAxisAlignedClip();
+                }
+            }
+
+            if (showScrollbar)
+                DrawOverlayScrollbar(context, history!, scrollOffsetPx, clampedScrollbarOpacity, theme);
         }
         finally
         {
@@ -540,7 +787,168 @@ internal sealed class D2DTerminalRenderer : IDisposable
         (_prevBackground, _prevCursorColor) = (backgroundArgb, cursorColor);
         (_prevCols, _prevRows, _prevPalette, _prevOpacity, _prevSelection, _prevCursor) =
             (cols, rows, theme, opacity, selection, cursor);
+        (_prevSnappedScrollPx, _prevScrollOffsetPx, _prevScrollbarOpacity, _prevHistory, _prevScrollCacheVersion) =
+            (snappedScrollPx, scrollOffsetPx, clampedScrollbarOpacity, history, cacheVersion);
+        (_prevTuiSnappedPx, _prevTuiVersion) = (tuiSnappedPx, tuiVersion);
+        if (linkHoverChanged)
+            _prevLinkRegions = hoveredLinkRegions is { Count: > 0 } ? [.. hoveredLinkRegions] : [];
         return true;
+    }
+
+    private static bool SameRegions(IReadOnlyList<TerminalLinkRegion>? regions, TerminalLinkRegion[] previous)
+    {
+        int count = regions?.Count ?? 0;
+        if (count != previous.Length)
+            return false;
+        for (int i = 0; i < count; i++)
+        {
+            if (regions![i] != previous[i])
+                return false;
+        }
+        return true;
+    }
+
+    // Rows shiftTop..shiftBottom are drawn moved by shiftDip and are dropped once they leave that band.
+    private void DrawLinkHover(ID2D1DeviceContext context, IReadOnlyList<TerminalLinkRegion>? regions,
+        ReadOnlySpan<ThyraTermCell> cells, int cols, int rows, bool dark, int shiftTop, int shiftBottom, float shiftDip)
+    {
+        if (regions is not { Count: > 0 } || cols <= 0 || rows <= 0)
+            return;
+
+        var brush = Brush(dark ? HoverLinkDarkArgb : HoverLinkLightArgb);
+        float thickness = SnapLength(HoverLinkThickness, _scaleY);
+        float bandTop = Snap(GridTop + shiftTop * CellHeight, _scaleY);
+        float bandBottom = Snap(GridTop + (shiftBottom + 1) * CellHeight, _scaleY);
+        for (int i = 0; i < regions.Count; i++)
+        {
+            var region = regions[i];
+            if (region.Row < 0 || region.Row >= rows)
+                continue;
+            int start = Math.Clamp(region.StartCol, 0, cols - 1);
+            int end = Math.Clamp(region.EndCol, 0, cols - 1);
+            if (end < start)
+                continue;
+            int last = region.Row * cols + end;
+            if (end + 1 < cols && last + 1 < cells.Length && (cells[last].Flags & ThyraCellFlags.Wide) != 0)
+                end++;
+
+            bool shifted = region.Row >= shiftTop && region.Row <= shiftBottom;
+            float rowTop = Snap(GridTop + region.Row * CellHeight + (shifted ? shiftDip : 0f), _scaleY);
+            var rect = CellRectAt(start, rowTop, end - start + 1);
+            float bottom = Snap(rect.Bottom - thickness, _scaleY);
+            float top = bottom - thickness;
+            if (shifted && (top < bandTop || bottom > bandBottom))
+                continue;
+            context.FillRectangle(new RawRectF(rect.Left, top, rect.Right, bottom), brush);
+        }
+    }
+
+    // Pinned rows come straight from the scene bitmap at zero offset; only the clipped interior moves.
+    private void DrawTuiRegionScroll(
+        ID2D1DeviceContext context, TuiRegionSmoothState smooth, float offsetDip, int cols, Color4 background,
+        uint selectionColor, Cursor? cursor, uint cursorColor)
+    {
+        var scene = _sceneBitmap!;
+        context.PrimitiveBlend = PrimitiveBlend.Copy;
+        context.DrawBitmap(scene, null, 1, InterpolationMode.NearestNeighbor, null, null);
+
+        int regionTop = smooth.RegionTop;
+        int regionBottom = smooth.RegionBottom;
+        float panelRight = _width / _scaleX;
+        float topY = Snap(GridTop + regionTop * CellHeight, _scaleY);
+        float bottomY = Snap(GridTop + (regionBottom + 1) * CellHeight, _scaleY);
+        bool cursorInRegion = cursor is { } c && c.Row >= regionTop && c.Row <= regionBottom;
+
+        context.PushAxisAlignedClip(new RawRectF(0, topY, panelRight, bottomY), AntialiasMode.Aliased);
+        try
+        {
+            context.Clear(background);
+            var source = new RawRectF(0, topY, panelRight, bottomY);
+            var destination = new RawRectF(0, topY + offsetDip, panelRight, bottomY + offsetDip);
+            context.DrawBitmap(scene, destination, 1f, InterpolationMode.NearestNeighbor, source, null);
+            context.PrimitiveBlend = PrimitiveBlend.SourceOver;
+
+            int exitingRows = smooth.ExitingRowCount;
+            int lineCols = Math.Min(cols, smooth.ExitingCols);
+            if (exitingRows > 0 && lineCols > 0)
+            {
+                var exitingCells = smooth.ExitingCells;
+                var exitingUtf8 = smooth.ExitingUtf8;
+                int firstRow = offsetDip < 0f ? regionBottom + 1 : regionTop - exitingRows;
+                for (int i = 0; i < exitingRows; i++)
+                {
+                    float rowTop = Snap(GridTop + (firstRow + i) * CellHeight + offsetDip, _scaleY);
+                    if (rowTop + CellHeight <= topY || rowTop >= bottomY)
+                        continue;
+                    var line = exitingCells.Slice(i * smooth.ExitingCols, lineCols);
+                    DrawRowAt(context, line, exitingUtf8, rowTop, firstIndex: 0, selectionColor, selection: null,
+                        allowClearType: false);
+                }
+            }
+
+            if (cursorInRegion && cursor is { } inside)
+                DrawCursor(context, inside.Column, inside.Row, inside.Span, inside.Shape, cursorColor, offsetDip);
+        }
+        finally
+        {
+            context.PopAxisAlignedClip();
+            context.PrimitiveBlend = PrimitiveBlend.SourceOver;
+        }
+
+        if (!cursorInRegion && cursor is { } pinned)
+            DrawCursor(context, pinned.Column, pinned.Row, pinned.Span, pinned.Shape, cursorColor, 0f);
+    }
+
+    private void DrawRowAt(
+        ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line, ReadOnlySpan<byte> utf8,
+        float rowTop, int firstIndex, uint selectionColor, TerminalSelection? selection, bool allowClearType)
+    {
+        DrawBackgrounds(context, line, rowTop, firstIndex, selectionColor, selection);
+        DrawText(context, line, utf8, rowTop, allowClearType);
+        DrawDecorations(context, line, rowTop);
+    }
+
+    private void DrawOverlayScrollbar(
+        ID2D1DeviceContext context, TerminalHistoryMeta history, float scrollOffsetPx, float opacity, TerminalThemePalette theme)
+    {
+        float panelWidth = _width / _scaleX;
+        float panelHeight = _height / _scaleY;
+        float thumbWidth = SnapLength(5f, _scaleX);
+        float marginRight = Snap(4f, _scaleX);
+        float marginY = Snap(6f, _scaleY);
+        float trackTop = marginY;
+        float trackBottom = MathF.Max(trackTop + 1f, panelHeight - marginY);
+        float trackHeight = trackBottom - trackTop;
+        if (trackHeight <= 4f || panelWidth <= thumbWidth + marginRight)
+            return;
+
+        float visibleRatio = Math.Clamp((float)history.Rows / history.Total, 0f, 1f);
+        float minThumbHeight = MathF.Min(28f, trackHeight);
+        float thumbHeight = Math.Clamp(trackHeight * visibleRatio, minThumbHeight, trackHeight);
+
+        float maxTop = Math.Max(1, history.Total - history.Rows);
+        float continuousTop = history.Top - scrollOffsetPx / CellHeightPx;
+        float fraction = Math.Clamp(continuousTop / maxTop, 0f, 1f);
+        float thumbTop = trackTop + fraction * (trackHeight - thumbHeight);
+        float thumbRight = panelWidth - marginRight;
+        float thumbLeft = thumbRight - thumbWidth;
+        float radius = thumbWidth * 0.5f;
+
+        var brush = Brush(theme.ForegroundArgb);
+        brush.Opacity = 0.38f * opacity;
+        try
+        {
+            context.FillRoundedRectangle(new RoundedRectangle
+            {
+                Rect = new RawRectF(thumbLeft, thumbTop, thumbRight, thumbTop + thumbHeight),
+                RadiusX = radius,
+                RadiusY = radius,
+            }, brush);
+        }
+        finally
+        {
+            brush.Opacity = 1f;
+        }
     }
 
     private static TerminalSelection? SelectionInRow(TerminalSelection? selection, int row, int cols)
@@ -625,7 +1033,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private static extern nint MonitorFromWindow(nint window, uint flags);
 
     private void DrawBackgrounds(ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line,
-        int row, int firstIndex, uint selectionColor, TerminalSelection? selection)
+        float rowTop, int firstIndex, uint selectionColor, TerminalSelection? selection)
     {
         int column = 0;
         while (column < line.Length)
@@ -637,7 +1045,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
             }
 
             if (color.HasValue)
-                context.FillRectangle(CellRect(start, row, column - start), Brush(color.Value));
+                context.FillRectangle(CellRectAt(start, rowTop, column - start), Brush(color.Value));
         }
     }
 
@@ -648,7 +1056,8 @@ internal sealed class D2DTerminalRenderer : IDisposable
         return (cell.Flags & ThyraCellFlags.HasBg) != 0 ? cell.BgArgb : null;
     }
 
-    private void DrawText(ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line, ReadOnlySpan<byte> utf8, int row)
+    private void DrawText(ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line, ReadOnlySpan<byte> utf8,
+        float rowTop, bool allowClearType)
     {
         int column = 0;
         while (column < line.Length)
@@ -669,7 +1078,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
                     var layout = GetLayout(_asciiText.AsSpan(0, count), cell.Flags & TextStyle);
                     if (layout.FitsGrid)
                     {
-                        var origin = TextOrigin(column, row);
+                        var origin = TextOriginAt(column, rowTop);
                         context.Transform = Matrix3x2.CreateScale(CellWidth / _rawCellWidth, 1) * Matrix3x2.CreateTranslation(origin);
                         context.DrawTextLayout(Vector2.Zero, layout.Layout, Brush(cell.FgArgb));
                         context.Transform = Matrix3x2.Identity;
@@ -681,13 +1090,13 @@ internal sealed class D2DTerminalRenderer : IDisposable
                 for (int end = column + count; column < end; column++)
                 {
                     var ascii = line[column];
-                    DrawCell(context, ascii, Utf8(ascii, utf8), column, row, 1);
+                    DrawCell(context, ascii, Utf8(ascii, utf8), column, rowTop, 1, allowClearType);
                 }
                 continue;
             }
 
             int span = (cell.Flags & ThyraCellFlags.Wide) != 0 && column + 1 < line.Length ? 2 : 1;
-            DrawCell(context, cell, text, column, row, span);
+            DrawCell(context, cell, text, column, rowTop, span, allowClearType);
             column++;
         }
     }
@@ -771,18 +1180,18 @@ internal sealed class D2DTerminalRenderer : IDisposable
         return column == count;
     }
 
-    private Vector2 TextOrigin(int column, int row) =>
+    private Vector2 TextOriginAt(int column, float rowTop) =>
         new(Snap(GridLeft + column * CellWidth, _scaleX),
-            Snap(GridTop + row * CellHeight + (CellHeight - _fontHeight) / 2, _scaleY));
+            Snap(rowTop + (CellHeight - _fontHeight) / 2, _scaleY));
 
     private void DrawCell(ID2D1DeviceContext context, ThyraTermCell cell, ReadOnlySpan<byte> text,
-        int column, int row, int span)
+        int column, float rowTop, int span, bool allowClearType)
     {
         if (Rune.DecodeFromUtf8(text, out var rune, out int length) != OperationStatus.Done || (rune.Value == ' ' && length == text.Length))
             return;
 
         var brush = Brush(cell.FgArgb);
-        var bounds = CellRect(column, row, span);
+        var bounds = CellRectAt(column, rowTop, span);
         if (length == text.Length && rune.Value is >= 0x2500 and <= 0x259F)
         {
             BoxDrawingRenderer.Draw(context, brush, rune.Value, bounds, _scaleX, _scaleY, _fontSize);
@@ -792,12 +1201,12 @@ internal sealed class D2DTerminalRenderer : IDisposable
         int style = cell.Flags & TextStyle;
         bool single = length == text.Length;
         bool color = IsEmoji(rune, text);
-        var origin = TextOrigin(column, row);
+        var origin = TextOriginAt(column, rowTop);
         CachedLayout? cluster = null;
 
         // An A8 mask stores scalar coverage. Opaque ClearType draws the outline onto the
         // scene so D2D can compute RGB subpixel coverage against the actual cell background.
-        GlyphAtlas? atlas = !_clearType || color ? GetAtlas() : null;
+        GlyphAtlas? atlas = !allowClearType || color ? GetAtlas() : null;
         var key = new GlyphAtlas.Key(rune.Value, null, style, span);
         if (atlas is not null && single && atlas.DrawCached(context, key, color, origin, brush))
             return;
@@ -904,7 +1313,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
         return false;
     }
 
-    private void DrawDecorations(ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line, int row)
+    private void DrawDecorations(ID2D1DeviceContext context, ReadOnlySpan<ThyraTermCell> line, float rowTop)
     {
         const ushort patterned = ThyraCellFlags.DottedUnderline | ThyraCellFlags.DashedUnderline;
         const ushort decorationFlags = ThyraCellFlags.Underline | ThyraCellFlags.DoubleUnderline |
@@ -917,7 +1326,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
                 continue;
 
             int span = (cell.Flags & ThyraCellFlags.Wide) != 0 && column + 1 < line.Length ? 2 : 1;
-            var rect = CellRect(column, row, span);
+            var rect = CellRectAt(column, rowTop, span);
             float underline = rect.Bottom - thickness * 1.5f;
             var brush = Brush(cell.UnderlineArgb == 0 ? cell.FgArgb : cell.UnderlineArgb);
             if ((cell.Flags & ThyraCellFlags.Undercurl) != 0)
@@ -962,9 +1371,10 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private static void Line(ID2D1DeviceContext context, RawRectF rect, float y, ID2D1Brush brush, float thickness) =>
         context.DrawLine(new Vector2(rect.Left, y), new Vector2(rect.Right, y), brush, thickness);
 
-    private void DrawCursor(ID2D1DeviceContext context, int column, int row, int span, byte shape, uint color)
+    private void DrawCursor(ID2D1DeviceContext context, int column, int row, int span, byte shape, uint color, float offsetDip)
     {
-        var rect = CellRect(column, row, span);
+        float rowTop = Snap(GridTop + row * CellHeight + offsetDip, _scaleY);
+        var rect = CellRectAt(column, rowTop, span);
         float dx = 1 / _scaleX;
         float dy = 1 / _scaleY;
         var brush = Brush(color);
@@ -991,11 +1401,11 @@ internal sealed class D2DTerminalRenderer : IDisposable
         brush.Opacity = 1;
     }
 
-    private RawRectF CellRect(int column, int row, int span) => new(
+    private RawRectF CellRectAt(int column, float rowTop, int span) => new(
         Snap(GridLeft + column * CellWidth, _scaleX),
-        Snap(GridTop + row * CellHeight, _scaleY),
+        rowTop,
         Snap(GridLeft + (column + span) * CellWidth, _scaleX),
-        Snap(GridTop + (row + 1) * CellHeight, _scaleY));
+        Snap(rowTop + CellHeight, _scaleY));
 
     private static float SnapLength(float length, float scale) => MathF.Max(1, MathF.Round(length * scale)) / scale;
 
@@ -1021,6 +1431,13 @@ internal sealed class D2DTerminalRenderer : IDisposable
         _sceneBitmap?.Dispose();
         _sceneBitmap = null;
         _sceneValid = false;
+        _prevSnappedScrollPx = 0f;
+        _prevScrollOffsetPx = 0f;
+        _prevScrollbarOpacity = 0f;
+        _prevHistory = null;
+        _prevScrollCacheVersion = 0;
+        _prevTuiSnappedPx = 0f;
+        _prevTuiVersion = 0;
     }
 
     private void ReleaseTarget()
