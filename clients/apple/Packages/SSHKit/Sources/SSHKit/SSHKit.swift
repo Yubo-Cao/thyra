@@ -4,7 +4,8 @@ import SessionKit
 /// Where SSH providers look up profiles and secrets. The app implements it over settings.json + Keychain.
 public protocol SSHProfileSource: Sendable {
     func profile(id: UUID) async -> SSHHostProfile?
-    /// Ask the user (password, passphrase, keyboard-interactive prompt). nil = cancelled.
+    /// Ask for a password, passphrase or keyboard-interactive answer. Return nil to cancel the login.
+    /// Interactive prompts arrive in server order. An empty string is a valid answer.
     func prompt(_ request: SSHPrompt) async -> String?
     /// First connection or changed key. Return true to trust (and remember) the key.
     func confirmHostKey(_ request: HostKeyConfirmation) async -> Bool
@@ -39,6 +40,7 @@ public struct HostKeyConfirmation: Sendable, Equatable {
 }
 
 /// Builds SSH sessions using the same credential and trust stores as tunnels and SFTP.
+/// Automatic authentication tries stored keys, then keyboard-interactive, then password as the server permits.
 public struct SSHSessionProvider: SessionProvider {
     public let kind = SessionDescriptor.Kind.ssh
     public let source: any SSHProfileSource

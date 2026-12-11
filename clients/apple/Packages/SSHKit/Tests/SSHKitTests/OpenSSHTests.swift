@@ -84,10 +84,11 @@
             AuthorizedKeysFile "\(authorized.path)"
             PidFile "\(folder.path)/pid"
             AllowUsers \(NSUserName())
-            AuthenticationMethods publickey
+            AuthenticationMethods publickey keyboard-interactive
+            LogLevel DEBUG2
             PubkeyAcceptedAlgorithms +ssh-rsa
             PasswordAuthentication no
-            KbdInteractiveAuthentication no
+            KbdInteractiveAuthentication yes
             UsePAM no
             StrictModes no
             PermitUserRC no
@@ -151,9 +152,21 @@
             let extra = [p256, rsa].map { keyID in
                 SSHHostProfile(name: "key test", host: jump.host, port: port, user: jump.user, auth: .key(id: keyID))
             }
-            let source = TestSource([jump, host, service, broken] + extra)
+            let interactive = SSHHostProfile(name: "interactive", host: "127.0.0.1", port: port, user: NSUserName())
+            let source = TestSource([jump, host, service, broken, interactive] + extra)
             let known = KnownHosts(fileURL: folder.appending(path: "known.json"))
             do {
+                // With UsePAM off, macOS sshd offers the method but has no challenge backend.
+                // An OpenSSH build with another backend can issue a prompt, which TestSource cancels.
+                do {
+                    let connection = try await SSHConnection.connect(profileID: interactive.id, source: source,
+                        keys: KeyStore(storage: MemorySecrets()), knownHosts: known)
+                    await connection.close()
+                    XCTFail("Fixture accepted a login without credentials")
+                } catch SSHError.authenticationFailed {} catch is CancellationError {}
+                let transcript = try String(contentsOf: log, encoding: .utf8)
+                XCTAssertTrue(transcript.contains("method keyboard-interactive"), "Expected an OpenSSH interactive offer")
+
                 for profile in extra {
                     let ssh = try await SSHConnection.connect(
                         profileID: profile.id, source: source, keys: keys, knownHosts: known)
