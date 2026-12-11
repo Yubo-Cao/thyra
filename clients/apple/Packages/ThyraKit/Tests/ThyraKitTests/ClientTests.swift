@@ -45,7 +45,7 @@ struct ClientTests {
                     if request.method == "terminal.attach" {
                         #expect(request.connection_id == "alpha")
                         try await peer.send(["id": JSON.string(id), "connection_id": .string("alpha"),
-                                             "result": .object(["ok": .bool(true), "endpoint": .object([:])])])
+                                             "result": .object(["ok": .bool(true), "endpoint": .null])])
                     } else {
                         try await peer.send(["id": JSON.string(id), "error": .object(["message": .string("ping rejected")])])
                     }
@@ -106,7 +106,8 @@ struct ClientTests {
                 #expect(discovery.connection_id == nil)
                 try await peer.send([
                     "id": JSON.string(try #require(discovery.id)),
-                    "result": .object(["connections": .array([.object([
+                    "result": .object(["default_connection_id": .string("alpha"), "connections": .array([.object([
+                        "label": .string("Alpha"), "source": .string("local"), "is_default": .bool(true), "state": .string("ready"),
                         "id": .string("alpha"), "generation": .number(Double(generation)),
                     ])])]),
                 ])
@@ -118,8 +119,8 @@ struct ClientTests {
                 #expect(attach.params.terminal_id == "t1")
                 #expect(attach.params.cols == 80)
                 #expect(attach.params.rows == 24)
-                #expect(attach.params.frame_delta)
-                #expect(attach.params.preserve_size)
+                #expect(attach.params.frame_delta == true)
+                #expect(attach.params.preserve_size == true)
 
                 // The bridge can replay the first frame ahead of the attach response.
                 let full = try frameObject(fixtures.full)

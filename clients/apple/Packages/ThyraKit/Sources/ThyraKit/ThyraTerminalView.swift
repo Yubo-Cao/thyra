@@ -249,8 +249,11 @@ extension ThyraProtocol.Key {
         if modifiers.contains(.control) { mods |= 2 }
         if modifiers.contains(.alternate) { mods |= 4 }
         if modifiers.contains(.command) { mods |= 8 }
-        self.mods = mods
-        self.kind = kind
+        let key: Name
+        var char: String?
+        var fn: Int?
+        var shifted: String?
+        var text: String?
 
         let code = usage.rawValue
         switch usage {
@@ -289,6 +292,7 @@ extension ThyraProtocol.Key {
                 if mods & 0b1110 == 0, kind != .release, textIsPrintable { text = characters }
             }
         }
+        self.init(key: key, char: char, fn: fn, shifted: shifted, text: text, mods: mods, kind: kind)
     }
 }
 #endif

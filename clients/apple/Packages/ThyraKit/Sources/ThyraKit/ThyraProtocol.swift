@@ -28,54 +28,18 @@ public enum ThyraProtocol {
         }
     }
 
-    // Thyra server/src/app/websocket.ts:118–142, server/src/auth/principal.ts:94–132,
-    // and web/src/api.ts:190–214 (some hello fields are optional on older bridges).
-    public struct Hello: Codable, Equatable, Sendable {
-        public let hello: Bool
-        public let bridge_protocol_version: Int
-        public let default_connection_id: String
-        public let participant_id: String?
-        public let principal: Principal?
-        public let capabilities: [String: Value]
-        public let socket: String?
-        public let web_entry: String?
-        public let direct_origin: String?
-        public let rtc: Bool?
-        public let rtc_ice_servers: [String]?
+    public typealias Hello = ThyraRPC.BridgeHello
+    public typealias Principal = ThyraRPC.BridgePrincipal
+    public typealias RPCError = ThyraRPC.RpcError
+    public typealias Push = ThyraRPC.ServerPush
+    public typealias TerminalFrame = ThyraRPC.WireFrame
+    public typealias ChangedRow = ThyraRPC.ChangedRow
+    public typealias FrameAck = ThyraRPC.FrameAck
+    public typealias Key = ThyraRPC.TerminalKey
+    public typealias KeyInput = ThyraRPC.TerminalKeyParams
+    typealias Attach = ThyraRPC.TerminalAttachParams
 
-        public func supports(_ name: String) -> Bool { capabilities[name] == .bool(true) }
-    }
-
-    public struct Principal: Codable, Equatable, Sendable {
-        public let kind: String
-        public let role: String
-        public let user: User?
-        public let session_id: String?
-        public let share: Share?
-        public let capabilities: [String: Value]?
-
-        public struct User: Codable, Equatable, Sendable {
-            public let id: String
-            public let name: String
-            public let display_name: String
-            public let role: String
-            public let avatar_url: String?
-        }
-
-        public struct Share: Codable, Equatable, Sendable {
-            public let connection_id: String
-            public let workspace_id: String
-            public let pane_id: String?
-            public let label: String?
-            public let shared_by: String?
-            public let shared_by_avatar: String?
-            // JavaScript timestamp in milliseconds.
-            public let expires_at: Int64
-        }
-    }
-
-    // Thyra server/src/rpc/dispatch.ts:143–197, :239–285 and
-    // server/src/connections/protocol.ts:126–151. Only notifications omit the request ID.
+    /// A typed view of the generated request and notification envelopes for legacy clients.
     public struct Request<Params: Codable & Sendable>: Codable, Sendable {
         public let id: String?
         public let method: String
@@ -83,146 +47,164 @@ public enum ThyraProtocol {
         public let connection_id: String?
         public let connection_generation: Int?
 
-        public init(
-            id: String?, method: String, params: Params, connectionID: String? = nil, generation: Int? = nil
-        ) {
+        public init(id: String?, method: String, params: Params, connectionID: String? = nil, generation: Int? = nil) {
             self.id = id
             self.method = method
             self.params = params
             connection_id = connectionID
             connection_generation = generation
         }
-    }
-
-    public struct Response: Codable, Equatable, Sendable {
-        public let id: String
-        public let result: Value?
-        public let error: RPCError?
-        public let connection_id: String?
-        public let connection_generation: Int?
-
-        enum CodingKeys: String, CodingKey {
-            case id, result, error, connection_id, connection_generation
-        }
 
         public init(from decoder: any Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            id = try values.decode(String.self, forKey: .id)
-            result = values.contains(.result) ? try values.decode(Value.self, forKey: .result) : nil
-            error = try values.decodeIfPresent(RPCError.self, forKey: .error)
-            connection_id = try values.decodeIfPresent(String.self, forKey: .connection_id)
-            connection_generation = try values.decodeIfPresent(Int.self, forKey: .connection_generation)
-        }
-    }
-
-    public struct RPCError: Codable, Equatable, LocalizedError, Sendable {
-        public let message: String
-        public let code: Value?
-        public var errorDescription: String? { message }
-    }
-
-    // Thyra web/src/api.ts:216–245 and server/src/bridge/terminal-bridge.ts:1362–1369.
-    // The connection fields are on the envelope, alongside event/data or terminal.
-    public struct Push: Codable, Equatable, Sendable {
-        public let connection_id: String
-        public let connection_generation: Int?
-        public let event: String?
-        public let data: Value?
-        public let terminal: TerminalFrame?
-    }
-
-    // Thyra server/src/bridge/terminal-frame-stream.ts:166–200 and
-    // server/src/bridge/terminal-bridge.ts:865–883. "full" describes the underlying
-    // Herdr repaint and can be true on either row-update form. "rows" distinguishes them.
-    public struct TerminalFrame: Codable, Equatable, Sendable {
-        public let terminal_id: String
-        public let width: Int
-        public let height: Int
-        public let full: Bool
-        public let mouse_reporting: Bool?
-        public let frame_seq: Int?
-        public let rows: [String]?
-        public let base_seq: Int?
-        public let changed: [ChangedRow]?
-        public let tail: String?
-    }
-
-    public struct ChangedRow: Codable, Equatable, Sendable {
-        public let index: Int
-        public let row: String
-
-        public init(from decoder: any Decoder) throws {
-            var values = try decoder.unkeyedContainer()
-            index = try values.decode(Int.self)
-            row = try values.decode(String.self)
-            guard values.isAtEnd else {
-                throw DecodingError.dataCorruptedError(in: values, debugDescription: "Expected [index, row]")
+            if let request = try? ThyraRPC.RpcRequest(from: decoder) {
+                try self.init(id: request.id, method: request.method, params: convert(request.params ?? [:]),
+                              connectionID: request.connection_id, generation: request.connection_generation)
+            } else {
+                let ack = try ThyraRPC.FrameAckNotification(from: decoder)
+                try self.init(id: nil, method: ack.method, params: convert(ack.params),
+                              connectionID: ack.connection_id, generation: ack.connection_generation)
             }
         }
 
         public func encode(to encoder: any Encoder) throws {
-            var values = encoder.unkeyedContainer()
-            try values.encode(index)
-            try values.encode(row)
+            if let id {
+                try ThyraRPC.RpcRequest(id: id, method: method, params: convert(params), connection_id: connection_id,
+                                        connection_generation: connection_generation).encode(to: encoder)
+            } else {
+                try ThyraRPC.FrameAckNotification(connection_id: connection_id, connection_generation: connection_generation,
+                                                  method: method, params: convert(params)).encode(to: encoder)
+            }
         }
     }
 
-    // Thyra web/src/terminalFrameAck.ts:11–36 and server/src/rpc/methods.ts:44–53.
-    public struct FrameAck: Codable, Equatable, Sendable {
-        public let terminal_id: String
-        public let seq: Int?
-        public let resync: Bool?
+    public enum Response: Codable, Sendable {
+        case success(ThyraRPC.RpcSuccess), failure(ThyraRPC.RpcFailure)
 
-        public init(terminalID: String, sequence: Int) {
-            terminal_id = terminalID
-            seq = sequence
-            resync = nil
+        public init(from decoder: any Decoder) throws {
+            if let success = try? ThyraRPC.RpcSuccess(from: decoder) { self = .success(success) }
+            else { self = .failure(try ThyraRPC.RpcFailure(from: decoder)) }
         }
+        public func encode(to encoder: any Encoder) throws {
+            switch self {
+            case .success(let r): try r.encode(to: encoder)
+            case .failure(let r): try r.encode(to: encoder)
+            }
+        }
+        public var id: String { switch self { case .success(let r): r.id; case .failure(let r): r.id ?? "" } }
+        public var result: Value? { if case .success(let r) = self { r.result } else { nil } }
+        public var error: RPCError? { if case .failure(let r) = self { r.error } else { nil } }
+        public var connection_id: String? { switch self { case .success(let r): r.connection_id; case .failure(let r): r.connection_id } }
+        public var connection_generation: Int? { switch self { case .success(let r): r.connection_generation; case .failure(let r): r.connection_generation } }
+    }
+}
 
-        public init(resyncTerminalID: String) {
-            terminal_id = resyncTerminalID
-            seq = nil
-            resync = true
-        }
+func convert<T: Decodable>(_ value: some Encodable, to: T.Type = T.self) throws -> T {
+    try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+}
+
+extension ThyraRPC.RpcError: LocalizedError {
+    public var errorDescription: String? { message }
+}
+
+extension ThyraRPC.BridgeHello {
+    public func supports(_ name: String) -> Bool {
+        let values = try? convert(capabilities, to: [String: Bool].self)
+        return values?[name] == true
+    }
+}
+
+extension ThyraRPC.FrameAck: Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.terminal_id == rhs.terminal_id && lhs.seq == rhs.seq && lhs.resync == rhs.resync
     }
 
-    // Thyra server/src/bridge/terminal-bridge.ts:1276–1279, :1300–1317, :1345–1357.
-    struct Attach: Codable, Sendable {
-        let terminal_id: String
-        let cols: Int
-        let rows: Int
-        var frame_delta = true
-        var preserve_size = true
-    }
+    public init(terminalID: String, sequence: Int) { self.init(terminal_id: terminalID, seq: sequence) }
+    public init(resyncTerminalID: String) { self.init(terminal_id: resyncTerminalID, resync: true) }
+}
 
-    // Thyra shared/terminalKey.ts:8–48 and server/src/bridge/terminal-bridge.ts:1639–1654.
-    public struct Key: Codable, Equatable, Sendable {
-        public enum Name: String, Codable, Sendable {
-            case backspace = "Backspace", enter = "Enter", left = "Left", right = "Right", up = "Up", down = "Down"
-            case home = "Home", end = "End", pageUp = "PageUp", pageDown = "PageDown", tab = "Tab", backTab = "BackTab"
-            case delete = "Delete", insert = "Insert", escape = "Esc", character = "Char", function = "F"
-        }
+extension ThyraRPC.TerminalKey {
+    public typealias Kind = ThyraRPC.TerminalKeyKind
+    public typealias Name = ThyraRPC.TerminalKeyName
+}
 
-        public enum Kind: String, Codable, Sendable {
-            case press, `repeat`, release
-        }
+extension ThyraRPC.TerminalKeyName {
+    public static let escape = Self.esc
+    public static let character = Self.char
+    public static let function = Self.f
+}
 
-        public let key: Name
-        public var char: String? = nil
-        public var fn: Int? = nil
-        public var shifted: String? = nil
-        public var text: String? = nil
-        public let mods: Int
-        public let kind: Kind
-    }
+extension ThyraRPC.TerminalKeyParams {
+    public init(terminalID: String, keys: [ThyraRPC.TerminalKey]) { self.init(keys: keys, terminal_id: terminalID) }
+}
 
-    public struct KeyInput: Codable, Equatable, Sendable {
-        public let terminal_id: String
-        public let keys: [Key]
-
-        public init(terminalID: String, keys: [Key]) {
-            terminal_id = terminalID
-            self.keys = keys
+extension ThyraRPC.ServerPush {
+    public var event: String? { if case .herdrEventMsg(let e) = self { e.event } else { nil } }
+    public var data: ThyraProtocol.Value? { if case .herdrEventMsg(let e) = self { .object(e.data) } else { nil } }
+    public var terminal: ThyraRPC.WireFrame? { if case .frameMessage(let m) = self { m.terminal } else { nil } }
+    var scope: ThyraRPC.Scope? {
+        switch self {
+        case .herdrEventMsg(let m): .init(connection_id: m.connection_id, connection_generation: m.connection_generation)
+        case .frameMessage(let m): .init(connection_id: m.connection_id, connection_generation: m.connection_generation)
+        case .closedMessage(let m): .init(connection_id: m.connection_id, connection_generation: m.connection_generation)
+        case .clipboardMessage(let m): .init(connection_id: m.connection_id, connection_generation: m.connection_generation)
+        default: nil
         }
     }
+    public var connection_id: String { scope?.connection_id ?? "" }
+    public var connection_generation: Int? { scope?.connection_generation }
+}
+
+private protocol FrameDimensions {
+    var terminal_id: String { get }
+    var width: Int { get }
+    var height: Int { get }
+    var full: Bool { get }
+    var mouse_reporting: Bool? { get }
+}
+
+extension ThyraRPC.ByteFrame: FrameDimensions {}
+extension ThyraRPC.RowFrame: FrameDimensions {}
+extension ThyraRPC.DeltaFrame: FrameDimensions {}
+
+extension ThyraRPC.WireFrame {
+    private var dimensions: any FrameDimensions {
+        switch self {
+        case .byteFrame(let frame): frame
+        case .rowFrame(let frame): frame
+        case .deltaFrame(let frame): frame
+        }
+    }
+    public var terminal_id: String { dimensions.terminal_id }
+    public var width: Int { dimensions.width }
+    public var height: Int { dimensions.height }
+    public var full: Bool { dimensions.full }
+    public var mouse_reporting: Bool? { dimensions.mouse_reporting }
+    public var frame_seq: Int? {
+        switch self {
+        case .byteFrame(let frame): frame.frame_seq
+        case .rowFrame(let frame): frame.frame_seq
+        case .deltaFrame(let frame): frame.frame_seq
+        }
+    }
+    public var base_seq: Int? {
+        switch self {
+        case .byteFrame(let frame): frame.base_seq
+        case .deltaFrame(let frame): frame.base_seq
+        case .rowFrame: nil
+        }
+    }
+    public var rows: [String]? { if case .rowFrame(let frame) = self { frame.rows } else { nil } }
+    public var changed: [ThyraRPC.ChangedRow]? { if case .deltaFrame(let frame) = self { frame.changed } else { nil } }
+    public var tail: String? {
+        switch self {
+        case .rowFrame(let frame): frame.tail
+        case .deltaFrame(let frame): frame.tail
+        case .byteFrame: nil
+        }
+    }
+}
+
+extension ThyraRPC.ChangedRow {
+    public var index: Int { item0 }
+    public var row: String { item1 }
 }
