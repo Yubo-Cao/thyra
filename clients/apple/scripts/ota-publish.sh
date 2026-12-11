@@ -1,7 +1,7 @@
 #!/bin/bash
 # Publish Thyra.ipa as an over-the-air install page on the tailnet artifact server.
 # Usage: ota-publish.sh <Thyra.ipa> <build-info.json> [slug]
-# Open the page (or scan its QR code with the iPhone/iPad camera, on Tailscale) and tap Install.
+# Open the page on the iPhone/iPad (Tailscale on) and tap Install; a bare .ipa download does not install.
 set -euo pipefail
 IPA=$1; INFO=$2; SLUG=${3:-thyra-ios}
 SERVER=${ARTIFACT_SERVER:-https://art.yubo.fun}
@@ -27,7 +27,6 @@ cat > "$OUT/manifest.plist" <<PLIST
 </dict></array></dict></plist>
 PLIST
 INSTALL="itms-services://?action=download-manifest&url=$BASE/manifest.plist"
-qrencode -t SVG -m 2 -o "$OUT/qr.svg" "$BASE/"
 cat > "$OUT/index.html" <<HTML
 <!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -37,14 +36,12 @@ body{font:17px -apple-system,system-ui,sans-serif;margin:0;display:grid;place-it
 @media(prefers-color-scheme:dark){body{background:#000;color:#f5f5f7}}
 main{text-align:center;padding:24px}
 a.install{display:inline-block;margin:20px 0;padding:14px 36px;background:#0a84ff;color:#fff;text-decoration:none;font-weight:600;font-size:20px}
-img{width:220px;height:220px;background:#fff;padding:8px}
 small{opacity:.6;display:block;margin-top:12px}
 </style></head><body><main>
 <h1>Thyra</h1>
 <div>$VERSION (build $BUILD) &middot; $COMMIT</div>
 <a class="install" href="$INSTALL">Install</a>
-<div><img src="qr.svg" alt="QR code for this page"></div>
-<small>Scan with the iPhone or iPad camera (Tailscale on). Built $BUILT.</small>
+<small>Built $BUILT.</small>
 </main></body></html>
 HTML
 export ARTIFACT_SERVER=$SERVER ARTIFACT_AGENT=${ARTIFACT_AGENT:-claude-code}

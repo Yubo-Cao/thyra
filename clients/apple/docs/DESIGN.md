@@ -56,9 +56,9 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 
 ## Distribution for testing
 
-`scripts/ota.sh` archives a development-signed IPA on kitm and publishes it, a `manifest.plist` and an
-install page with a QR code to the tailnet artifact server under a fixed slug. Scan the QR code with the
-iPhone or iPad camera (both on Tailscale) and tap Install. Devices must be in the development profile.
+`scripts/ota-build.sh` archives a development-signed IPA on kitm; `scripts/ota-publish.sh` publishes it, a `manifest.plist` and an
+install page to the tailnet artifact server under a fixed slug (`https://art.yubo.fun/a/thyra-ios/`). Open it on
+the iPhone or iPad (Tailscale on) and tap Install. Devices must be in the development profile.
 
 ## Not in v1
 
