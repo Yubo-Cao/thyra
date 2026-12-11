@@ -7,10 +7,10 @@ let package = Package(
     products: [.library(name: "TerminalKit", targets: ["TerminalKit"])],
     dependencies: [
         .package(path: "../SessionKit"),
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.2.0"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.6"),
     ],
     targets: [
         .target(name: "TerminalKit", dependencies: ["SessionKit", "SwiftTerm"]),
-        .testTarget(name: "TerminalKitTests", dependencies: ["TerminalKit"]),
+        .testTarget(name: "TerminalKitTests", dependencies: ["TerminalKit", "SessionKit", "SwiftTerm"]),
     ]
 )

@@ -1,0 +1,47 @@
+#if canImport(UIKit)
+import SessionKit
+import SwiftUI
+import UIKit
+
+public struct TerminalSurface: UIViewControllerRepresentable {
+    public let session: any TerminalSession
+    public var appearance: TerminalAppearance
+    public var isAppShortcut: (TerminalKey) -> Bool
+    public var onEvent: (SessionEvent) -> Void
+    public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
+    public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var hapticBell = false
+    public var accessoryKeys = AccessoryKey.defaults
+
+    public init(
+        session: any TerminalSession, appearance: TerminalAppearance = TerminalAppearance(),
+        isAppShortcut: @escaping (TerminalKey) -> Bool = { _ in false }, onEvent: @escaping (SessionEvent) -> Void = { _ in }
+    ) {
+        self.session = session
+        self.appearance = appearance
+        self.isAppShortcut = isAppShortcut
+        self.onEvent = onEvent
+    }
+
+    public func makeUIViewController(context: Context) -> TerminalViewController {
+        let controller = TerminalViewController(session: session, appearance: appearance)
+        updateUIViewController(controller, context: context)
+        return controller
+    }
+
+    public func updateUIViewController(_ controller: TerminalViewController, context: Context) {
+        controller.isAppShortcut = isAppShortcut
+        controller.onEvent = onEvent
+        controller.onOpenURL = onOpenURL
+        controller.onFontSizeChange = onFontSizeChange
+        controller.hapticBell = hapticBell
+        controller.accessoryKeys = accessoryKeys
+        controller.replaceSession(session)
+        controller.applySurfaceAppearance(appearance)
+    }
+
+    public static func dismantleUIViewController(_ controller: TerminalViewController, coordinator: ()) {
+        controller.detach()
+    }
+}
+#endif

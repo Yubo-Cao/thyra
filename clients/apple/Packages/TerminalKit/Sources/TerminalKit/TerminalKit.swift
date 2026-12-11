@@ -28,65 +28,16 @@ public struct TerminalAppearance: Equatable, Hashable, Sendable, Codable {
         self.scrollbackLines = scrollbackLines
         self.optionIsMeta = optionIsMeta
     }
-}
 
-#if canImport(UIKit)
-import SwiftUI
-import UIKit
-
-/// Hosts one `TerminalSession`: starts it at the view's size, renders its output, sends keys and text.
-/// TODO(TerminalKit agent): replace this placeholder with the SwiftTerm-backed implementation, keeping the API.
-@MainActor
-open class TerminalViewController: UIViewController {
-    public let session: any TerminalSession
-    public var appearance: TerminalAppearance { didSet { appearanceChanged() } }
-    /// Chords the app keeps for itself (app prefix, Cmd+T/W/number...). Return true to let the app handle it.
-    public var isAppShortcut: (TerminalKey) -> Bool = { _ in false }
-    /// Title changes, bells, exit, status: the app updates tabs and the sidebar.
-    public var onEvent: (SessionEvent) -> Void = { _ in }
-
-    public init(session: any TerminalSession, appearance: TerminalAppearance = TerminalAppearance()) {
-        self.session = session
-        self.appearance = appearance
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    @available(*, unavailable) public required init?(coder: NSCoder) { fatalError() }
-
-    open func appearanceChanged() {}
-    /// Paste with bracketed-paste handling.
-    open func paste(_ text: String) {}
-    open func copySelection() -> String? { nil }
-}
-
-/// SwiftUI wrapper.
-public struct TerminalSurface: UIViewControllerRepresentable {
-    public let session: any TerminalSession
-    public var appearance: TerminalAppearance
-    public var isAppShortcut: (TerminalKey) -> Bool
-    public var onEvent: (SessionEvent) -> Void
-
-    public init(
-        session: any TerminalSession, appearance: TerminalAppearance = TerminalAppearance(),
-        isAppShortcut: @escaping (TerminalKey) -> Bool = { _ in false }, onEvent: @escaping (SessionEvent) -> Void = { _ in }
-    ) {
-        self.session = session
-        self.appearance = appearance
-        self.isAppShortcut = isAppShortcut
-        self.onEvent = onEvent
-    }
-
-    public func makeUIViewController(context: Context) -> TerminalViewController {
-        let controller = TerminalViewController(session: session, appearance: appearance)
-        controller.isAppShortcut = isAppShortcut
-        controller.onEvent = onEvent
-        return controller
-    }
-
-    public func updateUIViewController(_ controller: TerminalViewController, context: Context) {
-        if controller.appearance != appearance { controller.appearance = appearance }
-        controller.isAppShortcut = isAppShortcut
-        controller.onEvent = onEvent
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        fontName = try values.decodeIfPresent(String.self, forKey: .fontName) ?? fontName
+        fontSize = try values.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize
+        theme = try values.decodeIfPresent(String.self, forKey: .theme) ?? theme
+        cursorStyle = try values.decodeIfPresent(CursorStyle.self, forKey: .cursorStyle) ?? cursorStyle
+        cursorBlinks = try values.decodeIfPresent(Bool.self, forKey: .cursorBlinks) ?? cursorBlinks
+        scrollbackLines = try values.decodeIfPresent(Int.self, forKey: .scrollbackLines) ?? scrollbackLines
+        optionIsMeta = try values.decodeIfPresent(Bool.self, forKey: .optionIsMeta) ?? optionIsMeta
     }
 }
-#endif

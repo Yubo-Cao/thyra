@@ -1,0 +1,130 @@
+#if canImport(UIKit)
+import SessionKit
+import UIKit
+
+@MainActor
+final class SessionConnection {
+    enum Input: Sendable {
+        case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(Int)
+    }
+
+    private let writer: Task<Void, Never>
+    private let reader: Task<Void, Never>
+    private let input: AsyncStream<Input>.Continuation
+    private let clock: FrameClock
+    private let session: any TerminalSession
+    private var stopped = false
+
+    init(session: any TerminalSession, size: TerminalSize, engine: any TerminalEngine,
+         onEvent: @escaping @MainActor @Sendable (SessionEvent) -> Void) {
+        self.session = session
+        let clock = FrameClock()
+        self.clock = clock
+        let batch = OutputBatch(feed: { engine.feed(byteArray: $0) }, requestFrame: { [weak clock] in
+            Task { @MainActor in clock?.schedule() }
+        }, nextFrame: { [weak clock] in await clock?.nextFrame() })
+        clock.tick = { Task { await batch.displayFrame() } }
+
+        let stream = session.events
+        reader = Task.detached(priority: .userInitiated) {
+            for await event in stream {
+                guard !Task.isCancelled else { return }
+                switch event {
+                case .output(let data): await batch.append(data)
+                case .reset:
+                    await batch.flush()
+                    engine.resetScreen()
+                    await onEvent(event)
+                default:
+                    await batch.flush()
+                    await onEvent(event)
+                }
+            }
+            if !Task.isCancelled { await batch.flush() }
+        }
+
+        let (commands, input) = AsyncStream<Input>.makeStream()
+        self.input = input
+        writer = Task.detached(priority: .userInitiated) {
+            do {
+                try Task.checkCancellation()
+                try await session.start(size: size)
+                for await command in commands {
+                    guard !Task.isCancelled else { break }
+                    switch command {
+                    case .bytes(let data): await session.send(data)
+                    case .key(let key): await session.send(key: key)
+                    case .resize(let size): await session.resize(size)
+                    case .scroll(let lines): await session.scroll(lines: lines)
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { await onEvent(.exited(code: nil, reason: error.localizedDescription)) }
+            }
+        }
+    }
+
+    func send(_ command: Input) { if !stopped { input.yield(command) } }
+
+    func stop() {
+        guard !stopped else { return }
+        stopped = true
+        clock.invalidate()
+        reader.cancel()
+        writer.cancel()
+        input.finish()
+        Task { [session] in await session.close() }
+    }
+}
+
+/// A one-shot CADisplayLink. The target never retains a view or its connection.
+@MainActor
+private final class FrameClock: NSObject {
+    var tick: () -> Void = {}
+    private var link: CADisplayLink?
+    private var producer: CheckedContinuation<Void, Never>?
+    private var fallback: Task<Void, Never>?
+    private var stopped = false
+    func schedule() {
+        guard !stopped else { return }
+        if let link { link.isPaused = false; return }
+        let link = CADisplayLink(target: self, selector: #selector(frame))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        self.link = link
+        link.add(to: .main, forMode: .common)
+    }
+    // There is a single ordered event reader. Offscreen scenes can stop receiving
+    // display ticks, so allow that reader to keep draining at a reduced rate.
+    func nextFrame() async {
+        guard !stopped else { return }
+        await withCheckedContinuation { continuation in
+            producer = continuation
+            schedule()
+            fallback = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(100))
+                if !Task.isCancelled { self?.frame() }
+            }
+        }
+    }
+
+    private func releaseProducer() {
+        fallback?.cancel()
+        fallback = nil
+        let waiting = producer
+        producer = nil
+        waiting?.resume()
+    }
+
+    @objc private func frame() {
+        link?.isPaused = true
+        tick()
+        releaseProducer()
+    }
+    func invalidate() {
+        stopped = true
+        releaseProducer()
+        link?.invalidate()
+        link = nil
+    }
+}
+#endif
