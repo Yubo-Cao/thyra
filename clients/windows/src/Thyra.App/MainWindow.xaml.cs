@@ -28,6 +28,20 @@ public sealed partial class MainWindow : Window
     private sealed record TerminalTarget(ConnectionScope Scope, string PaneId, string TerminalId);
     private sealed record TerminalHandoff(string OldTerminalId, string NewTerminalId);
 
+    private sealed record WorkspaceRowView(Grid Root, Button Toggle, Button Add, FontIcon Chevron,
+        TextBlock Title, TextBlock Branch, TextBlock Count, Border CountPill)
+    {
+        public WorkspaceInfo? Workspace { get; set; }
+        public (string Title, string? Branch, int Count, bool Expanded)? State { get; set; }
+    }
+
+    private sealed record PaneRowView(FrameworkElement Root, Button Choose, Border Fill, Border Accent,
+        FontIcon Icon, TextBlock Title, TextBlock? Subtitle = null, Border? Dot = null, Button? Close = null, Action? UpdateClose = null)
+    {
+        public PaneInfo? Pane { get; set; }
+        public (string Title, string Glyph, bool Selected, string? Status, string? Agent, string? Path)? State { get; set; }
+    }
+
     private readonly App _app;
     private readonly ThyraWsClient _client = new();
     private readonly DispatcherQueueTimer _topologyDebounce;
@@ -37,18 +51,34 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<string> _collapsedWorkspaces = [];
     private readonly List<string> _openPanes = [];
     private readonly Dictionary<string, TerminalHandoff> _handoffs = [];
+    private readonly Dictionary<string, WorkspaceRowView> _workspaceRows = [];
+    private readonly Dictionary<string, PaneRowView> _paneRows = [];
+    private readonly Dictionary<string, PaneRowView> _panePills = [];
+    private readonly List<UIElement> _visibleRows = [];
+    private readonly List<UIElement> _visiblePills = [];
+    private readonly List<UIElement> _rowOrder = [];
+    private readonly List<UIElement> _pillOrder = [];
+    private readonly Dictionary<string, Brush> _brushes = [];
+    private FrameworkElement? _selectedPill;
+    private ConnectionScope? _rowScope;
     private IReadOnlyList<HerdrConnectionInfo> _connections = [];
     private IReadOnlyList<WorkspaceInfo> _workspaces = [];
     private IReadOnlyList<PaneInfo> _panes = [];
     private ConnectionScope? _scope;
     private long _bridgeSession;
-    private TerminalTarget? _attachment;
+    private readonly object _frameGate = new();
+    private volatile TerminalTarget? _activeTarget;
+    private bool _pendingResetOnNextFrame;
+    private bool _showPreviousFrame;
+    private long _pendingScrollLines;
+    private bool _scrollInFlight;
+    private int _pendingServerSwitches;
     private Task _operations = Task.CompletedTask;
     private RectInt32 _restoreBounds;
     private BackdropPreference? _backdrop;
     private TerminalThemePalette? _palette;
     private string? _shownThemeId;
-    private (string Family, double Size, double Height, double Opacity)? _terminalAppearance;
+    private (string Family, double Size, double Height, double Opacity, bool Ligatures, bool ClearType, TerminalRenderMode Mode)? _terminalAppearance;
     private (int Columns, int Rows) _attachedGrid;
     private string? _serverId;
     private string? _serverUrl;
@@ -68,15 +98,15 @@ public sealed partial class MainWindow : Window
     private bool _resizeQueued;
     private bool _switching;
     private bool _attachReady;
-    private bool? _appliedMouseReporting;
     private bool _promptSending;
     private bool _selectionDismissed;
-    private bool _dialogOpen;
+    private ContentDialog? _activeDialog;
     private bool _updatingQuickAddress;
     private bool _wasMaximized;
 
     internal AppSettings Settings => _app.Settings;
     internal App Host => _app;
+    internal string TerminalDiagnostics => TerminalView.DiagnosticsSummary;
 
     internal MainWindow(App app)
     {
@@ -91,26 +121,37 @@ public sealed partial class MainWindow : Window
             DragRegion.Loaded += (_, _) => SetTitleBar(DragRegion);
         }
 
-        _topologyDebounce = StartTimer(250, false, RequestRefresh);
+        _topologyDebounce = StartTimer(300, false, RequestRefresh);
         _reconcile = StartTimer(15_000, true, RequestRefresh);
-        _resize = StartTimer(100, false, QueueResize);
+        _resize = StartTimer(120, false, QueueResize);
         WireProtocol();
         WireTerminal();
         SettingsPanel.Attach(this);
 
         Shell.Loaded += (_, _) =>
         {
+            Shell.XamlRoot.Changed += XamlRootChanged;
             UpdateLayoutMetrics();
             UpdateStatus();
         };
         Shell.SizeChanged += (_, _) => UpdateLayoutMetrics();
-        TitleCenter.SizeChanged += (_, args) => PaneStripScroll.MaxWidth = Math.Max(0, args.NewSize.Width - 68);
+        TitleCenter.SizeChanged += (_, args) =>
+            PaneStripScroll.MaxWidth = Math.Max(0, args.NewSize.Width - (args.NewSize.Width < 160 ? 40 : 68));
+        MainSplitView.PaneClosed += (_, _) =>
+        {
+            if (Settings.SidebarOpen && !MainSplitView.IsPaneOpen)
+            {
+                Settings.SidebarOpen = false;
+                _app.QueueSave();
+            }
+        };
         Shell.ActualThemeChanged += (_, _) =>
         {
+            _brushes.Clear();
             UpdateCaptionColors();
             RenderPicker();
-            RenderTree();
-            RenderPaneStrip();
+            RenderTree(themeChanged: true);
+            RenderPaneStrip(themeChanged: true);
         };
         AppWindow.Changed += WindowChanged;
         AppWindow.Closing += WindowClosing;
@@ -167,10 +208,8 @@ public sealed partial class MainWindow : Window
     {
         TerminalView.InputReady += bytes =>
         {
-            if (_attachment is { } target && _attachReady && !_switching && !_settingsOpen)
-                _ = RunAsync(() => IsCurrent(target)
-                    ? _client.SendTerminalInputAsync(target.Scope.Id, target.Scope.Generation, target.TerminalId, bytes)
-                    : Task.CompletedTask);
+            if (InteractiveTarget() is { } target)
+                _ = SendInputAsync(target, bytes);
         };
         TerminalView.GridSizeChanged += (_, _) =>
         {
@@ -180,19 +219,75 @@ public sealed partial class MainWindow : Window
         };
         TerminalView.ScrollRequested += delta =>
         {
-            if (delta != 0 && _attachment is { } target && _attachReady && !_switching && !_settingsOpen)
-                _ = RunAsync(() => IsCurrent(target)
-                    ? _client.ScrollTerminalAsync(
-                        target.Scope.Id, target.Scope.Generation, target.TerminalId,
-                        delta > 0 ? "up" : "down", Math.Abs(delta))
-                    : Task.CompletedTask);
+            if (delta == 0 || InteractiveTarget() is null)
+                return;
+            _pendingScrollLines = Math.Clamp(_pendingScrollLines + delta, -int.MaxValue, int.MaxValue);
+            if (!_scrollInFlight)
+                _ = DrainScrollAsync();
         };
+        TerminalView.RendererSummaryChanged += summary => OnUi(() => UpdateRendererStatus(summary));
         TerminalView.CopyRequested += text => _ = WriteClipboardAsync(text);
         TerminalView.PasteRequested += ReadClipboardAsync;
         TerminalView.Loaded += (_, _) => OnUi(UpdateStatus);
     }
 
-    // Serialize pane changes and input on the UI thread, including the awaits inside each RPC.
+    private TerminalTarget? InteractiveTarget() =>
+        !_settingsOpen && _activeDialog is null && _pendingServerSwitches == 0 &&
+        _activeTarget is { } target && target.Scope.Id == _connectionId && IsCurrent(target) ? target : null;
+
+    private async Task SendInputAsync(TerminalTarget target, byte[] bytes)
+    {
+        try
+        {
+            await _client.SendTerminalInputPipelinedAsync(target.Scope.Id, target.Scope.Generation,
+                target.TerminalId, bytes);
+        }
+        catch (Exception exception)
+        {
+            ReportTerminalError(target, exception);
+        }
+    }
+
+    private async Task DrainScrollAsync()
+    {
+        _scrollInFlight = true;
+        try
+        {
+            while (_pendingScrollLines != 0 && InteractiveTarget() is { } target)
+            {
+                int delta = (int)_pendingScrollLines;
+                _pendingScrollLines = 0;
+                try
+                {
+                    await _client.ScrollTerminalAsync(target.Scope.Id, target.Scope.Generation,
+                        target.TerminalId, delta > 0 ? "up" : "down", Math.Abs(delta));
+                }
+                catch (Exception exception)
+                {
+                    ReportTerminalError(target, exception);
+                }
+            }
+        }
+        finally
+        {
+            _pendingScrollLines = 0;
+            _scrollInFlight = false;
+        }
+    }
+
+    private void ReportTerminalError(TerminalTarget target, Exception exception)
+    {
+        Debug.WriteLine(exception);
+        if (ReferenceEquals(InteractiveTarget(), target) &&
+            exception is not (OperationCanceledException or TimeoutException or IOException or System.Net.WebSockets.WebSocketException) &&
+            !(exception is InvalidOperationException && exception.Message == "Thyra is disconnected.") &&
+            !(exception is BridgeRpcException &&
+                (exception.Message is "no terminal attached" or "Invalid or stale Thyra RPC reply." or "connection changed during request" ||
+                    exception.Message.StartsWith("connection generation changed:", StringComparison.Ordinal))))
+            ReportStatus(exception.Message, InfoBarSeverity.Warning);
+    }
+
+    // Serialize topology mutations and attachment RPCs on the UI thread.
     private Task RunAsync(Func<Task> operation)
     {
         var previous = _operations;
@@ -242,22 +337,37 @@ public sealed partial class MainWindow : Window
         UpdateStatus();
     });
 
-    private void OnHerdrEvent(string connectionId, string name, System.Text.Json.JsonElement data) => OnUi(ScheduleRefresh);
-
-    private void OnFrame(TerminalFrameData frame) => OnUi(() =>
+    private void OnHerdrEvent(string connectionId, string name, System.Text.Json.JsonElement data)
     {
-        if (!Matches(frame.ConnectionId, frame.TerminalId))
+        bool connectionChanged = name.StartsWith("connection.", StringComparison.Ordinal) ||
+            name.StartsWith("connections.", StringComparison.Ordinal);
+        if (!connectionChanged && !name.StartsWith("workspace.", StringComparison.Ordinal) &&
+            !name.StartsWith("tab.", StringComparison.Ordinal) && !name.StartsWith("pane.", StringComparison.Ordinal) &&
+            !name.StartsWith("worktree.", StringComparison.Ordinal) && name != "layout.updated")
             return;
 
-        if (_appliedMouseReporting != frame.MouseReporting)
+        OnUi(() =>
         {
-            _appliedMouseReporting = frame.MouseReporting;
-            TerminalView.FeedAnsi(frame.MouseReporting
-                ? "\x1b[?1006h\x1b[?1002h"u8
-                : "\x1b[?1002l\x1b[?1006l"u8);
+            if (connectionChanged || _connectionId == connectionId)
+                ScheduleRefresh();
+        });
+    }
+
+    private void OnFrame(TerminalFrameData frame)
+    {
+        var target = _activeTarget;
+        if (target is null || target.Scope.Id != frame.ConnectionId || target.TerminalId != frame.TerminalId)
+            return;
+
+        lock (_frameGate)
+        {
+            // A pane switch may have invalidated this frame while it waited for the renderer.
+            if (!ReferenceEquals(_activeTarget, target))
+                return;
+            TerminalView.FeedFrame(frame.AnsiBytes, frame.MouseReporting, _pendingResetOnNextFrame);
+            _pendingResetOnNextFrame = false;
         }
-        TerminalView.FeedAnsi(frame.AnsiBytes);
-    });
+    }
 
     private void OnClipboard(TerminalClipboardInfo clipboard) => OnUi(() =>
     {
@@ -267,10 +377,11 @@ public sealed partial class MainWindow : Window
 
     private void OnTerminalClosed(TerminalClosedInfo closed) => OnUi(() =>
     {
-        if (!Matches(closed.ConnectionId, closed.TerminalId) || _attachment is not { } target)
+        if (!Matches(closed.ConnectionId, closed.TerminalId) || _activeTarget is not { } target)
             return;
 
-        ClearAttachment();
+        bool replacing = closed.Reason == "terminal_replaced" && closed.ReplacementTerminalId is { Length: > 0 };
+        ClearAttachment(preserveFrame: replacing);
         if (closed.Reason == "terminal_replaced" && closed.ReplacementTerminalId is { Length: > 0 } replacement)
         {
             var paneId = closed.PaneId ?? target.PaneId;
@@ -389,6 +500,10 @@ public sealed partial class MainWindow : Window
             NotifyAgentChanges(panes);
             _workspaces = workspaces;
             _panes = panes;
+            foreach (var id in _workspaceRows.Keys.Where(id => !_workspaces.Any(workspace => workspace.WorkspaceId == id)).ToArray())
+                _workspaceRows.Remove(id);
+            foreach (var id in _paneRows.Keys.Where(id => !_panes.Any(pane => pane.PaneId == id)).ToArray())
+                _paneRows.Remove(id);
             if (_scope is not null)
                 _openPanes.RemoveAll(id => !_panes.Any(pane => pane.PaneId == id));
             RenderTree();
@@ -413,13 +528,13 @@ public sealed partial class MainWindow : Window
     }
 
     private bool Matches(string connectionId, string terminalId) =>
-        _attachment is { } target && IsCurrent(target.Scope)
+        _activeTarget is { } target && IsCurrent(target.Scope)
         && target.Scope.Id == connectionId && target.TerminalId == terminalId;
 
     private bool IsCurrent(ConnectionScope scope) =>
         !_closed && _scope == scope && scope.Session == _bridgeSession && _client.State == BridgeConnectionState.Connected;
 
-    private bool IsCurrent(TerminalTarget target) => _attachReady && ReferenceEquals(_attachment, target) && IsCurrent(target.Scope);
+    private bool IsCurrent(TerminalTarget target) => _attachReady && ReferenceEquals(_activeTarget, target) && IsCurrent(target.Scope);
 
     private async Task SelectPaneAsync(ConnectionScope scope, PaneInfo pane, bool focus)
     {
@@ -449,10 +564,10 @@ public sealed partial class MainWindow : Window
         }
 
         var target = new TerminalTarget(scope, pane.PaneId, terminal);
-        if (_attachment != target)
+        if (_activeTarget != target)
             await AttachAsync(target, focus);
         else if (focus && _attachReady)
-            await FocusPaneAsync(_attachment!);
+            await FocusPaneAsync(_activeTarget!);
     }
 
     private async Task AttachAsync(TerminalTarget target, bool focus)
@@ -460,13 +575,18 @@ public sealed partial class MainWindow : Window
         if (!IsCurrent(target.Scope))
             return;
 
-        await DetachAsync();
+        await DetachAsync(preserveFrame: true);
         if (!IsCurrent(target.Scope))
             return;
 
         var palette = _palette ?? ResolvePalette();
         var (columns, rows) = CurrentGrid();
-        _attachment = target; // The bridge can publish the first frame before acknowledging the attach.
+        lock (_frameGate)
+        {
+            _pendingResetOnNextFrame = true;
+            // The bridge can publish the first frame before acknowledging the attach.
+            _activeTarget = target;
+        }
         _attachedGrid = (columns, rows);
         _connectionError = null;
         UpdateStatus();
@@ -477,7 +597,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            if (ReferenceEquals(_attachment, target) && !_closed)
+            if (ReferenceEquals(_activeTarget, target) && !_closed)
             {
                 _connectionError = exception.Message;
                 ClearAttachment();
@@ -486,9 +606,10 @@ public sealed partial class MainWindow : Window
             throw;
         }
 
-        if (!ReferenceEquals(_attachment, target) || !IsCurrent(target.Scope))
+        if (!ReferenceEquals(_activeTarget, target) || !IsCurrent(target.Scope))
             return;
         _attachReady = true;
+        _showPreviousFrame = false;
         UpdateStatus();
         if (_attachedGrid != CurrentGrid())
             QueueResize();
@@ -502,13 +623,11 @@ public sealed partial class MainWindow : Window
         await _client.FocusPaneAsync(target.Scope.Id, target.Scope.Generation, target.PaneId);
     }
 
-    private async Task DetachAsync()
+    private async Task DetachAsync(bool preserveFrame = false)
     {
-        var old = _attachment;
-        if (old is null)
-            return;
-        ClearAttachment();
-        if (!IsCurrent(old.Scope))
+        var old = _activeTarget;
+        ClearAttachment(preserveFrame);
+        if (old is null || !IsCurrent(old.Scope))
             return;
         try
         {
@@ -520,16 +639,20 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ClearAttachment()
+    private void ClearAttachment(bool preserveFrame = false)
     {
-        if (_attachment is null)
-            return;
-        _attachment = null;
+        bool hadTarget = _activeTarget is not null || _showPreviousFrame;
+        _showPreviousFrame = preserveFrame && (_attachReady || _showPreviousFrame);
         _attachReady = false;
-        _appliedMouseReporting = null;
+        _pendingScrollLines = 0;
         _resize.Stop();
-        if (!_closed)
-            TerminalView.ResetTerminal();
+        lock (_frameGate)
+        {
+            _activeTarget = null;
+            _pendingResetOnNextFrame = preserveFrame;
+            if (hadTarget && !preserveFrame && !_closed)
+                TerminalView.ResetTerminal();
+        }
     }
 
     private (int Columns, int Rows) CurrentGrid() => (Math.Max(1, TerminalView.Columns), Math.Max(1, TerminalView.Rows));
@@ -542,7 +665,7 @@ public sealed partial class MainWindow : Window
         _ = RunAsync(async () =>
         {
             _resizeQueued = false;
-            if (_attachment is not { } target || !IsCurrent(target))
+            if (_activeTarget is not { } target || !IsCurrent(target))
                 return;
             var grid = CurrentGrid();
             if (grid == _attachedGrid)
@@ -580,72 +703,81 @@ public sealed partial class MainWindow : Window
             : ConnectProfileAsync(Settings.GetDefaultServer());
     }
 
-    private Task ConnectAsync(string url, string? cookie, string? profileId, bool usesTemporaryCookie = false)
+    private async Task ConnectAsync(string url, string? cookie, string? profileId, bool usesTemporaryCookie = false)
     {
         if (!ServerCookie.TryValidate(url, cookie, out var error))
         {
             ReportStatus(error!, InfoBarSeverity.Warning);
-            return Task.CompletedTask;
+            return;
         }
 
-        return RunAsync(async () =>
+        _pendingServerSwitches++;
+        _pendingScrollLines = 0;
+        try
         {
-            _switching = true;
-            _connectionError = null;
-            bool serverChanged = _serverUrl != url;
-            _serverId = profileId;
-            _serverUrl = url;
-            _authCookie = cookie;
-            _usesTemporaryCookie = usesTemporaryCookie;
-            SetQuickAddress(url);
-            RefreshServers();
-            UpdateStatus();
-            try
+            await RunAsync(async () =>
             {
-                await DetachAsync();
-                await _client.DisconnectAsync();
-                if (_closed)
-                    return;
-
-                _scope = null;
-                _connections = [];
-                _workspaces = [];
-                _panes = [];
-                _handoffs.Clear();
-                if (serverChanged)
+                _switching = true;
+                _connectionError = null;
+                bool serverChanged = _serverUrl != url;
+                _serverId = profileId;
+                _serverUrl = url;
+                _authCookie = cookie;
+                _usesTemporaryCookie = usesTemporaryCookie;
+                SetQuickAddress(url);
+                RefreshServers();
+                UpdateStatus();
+                try
                 {
-                    _connectionId = null;
-                    _restoringConnection = false;
-                    _paneId = null;
-                    _selectionDismissed = false;
-                    _openPanes.Clear();
-                    _collapsedWorkspaces.Clear();
-                    PromptText.Text = "";
-                }
-                RenderPicker();
-                RenderTree();
-                RenderPaneStrip();
-                _app.QueueSave();
+                    await DetachAsync();
+                    await _client.DisconnectAsync();
+                    if (_closed)
+                        return;
 
-                await _client.ConnectAsync(url, ServerCookie.Normalize(cookie));
-                if (!_closed && _client.State == BridgeConnectionState.Connected)
-                    await RefreshTopologyAsync();
-            }
-            catch (Exception exception)
-            {
-                _connectionError = exception.Message;
-                throw;
-            }
-            finally
-            {
-                _switching = false;
-                if (!_closed)
-                {
-                    UpdateStatus();
-                    RestoreFocus();
+                    _scope = null;
+                    _connections = [];
+                    _workspaces = [];
+                    _panes = [];
+                    _handoffs.Clear();
+                    if (serverChanged)
+                    {
+                        _connectionId = null;
+                        _restoringConnection = false;
+                        _paneId = null;
+                        _selectionDismissed = false;
+                        _openPanes.Clear();
+                        _collapsedWorkspaces.Clear();
+                        PromptText.Text = "";
+                    }
+                    RenderPicker();
+                    RenderTree();
+                    RenderPaneStrip();
+                    _app.QueueSave();
+
+                    await _client.ConnectAsync(url, ServerCookie.Normalize(cookie));
+                    if (!_closed && _client.State == BridgeConnectionState.Connected)
+                        await RefreshTopologyAsync();
                 }
-            }
-        });
+                catch (Exception exception)
+                {
+                    _connectionError = exception.Message;
+                    throw;
+                }
+                finally
+                {
+                    _switching = false;
+                    if (!_closed)
+                    {
+                        UpdateStatus();
+                        RestoreFocus();
+                    }
+                }
+            });
+        }
+        finally
+        {
+            _pendingServerSwitches--;
+        }
     }
 
     private void RenderPicker()
@@ -695,142 +827,280 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private void RenderTree()
+    private void RenderTree(bool themeChanged = false)
     {
-        WorkspaceTree.Children.Clear();
-        var filter = FilterBox.Text.Trim();
-        foreach (var workspace in _workspaces)
+        EnsureRowScope();
+        _rowOrder.Clear();
+        if (_scope is { } scope)
         {
-            var panes = _panes.Where(pane => pane.WorkspaceId == workspace.WorkspaceId).ToArray();
-            var matchesWorkspace = filter.Length == 0 || ContainsFilter(filter, workspace.Label, workspace.GitBranch,
-                workspace.Cwd, $"#{workspace.Number}");
-            var visiblePanes = matchesWorkspace ? panes : panes.Where(pane =>
-                ContainsFilter(filter, PaneTitle(pane), PaneSubtitle(pane), pane.AgentStatus, pane.PaneId)).ToArray();
-            if (!matchesWorkspace && visiblePanes.Length == 0)
-                continue;
-
-            bool expanded = filter.Length != 0 || !_collapsedWorkspaces.Contains(workspace.WorkspaceId);
-            WorkspaceTree.Children.Add(WorkspaceRow(workspace, expanded));
-            if (expanded)
+            var filter = FilterBox.Text.Trim();
+            var panesByWorkspace = _panes.ToLookup(pane => pane.WorkspaceId);
+            foreach (var workspace in _workspaces)
             {
+                var panes = panesByWorkspace[workspace.WorkspaceId];
+                var matchesWorkspace = filter.Length == 0 || ContainsFilter(filter, workspace.Label, workspace.GitBranch,
+                    workspace.Cwd, $"#{workspace.Number}");
+                var visiblePanes = matchesWorkspace ? panes : panes.Where(pane =>
+                    ContainsFilter(filter, PaneTitle(pane), AgentName(pane), pane.ForegroundCwd, pane.Cwd,
+                        pane.AgentStatus, pane.PaneId));
+                if (!matchesWorkspace && !visiblePanes.Any())
+                    continue;
+
+                bool expanded = filter.Length != 0 || !_collapsedWorkspaces.Contains(workspace.WorkspaceId);
+                if (!_workspaceRows.TryGetValue(workspace.WorkspaceId, out var header))
+                    _workspaceRows[workspace.WorkspaceId] = header = CreateWorkspaceRow(scope, workspace.WorkspaceId);
+                UpdateWorkspaceRow(header, workspace, expanded, themeChanged);
+                _rowOrder.Add(header.Root);
+                if (!expanded)
+                    continue;
+
                 foreach (var pane in visiblePanes)
-                    WorkspaceTree.Children.Add(PaneRow(pane));
+                {
+                    if (!_paneRows.TryGetValue(pane.PaneId, out var row))
+                        _paneRows[pane.PaneId] = row = CreatePaneRow(scope, pane.PaneId);
+                    UpdatePaneRow(row, pane, themeChanged);
+                    _rowOrder.Add(row.Root);
+                }
             }
         }
+        ApplyRowOrder(WorkspaceTree.Children, _visibleRows, _rowOrder);
     }
 
-    private Grid WorkspaceRow(WorkspaceInfo workspace, bool expanded)
+    private void EnsureRowScope()
     {
-        var row = Columns(GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
-        var header = Columns(GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
-        header.ColumnSpacing = 6;
-        AddColumn(header, Icon(expanded ? "\uE70D" : "\uE76C", 10), 0);
-        AddColumn(header, Icon("\uE8B7", 14), 1);
-        var labels = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        var title = CompactText($"#{workspace.Number} {workspace.Label}");
-        title.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        labels.Children.Add(title);
-        if (!string.IsNullOrWhiteSpace(workspace.GitBranch))
-            labels.Children.Add(CompactText(workspace.GitBranch, 11, "TextFillColorSecondaryBrush"));
-        AddColumn(header, labels, 2);
-        AddColumn(header, new Border
+        if (_rowScope == _scope)
+            return;
+        _rowScope = _scope;
+        _workspaceRows.Clear();
+        _paneRows.Clear();
+        _panePills.Clear();
+    }
+
+    private static void ApplyRowOrder(UIElementCollection children, List<UIElement> current, List<UIElement> desired)
+    {
+        if (current.SequenceEqual(desired))
+            return;
+
+        var wanted = desired.ToHashSet();
+        for (int i = current.Count - 1; i >= 0; i--)
         {
-            Background = Brush("SubtleFillColorSecondaryBrush"),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(5, 1, 5, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = CompactText(workspace.PaneCount.ToString(), 11),
-        }, 3);
-        var toggle = RowButton(header, $"#{workspace.Number} {workspace.Label}, {(expanded ? "expanded" : "collapsed")}");
+            if (wanted.Contains(current[i]))
+                continue;
+            children.RemoveAt(i);
+            current.RemoveAt(i);
+        }
+        for (int i = 0; i < desired.Count; i++)
+        {
+            var row = desired[i];
+            if (i < current.Count && ReferenceEquals(row, current[i]))
+                continue;
+            int previous = current.IndexOf(row);
+            if (previous >= 0)
+            {
+                children.RemoveAt(previous);
+                current.RemoveAt(previous);
+            }
+            children.Insert(i, row);
+            current.Insert(i, row);
+        }
+    }
+
+    private WorkspaceRowView CreateWorkspaceRow(ConnectionScope scope, string workspaceId)
+    {
+        var row = Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
+        row.Margin = new Thickness(0, 6, 0, 0);
+        var header = Columns(GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
+        header.ColumnSpacing = 7;
+        var chevron = Icon("", 10);
+        AddColumn(header, chevron, 0);
+        var labels = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        var title = CompactText("", 12);
+        title.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        var branch = CompactText("", 11, "TextFillColorSecondaryBrush");
+        labels.Children.Add(title);
+        labels.Children.Add(branch);
+        AddColumn(header, labels, 1);
+        var count = CompactText("", 11);
+        var countPill = new Border
+        {
+            CornerRadius = new CornerRadius(7), Padding = new Thickness(6, 1, 6, 1),
+            VerticalAlignment = VerticalAlignment.Center, Child = count,
+        };
+        AddColumn(header, countPill, 2);
+        var toggle = RowButton(header);
         toggle.Click += (_, _) =>
         {
+            if (!_collapsedWorkspaces.Add(workspaceId))
+                _collapsedWorkspaces.Remove(workspaceId);
             if (FilterBox.Text.Trim().Length != 0)
                 FilterBox.Text = "";
-            if (!_collapsedWorkspaces.Add(workspace.WorkspaceId))
-                _collapsedWorkspaces.Remove(workspace.WorkspaceId);
-            RenderTree();
+            else
+                RenderTree();
         };
-        AddColumn(row, toggle, 1);
+        AddColumn(row, toggle, 0);
 
-        if (_scope is { } scope)
+        Task NewTabAsync() => MutateAsync(scope, () => _client.CreateTabAsync(scope.Id, scope.Generation, workspaceId));
+        var add = IconButton("", "New tab");
+        add.Width = 26;
+        add.Height = 26;
+        RevealOnInteraction(row, add);
+        add.Click += async (_, _) => await NewTabAsync();
+        AddColumn(row, add, 1);
+        var menu = new MenuFlyout();
+        AddMenu(menu, "New Tab", NewTabAsync);
+        AddMenu(menu, "Rename Workspace", async () =>
         {
-            var add = IconButton("\uE710", $"New tab in {workspace.Label}");
-            add.Opacity = 0.55;
-            row.PointerEntered += (_, _) => add.Opacity = 1;
-            row.PointerExited += (_, _) => add.Opacity = 0.55;
-            add.Click += async (_, _) => await MutateAsync(scope,
-                () => _client.CreateTabAsync(scope.Id, scope.Generation, workspace.WorkspaceId));
-            AddColumn(row, add, 2);
-            var menu = new MenuFlyout();
-            AddMenu(menu, "New Tab", () => MutateAsync(scope,
-                () => _client.CreateTabAsync(scope.Id, scope.Generation, workspace.WorkspaceId)));
-            AddMenu(menu, "Rename Workspace", async () =>
-            {
-                var values = await PromptAsync("Rename workspace", "Name", workspace.Label);
-                if (values is { Label.Length: > 0 } result)
-                    await MutateAsync(scope, () => _client.RenameWorkspaceAsync(scope.Id, scope.Generation, workspace.WorkspaceId, result.Label));
-            });
-            AddMenu(menu, "Close Workspace", async () =>
-            {
-                if (await ConfirmAsync("Close workspace?", $"Close {workspace.Label} and all of its panes?"))
-                    await MutateAsync(scope, () => _client.CloseWorkspaceAsync(scope.Id, scope.Generation, workspace.WorkspaceId));
-            });
-            toggle.ContextFlyout = menu;
-        }
-        return row;
+            if (!IsCurrent(scope) || _workspaces.FirstOrDefault(workspace => workspace.WorkspaceId == workspaceId) is not { } workspace)
+                return;
+            var values = await PromptAsync("Rename workspace", "Name", workspace.Label);
+            if (values is { Label.Length: > 0 } result)
+                await MutateAsync(scope, () => _client.RenameWorkspaceAsync(scope.Id, scope.Generation, workspaceId, result.Label));
+        });
+        AddMenu(menu, "Close Workspace", async () =>
+        {
+            if (IsCurrent(scope) && _workspaces.FirstOrDefault(workspace => workspace.WorkspaceId == workspaceId) is { } workspace &&
+                await ConfirmAsync("Close workspace?", $"Close {workspace.Label} and all of its panes?"))
+                await MutateAsync(scope, () => _client.CloseWorkspaceAsync(scope.Id, scope.Generation, workspaceId));
+        });
+        toggle.ContextFlyout = menu;
+        return new(row, toggle, add, chevron, title, branch, count, countPill);
     }
 
-    private FrameworkElement PaneRow(PaneInfo pane)
+    private void UpdateWorkspaceRow(WorkspaceRowView view, WorkspaceInfo workspace, bool expanded, bool themeChanged)
     {
-        bool selected = pane.PaneId == _paneId;
+        var previous = view.State;
+        if (previous is null || themeChanged)
+        {
+            view.CountPill.Background = Brush("SubtleFillColorSecondaryBrush");
+            view.Branch.Foreground = Brush("TextFillColorSecondaryBrush");
+        }
+        if (view.Workspace == workspace && previous?.Expanded == expanded)
+            return;
+
+        view.Workspace = workspace;
+        var state = ($"#{workspace.Number} {workspace.Label}", workspace.GitBranch, workspace.PaneCount, expanded);
+        if (previous == state)
+            return;
+
+        view.State = state;
+        var (title, branch, count, _) = state;
+        if (previous?.Title != title || previous?.Expanded != expanded)
+            AutomationProperties.SetName(view.Toggle, $"{title}, {(expanded ? "expanded" : "collapsed")}");
+        if (previous?.Title != title)
+            SetButtonLabel(view.Add, $"New tab in {workspace.Label}");
+        if (previous?.Expanded != expanded)
+            view.Chevron.Glyph = expanded ? "" : "";
+        if (previous?.Count != count)
+            SetText(view.Count, count.ToString());
+        SetText(view.Title, title);
+        SetText(view.Branch, branch ?? "");
+        SetVisible(view.Branch, !string.IsNullOrWhiteSpace(branch));
+    }
+
+    private PaneRowView CreatePaneRow(ConnectionScope scope, string paneId)
+    {
         var layout = Columns(GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto);
         layout.ColumnSpacing = 7;
-        AddColumn(layout, new Border
-        {
-            Width = 3,
-            Height = 19,
-            Background = selected ? Brush("AccentFillColorDefaultBrush") : new SolidColorBrush(Colors.Transparent),
-            CornerRadius = new CornerRadius(2),
-            VerticalAlignment = VerticalAlignment.Center,
-        }, 0);
-        AddColumn(layout, Icon(AgentGlyph(pane), 16), 1);
-        var labels = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        labels.Children.Add(CompactText(PaneTitle(pane)));
-        labels.Children.Add(CompactText(PaneSubtitle(pane), 11, "TextFillColorSecondaryBrush"));
+        var accent = CreateAccent();
+        var icon = Icon("", 15);
+        var title = CompactText("");
+        var subtitle = CompactText("", 11, "TextFillColorSecondaryBrush");
+        var labels = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        labels.Children.Add(title);
+        labels.Children.Add(subtitle);
+        var dot = StatusDot("");
+        AddColumn(layout, accent, 0);
+        AddColumn(layout, icon, 1);
         AddColumn(layout, labels, 2);
-        AddColumn(layout, StatusDot(pane.AgentStatus), 3);
-        var button = RowButton(layout, $"{PaneTitle(pane)}, {StatusLabel(pane.AgentStatus)}{(selected ? ", selected" : "")}");
-        button.Margin = new Thickness(12, 0, 0, 0);
-        if (selected)
-            button.Background = Brush("SubtleFillColorSecondaryBrush");
-        ToolTipService.SetToolTip(button, $"{PaneTitle(pane)}\n{PaneSubtitle(pane)}\n{StatusLabel(pane.AgentStatus)}");
-        if (_scope is { } scope)
-        {
-            button.Click += async (_, _) => await ChoosePaneAsync(scope, pane.PaneId);
-            button.ContextFlyout = PaneMenu(scope, pane);
-        }
+        AddColumn(layout, dot, 3);
+        var button = CreatePaneButton(scope, paneId, layout);
+        button.Margin = new Thickness(9, 0, 0, 0);
+        var fill = new Border { CornerRadius = new CornerRadius(6), Child = button };
+        return new(fill, button, fill, accent, icon, title, subtitle, dot);
+    }
+
+    private static Border CreateAccent() => new()
+    {
+        Width = 3, Height = 16, CornerRadius = new CornerRadius(2),
+        VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private Button CreatePaneButton(ConnectionScope scope, string paneId, FrameworkElement content)
+    {
+        var button = RowButton(content);
+        button.Click += async (_, _) => await ChoosePaneAsync(scope, paneId);
+        button.ContextFlyout = PaneMenu(scope, paneId);
         return button;
     }
 
-    private MenuFlyout PaneMenu(ConnectionScope scope, PaneInfo pane)
+    private void UpdatePaneRow(PaneRowView view, PaneInfo pane, bool themeChanged)
+    {
+        bool selected = pane.PaneId == _paneId;
+        var previous = view.State;
+        if (previous is null || previous?.Selected != selected || themeChanged)
+        {
+            view.Accent.Background = selected ? Brush("AccentFillColorDefaultBrush") : null;
+            view.Fill.Background = selected ? Brush("SubtleFillColorSecondaryBrush") : null;
+            view.UpdateClose?.Invoke();
+        }
+        if (view.Dot is { } dot && (previous is null || previous?.Status != pane.AgentStatus || themeChanged))
+        {
+            dot.Background = StatusBrush(pane.AgentStatus);
+            if (previous?.Status != pane.AgentStatus)
+                ToolTipService.SetToolTip(dot, StatusLabel(pane.AgentStatus));
+        }
+        if (themeChanged && view.Subtitle is { } subtitle)
+            subtitle.Foreground = Brush("TextFillColorSecondaryBrush");
+        if (view.Pane == pane && previous?.Selected == selected)
+            return;
+
+        view.Pane = pane;
+        var path = view.Subtitle is null ? null : FirstText(pane.ForegroundCwd, pane.Cwd);
+        var state = (Title: PaneTitle(pane), Glyph: AgentGlyph(pane), Selected: selected,
+            Status: view.Dot is null ? null : pane.AgentStatus, Agent: view.Dot is null ? null : AgentName(pane), Path: path);
+        if (previous == state)
+            return;
+
+        view.State = state;
+        SetText(view.Title, state.Title);
+        if (previous?.Glyph != state.Glyph)
+            view.Icon.Glyph = state.Glyph;
+        if (view.Subtitle is { } details && (previous?.Path != path || previous?.Agent != state.Agent))
+            SetText(details, CompactPath(path) ?? state.Agent ?? "");
+        if (previous?.Title != state.Title || previous?.Selected != selected || previous?.Status != state.Status)
+        {
+            var status = state.Status is null ? "" : $", {StatusLabel(state.Status)}";
+            AutomationProperties.SetName(view.Choose, $"{state.Title}{status}{(selected ? ", selected" : "")}");
+        }
+        if (view.Close is { } close && previous?.Title != state.Title)
+            SetButtonLabel(close, $"Close {state.Title} tab");
+        if (view.Dot is not null && (previous?.Title != state.Title || previous?.Path != path ||
+            previous?.Status != state.Status || previous?.Agent != state.Agent))
+            ToolTipService.SetToolTip(view.Choose,
+                $"{state.Title}\n{state.Agent}{(path is null ? "" : $" \u00b7 {path}")}\n{StatusLabel(state.Status)}");
+    }
+
+    private MenuFlyout PaneMenu(ConnectionScope scope, string paneId)
     {
         var menu = new MenuFlyout();
         AddMenu(menu, "Split Vertically", () => MutateAsync(scope,
-            () => _client.SplitPaneAsync(scope.Id, scope.Generation, pane.PaneId, "right")));
+            () => _client.SplitPaneAsync(scope.Id, scope.Generation, paneId, "right")));
         AddMenu(menu, "Split Horizontally", () => MutateAsync(scope,
-            () => _client.SplitPaneAsync(scope.Id, scope.Generation, pane.PaneId, "down")));
+            () => _client.SplitPaneAsync(scope.Id, scope.Generation, paneId, "down")));
         AddMenu(menu, "Rename Pane", async () =>
         {
+            if (!IsCurrent(scope) || _panes.FirstOrDefault(pane => pane.PaneId == paneId) is not { } pane)
+                return;
             var values = await PromptAsync("Rename pane", "Name", pane.Label ?? "");
             if (values is { } result)
-                await MutateAsync(scope, () => _client.RenamePaneAsync(scope.Id, scope.Generation, pane.PaneId,
-                    result.Label));
+                await MutateAsync(scope, () => _client.RenamePaneAsync(scope.Id, scope.Generation, paneId, result.Label));
         });
-        AddMenu(menu, "Copy Pane ID", () => WriteClipboardAsync(pane.PaneId));
+        AddMenu(menu, "Copy Pane ID", () => WriteClipboardAsync(paneId));
         AddMenu(menu, "Close Pane", async () =>
         {
-            if (await ConfirmAsync("Close pane?", $"Close {PaneTitle(pane)}?"))
-                await MutateAsync(scope, () => _client.ClosePaneAsync(scope.Id, scope.Generation, pane.PaneId));
+            if (IsCurrent(scope) && _panes.FirstOrDefault(pane => pane.PaneId == paneId) is { } pane &&
+                await ConfirmAsync("Close pane?", $"Close {PaneTitle(pane)}?"))
+                await MutateAsync(scope, () => _client.ClosePaneAsync(scope.Id, scope.Generation, paneId));
         });
         return menu;
     }
@@ -849,46 +1119,78 @@ public sealed partial class MainWindow : Window
             await SelectPaneAsync(scope, pane, focus: true);
     });
 
-    private void RenderPaneStrip()
+    private void RenderPaneStrip(bool themeChanged = false)
     {
-        PaneStrip.Children.Clear();
-        if (_scope is not { } scope)
-            return;
-        foreach (var id in _openPanes)
+        EnsureRowScope();
+        _pillOrder.Clear();
+        FrameworkElement? selected = null;
+        if (_scope is { } scope)
         {
-            if (_panes.FirstOrDefault(pane => pane.PaneId == id) is not { } pane)
-                continue;
+            foreach (var id in _panePills.Keys.Where(id => !_openPanes.Contains(id)).ToArray())
+                _panePills.Remove(id);
 
-            bool selected = id == _paneId;
-            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            if (selected)
-                content.Children.Add(new Border
-                {
-                    Width = 3, Height = 14, CornerRadius = new CornerRadius(2),
-                    Background = Brush("AccentFillColorDefaultBrush"), VerticalAlignment = VerticalAlignment.Center,
-                });
-            content.Children.Add(Icon(AgentGlyph(pane), 13));
-            var label = CompactText(PaneTitle(pane), 12);
-            label.MaxWidth = 126;
-            content.Children.Add(label);
-
-            var choose = RowButton(content, $"{PaneTitle(pane)}{(selected ? ", selected" : "")}");
-            choose.Click += async (_, _) => await ChoosePaneAsync(scope, id);
-            choose.ContextFlyout = PaneMenu(scope, pane);
-            var close = IconButton("\uE711", $"Close {PaneTitle(pane)} tab");
-            close.Width = 26;
-            close.Height = 26;
-            close.Click += async (_, _) => await ClosePillAsync(scope, id);
-            var pill = new StackPanel { Orientation = Orientation.Horizontal };
-            pill.Children.Add(choose);
-            pill.Children.Add(close);
-            PaneStrip.Children.Add(new Border
+            foreach (var id in _openPanes)
             {
-                CornerRadius = new CornerRadius(6),
-                Background = Brush(selected ? "SubtleFillColorSecondaryBrush" : "CardBackgroundFillColorDefaultBrush"),
-                Child = pill,
+                if (_panes.FirstOrDefault(pane => pane.PaneId == id) is not { } pane)
+                    continue;
+                if (!_panePills.TryGetValue(id, out var pill))
+                    _panePills[id] = pill = CreatePanePill(scope, id);
+                UpdatePaneRow(pill, pane, themeChanged);
+                _pillOrder.Add(pill.Root);
+                if (id == _paneId)
+                    selected = pill.Root;
+            }
+        }
+        ApplyRowOrder(PaneStrip.Children, _visiblePills, _pillOrder);
+        if (ReferenceEquals(_selectedPill, selected))
+            return;
+
+        _selectedPill = selected;
+        if (selected is not null)
+        {
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                if (!_closed && ReferenceEquals(_selectedPill, selected))
+                    selected.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
             });
         }
+    }
+
+    private PaneRowView CreatePanePill(ConnectionScope scope, string id)
+    {
+        var accent = CreateAccent();
+        var icon = Icon("", 13);
+        var title = CompactText("", 12);
+        title.MaxWidth = 122;
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        content.Children.Add(accent);
+        content.Children.Add(icon);
+        content.Children.Add(title);
+        var choose = CreatePaneButton(scope, id, content);
+        choose.Height = 30;
+        var close = IconButton("", "Close tab");
+        close.Width = 24;
+        close.Height = 24;
+        close.Click += async (_, _) => await ClosePillAsync(scope, id);
+        var layout = new StackPanel { Orientation = Orientation.Horizontal };
+        layout.Children.Add(choose);
+        layout.Children.Add(close);
+        var border = new Border { CornerRadius = new CornerRadius(7), Child = layout };
+        var updateClose = RevealOnInteraction(layout, close, () => id == _paneId);
+        return new(border, choose, border, accent, icon, title, Close: close, UpdateClose: updateClose);
+    }
+
+    private static Action RevealOnInteraction(FrameworkElement row, Button button, Func<bool>? alwaysVisible = null)
+    {
+        bool hovered = false;
+        void Update() => button.Opacity = hovered || alwaysVisible?.Invoke() == true ||
+            button.FocusState != FocusState.Unfocused ? 1 : 0;
+        row.PointerEntered += (_, _) => { hovered = true; Update(); };
+        row.PointerExited += (_, _) => { hovered = false; Update(); };
+        button.GotFocus += (_, _) => Update();
+        button.LostFocus += (_, _) => Update();
+        Update();
+        return Update;
     }
 
     private Task ClosePillAsync(ConnectionScope scope, string id) => RunAsync(async () =>
@@ -921,11 +1223,16 @@ public sealed partial class MainWindow : Window
     private static string PaneTitle(PaneInfo pane) =>
         FirstText(pane.Label, pane.TerminalTitleStripped, FolderName(pane.ForegroundCwd ?? pane.Cwd), pane.PaneId) ?? "Pane";
 
-    private static string PaneSubtitle(PaneInfo pane)
+    private static string? CompactPath(string? path)
     {
-        var agent = AgentName(pane);
-        var path = FirstText(pane.ForegroundCwd, pane.Cwd);
-        return path is null ? agent : $"{agent} \u00b7 {path}";
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        var trimmed = path.TrimEnd('/', '\\');
+        int last = trimmed.LastIndexOfAny(['/', '\\']);
+        if (last <= 0)
+            return trimmed.Length == 0 ? path : trimmed[(last + 1)..];
+        int previous = trimmed.LastIndexOfAny(['/', '\\'], last - 1);
+        return trimmed[(previous + 1)..].Replace('\\', '/');
     }
 
     private static string AgentName(PaneInfo pane) => FirstText(pane.DisplayAgent, pane.Agent) ?? "Shell";
@@ -956,11 +1263,13 @@ public sealed partial class MainWindow : Window
 
     private Brush Brush(string key)
     {
-        if (Application.Current.Resources.TryGetValue(key, out var resource) && resource is Brush brush)
+        if (_brushes.TryGetValue(key, out var brush))
             return brush;
+        if (Application.Current.Resources.TryGetValue(key, out var resource) && resource is Brush themeBrush)
+            return _brushes[key] = themeBrush;
 
         bool dark = Shell.ActualTheme == ElementTheme.Dark;
-        return new SolidColorBrush(key switch
+        return _brushes[key] = new SolidColorBrush(key switch
         {
             "AccentFillColorDefaultBrush" => new Windows.UI.ViewManagement.UISettings().GetColorValue(
                 dark ? Windows.UI.ViewManagement.UIColorType.AccentLight2 : Windows.UI.ViewManagement.UIColorType.AccentDark1),
@@ -973,20 +1282,21 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private Brush StatusBrush(string? state) => state switch
+    {
+        "working" or "running" or "connecting" or "reconnecting" => Brush("AccentFillColorDefaultBrush"),
+        "blocked" or "degraded" => Brush("SystemFillColorCautionBrush"),
+        "done" or "ready" => Brush("SystemFillColorSuccessBrush"),
+        "error" or "offline" => Brush("SystemFillColorCriticalBrush"),
+        _ => Brush("TextFillColorTertiaryBrush"),
+    };
+
     private Border StatusDot(string state)
     {
-        var color = state switch
-        {
-            "working" or "running" or "connecting" or "reconnecting" => Brush("AccentFillColorDefaultBrush"),
-            "blocked" or "degraded" => Brush("SystemFillColorCautionBrush"),
-            "done" or "ready" => Brush("SystemFillColorSuccessBrush"),
-            "error" or "offline" => Brush("SystemFillColorCriticalBrush"),
-            _ => Brush("TextFillColorTertiaryBrush"),
-        };
         var dot = new Border
         {
-            Width = 7, Height = 7, CornerRadius = new CornerRadius(4),
-            Background = color, VerticalAlignment = VerticalAlignment.Center,
+            Width = 8, Height = 8, CornerRadius = new CornerRadius(4),
+            Background = StatusBrush(state), VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(1, 0, 2, 0),
         };
         ToolTipService.SetToolTip(dot, StatusLabel(state));
@@ -1022,7 +1332,7 @@ public sealed partial class MainWindow : Window
         grid.Children.Add(element);
     }
 
-    private Button RowButton(FrameworkElement content, string name)
+    private static Button RowButton(FrameworkElement content)
     {
         var button = new Button
         {
@@ -1031,7 +1341,6 @@ public sealed partial class MainWindow : Window
             Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0), Padding = new Thickness(6, 4, 6, 4),
         };
-        AutomationProperties.SetName(button, name);
         return button;
     }
 
@@ -1042,9 +1351,33 @@ public sealed partial class MainWindow : Window
             Content = Icon(glyph, 12),
             Style = (Style)Application.Current.Resources["TitleBarIconButtonStyle"],
         };
+        SetButtonLabel(button, label);
+        return button;
+    }
+
+    private static void SetButtonLabel(Button button, string label)
+    {
         AutomationProperties.SetName(button, label);
         ToolTipService.SetToolTip(button, label);
-        return button;
+    }
+
+    private static void SetText(TextBlock block, string value)
+    {
+        if (block.Text != value)
+            block.Text = value;
+    }
+
+    private static void SetVisible(UIElement element, bool visible)
+    {
+        var value = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (element.Visibility != value)
+            element.Visibility = value;
+    }
+
+    private static void SetEnabled(Control control, bool value)
+    {
+        if (control.IsEnabled != value)
+            control.IsEnabled = value;
     }
 
     private static void AddMenu(MenuFlyout menu, string label, Func<Task> action)
@@ -1067,7 +1400,7 @@ public sealed partial class MainWindow : Window
         }
         var dialog = new ContentDialog
         {
-            Title = title, Content = fields, XamlRoot = Shell.XamlRoot,
+            Title = title, Content = fields,
             PrimaryButtonText = includeDirectory ? "Create" : "Save", CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
@@ -1078,16 +1411,17 @@ public sealed partial class MainWindow : Window
 
     private Task<bool> ConfirmAsync(string title, string message) => ShowDialogAsync(new ContentDialog
     {
-        Title = title, XamlRoot = Shell.XamlRoot, PrimaryButtonText = "Close", CloseButtonText = "Cancel",
+        Title = title, PrimaryButtonText = "Close", CloseButtonText = "Cancel",
         DefaultButton = ContentDialogButton.Close,
         Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap },
     });
 
-    private async Task<bool> ShowDialogAsync(ContentDialog dialog)
+    internal async Task<bool> ShowDialogAsync(ContentDialog dialog)
     {
-        if (_dialogOpen || _closed)
+        if (_activeDialog is not null || _closed || Shell.XamlRoot is not { } root)
             return false;
-        _dialogOpen = true;
+        dialog.XamlRoot = root;
+        _activeDialog = dialog;
         try
         {
             return await dialog.ShowAsync() == ContentDialogResult.Primary;
@@ -1099,7 +1433,8 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            _dialogOpen = false;
+            _activeDialog = null;
+            RestoreFocus();
         }
     }
 
@@ -1146,43 +1481,58 @@ public sealed partial class MainWindow : Window
         var ready = !_switching && state == BridgeConnectionState.Connected && _attachReady;
         var waiting = _switching || state is BridgeConnectionState.Connecting or BridgeConnectionState.Reconnecting;
         var connection = _connections.FirstOrDefault(candidate => candidate.Id == _connectionId);
-        var pane = ready ? _panes.FirstOrDefault(candidate => candidate.PaneId == _paneId) : null;
+        var pane = _panes.FirstOrDefault(candidate => candidate.PaneId == _paneId);
         var workspace = pane is null ? null : _workspaces.FirstOrDefault(candidate => candidate.WorkspaceId == pane.WorkspaceId);
         string stateLabel = _switching ? "Connecting" : state.ToString();
         var principal = FirstText(_client.Principal?.DisplayName, _client.Principal?.UserName);
-        string latency = _client.LatencyMs is { } latencyMs && state == BridgeConnectionState.Connected ? $"{latencyMs} ms" : "";
-        IdentityText.Text = principal is null || state != BridgeConnectionState.Connected
-            ? stateLabel : $"{principal} \u00b7 {FirstText(latency, stateLabel)}";
+        SetText(IdentityText, !_switching && principal is not null && state == BridgeConnectionState.Connected
+            ? $"{principal} · {stateLabel}" : stateLabel);
 
         string server = _serverUrl is null ? "Thyra" : UrlRouting.GetDisplayHost(_serverUrl);
-        ServerStatus.Text = $"{server} \u00b7 {connection?.Label ?? stateLabel}";
-        LatencyStatus.Text = latency;
-        PaneStatus.Text = pane is null ? "" : $"{workspace?.Label} / {PaneTitle(pane)} \u00b7 {StatusLabel(pane.AgentStatus)}";
+        SetText(ServerStatus, $"{server} · {(_switching ? stateLabel : connection?.Label ?? stateLabel)}");
+        string latency = !_switching && state == BridgeConnectionState.Connected && _client.LatencyMs is { } milliseconds
+            ? $"{milliseconds} ms" : "";
+        SetText(LatencyStatus, latency);
+        SetVisible(LatencyBadge, latency.Length > 0);
+        SetText(PaneStatus, pane is null || (!ready && !_showPreviousFrame) ? ""
+            : workspace is null ? PaneTitle(pane) : $"{workspace.Label} / {PaneTitle(pane)}");
         var grid = CurrentGrid();
-        GridStatus.Text = $"{grid.Columns} \u00d7 {grid.Rows}";
-        FontStatus.Content = $"{Settings.TerminalFontSize:0.#} pt";
-        RendererStatus.Text = TerminalView.RendererSummary;
-        ToolTipService.SetToolTip(RendererStatus, RendererStatus.Text);
+        SetText(GridStatus, $"{grid.Columns} × {grid.Rows}");
+        var font = $"{Settings.TerminalFontSize:0.#} pt";
+        if (!Equals(FontStatus.Content, font))
+            FontStatus.Content = font;
+        UpdateRendererStatus(TerminalView.RendererSummary);
 
-        TerminalView.IsEnabled = ready && !_settingsOpen;
-        PromptText.IsEnabled = ready && !_settingsOpen;
-        PromptSend.IsEnabled = ready && !_promptSending && !_settingsOpen;
-        NewWorkspace.IsEnabled = !_switching && state == BridgeConnectionState.Connected && _scope is not null;
+        SetEnabled(TerminalView, ready && !_settingsOpen);
+        SetEnabled(PromptText, ready && !_settingsOpen);
+        SetEnabled(PromptSend, ready && !_promptSending && !_settingsOpen);
+        SetEnabled(NewWorkspace, !_switching && state == BridgeConnectionState.Connected && _scope is not null);
 
-        ConnectionOverlay.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
-        ConnectionProgress.IsActive = !ready && waiting;
-        ConnectionProgress.Visibility = ConnectionProgress.IsActive ? Visibility.Visible : Visibility.Collapsed;
-        QuickConnectButton.IsEnabled = !_switching;
-        OverlayTitle.Text = state == BridgeConnectionState.Connected && !_switching
+        SetVisible(ConnectionOverlay, !ready && !(_showPreviousFrame && !waiting && state == BridgeConnectionState.Connected));
+        if (ConnectionProgress.IsActive != (!ready && waiting))
+            ConnectionProgress.IsActive = !ready && waiting;
+        SetVisible(ConnectionProgress, ConnectionProgress.IsActive);
+        SetEnabled(QuickConnectButton, !_switching);
+        SetText(OverlayTitle, state == BridgeConnectionState.Connected && !_switching
             ? _connectionError is not null ? "Unable to open terminal"
                 : connection is not null && !IsReady(connection) ? "Herdr connection unavailable"
                 : _panes.Count != 0 ? "Select a pane" : "No panes available"
             : waiting ? "Connecting to Thyra"
-                : state == BridgeConnectionState.Error ? "Could not connect" : "Connect to Thyra";
-        OverlayDetails.Text = FirstText(_connectionError, _client.LastError, connection?.ErrorMessage)
+                : state == BridgeConnectionState.Error ? "Could not connect" : "Connect to Thyra");
+        SetText(OverlayDetails, FirstText(_connectionError, _client.LastError, connection?.ErrorMessage)
             ?? (state == BridgeConnectionState.Connected && !_switching
                 ? _panes.Count != 0 ? "Choose a pane in the sidebar." : "Choose a ready Herdr connection or create a workspace."
-                : "Enter a Thyra server address or choose a saved server.");
+                : "Enter a Thyra server address or choose a saved server."));
+    }
+
+    private void UpdateRendererStatus(string summary)
+    {
+        if (RendererStatus.Text == summary)
+            return;
+        RendererStatus.Text = summary;
+        ToolTipService.SetToolTip(RendererStatus, summary);
+        if (_settingsOpen)
+            SettingsPanel.RefreshDiagnostics();
     }
 
     private TerminalThemePalette ResolvePalette() => TerminalThemePresets.Resolve(Settings.TerminalThemeId, _app.ThemeWatcher.IsDark);
@@ -1204,7 +1554,7 @@ public sealed partial class MainWindow : Window
         }
 
         MainSplitView.IsPaneOpen = Settings.SidebarOpen;
-        MainSplitView.OpenPaneLength = Math.Clamp(Settings.SidebarWidth, 220, 440);
+        MainSplitView.OpenPaneLength = Math.Clamp(Settings.SidebarWidth, 220, MaxSidebarWidth());
         PromptToggle.IsChecked = Settings.ShowQuickPromptBar;
         QuickPromptBar.Visibility = Settings.ShowQuickPromptBar ? Visibility.Visible : Visibility.Collapsed;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -1212,17 +1562,19 @@ public sealed partial class MainWindow : Window
 
         var palette = ResolvePalette();
         var appearance = (Settings.TerminalFontFamily, Settings.TerminalFontSize,
-            Settings.TerminalLineHeight, Settings.TerminalBackgroundOpacity);
+            Settings.TerminalLineHeight, Settings.TerminalBackgroundOpacity, Settings.TerminalEnableLigatures,
+            Settings.TerminalClearType, Settings.TerminalRenderMode);
         bool paletteChanged = _palette != palette;
         if (paletteChanged || _terminalAppearance != appearance)
         {
             _palette = palette;
             _terminalAppearance = appearance;
             TerminalView.ApplyAppearance(palette, appearance.TerminalFontFamily, appearance.TerminalFontSize,
-                appearance.TerminalLineHeight, appearance.TerminalBackgroundOpacity);
+                appearance.TerminalLineHeight, appearance.TerminalBackgroundOpacity, appearance.TerminalEnableLigatures,
+                appearance.TerminalClearType, appearance.TerminalRenderMode);
             if (paletteChanged)
             {
-                if (_attachment is { } target)
+                if (_activeTarget is { } target)
                     _ = RunAsync(() => IsCurrent(target) ? AttachAsync(target with { }, focus: false) : Task.CompletedTask);
             }
         }
@@ -1259,9 +1611,10 @@ public sealed partial class MainWindow : Window
 
     internal void ShowSettings()
     {
-        if (_settingsOpen)
+        if (_settingsOpen || _activeDialog is not null)
             return;
         _settingsOpen = true;
+        _pendingScrollLines = 0;
         MainSplitView.IsEnabled = false;
         SettingsLayer.Visibility = Visibility.Visible;
         SettingsPanel.Open();
@@ -1270,7 +1623,7 @@ public sealed partial class MainWindow : Window
 
     internal void HideSettings(bool restoreTerminalFocus = true)
     {
-        if (!_settingsOpen)
+        if (!_settingsOpen || _activeDialog is not null)
             return;
         _settingsOpen = false;
         SettingsPanel.Dismiss();
@@ -1283,7 +1636,7 @@ public sealed partial class MainWindow : Window
 
     private void RestoreFocus()
     {
-        if (_attachReady && _active && !_settingsOpen && !_dialogOpen && !_closed)
+        if (_attachReady && _active && !_settingsOpen && _activeDialog is null && !_closed)
             TerminalView.FocusTerminal();
     }
 
@@ -1325,7 +1678,7 @@ public sealed partial class MainWindow : Window
 
     private async Task SendPromptAsync()
     {
-        if (_promptSending || _attachment is not { } target || !_attachReady)
+        if (_promptSending || InteractiveTarget() is not { } target)
             return;
         var text = PromptText.Text;
         if (string.IsNullOrWhiteSpace(text))
@@ -1337,7 +1690,7 @@ public sealed partial class MainWindow : Window
         {
             await RunAsync(async () =>
             {
-                if (!IsCurrent(target))
+                if (!ReferenceEquals(InteractiveTarget(), target))
                     return;
                 await _client.SendPaneTextAsync(target.Scope.Id, target.Scope.Generation, target.PaneId, text);
                 if (!_closed && IsCurrent(target) && PromptText.Text == text)
@@ -1362,22 +1715,27 @@ public sealed partial class MainWindow : Window
 
     private void ShellKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (args.Key == VirtualKey.F11)
-        {
-            var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
-            var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
-            var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
-            if (!ctrl && !shift && !alt)
-            {
-                args.Handled = true;
-                ToggleFullscreen();
-            }
-        }
-        else if (args.Key == VirtualKey.Escape && _settingsOpen)
-        {
-            args.Handled = true;
+        const VirtualKey comma = (VirtualKey)0xBC;
+        const VirtualKey backslash = (VirtualKey)0xDC;
+        if (_activeDialog is not null)
+            return;
+
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+        var alt = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu).HasFlag(CoreVirtualKeyStates.Down);
+
+        if (args.Key == VirtualKey.Escape && _settingsOpen)
             HideSettings();
-        }
+        else if (args.Key == VirtualKey.F11 && !ctrl && !shift && !alt)
+            ToggleFullscreen();
+        else if (ctrl && !alt && ((!shift && args.Key == backslash) || (shift && args.Key == VirtualKey.B)))
+            ToggleSidebar();
+        else if (ctrl && !alt && !shift && args.Key == comma)
+            ShowSettings();
+        else
+            return;
+
+        args.Handled = true;
     }
 
     private async void NewWorkspaceClicked(object sender, RoutedEventArgs args)
@@ -1390,14 +1748,16 @@ public sealed partial class MainWindow : Window
                 FirstText(result.Label), result.Cwd));
     }
 
-    private void ToggleSidebar(object sender, RoutedEventArgs args)
+    private void ToggleSidebarClicked(object sender, RoutedEventArgs args) => ToggleSidebar();
+
+    private void ToggleSidebar()
     {
         Settings.SidebarOpen = !MainSplitView.IsPaneOpen;
         _app.SettingsChanged();
     }
 
     private void SidebarDragDelta(object sender, DragDeltaEventArgs args) =>
-        MainSplitView.OpenPaneLength = Math.Clamp(MainSplitView.OpenPaneLength + args.HorizontalChange, 220, 440);
+        MainSplitView.OpenPaneLength = Math.Clamp(MainSplitView.OpenPaneLength + args.HorizontalChange, 220, MaxSidebarWidth());
 
     private void SidebarDragCompleted(object sender, DragCompletedEventArgs args)
     {
@@ -1485,10 +1845,14 @@ public sealed partial class MainWindow : Window
     private async void WindowClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        if (Shell.XamlRoot is { } root)
+            root.Changed -= XamlRootChanged;
         _topologyDebounce.Stop();
         _reconcile.Stop();
         _resize.Stop();
         SettingsPanel.Dismiss();
+        _activeDialog?.Hide();
+        ClearAttachment();
         TerminalView.DisposeTerminal();
         var shutdown = _client.DisposeAsync();
         _app.WindowClosed(this);
@@ -1520,13 +1884,38 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    private void XamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => UpdateLayoutMetrics();
+
+    private double MaxSidebarWidth()
+    {
+        double width = Shell.ActualWidth;
+        return width > 0 ? Math.Clamp(width - (width < 540 ? 72 : 300), 220, 440) : 440;
+    }
+
     private void UpdateLayoutMetrics()
     {
         double scale = Shell.XamlRoot?.RasterizationScale ?? 1;
         double inset = AppWindowTitleBar.IsCustomizationSupported() &&
             AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen ? AppWindow.TitleBar.RightInset / scale : 0;
-        CaptionInset.Width = new GridLength(inset);
-        SettingsFrame.Width = Math.Min(720, Shell.ActualWidth);
+        var captionWidth = new GridLength(inset);
+        if (CaptionInset.Width != captionWidth)
+            CaptionInset.Width = captionWidth;
+        SetVisible(CaptionDivider, inset > 0);
+        SetVisible(BrandBadge, Shell.ActualWidth >= 600);
+        double serverWidth = Math.Clamp(Shell.ActualWidth - inset - (BrandBadge.Visibility == Visibility.Visible ? 315 : 250), 72, 165);
+        if (ServerSwitcher.MaxWidth != serverWidth)
+            ServerSwitcher.MaxWidth = serverWidth;
+
+        var splitMode = Shell.ActualWidth < 540 ? SplitViewDisplayMode.Overlay : SplitViewDisplayMode.Inline;
+        if (MainSplitView.DisplayMode != splitMode)
+            MainSplitView.DisplayMode = splitMode;
+        SetVisible(SidebarOverlayBackground, splitMode == SplitViewDisplayMode.Overlay);
+        double sidebarWidth = Math.Clamp(Settings.SidebarWidth, 220, MaxSidebarWidth());
+        if (MainSplitView.OpenPaneLength != sidebarWidth)
+            MainSplitView.OpenPaneLength = sidebarWidth;
+        double settingsWidth = Math.Min(720, Shell.ActualWidth);
+        if (SettingsFrame.Width != settingsWidth)
+            SettingsFrame.Width = settingsWidth;
     }
 
     private void UpdateCaptionColors()

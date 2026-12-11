@@ -19,8 +19,8 @@ public sealed partial class SettingsPage : UserControl
     private CancellationTokenSource? _serverProbes;
     private bool _syncing;
     private bool _active;
-    private bool _editOpen;
     private Storyboard? _openingAnimation;
+    private readonly DispatcherTimer _diagnosticsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private AppSettings Settings => _window.Settings;
 
     public SettingsPage() => InitializeComponent();
@@ -43,11 +43,14 @@ public sealed partial class SettingsPage : UserControl
             40, 100, 1, () => Settings.TerminalBackgroundOpacity * 100,
             value => Settings.TerminalBackgroundOpacity = value / 100, value => $"{value:0}%");
 
+        AddChoice(TerminalCards, "\uE7F4", "Rendering engine", "Choose how the terminal draws text and graphics.",
+            ["Auto (GPU + CPU fallback)", "GPU (Direct2D)", "CPU (Power Saver)"],
+            () => (int)Settings.TerminalRenderMode, value => Settings.TerminalRenderMode = (TerminalRenderMode)value);
         var font = new ComboBox
         {
             IsEditable = true,
             MinWidth = 160,
-            ItemsSource = new[] { "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas" },
+            ItemsSource = new[] { "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "Fira Code", "Consolas", "Sarasa Mono SC" },
         };
         AutomationProperties.SetName(font, "Terminal font family");
         _sync.Add(() =>
@@ -72,6 +75,10 @@ public sealed partial class SettingsPage : UserControl
             10, 24, 1, () => Settings.TerminalFontSize, value => Settings.TerminalFontSize = value, value => $"{value:0} pt");
         AddSlider(TerminalCards, "\uE8E4", "Line height", "Set the spacing between lines.",
             1, 1.6, 0.05, () => Settings.TerminalLineHeight, value => Settings.TerminalLineHeight = value, value => $"{value:0.00}");
+        AddToggle(TerminalCards, "\uE8A1", "Programming ligatures", "Use the font's combined glyphs for programming operators.",
+            () => Settings.TerminalEnableLigatures, value => Settings.TerminalEnableLigatures = value);
+        AddToggle(TerminalCards, "\uE790", "ClearType text rendering", "Use ClearType on opaque backgrounds and grayscale over Mica.",
+            () => Settings.TerminalClearType, value => Settings.TerminalClearType = value);
         AddToggle(TerminalCards, "\uE8BD", "Show quick prompt bar", "Send text to the selected pane from below the terminal.",
             () => Settings.ShowQuickPromptBar, value => Settings.ShowQuickPromptBar = value);
 
@@ -97,13 +104,17 @@ public sealed partial class SettingsPage : UserControl
                 Process.Start(new ProcessStartInfo(SettingsStore.DefaultAppDataDir) { UseShellExecute = true });
                 return Task.CompletedTask;
             });
-        DiagnosticCards.Children.Add(MakeCard("\uE946", $"Thyra {App.Version}", "Alacritty Core + Direct3D 11 / Direct2D GPU", null));
+        DiagnosticCards.Children.Add(MakeCard("\uE946", $"Thyra {App.Version}", "Windows desktop client", null));
+        _diagnosticsTimer.Tick += (_, _) => RefreshDiagnostics();
         SyncControls();
     }
 
     internal void Open()
     {
         _active = true;
+        RefreshDiagnostics();
+        _diagnosticsTimer.Start();
+        StopOpeningAnimation();
         SettingsScroll.ChangeView(null, 0, null, disableAnimation: true);
         SyncControls();
         RefreshServers();
@@ -115,11 +126,13 @@ public sealed partial class SettingsPage : UserControl
                 To = 0,
                 Duration = new Duration(TimeSpan.FromMilliseconds(180)),
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop,
             };
             Storyboard.SetTarget(slide, SlideOffset);
             Storyboard.SetTargetProperty(slide, "X");
             _openingAnimation = new Storyboard();
             _openingAnimation.Children.Add(slide);
+            _openingAnimation.Completed += OpeningAnimationCompleted;
             _openingAnimation.Begin();
         }
         DispatcherQueue.TryEnqueue(() =>
@@ -132,9 +145,34 @@ public sealed partial class SettingsPage : UserControl
     internal void Dismiss()
     {
         _active = false;
-        _openingAnimation?.Stop();
-        _openingAnimation = null;
+        _diagnosticsTimer.Stop();
+        StopOpeningAnimation();
         CancelProbes();
+    }
+
+    private void OpeningAnimationCompleted(object? sender, object args) => StopOpeningAnimation();
+
+    private void StopOpeningAnimation()
+    {
+        if (_openingAnimation is { } animation)
+        {
+            animation.Completed -= OpeningAnimationCompleted;
+            animation.Stop();
+            _openingAnimation = null;
+        }
+        SlideOffset.X = 0;
+    }
+
+    internal void RefreshDiagnostics()
+    {
+        if (!_active)
+            return;
+        var summary = _window.TerminalDiagnostics;
+        var memory = $"Working set: {Environment.WorkingSet / (1024 * 1024)} MB";
+        if (RendererDiagnostics.Text != summary)
+            RendererDiagnostics.Text = summary;
+        if (MemoryDiagnostics.Text != memory)
+            MemoryDiagnostics.Text = memory;
     }
 
     internal void SyncControls()
@@ -245,14 +283,13 @@ public sealed partial class SettingsPage : UserControl
 
     private async Task EditServerAsync(ServerProfile? profile)
     {
-        if (_editOpen)
+        if (!_active)
             return;
-        _editOpen = true;
         try
         {
             var dialog = new ServerEditorDialog(profile, Settings.Servers.Count == 0 ||
-                (profile?.IsDefault == true && Settings.Servers.Count == 1)) { XamlRoot = XamlRoot };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary || dialog.Result is not { } result)
+                (profile?.IsDefault == true && Settings.Servers.Count == 1));
+            if (!await _window.ShowDialogAsync(dialog) || dialog.Result is not { } result)
                 return;
 
             var index = profile is null ? -1 : Settings.Servers.FindIndex(server => server.Id == profile.Id);
@@ -277,10 +314,6 @@ public sealed partial class SettingsPage : UserControl
         {
             Debug.WriteLine(exception);
             _window.ReportStatus("Could not edit the server.", InfoBarSeverity.Warning);
-        }
-        finally
-        {
-            _editOpen = false;
         }
     }
 
@@ -408,6 +441,18 @@ public sealed partial class SettingsPage : UserControl
         {
             Grid.SetColumn(control, 2);
             grid.Children.Add(control);
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.SizeChanged += (_, args) =>
+            {
+                bool stacked = args.NewSize.Width < 420;
+                int row = stacked ? 1 : 0;
+                if (Grid.GetRow(control) == row)
+                    return;
+                Grid.SetRow(control, row);
+                Grid.SetColumn(control, stacked ? 1 : 2);
+                grid.RowSpacing = stacked ? 8 : 0;
+            };
         }
 
         return new Border
