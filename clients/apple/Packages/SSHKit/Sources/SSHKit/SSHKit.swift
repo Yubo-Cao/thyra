@@ -28,7 +28,8 @@ public struct HostKeyConfirmation: Sendable, Equatable {
     public var fingerprintSHA256: String
     /// The previously trusted fingerprint when the key changed.
     public var previousFingerprint: String?
-    public init(host: String, port: Int, keyType: String, fingerprintSHA256: String, previousFingerprint: String? = nil) {
+    public init(host: String, port: Int, keyType: String, fingerprintSHA256: String, previousFingerprint: String? = nil)
+    {
         self.host = host
         self.port = port
         self.keyType = keyType
@@ -37,33 +38,21 @@ public struct HostKeyConfirmation: Sendable, Equatable {
     }
 }
 
-/// Builds `ssh` sessions. TODO(SSHKit agent): implement.
+/// Builds SSH sessions using the same credential and trust stores as tunnels and SFTP.
 public struct SSHSessionProvider: SessionProvider {
     public let kind = SessionDescriptor.Kind.ssh
     public let source: any SSHProfileSource
-    public init(source: any SSHProfileSource) { self.source = source }
+    public let keys: KeyStore
+    public let knownHosts: KnownHosts
+    public init(source: any SSHProfileSource) { self.init(source: source, keys: .shared, knownHosts: .shared) }
+    public init(source: any SSHProfileSource, keys: KeyStore, knownHosts: KnownHosts) {
+        self.source = source
+        self.keys = keys
+        self.knownHosts = knownHosts
+    }
 
     @MainActor public func makeSession(for descriptor: SessionDescriptor) throws -> any TerminalSession {
-        throw SSHError.notImplemented
+        guard descriptor.kind == .ssh, descriptor.profileID != nil else { throw SSHError.unknownProfile }
+        return SSHShellSession(descriptor: descriptor, source: source, keys: keys, knownHosts: knownHosts)
     }
-}
-
-public enum SSHError: Error, Equatable, Sendable {
-    case notImplemented
-    case unknownProfile
-    case authenticationFailed(String)
-    case hostKeyRejected
-    case disconnected(String)
-}
-
-/// Port forwards and VS Code for one host, independent of any terminal. TODO(SSHKit agent): implement.
-public actor SSHTunnels {
-    public init(source: any SSHProfileSource) {}
-    /// Starts `ssh -L` for the forward; returns the bound local port.
-    public func start(_ forward: PortForward, profileID: UUID) async throws -> Int { throw SSHError.notImplemented }
-    public func stop(localPort: Int) async {}
-    /// Runs the profile's VS Code command (or the default) on the remote if nothing listens yet, forwards
-    /// its port, waits until it answers HTTP, and returns the local URL.
-    public func openVSCode(profileID: UUID) async throws -> URL { throw SSHError.notImplemented }
-    public func activeForwards() async -> [(profileID: UUID, forward: PortForward)] { [] }
 }
