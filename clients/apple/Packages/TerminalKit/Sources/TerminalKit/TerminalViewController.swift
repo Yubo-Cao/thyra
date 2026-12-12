@@ -51,6 +51,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         status.font = .preferredFont(forTextStyle: .footnote)
         status.adjustsFontForContentSizeCategory = true
         status.lineBreakMode = .byTruncatingTail
+        status.numberOfLines = 3
+        reconnect.setContentCompressionResistancePriority(.required, for: .horizontal)
         status.accessibilityTraits.insert(.updatesFrequently)
         reconnect.setTitle("Reconnect", for: .normal)
         reconnect.addAction(UIAction { [weak self] _ in self?.onEvent(Self.reconnectRequested) }, for: .touchUpInside)
@@ -315,7 +317,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             grid?.cancelRepeat()
             grid?.programStatusProcessExited()
             grid?.resetMousePointerShapes()
-            status.text = ["[exited]", reason ?? code.map { "code \($0)" }].compactMap { $0 }.joined(separator: " ")
+            let exit = SessionExit(kind: session.descriptor.kind, code: code, reason: reason)
+            exit.log()
+            status.text = "[exited] " + exit.message
             badge.isHidden = false
             reconnect.isHidden = false
             UIAccessibility.post(notification: .announcement, argument: status.text)
