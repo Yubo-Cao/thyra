@@ -118,6 +118,8 @@ const agentSessions = createAgentSessionService({
 const handleRpc = createRpcDispatcher({
   ...registry,
   ...sessions,
+  remoteMic,
+  localConnections: connections.localConnections,
   logger,
   clientIdentity: accounts.clientIdentity,
   accessControl: accounts.accessControl,

@@ -1,3 +1,5 @@
+import { MIC_OP, micPacket } from "../../../shared/remoteMic";
+import { createMicChannels } from "../voice/mic-channels";
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { LOCAL_PRINCIPAL } from "../auth/principal";
@@ -42,7 +44,23 @@ function harness() {
   const ws = {} as Ws;
   const clients = new Set<Ws>([ws]);
   const socketPresence = new Map<Ws, unknown>();
+  const micChannels = createMicChannels();
+  const micEvents: unknown[] = [];
+  const localConnections = new Set(["local"]);
   const services = {
+    micChannels,
+    localConnections,
+    remoteMic: {
+      status: async () => ({ available: true, dictation: true }),
+      open: (_peer: unknown, opts: unknown) => {
+        micEvents.push(opts);
+        return {
+          audio: (bytes: Uint8Array) => micEvents.push([...bytes]),
+          control: (text: string) => micEvents.push(text),
+          close: () => micEvents.push("close"),
+        };
+      },
+    },
     clients,
     socketPrincipals: new WeakMap([[ws, LOCAL_PRINCIPAL]]),
     participantIds: new WeakMap([[ws, "web-1"]]),
@@ -83,6 +101,9 @@ function harness() {
   return {
     ws,
     sent,
+    micChannels,
+    micEvents,
+    localConnections,
     acks,
     terminalRpcs,
     forgotten,
@@ -216,4 +237,56 @@ test("a failed collaboration.leave does not revive a closed socket's presence", 
     connection_id: "local",
   });
   expect(h.socketPresence.has(h.ws)).toBe(false);
+});
+
+const micRequest = {
+  method: "terminal.remote_mic",
+  id: "mic",
+  connection_id: "local",
+  connection_generation: 1,
+  params: { terminal_id: "t1" },
+};
+
+test("a mic grant starts once, on its own bridge, and disconnect releases it", async () => {
+  const h = harness();
+  await h.send(micRequest);
+  const { channel } = h.sent[0].result;
+  const start = micPacket(channel, MIC_OP.start);
+  const audio = micPacket(channel, MIC_OP.audio, new Uint8Array([0, 255]));
+  h.micChannels.receive({}, start);
+  h.micChannels.receive(h.ws, audio);
+  expect(h.micEvents).toEqual([]);
+  h.micChannels.receive(h.ws, start);
+  h.micChannels.receive(h.ws, start);
+  h.micChannels.receive({}, audio);
+  h.micChannels.receive(h.ws, micPacket(channel + 1, MIC_OP.close));
+  h.micChannels.receive(h.ws, audio);
+  h.micChannels.receive(h.ws, micPacket(channel, MIC_OP.stop));
+  h.micChannels.disconnect(h.ws);
+  h.micChannels.receive(h.ws, audio);
+  expect(h.micEvents).toEqual([
+    { dictate: false },
+    [0, 255],
+    '{"type":"stop"}',
+    "close",
+  ]);
+  expect(h.terminalRpcs).toEqual([]);
+});
+
+test("mic grants enforce locality and expire with their connection generation", async () => {
+  const h = harness();
+  h.localConnections.clear();
+  await h.send(micRequest);
+  expect(h.sent[0].error.message).toContain("Thyra host");
+  await h.send({
+    ...micRequest,
+    params: { ...micRequest.params, mode: "dictate" },
+  });
+  h.retire();
+  h.micChannels.receive(
+    h.ws,
+    micPacket(h.sent[1].result.channel, MIC_OP.start),
+  );
+  expect(h.micEvents).toEqual([]);
+  expect(h.sent[2].control.code).toBe(4101);
 });

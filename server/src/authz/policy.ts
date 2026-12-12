@@ -285,6 +285,7 @@ export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   // devices other than a pane's display owner (see terminal.display).
   "terminal.focus": write(r.terminal, { writer: "control" }),
   "terminal.input": write(r.terminal, { writer: "input" }),
+  "terminal.remote_mic": write(r.terminal, { writer: "input" }),
   "terminal.key": write(r.terminal, { writer: "input" }),
   "terminal.resize": write(r.terminal, { writer: "control" }),
   // Pin a pane's size to this device, take it here, or release it.

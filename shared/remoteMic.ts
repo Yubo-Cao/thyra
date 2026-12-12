@@ -1,11 +1,11 @@
 /**
- * The host-microphone stream (`/ws/mic`): a browser on another computer
+ * The host-microphone stream (`terminal.remote_mic` or `/ws/mic`): a browser on another computer
  * speaks into a virtual PipeWire source on the Thyra host, which agents'
  * own voice input (Claude Code's `/voice`) records as the default mic.
  *
  * Browser to bridge: binary frames of 16 kHz mono signed 16-bit
  * little-endian PCM, any whole number of samples up to `MAX_FRAME_BYTES`.
- * Closing the socket ends the stream.
+ * Closing the channel or socket ends the stream.
  *
  * Bridge to browser: JSON text frames (`RemoteMicServerMessage`). Audio is
  * dropped until `ready`, which the bridge sends once the virtual source is
@@ -109,5 +109,18 @@ export function floatToS16le(samples: Float32Array): Uint8Array<ArrayBuffer> {
       true,
     );
   }
+  return bytes;
+}
+
+/** On the ordered bridge, tag each binary frame with its socket-local take.
+ * The leading zero distinguishes it from a binary JSON RPC envelope. */
+export const MIC_OP = { start: 1, audio: 2, stop: 3, close: 4 } as const;
+export const MIC_HEADER_BYTES = 6;
+
+export function micPacket(id: number, op: number, audio?: Uint8Array) {
+  const bytes = new Uint8Array(MIC_HEADER_BYTES + (audio?.length ?? 0));
+  bytes[1] = op;
+  new DataView(bytes.buffer).setUint32(2, id);
+  if (audio) bytes.set(audio, MIC_HEADER_BYTES);
   return bytes;
 }

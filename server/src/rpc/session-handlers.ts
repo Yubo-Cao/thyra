@@ -275,11 +275,58 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
   }
 }
 
+/** Authorize on every press, including on already connected RTC channels. */
+async function remoteMicChannel(ctx: ConnectionRpcContext) {
+  const { ws, params, id, requestIsCurrent, sendError, sendReply } = ctx;
+  const { remoteMic, localConnections, micChannels, clients, safeSend } =
+    ctx.services;
+  const dictate = params.mode === "dictate";
+  const local = () => dictate || localConnections.has(ctx.connectionId ?? "");
+  if (!local())
+    return sendError(
+      ctx.method,
+      new Error("this pane does not run on the Thyra host"),
+    );
+  const status = await remoteMic.status();
+  if (!status.available || (dictate && !status.dictation))
+    return sendError(
+      ctx.method,
+      new Error(status.reason ?? "host microphone unavailable"),
+    );
+  if (!clients.has(ws)) return;
+  if (!requestIsCurrent())
+    return sendError(ctx.method, new Error("connection changed"));
+  const channel = micChannels.grant(ws, (channel) => {
+    const notify = (event: object) =>
+      safeSend(
+        ws,
+        JSON.stringify({ control: { type: "remote_mic", channel, ...event } }),
+        "remote-mic",
+      );
+    if (!requestIsCurrent() || !local()) {
+      notify({ code: 4101, reason: "connection changed" });
+      return null;
+    }
+    return remoteMic.open(
+      {
+        send: (message) => notify({ message }),
+        close: (code, reason) => {
+          micChannels.ended(ws, channel);
+          notify({ code, reason });
+        },
+      },
+      { dictate },
+    );
+  });
+  sendReply({ id, result: { channel } }, ctx.method);
+}
+
 /** Terminals, panes and presence of one connection's session. */
 export const sessionRpcMethods: Record<
   string,
   RpcHandler<ConnectionRpcContext>
 > = {
+  "terminal.remote_mic": remoteMicChannel,
   "tab.create": createTabOrWorkspace,
   "workspace.create": createTabOrWorkspace,
 };

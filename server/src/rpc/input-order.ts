@@ -25,6 +25,8 @@ export function inputOrderKey(
   message: unknown,
 ): string | null {
   if (!method) return null;
+  // A delayed permission check must not replace a newer mic grant.
+  if (method === "terminal.remote_mic") return `mic\0${client}`;
   const params = (message as { params?: Record<string, unknown> } | null)
     ?.params;
   if (PANE_INPUT_METHODS.has(method)) {

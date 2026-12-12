@@ -188,6 +188,10 @@ export function createSocketTransports(deps: {
         return;
       }
       if (!clients.has(ws)) return;
+      if (typeof message !== "string" && message[0] === 0) {
+        deps.registry.micChannels.receive(ws, message);
+        return;
+      }
       const text = typeof message === "string" ? message : message.toString();
       const parsedMessage = parseRpcMessage(text);
       const { id, method, connectionId, connectionGeneration } =
@@ -298,6 +302,8 @@ export function createSocketTransports(deps: {
     logger: logger.child("rtc"),
     handlers: {
       open: (socket) => websocketHandlers.open?.(asServerSocket(socket)),
+      binary: (socket, bytes) =>
+        websocketHandlers.message(asServerSocket(socket), Buffer.from(bytes)),
       message: (socket, message) =>
         websocketHandlers.message(asServerSocket(socket), message),
       close: (socket, code, reason) =>

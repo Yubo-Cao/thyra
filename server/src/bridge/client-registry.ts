@@ -1,3 +1,4 @@
+import { createMicChannels } from "../voice/mic-channels";
 import type { ServerWebSocket } from "bun";
 import type { Principal } from "../auth/principal";
 import type { ConnectionManager } from "../connections/manager";
@@ -34,6 +35,7 @@ export function createClientRegistry(deps: {
   connectionManager: () => ConnectionManager<LegacyConnectionRuntime>;
 }) {
   const { logger } = deps;
+  const micChannels = createMicChannels();
   const clients = new Set<ServerWebSocket<unknown>>();
   /** Agent-browser VNC sockets: outside `clients`, no RPC or events. */
   const vncSockets = new Map<
@@ -181,6 +183,7 @@ export function createClientRegistry(deps: {
       client: clientLabel(ws),
       viewedTerminals,
     };
+    micChannels.disconnect(ws);
     clients.delete(ws);
     leaveSocketPresence(ws);
     deps.clientIdentity().detach(ws);
@@ -231,6 +234,7 @@ export function createClientRegistry(deps: {
     clients,
     vncSockets,
     micSockets,
+    micChannels,
     vscodeSockets,
     socketPrincipals,
     participantPrincipals,

@@ -268,10 +268,15 @@ export interface TerminalClosedPush {
   replacement_terminal_id?: string;
 }
 
-export interface BridgeControlMsg {
-  type: "pause_connection";
-  reason?: string;
-}
+export type BridgeControlMsg =
+  | { type: "pause_connection"; reason?: string }
+  | {
+      type: "remote_mic";
+      channel: number;
+      message?: string;
+      code?: number;
+      reason?: string;
+    };
 
 type Pending = {
   resolve: (v: any) => void;
@@ -517,6 +522,23 @@ export class Bridge {
 
   get transport() {
     return this._transport;
+  }
+
+  /** Binary streams are scoped to the socket that authorized them. */
+  binaryChannel() {
+    const ws = this.ws;
+    if (
+      !ws ||
+      !this.helloAcceptedForSocket ||
+      this.swapHelloTimer ||
+      ws.readyState !== WebSocket.OPEN
+    )
+      return null;
+    return {
+      current: () => ws === this.ws && ws.readyState === WebSocket.OPEN,
+      bufferedAmount: () => ws.bufferedAmount,
+      send: (bytes: Uint8Array<ArrayBuffer>) => ws.send(bytes),
+    };
   }
 
   private setTransport(transport: BridgeTransport) {

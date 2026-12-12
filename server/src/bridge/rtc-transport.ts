@@ -205,6 +205,7 @@ export class RtcSocket<Data> {
 export interface RtcSocketHandlers<Data> {
   open(socket: RtcSocket<Data>): void;
   message(socket: RtcSocket<Data>, message: string): void;
+  binary?(socket: RtcSocket<Data>, message: Uint8Array): void;
   close(socket: RtcSocket<Data>, code: number, reason: string): void;
   drain(socket: RtcSocket<Data>): void;
 }
@@ -410,6 +411,10 @@ export function createRtcTransport<Data>(options: RtcTransportOptions<Data>) {
         return;
       }
       socket.stats.messagesIn += 1;
+      if (typeof decoded.data !== "string" && handlers.binary) {
+        handlers.binary(socket, decoded.data);
+        return;
+      }
       handlers.message(
         socket,
         typeof decoded.data === "string"

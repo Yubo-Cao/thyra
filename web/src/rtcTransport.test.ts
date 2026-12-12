@@ -304,6 +304,12 @@ describe("rtc bridge socket", () => {
     const decoder = new RtcFrameDecoder();
     const decoded = sent.map((chunk) => decoder.push(chunk)).filter(Boolean);
     expect(decoded).toEqual([{ kind: "message", data: "x".repeat(40_000) }]);
+    const pcm = new Uint8Array([0, 2, 0, 0, 0, 1, 128, 255]);
+    socket.send(pcm);
+    expect(decoder.push(sent[sent.length - 1]!)).toEqual({
+      kind: "message",
+      data: pcm,
+    });
     const closes: number[] = [];
     socket.onclose = (event) => closes.push(event.code);
     deliver(encodeRtcClose(4001, "Session ended"));

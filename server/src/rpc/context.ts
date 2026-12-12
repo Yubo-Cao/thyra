@@ -13,11 +13,13 @@ import type { LegacyRoutingLogger } from "../connections/protocol";
 import type { ResolvedRpcRoute } from "../connections/rpc-routing";
 import type { LegacyConnectionRuntime } from "../connections/runtime";
 import type { createMessageBoard } from "../message-board/service";
+import type { RemoteMic } from "../voice/remote-mic";
 import type { Logger } from "../utils/logger";
 
 /** The process-wide services every RPC handler may use. */
 export type RpcServices = Pick<
   ClientRegistry,
+  | "micChannels"
   | "clients"
   | "socketPrincipals"
   | "participantIds"
@@ -27,6 +29,8 @@ export type RpcServices = Pick<
   | "clientLabel"
   | "countDevices"
 > & {
+  remoteMic: RemoteMic;
+  localConnections: ReadonlySet<string>;
   logger: Logger;
   clientIdentity: ClientIdentity;
   accessControl: AccessControl;

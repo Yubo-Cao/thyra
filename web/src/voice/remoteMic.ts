@@ -11,6 +11,7 @@ import {
   remoteMicCloseMessage,
   remoteMicUrl,
 } from "./remoteMicProtocol";
+import { openMicSocket, type MicSocket } from "./remoteMicChannel";
 import workletUrl from "./remoteMicCapture.worklet.ts?worker&url";
 
 const READY_TIMEOUT_MS = 8_000;
@@ -55,9 +56,8 @@ function microphoneError(error: unknown): Error {
 }
 
 /** Open the stream and wait until the host made its source the default. */
-function connect(socket: WebSocket, timeoutMs: number): Promise<WebSocket> {
+function connect(socket: MicSocket, timeoutMs: number): Promise<MicSocket> {
   return new Promise((resolve, reject) => {
-    socket.binaryType = "arraybuffer";
     const timer = window.setTimeout(() => {
       socket.close();
       reject(new Error(t("The host microphone did not start in time.")));
@@ -106,7 +106,7 @@ export async function startRemoteMic(
   const { context } = options;
   const { signal } = options;
   let stream: MediaStream | undefined;
-  let socket: WebSocket | undefined;
+  let socket: MicSocket | undefined;
   let abandoned = false;
   const abort = () => {
     abandoned = true;
@@ -123,15 +123,12 @@ export async function startRemoteMic(
           "The host microphone needs a secure origin (HTTPS or localhost) with microphone access.",
         ),
       );
-    // The upgrade enforces pane permissions and locality. Request capture,
+    // The bridge checks pane permissions and locality. Request capture,
     // load the worklet and prepare the host concurrently on the first press.
-    socket = new WebSocket(
-      remoteMicUrl(
-        location,
-        options.connectionId,
-        options.terminalId,
-        options.dictate,
-      ),
+    socket = openMicSocket(
+      options.connectionId,
+      options.terminalId,
+      options.dictate,
     );
     const [media, ready] = await Promise.all([
       navigator.mediaDevices
@@ -176,7 +173,7 @@ export async function startRemoteMic(
 function capture(
   callbacks: RemoteMicCallbacks & { context: AudioContext },
   stream: MediaStream,
-  socket: WebSocket,
+  socket: MicSocket,
 ): RemoteMicSession {
   const { context } = callbacks;
   const source = context.createMediaStreamSource(stream);

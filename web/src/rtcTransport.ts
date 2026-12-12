@@ -59,7 +59,7 @@ export class RtcBridgeSocket {
       handler({ data: this.queued.shift()! });
   }
 
-  send(data: string) {
+  send(data: string | Uint8Array) {
     if (this.readyState !== WebSocket.OPEN)
       throw new Error("rtc socket is not open");
     for (const chunk of encodeRtcMessage(data))
