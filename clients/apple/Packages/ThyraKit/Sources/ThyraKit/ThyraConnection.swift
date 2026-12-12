@@ -335,6 +335,11 @@ public actor ThyraConnection {
         epoch == token && (id.map { pending[$0] != nil } ?? true)
     }
 
+    func voice(for terminal: String, in scope: Context) throws -> ThyraVoice {
+        guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
+        return ThyraVoice(network: session, upgrade: upgrade, connection: scope.id, terminal: terminal)
+    }
+
     func context(_ id: String? = nil) throws -> Context {
         guard let hello else { throw Failure.disconnected }
         let id = id ?? hello.default_connection_id

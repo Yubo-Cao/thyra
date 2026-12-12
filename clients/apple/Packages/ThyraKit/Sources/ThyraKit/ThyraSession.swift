@@ -281,6 +281,11 @@ public actor ThyraSession: TerminalSession {
         await handler?(following)
     }
 
+    public func voice() async throws -> ThyraVoice {
+        guard attached, let context else { throw ThyraClient.Failure.disconnected }
+        return try await connection.voice(for: terminal, in: context)
+    }
+
     public func focus() async {
         guard let context, attached else { return }
         do {
