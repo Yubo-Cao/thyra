@@ -12,6 +12,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var onEvent: (SessionEvent) -> Void = { _ in }
     /// Delivered to onEvent when the user taps Reconnect. Hosts supply a fresh session.
     public static let reconnectRequested = SessionEvent.status("Reconnect requested")
+    public typealias PaneLink = (target: String, regions: [(row: Int, start: Int, end: Int)])
+    public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var isFollowingPane = true {
@@ -318,8 +320,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     open func copySelection() -> String? { grid?.getSelection() }
 
     func openLink(_ target: String) {
-        let address = target.lowercased().hasPrefix("www.") ? "https://" + target : target
-        if let url = URL(string: address), url.scheme != nil { onOpenURL(url) }
+        if let url = TerminalLink.url(target) { onOpenURL(url) }
     }
 
     private func receive(_ event: SessionEvent) {

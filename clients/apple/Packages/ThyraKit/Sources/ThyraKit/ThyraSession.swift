@@ -15,6 +15,8 @@ public actor ThyraSession: TerminalSession {
     private var context: ThyraConnection.Context?
     private var terminal: String
     private var pane: String?
+    private var workspace: String?
+    private var linkFrame: String?
     public private(set) var voiceAgent: String?
     private var agentHandler: (@MainActor @Sendable (String?) -> Void)?
 
@@ -96,6 +98,7 @@ public actor ThyraSession: TerminalSession {
         }
         context = next
         attached = false
+        linkFrame = nil
         assembler = TerminalStream()
         retryTask?.cancel()
         resync?.cancel()
@@ -172,6 +175,7 @@ public actor ThyraSession: TerminalSession {
             case .frameMessage(let message) where message.terminal.terminal_id == terminal && presentation != .parked:
                 switch assembler.apply(message.terminal) {
                 case .output(let data, let reset, let seq):
+                    linkFrame = message.terminal.linkFrame
                     let follow = message.terminal.follow == true
                     if follow != following {
                         following = follow
@@ -204,6 +208,7 @@ public actor ThyraSession: TerminalSession {
     }
 
     private func emit(_ record: ThyraRPC.Pane) {
+        workspace = record.workspace_id
         updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
         output.yield(.agentState(record.agent_status))
@@ -330,4 +335,26 @@ public actor ThyraSession: TerminalSession {
 
 private extension TerminalSize {
     var clamped: Self { Self(columns: min(1000, max(1, columns)), rows: min(1000, max(1, rows))) }
+}
+
+extension ThyraSession {
+    public func resolveLink(row: Int, column: Int) async -> ThyraRPC.TerminalLinkResolveResult? {
+        guard let context, attached, let linkFrame, !linkFrame.isEmpty else { return nil }
+        let params = ThyraRPC.TerminalLinkResolveParams(frame: linkFrame, row: row, col: column, terminal_id: terminal)
+        let link = try? await connection.call(.terminalLinkResolve, params, as: ThyraRPC.TerminalLinkResolveResult.self, in: context)
+        guard self.context == context, self.linkFrame == linkFrame, attached else { return nil }
+        return link
+    }
+
+    public func previewFile(_ path: String) async throws -> ThyraRPC.FilePreview {
+        guard let context, attached, let workspace else { throw ThyraClient.Failure.disconnected }
+        let params = ThyraRPC.FileReadParams(workspace_id: workspace, path: path, scope: .filesystem)
+        return try await connection.call(.fileRead, params, as: ThyraRPC.FilePreview.self, in: context)
+    }
+
+    public func history() async throws -> ThyraRPC.TerminalHistoryData {
+        guard let context, attached, let pane else { throw ThyraClient.Failure.disconnected }
+        return try await connection.call(.terminalHistory, ThyraRPC.TerminalHistoryParams(lines: 1000, pane_id: pane),
+                                         as: ThyraRPC.TerminalHistoryData.self, in: context)
+    }
 }

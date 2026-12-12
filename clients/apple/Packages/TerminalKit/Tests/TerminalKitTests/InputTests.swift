@@ -64,3 +64,33 @@ import Testing
     #expect(Set(TerminalTheme.builtIn.map(\.id)).count == 8)
     #expect(TerminalTheme.builtIn.allSatisfy { $0.ansi.count == 16 && $0.foreground != $0.background })
 }
+
+@Test func terminalLinksValidateTargetsAndPreserveRoutes() throws {
+    for unsafe in ["javascript:alert(1)", "data:text/plain,hello", "file://server/a", "file:////server",
+                   "file:///x%00", "file:///foo?x", "https://a@b", "http://", "http://a:65536", "https://a\n"] {
+        #expect(TerminalLink.url(unsafe) == nil, "Unexpected URL \(unsafe)")
+    }
+    #expect(TerminalLink.url("file:///tmp/a%20b")?.path == "/tmp/a b")
+    #expect(TerminalLink.url("www.example.org")?.scheme == "https")
+    let local = try #require(TerminalLink.url("http://127.0.0.1:8123/p%20a?q=one%26two#part"))
+    #expect(TerminalLink.loopbackPort(local) == 8123)
+    #expect(TerminalLink.via(local, host: "example.org")?.absoluteString == "http://example.org:8123/p%20a?q=one%26two#part")
+    #expect(TerminalLink.via(local, host: "127.0.0.1", port: 5050)?.port == 5050)
+    #expect(TerminalLink.loopbackPort(URL(string: "https://localhost")!) == 443)
+    #expect(TerminalLink.loopbackPort(URL(string: "http://localhost.example")!) == nil)
+}
+
+@Test func momentumIsBoundedAndRefreshIndependent() {
+    func distance(_ velocity: Double, _ rate: Double) -> Int {
+        var motion = ScrollMomentum(linesPerSecond: velocity)
+        var total = 0
+        while motion.moving { total += motion.advance(seconds: 1 / rate) }
+        return total
+    }
+    #expect(distance(4, 60) == 0)
+    #expect(distance(100, 60) == -distance(-100, 120))
+    #expect(distance(10_000, 60) <= 30)
+    var motion = ScrollMomentum(linesPerSecond: 100)
+    #expect(motion.advance(seconds: 1) == 0)
+    #expect(!motion.moving)
+}

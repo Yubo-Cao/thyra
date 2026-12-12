@@ -1,0 +1,68 @@
+import Foundation
+
+/// Treat OSC 8 payloads as untrusted terminal output. Never launch arbitrary
+/// custom schemes, accept credentials, or interpret a file URI as a network share.
+public enum TerminalLink {
+    public static func url(_ target: String) -> URL? {
+        guard target.utf8.count <= 16_384, !target.isEmpty,
+              target.rangeOfCharacter(from: .controlCharacters) == nil,
+              target == target.trimmingCharacters(in: .whitespaces),
+              !target.contains("\\") else { return nil }
+        let address = target.lowercased().hasPrefix("www.") ? "https://" + target : target
+        guard let parts = URLComponents(string: address), parts.user == nil, parts.password == nil,
+              let url = parts.url else { return nil }
+        switch parts.scheme?.lowercased() {
+        case "https", "http":
+            guard let host = parts.host, !host.isEmpty, (1...65535).contains(parts.port ?? 80) else { return nil }
+        case "file":
+            guard address.lowercased().hasPrefix("file://"), parts.port == nil,
+                  ["", "localhost"].contains(parts.host?.lowercased() ?? ""),
+                  parts.fragment == nil, parts.query == nil,
+                  let decoded = parts.percentEncodedPath.removingPercentEncoding,
+                  decoded.hasPrefix("/"), !decoded.hasPrefix("//"), !decoded.contains("\\"),
+                  decoded.rangeOfCharacter(from: .controlCharacters) == nil, !decoded.utf8.contains(0) else { return nil }
+        default: return nil
+        }
+        return url
+    }
+
+    public static func loopbackPort(_ url: URL) -> Int? {
+        guard let host = url.host()?.lowercased(), ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        return url.port ?? (scheme == "https" ? 443 : 80)
+    }
+
+    public static func via(_ url: URL, host: String, port: Int? = nil) -> URL? {
+        guard loopbackPort(url) != nil, !host.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        parts.host = host
+        if let port { parts.port = port }
+        return parts.url
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
+
+extension TerminalViewController {
+    func linkMenu(_ url: URL, at point: CGPoint, in source: UIView) {
+        guard presentedViewController == nil else { return }
+        let sheet = UIAlertController(title: url.absoluteString, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Open", style: .default) { [weak self] _ in self?.onOpenURL(url) })
+        sheet.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in UIPasteboard.general.string = url.absoluteString })
+        sheet.addAction(UIAlertAction(title: "Share", style: .default) { [weak self, weak source] _ in
+            guard let self, let source else { return }
+            // A remote file path must never cause UIKit to read a device file.
+            let item: Any = url.isFileURL ? url.absoluteString as Any : url
+            let share = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+            share.popoverPresentationController?.sourceView = source
+            share.popoverPresentationController?.sourceRect = CGRect(origin: point, size: CGSize(width: 1, height: 1))
+            present(share, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = source
+        sheet.popoverPresentationController?.sourceRect = CGRect(origin: point, size: CGSize(width: 1, height: 1))
+        present(sheet, animated: true)
+    }
+}
+#endif

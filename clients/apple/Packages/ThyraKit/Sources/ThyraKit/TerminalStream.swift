@@ -12,13 +12,14 @@ struct TerminalStream {
     private var rows: [String]?
     private var tail = ""
     private var recovering = false
+    private var reporting = false
 
     mutating func apply(_ frame: ThyraRPC.WireFrame) -> Update {
         let grid = TerminalSize(columns: frame.width, rows: frame.height)
         guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
         if let next = frame.frame_seq, let sequence, next <= sequence { return .ignored }
         if let base = frame.base_seq, recovering || sequence != base || grid != size { return loseBase() }
-        let result: Data
+        var result: Data
         switch frame {
         case .byteFrame(let f):
             guard f.base_seq == nil || (f.frame_seq != nil && rows == nil),
@@ -50,6 +51,14 @@ struct TerminalStream {
             let nextTail = f.tail ?? tail
             result = repaint.isEmpty && nextTail == tail ? Data() : Data(("\u{1b}[0m\u{1b}[?7l" + repaint + nextTail).utf8)
             tail = nextTail
+        }
+        // RIS clears tracking on independent repaints. Append the modes
+        // after the repaint so PaneExtent can still recognize its prologue.
+        if frame.base_seq == nil { reporting = false }
+        let enabled = frame.mouse_reporting == true
+        if enabled != reporting {
+            result.append(contentsOf: (enabled ? "\u{1b}[?1006h\u{1b}[?1002h" : "\u{1b}[?1002l\u{1b}[?1006l").utf8)
+            reporting = enabled
         }
         size = grid
         sequence = frame.frame_seq

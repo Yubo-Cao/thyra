@@ -8,8 +8,13 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private let hold = UILongPressGestureRecognizer()
     private let drag = UIPanGestureRecognizer()
     private let scroll = UIPanGestureRecognizer()
+    private let linkTap = UITapGestureRecognizer()
+    private var linkLookup: Task<Void, Never>?
+    private var hoverLookup: Task<Void, Never>?
+    private var underlines: [UIView] = []
     private var anchor: Position?
     private var dragMode = Terminal.MouseMode.off
+    private var momentum: Task<Void, Never>?
     private var initialSize = 14.0
 
     init(grid: TerminalGridView) {
@@ -21,7 +26,17 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         let surface: UIView = grid.host?.viewport ?? grid
         surface.addGestureRecognizer(zoom)
         hold.minimumPressDuration = 0.45
-        hold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        grid.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+        linkTap.delegate = self
+        linkTap.addTarget(self, action: #selector(activateLink(_:)))
+        grid.addGestureRecognizer(linkTap)
+        for tap in systemGestures.compactMap({ $0 as? UITapGestureRecognizer }) {
+            if tap.numberOfTapsRequired > 1 { linkTap.require(toFail: tap) }
+            else {
+                tap.require(toFail: linkTap)
+                tap.addTarget(self, action: #selector(checkPaneLink(_:)))
+            }
+        }
         drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         drag.maximumNumberOfTouches = 1
         scroll.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
@@ -44,8 +59,21 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             && other !== drag && other !== scroll
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        momentum?.cancel()
+        if gestureRecognizer === linkTap, touch.type == .indirectPointer,
+           grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off {
+            return gestureRecognizer.modifierFlags.contains(.command)
+        }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === linkTap {
+            return grid.linkRequest(at: linkTap.location(in: grid)) != nil
+        }
         if gestureRecognizer === scroll {
+            momentum?.cancel()
             guard grid.host?.session.prefersSemanticKeys == true else { return false }
             if let viewport = grid.host?.viewport {
                 let delta = scroll.velocity(in: grid)
@@ -75,12 +103,72 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                         row: max(0, Int(floor(point.y / cell.height))))
     }
 
+    @objc private func activateLink(_ gesture: UITapGestureRecognizer) {
+        let point = gesture.location(in: grid)
+        guard let request = grid.linkRequest(at: point) else { return }
+        resolve(point, fallback: request.link, menu: false, explicit: request.isExplicit)
+    }
+
+    // Herdr can wrap URLs at a different column from the local viewer and
+    // may supply an OSC 8 target only through terminal.link.resolve.
+    @objc private func checkPaneLink(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, grid.host?.resolvePaneLink != nil,
+              grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off || gesture.modifierFlags.contains(.command)
+        else { return }
+        let point = gesture.location(in: grid)
+        if grid.linkRequest(at: point) == nil { resolve(point, fallback: nil, menu: false) }
+    }
+
+    private func resolve(_ point: CGPoint, fallback: String?, menu: Bool, explicit: Bool = false) {
+        linkLookup?.cancel()
+        let position = cell(at: point)
+        let lookup = explicit ? nil : grid.host?.resolvePaneLink
+        linkLookup = Task { [weak grid] in
+            let remote = await lookup?(position.row, position.col)
+            guard !Task.isCancelled, let grid, grid.window != nil,
+                  let target = remote?.target ?? fallback, let url = TerminalLink.url(target) else { return }
+            if menu {
+                grid.clearSelection()
+                grid.host?.linkMenu(url, at: point, in: grid)
+            } else { grid.host?.onOpenURL(url) }
+        }
+    }
+
+    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
+        hoverLookup?.cancel()
+        underlines.forEach { $0.removeFromSuperview() }
+        underlines.removeAll()
+        guard gesture.state == .changed || gesture.state == .began, let lookup = grid.host?.resolvePaneLink else { return }
+        let point = gesture.location(in: grid)
+        let pos = cell(at: point)
+        let size = cellSize
+        hoverLookup = Task { [weak self, weak grid] in
+            do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+            guard let link = await lookup(pos.row, pos.col), !Task.isCancelled, let self, let grid,
+                  TerminalLink.url(link.target) != nil else { return }
+            for region in link.regions where (0..<grid.terminalDimensions.rows).contains(region.row)
+                && region.start >= 0 && region.end >= region.start && region.end < grid.terminalDimensions.cols {
+                let line = UIView(frame: CGRect(x: CGFloat(region.start) * size.width, y: CGFloat(region.row + 1) * size.height - 1,
+                                                width: CGFloat(region.end - region.start + 1) * size.width, height: 1))
+                line.isUserInteractionEnabled = false
+                line.backgroundColor = grid.tintColor
+                grid.addSubview(line)
+                underlines.append(line)
+            }
+        }
+    }
+
     @objc private func selectOrOpen(_ gesture: UILongPressGestureRecognizer) {
         let point = gesture.location(in: grid)
-        if gesture.state == .began, let request = grid.linkRequest(at: point) {
-            anchor = nil
-            grid.host?.openLink(request.link)
-            return
+        if gesture.state == .began {
+            if let request = grid.linkRequest(at: point) {
+                anchor = nil
+                resolve(point, fallback: request.link, menu: true, explicit: request.isExplicit)
+                return
+            }
+            if grid.host?.resolvePaneLink != nil { resolve(point, fallback: nil, menu: true) }
+        } else if gesture.state == .changed, let anchor, Position.compare(anchor, cell(at: point)) != .equal {
+            linkLookup?.cancel()
         }
         select(gesture, at: point)
     }
@@ -101,7 +189,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             grid.setSelectionRange(start: first, end: last)
             grid.requestRedraw()
         case .ended:
-            if anchor != nil { grid.showStandardContextMenu(at: point) }
+            if anchor != nil && grid.hasActiveSelection { grid.showStandardContextMenu(at: point) }
             anchor = nil
         default: anchor = nil
         }
@@ -134,8 +222,22 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     @objc private func remoteScroll(_ gesture: UIPanGestureRecognizer) {
-        guard gesture.state == .began || gesture.state == .changed else { return }
         let height = cellSize.height
+        if gesture.state == .ended {
+            var drift = ScrollMomentum(linesPerSecond: gesture.velocity(in: grid).y / height)
+            momentum = Task { [weak grid] in
+                var last = CACurrentMediaTime()
+                while !Task.isCancelled, grid?.window != nil, drift.moving {
+                    do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+                    let now = CACurrentMediaTime()
+                    let lines = drift.advance(seconds: now - last)
+                    if lines != 0 { grid?.host?.scrollHistory(lines) }
+                    last = now
+                }
+            }
+            return
+        }
+        guard gesture.state == .began || gesture.state == .changed else { return }
         let distance = gesture.translation(in: grid).y
         let lines = Int(distance / height)
         if lines != 0 {
@@ -157,3 +259,28 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 }
 #endif
+
+
+import Foundation
+
+/// Integrate velocity rather than counting display frames. Keep fractional
+/// lines so slow swipes and high refresh rates produce the same result.
+struct ScrollMomentum {
+    private var velocity: Double
+    private var remainder = 0.0
+    var moving: Bool { abs(velocity) >= 5 }
+
+    init(linesPerSecond: Double) {
+        velocity = max(-150, min(150, linesPerSecond))
+    }
+
+    mutating func advance(seconds: Double) -> Int {
+        guard moving, seconds > 0, seconds < 0.25 else { velocity = 0; return 0 }
+        let next = velocity * exp(-5 * seconds)
+        remainder += (velocity - next) / 5
+        velocity = next
+        let lines = Int(remainder)
+        remainder -= Double(lines)
+        return lines
+    }
+}

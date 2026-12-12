@@ -64,3 +64,19 @@ struct StreamTests {
         #expect(retry.next(initial: .milliseconds(500)) == .milliseconds(500))
     }
 }
+
+extension StreamTests {
+    @Test func mouseModeFollowsMetadataAcrossDeltasAndResets() {
+        var stream = TerminalStream()
+        func frame(_ seq: Int, _ base: Int?, _ reporting: Bool) -> ThyraRPC.WireFrame {
+            .byteFrame(.init(terminal_id: "t", width: 40, height: 20, full: base == nil,
+                             mouse_reporting: reporting, bytes: "", frame_seq: seq, base_seq: base))
+        }
+        let on = Data("\u{1b}[?1006h\u{1b}[?1002h".utf8)
+        let off = Data("\u{1b}[?1002l\u{1b}[?1006l".utf8)
+        #expect(stream.apply(frame(1, nil, true)) == .output(on, reset: true, sequence: 1))
+        #expect(stream.apply(frame(2, 1, true)) == .output(Data(), reset: false, sequence: 2))
+        #expect(stream.apply(frame(3, nil, true)) == .output(on, reset: true, sequence: 3))
+        #expect(stream.apply(frame(4, 3, false)) == .output(off, reset: false, sequence: 4))
+    }
+}

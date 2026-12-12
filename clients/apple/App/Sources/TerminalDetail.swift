@@ -258,6 +258,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             session: tab.session, appearance: appearance,
             isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
             onEvent: { [weak tab] event in tab?.receive(event) })
+        surface.onOpenURL = { [weak tab, weak model] url in
+            if let tab { model?.openTerminalLink(url, in: tab) }
+        }
         surface.isFollowingPane = tab.followingPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
@@ -267,7 +270,12 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         let controller = tab.controller as? TerminalViewController
             ?? TerminalViewController(session: tab.session, appearance: appearance)
         surface.configure(controller)
-        if tab.session.backend is ThyraSession {
+        if let pane = tab.session.backend as? ThyraSession {
+            controller.resolvePaneLink = { [weak pane] row, col in
+                guard let link = await pane?.resolveLink(row: row, column: col),
+                      let target = link.uri ?? link.url else { return nil }
+                return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
+            }
             controller.toggleMicrophone = { [weak tab] in
                 if let tab, !tab.ended, tab.status == nil { tab.recorder.handle(.toggle, tab: tab) }
             }

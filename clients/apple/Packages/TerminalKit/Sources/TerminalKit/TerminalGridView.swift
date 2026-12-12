@@ -22,8 +22,8 @@ final class TerminalGridView: TerminalView {
         preedit.layer.cornerRadius = 3
         preedit.clipsToBounds = true
         addSubview(preedit)
-        touchLinkActivation = .none
-        linkHighlightMode = .hoverWithModifier
+        touchLinkActivation = .tap
+        linkHighlightMode = .hover
         addInteraction(UIScribbleInteraction(delegate: self))
         // SwiftTerm exposes markedTextRange through UITextInput. Read it after UIKit
         // applies edits, without replacing the system's inputDelegate or shadow storage.
