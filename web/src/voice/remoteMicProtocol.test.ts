@@ -24,16 +24,16 @@ test("encodes float samples as clipped s16le", () => {
   ]);
 });
 
-test("frames whole 20 ms chunks and keeps the remainder", () => {
+test("frames whole 10 ms chunks and keeps the remainder", () => {
   const framer = new RemoteMicFramer(REMOTE_MIC_FRAME_SAMPLES);
   const input = Float32Array.from({ length: 700 }, (_, i) => i);
   const frames = framer.push(input);
-  expect(frames.map((f) => f.length)).toEqual([320, 320]);
-  expect(frames[1]![0]).toBe(320);
+  expect(frames.map((f) => f.length)).toEqual([160, 160, 160, 160]);
+  expect(frames[1]![0]).toBe(160);
   expect(framer.push(new Float32Array(10))).toEqual([]);
   expect(framer.flush()?.length).toBe(70);
   expect(framer.flush()).toBeNull();
-  expect(REMOTE_MIC_FRAME_SAMPLES / REMOTE_MIC_SAMPLE_RATE).toBe(0.02);
+  expect(REMOTE_MIC_FRAME_SAMPLES / REMOTE_MIC_SAMPLE_RATE).toBe(0.01);
 });
 
 test("48 kHz capture becomes a clean 16 kHz tone", () => {

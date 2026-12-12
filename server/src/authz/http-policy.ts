@@ -293,7 +293,7 @@ const EXACT: Record<string, Partial<Record<string, HttpRouteId>>> = {
   "/api/voice/status": { GET: "voice.status" },
   "/api/voice/transcribe": { POST: "voice.transcribe" },
   "/api/voice/cleanup": { POST: "voice.cleanup" },
-  "/api/remote-mic": { GET: "remoteMic.status" },
+  "/api/remote-mic": { GET: "remoteMic.status", POST: "remoteMic.stream" },
   "/api/update/check": { GET: "update.check" },
   "/api/update/install": { POST: "update.install" },
   "/api/herdr/status": { GET: "herdr.status" },

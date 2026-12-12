@@ -1,6 +1,7 @@
 import {
   parseRemoteMicServerMessage,
   REMOTE_MIC_STATUS_PATH,
+  REMOTE_MIC_MAX_FRAME_BYTES,
   type RemoteMicStatus,
 } from "../../../shared/remoteMic";
 import { t } from "../i18n";
@@ -26,6 +27,20 @@ export async function remoteMicStatus(): Promise<RemoteMicStatus> {
   return (await response.json()) as RemoteMicStatus;
 }
 
+export async function prepareRemoteMic(
+  connectionId: string,
+  terminalId: string,
+  dictate: boolean,
+) {
+  const query = new URL(
+    remoteMicUrl(location, connectionId, terminalId, dictate),
+  ).search;
+  await fetch(REMOTE_MIC_STATUS_PATH + query, {
+    method: "POST",
+    credentials: "same-origin",
+  });
+}
+
 function microphoneError(error: unknown): Error {
   const name = error instanceof DOMException ? error.name : "";
   if (name === "NotAllowedError" || name === "SecurityError")
@@ -40,9 +55,8 @@ function microphoneError(error: unknown): Error {
 }
 
 /** Open the stream and wait until the host made its source the default. */
-function connect(url: string, timeoutMs: number): Promise<WebSocket> {
+function connect(socket: WebSocket, timeoutMs: number): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
     const timer = window.setTimeout(() => {
       socket.close();
@@ -86,70 +100,76 @@ export async function startRemoteMic(
     context: AudioContext;
     /** Transcribe on the host instead of the pane's agent listening. */
     dictate?: boolean;
+    signal: AbortSignal;
   } & RemoteMicCallbacks,
 ): Promise<RemoteMicSession> {
   const { context } = options;
-  let media: Promise<MediaStream> | null = null;
-  let opened: Promise<WebSocket> | null = null;
+  const { signal } = options;
+  let stream: MediaStream | undefined;
+  let socket: WebSocket | undefined;
+  let abandoned = false;
+  const abort = () => {
+    abandoned = true;
+    socket?.close();
+    for (const track of stream?.getTracks() ?? []) track.stop();
+    void context.close().catch(() => undefined);
+  };
+  signal.addEventListener("abort", abort, { once: true });
   try {
+    signal.throwIfAborted();
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)
       throw new Error(
         t(
           "The host microphone needs a secure origin (HTTPS or localhost) with microphone access.",
         ),
       );
-    const status = await remoteMicStatus();
-    if (!status.available)
-      throw new Error(
-        status.reason ??
-          t("This Thyra server cannot offer its host microphone."),
-      );
-    if (!options.dictate && !status.connections.includes(options.connectionId))
-      throw new Error(
-        t(
-          "This pane runs on another computer; the host microphone reaches only panes on the Thyra host.",
-        ),
-      );
-    media = navigator.mediaDevices
-      .getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      })
-      .catch((error: unknown) => {
-        throw microphoneError(error);
-      });
-    // Ask for the mic while the host prepares its source.
-    opened = connect(
+    // The upgrade enforces pane permissions and locality. Request capture,
+    // load the worklet and prepare the host concurrently on the first press.
+    socket = new WebSocket(
       remoteMicUrl(
         location,
         options.connectionId,
         options.terminalId,
         options.dictate,
       ),
-      options.dictate ? DICTATE_READY_TIMEOUT_MS : READY_TIMEOUT_MS,
     );
-    const [stream, socket] = await Promise.all([media, opened]);
-    await context.audioWorklet.addModule(workletUrl);
-    if (context.state !== "running") await context.resume();
-    return capture(options, stream, socket);
+    const [media, ready] = await Promise.all([
+      navigator.mediaDevices
+        .getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        })
+        .then(
+          (value) => {
+            if (abandoned) {
+              for (const track of value.getTracks()) track.stop();
+              throw new DOMException("Cancelled", "AbortError");
+            }
+            stream = value;
+            return value;
+          },
+          (error: unknown) => {
+            throw microphoneError(error);
+          },
+        ),
+      connect(
+        socket,
+        options.dictate ? DICTATE_READY_TIMEOUT_MS : READY_TIMEOUT_MS,
+      ),
+      context.audioWorklet.addModule(workletUrl),
+      context.resume(),
+    ]);
+    signal.throwIfAborted();
+    return capture(options, media, ready);
   } catch (error) {
-    // Whichever half succeeded (or still will) is released.
-    void media?.then(
-      (stream) => {
-        for (const track of stream.getTracks()) track.stop();
-      },
-      () => undefined,
-    );
-    void opened?.then(
-      (socket) => socket.close(),
-      () => undefined,
-    );
-    void context.close().catch(() => undefined);
+    abort();
     throw error;
+  } finally {
+    signal.removeEventListener("abort", abort);
   }
 }
 
@@ -223,7 +243,13 @@ function capture(
       flushed?.();
       return;
     }
-    if (socket.readyState === WebSocket.OPEN) socket.send(message.pcm);
+    // Bound queued audio if the uplink stalls. A second of stale speech
+    // would already exceed the host pacer's burst budget.
+    if (
+      socket.readyState === WebSocket.OPEN &&
+      socket.bufferedAmount < REMOTE_MIC_MAX_FRAME_BYTES
+    )
+      socket.send(message.pcm);
     callbacks.onLevel(Math.min(1, message.rms * 4));
   };
   socket.onclose = (event) => {
@@ -279,6 +305,10 @@ function capture(
         socket.send(JSON.stringify({ type: "stop" }));
       });
     },
-    cancel: release,
+    cancel() {
+      answer?.reject(new DOMException("Cancelled", "AbortError"));
+      answer = null;
+      release();
+    },
   };
 }

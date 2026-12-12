@@ -21,8 +21,8 @@
 export const REMOTE_MIC_PATH = "/ws/mic";
 export const REMOTE_MIC_STATUS_PATH = "/api/remote-mic";
 export const REMOTE_MIC_SAMPLE_RATE = 16_000;
-/** 20 ms frames keep latency low without flooding the socket. */
-export const REMOTE_MIC_FRAME_SAMPLES = 320;
+/** 10 ms frames keep latency low without flooding the socket. */
+export const REMOTE_MIC_FRAME_SAMPLES = 160;
 /** One second of audio: a frame larger than this is a protocol error. */
 export const REMOTE_MIC_MAX_FRAME_BYTES = REMOTE_MIC_SAMPLE_RATE * 2;
 
@@ -64,6 +64,8 @@ export type RemoteMicStatus = {
   connections: string[];
   /** Panes without their own voice input can dictate through Claude Code. */
   dictation?: boolean;
+  /** The authorized prepare endpoint can warm a future take. */
+  prepare?: boolean;
 };
 
 export function parseRemoteMicServerMessage(

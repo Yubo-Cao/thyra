@@ -344,6 +344,7 @@ function fakeTranscriber(text = "hello there") {
   return {
     log,
     available: () => ({ available: true }),
+    prepare: async () => {},
     stop: () => log.push("stop"),
     async begin() {
       log.push("begin");
@@ -408,4 +409,73 @@ test("a plain stream ignores stop and never starts the transcriber", async () =>
   expect(transcriber.log).toEqual([]);
   expect(page.closed).toEqual([]);
   await stream.close();
+});
+
+test("preparation primes one silent player without switching the default", async () => {
+  const h = harness();
+  const before = new Map(h.metadata);
+  await Promise.all([h.mic.prepare(false), h.mic.prepare(false)]);
+  expect(h.players).toHaveLength(1);
+  expect(h.players[0]!.written).toBe(960);
+  expect(h.metadata).toEqual(before);
+  const { page, stream } = await started(h);
+  expect(page.sent).toHaveLength(1);
+  expect(h.players).toHaveLength(1);
+  await h.mic.prepare(false);
+  expect(h.players).toHaveLength(1);
+  await stream.close();
+  expect(h.metadata).toEqual(before);
+  expect(h.players[0]!.ended).toBe(true);
+});
+
+test("standby needs an explicit, effective default and expires even without a take", async () => {
+  const missing = harness({ configured: null });
+  await missing.mic.prepare(false);
+  expect(missing.players).toHaveLength(0);
+  const switched = harness({ configured: '{"name":"other"}' });
+  await switched.mic.prepare(false);
+  expect(switched.players).toHaveLength(0);
+  jest.useFakeTimers();
+  const h = harness();
+  let now = 0;
+  const mic = createRemoteMic({ ...h.deps, now: () => now });
+  await mic.prepare(false);
+  now = 31_000;
+  jest.advanceTimersByTime(10);
+  expect(h.players[0]!.killed).toBe(true);
+  await mic.prepare(false);
+  await mic.stop();
+  expect(h.players[1]!.killed).toBe(true);
+  await mic.prepare(false);
+  expect(h.players).toHaveLength(2);
+});
+
+test("a failed standby player is replaced on demand", async () => {
+  const h = harness();
+  await h.mic.prepare(false);
+  h.players[0]!.exit(1);
+  await settle();
+  const { stream, page } = await started(h);
+  expect(h.players).toHaveLength(2);
+  expect(page.sent).toHaveLength(1);
+  await stream.close();
+});
+
+test("cancelling a cold dictation does not switch devices or block another page", async () => {
+  const h = harness();
+  const transcriber = fakeTranscriber();
+  const warm = Promise.withResolvers<void>();
+  transcriber.prepare = () => warm.promise;
+  const mic = createRemoteMic({ ...h.deps, transcriber });
+  const first = mic.open(h.peer(), { dictate: true });
+  await settle();
+  expect(h.players).toHaveLength(0);
+  await first.close();
+  const next = h.peer();
+  const stream = mic.open(next);
+  await settle();
+  expect(next.sent).toHaveLength(1);
+  warm.resolve();
+  await stream.close();
+  expect(transcriber.log).toEqual([]);
 });

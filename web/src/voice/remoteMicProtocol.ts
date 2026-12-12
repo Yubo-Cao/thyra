@@ -16,7 +16,7 @@ export const REMOTE_MIC_VOICE_KEY: TerminalKey = { key: "F", fn: 12, mods: 0 };
 /** How often the held voice key repeats; Claude Code lets go after 200 ms. */
 export const REMOTE_MIC_REPEAT_MS = 80;
 /** Audio sent after the stop press is decided, before the key is let go. */
-export const REMOTE_MIC_TAIL_MS = 300;
+export const REMOTE_MIC_TAIL_MS = 140;
 /** The source stays up this long after letting go, while the agent stops. */
 export const REMOTE_MIC_HOLD_MS = 500;
 

@@ -31,16 +31,17 @@ export const REMOTE_MIC_SOURCE = "thyra_remote_mic";
 const CONFIGURED_KEY = "default.configured.audio.source";
 const DEFAULT_KEY = "default.audio.source";
 /** Silence kept queued ahead of the clock so the node never runs dry. */
-const LEAD_MS = 120;
+const LEAD_MS = 30;
 /** Audio further ahead than this is dropped rather than delayed. */
 const MAX_AHEAD_MS = 1_000;
-const PACE_INTERVAL_MS = 20;
+const PACE_INTERVAL_MS = 10;
 /** How long WirePlumber may take to switch the default to the new node. */
 const DEFAULT_SWITCH_TIMEOUT_MS = 3_000;
-const DEFAULT_POLL_MS = 50;
+const DEFAULT_POLL_MS = 10;
 /** A streaming page that sends nothing for this long is closed. */
 const IDLE_TIMEOUT_MS = 15_000;
 const STATUS_TTL_MS = 30_000;
+const STANDBY_MS = 30_000;
 
 export type RemoteMicRun = (
   argv: string[],
@@ -70,7 +71,10 @@ export type RemoteMicDeps = {
   logger: Pick<Logger, "info" | "warn" | "debug">;
   now?: () => number;
   /** Dictation for panes whose agent has no voice input of its own. */
-  transcriber?: Pick<ClaudeTranscriber, "available" | "begin" | "stop">;
+  transcriber?: Pick<
+    ClaudeTranscriber,
+    "available" | "begin" | "stop" | "prepare"
+  >;
 };
 
 /**
@@ -116,7 +120,9 @@ export class PcmPacer {
     const missing = this.due(now) - this.written;
     if (missing <= 0) return null;
     this.written += missing;
-    return new Uint8Array(missing * 2);
+    // After suspend the player has already run dry. Do not replay
+    // minutes of silence or allocate a buffer the size of the pause.
+    return new Uint8Array(Math.min(missing, this.rate) * 2);
   }
 }
 
@@ -127,7 +133,7 @@ export function playerCommand(source = REMOTE_MIC_SOURCE): string[] {
     "--playback",
     "--raw",
     "--latency",
-    "40ms",
+    "10ms",
     "--rate",
     String(REMOTE_MIC_SAMPLE_RATE),
     "--channels",
@@ -139,7 +145,7 @@ export function playerCommand(source = REMOTE_MIC_SOURCE): string[] {
     "-P",
     // always-process: consume input in real time even before a recorder
     // links, so queued audio never goes stale.
-    `{ media.class = "Audio/Source", node.name = "${source}", node.description = "Thyra remote microphone", node.autoconnect = false, node.always-process = true }`,
+    `{ media.class = "Audio/Source", node.name = "${source}", node.description = "Thyra remote microphone", priority.session = 0, node.autoconnect = false, node.always-process = true }`,
     "-",
   ];
 }
@@ -203,6 +209,8 @@ type Session = {
   /** Set for a dictation stream: the hidden Claude Code's take. */
   dictate: boolean;
   take: TranscriberTake | null;
+  collecting: Promise<unknown> | null;
+  cancelled: ReturnType<typeof Promise.withResolvers<void>>;
   player: RemoteMicPlayer | null;
   pacer: PcmPacer;
   timer: ReturnType<typeof setInterval> | null;
@@ -215,10 +223,16 @@ type Session = {
 };
 
 export function createRemoteMic(deps: RemoteMicDeps) {
-  const now = deps.now ?? Date.now;
+  const now = deps.now ?? (() => performance.now());
   const { logger } = deps;
   let cachedStatus: { at: number; value: RemoteMicAvailability } | null = null;
   let active: Session | null = null;
+  let stopped = false;
+  let standby: {
+    player: RemoteMicPlayer;
+    pacer: PcmPacer;
+    timer: ReturnType<typeof setInterval>;
+  } | null = null;
   // Setup and teardown of successive streams run in order, so a new stream
   // reads the default its predecessor restored.
   let chain: Promise<void> = Promise.resolve();
@@ -319,9 +333,10 @@ export function createRemoteMic(deps: RemoteMicDeps) {
 
   function teardown(session: Session): Promise<void> {
     session.state = "closed";
+    session.cancelled.resolve();
     const take = session.take;
     session.take = null;
-    void take?.cancel();
+    if (take) session.collecting = take.cancel().catch(() => undefined);
     if (active === session) active = null;
     if (session.timer) clearInterval(session.timer);
     session.timer = null;
@@ -339,6 +354,7 @@ export function createRemoteMic(deps: RemoteMicDeps) {
       const player = session.player;
       session.player = null;
       if (player) await stopPlayer(player);
+      await session.collecting?.catch(() => undefined);
       logger.info("host microphone stopped");
     });
     return session.teardown;
@@ -376,24 +392,110 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     }
   }
 
+  function takeStandby() {
+    const output = standby;
+    if (output) clearInterval(output.timer);
+    standby = null;
+    return output;
+  }
+
+  function discardStandby() {
+    try {
+      takeStandby()?.player.kill();
+    } catch {}
+  }
+
+  async function prepare(dictate: boolean) {
+    if (stopped || active) return;
+    const status = await availability();
+    if (
+      !status.available ||
+      stopped ||
+      active ||
+      (dictate && !status.dictation)
+    )
+      return;
+    if (dictate)
+      void deps.transcriber?.prepare().catch((error: unknown) => {
+        logger.debug("transcriber warmup failed", { error: String(error) });
+      });
+    await serial(async () => {
+      if (stopped || active || standby) return;
+      const [configured, effective] = await Promise.all([
+        readMetadata(CONFIGURED_KEY),
+        readMetadata(DEFAULT_KEY),
+      ]);
+      const name = metadataNodeName(configured);
+      // An unconfigured host could auto-select even a low priority virtual
+      // source. Only prepare alongside an explicitly selected, present mic.
+      if (
+        !name ||
+        name === REMOTE_MIC_SOURCE ||
+        name !== metadataNodeName(effective) ||
+        active ||
+        stopped
+      )
+        return;
+      const player = deps.spawn(playerCommand());
+      const pacer = new PcmPacer();
+      const until = now() + STANDBY_MS;
+      const timer = setInterval(() => {
+        if (now() >= until) {
+          discardStandby();
+          return;
+        }
+        try {
+          const silence = pacer.tick(now());
+          if (silence) player.write(silence);
+        } catch {
+          discardStandby();
+        }
+      }, PACE_INTERVAL_MS);
+      standby = { player, pacer, timer };
+      void player.exited.then(() => {
+        if (standby?.player === player) takeStandby();
+      });
+      try {
+        player.write(pacer.start(now()));
+      } catch (error) {
+        discardStandby();
+        throw error;
+      }
+    });
+  }
+
   async function setup(session: Session) {
     // The page may close at any await below.
     const closed = () => session.state === "closed";
     const status = await availability();
     if (!status.available) throw new Error(status.reason);
     if (closed()) return;
+    if (session.dictate) {
+      if (!status.dictation || !deps.transcriber)
+        throw new Error("dictation is not available");
+      // A cold launch can take seconds. Leave the desk mic alone until
+      // the transcriber is warm, and let another page interrupt the wait.
+      await Promise.race([
+        deps.transcriber.prepare(),
+        session.cancelled.promise,
+      ]);
+      if (closed()) return;
+    }
     const previous = await readMetadata(CONFIGURED_KEY);
     if (closed()) return;
     // A name left by a crashed bridge is not worth restoring.
     session.previous =
       metadataNodeName(previous) === REMOTE_MIC_SOURCE ? null : previous;
-    const player = deps.spawn(playerCommand());
+    const warm = takeStandby();
+    const player = warm?.player ?? deps.spawn(playerCommand());
     session.player = player;
+    if (warm) session.pacer = warm.pacer;
     void player.exited.then((code) => {
       if (session.player === player && session.state !== "closed")
         fail(session, new Error(`pw-cat exited (${code})`));
     });
-    write(session, session.pacer.start(now()));
+    if (!warm) write(session, session.pacer.start(now()));
+    if (closed()) return;
     session.timer = setInterval(() => {
       if (session.state === "closed") return;
       if (
@@ -422,11 +524,12 @@ export function createRemoteMic(deps: RemoteMicDeps) {
         );
       await new Promise((resolve) => setTimeout(resolve, DEFAULT_POLL_MS));
     }
+    if (closed()) return;
     if (session.dictate) {
       if (!deps.transcriber) throw new Error("dictation is not available");
       const take = await deps.transcriber.begin();
       if (closed()) {
-        void take.cancel();
+        session.collecting = take.cancel().catch(() => undefined);
         return;
       }
       session.take = take;
@@ -440,7 +543,9 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     session.state = "finishing";
     session.take = null;
     try {
-      const text = await take.finish();
+      const result = take.finish();
+      session.collecting = result;
+      const text = await result;
       send(session, { type: "transcript", text });
       logger.info("dictation transcribed", { chars: text.length });
       void end(session, 1000, "done");
@@ -451,6 +556,7 @@ export function createRemoteMic(deps: RemoteMicDeps) {
 
   return {
     status: availability,
+    prepare,
 
     /** Start a stream for a page; the previous page's stream ends. */
     open(peer: RemoteMicPeer, options: { dictate?: boolean } = {}) {
@@ -459,6 +565,8 @@ export function createRemoteMic(deps: RemoteMicDeps) {
         peer,
         dictate: !!options.dictate,
         take: null,
+        collecting: null,
+        cancelled: Promise.withResolvers<void>(),
         state: "starting",
         player: null,
         pacer: new PcmPacer(),
@@ -510,6 +618,8 @@ export function createRemoteMic(deps: RemoteMicDeps) {
 
     /** End the stream on shutdown, restoring the default source. */
     stop(): Promise<void> {
+      stopped = true;
+      discardStandby();
       deps.transcriber?.stop();
       return active
         ? end(active, REMOTE_MIC_CLOSE.shutdown, "Thyra is stopping")
@@ -518,6 +628,8 @@ export function createRemoteMic(deps: RemoteMicDeps) {
 
     /** Best-effort restore at process exit, where nothing can be awaited. */
     stopSync() {
+      stopped = true;
+      discardStandby();
       deps.transcriber?.stop();
       const session = active;
       if (!session) return;

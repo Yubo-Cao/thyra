@@ -71,11 +71,13 @@ export function useTerminalRemoteMic({
 }) {
   const [phase, setPhase] = useState<RemoteMicPhase>("idle");
   const [level, setLevel] = useState(0);
+  const [retry, setRetry] = useState(0);
   const phaseRef = useRef<RemoteMicPhase>("idle");
   const sessionRef = useRef<RemoteMicSession | null>(null);
   /** Stops repeating the voice key, which lets go of it. */
   const releaseRef = useRef<(() => void) | null>(null);
   const runRef = useRef(0);
+  const starting = useRef<AbortController | null>(null);
   /** The running stream dictates (pastes) instead of holding a key. */
   const dictatingRef = useRef(false);
   /** The host's last answer, read synchronously inside the key press. */
@@ -99,19 +101,31 @@ export function useTerminalRemoteMic({
     onError,
   };
 
-  const refreshStatus = useCallback(() => {
-    void import("../voice/remoteMic")
-      .then(({ remoteMicStatus }) => remoteMicStatus())
-      .then(
-        (status) => {
-          statusRef.current = status;
-        },
-        () => undefined,
-      );
-  }, []);
   useEffect(() => {
-    if (enabled) refreshStatus();
-  }, [enabled, refreshStatus]);
+    if (!enabled || phase !== "idle") return;
+    let current = true;
+    void (async () => {
+      const { remoteMicStatus, prepareRemoteMic } = await import(
+        "../voice/remoteMic"
+      );
+      const status = await remoteMicStatus();
+      if (!current) return;
+      statusRef.current = status;
+      const terminal = latest.current.terminalId();
+      const dictating =
+        !status.connections.includes(connectionId) || latest.current.dictate();
+      if (
+        status.prepare &&
+        status.available &&
+        terminal &&
+        (!dictating || status.dictation)
+      )
+        await prepareRemoteMic(connectionId, terminal, dictating);
+    })().catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [connectionId, enabled, phase, retry]);
 
   const set = (next: RemoteMicPhase) => {
     phaseRef.current = next;
@@ -166,23 +180,29 @@ export function useTerminalRemoteMic({
     set("stopping");
     // The last syllables are still on their way to the host.
     await delay(REMOTE_MIC_TAIL_MS);
+    if (runRef.current !== run) return;
     if (dictatingRef.current) {
       const session = sessionRef.current;
-      sessionRef.current = null;
       try {
         const text = (await session?.transcribe())?.trim();
-        if (text) await latest.current.insertText(text);
+        if (text && runRef.current === run)
+          await latest.current.insertText(text);
       } catch (error) {
+        if (runRef.current !== run) return;
         latest.current.onError(
           error instanceof Error ? error.message : String(error),
         );
       }
-      if (runRef.current === run) set("idle");
+      if (runRef.current === run) {
+        sessionRef.current = null;
+        set("idle");
+      }
       return;
     }
     // The agent stops once the repeats stop; keep the source up meanwhile.
     releaseKey();
     await delay(REMOTE_MIC_HOLD_MS);
+    if (runRef.current !== run) return;
     const session = sessionRef.current;
     sessionRef.current = null;
     await session?.stop();
@@ -191,6 +211,8 @@ export function useTerminalRemoteMic({
 
   const cancelStart = useCallback(() => {
     runRef.current++;
+    starting.current?.abort();
+    starting.current = null;
     releaseKey();
     sessionRef.current?.cancel();
     sessionRef.current = null;
@@ -211,9 +233,8 @@ export function useTerminalRemoteMic({
       ? status.connections.includes(connectionId)
       : connectionId === "local";
     const dictating = !local || latest.current.dictate();
-    // Refreshed for the next press; this one goes by what is known.
-    refreshStatus();
     if (status && (!status.available || (dictating && !status.dictation))) {
+      setRetry((n) => n + 1);
       latest.current.fallback();
       return;
     }
@@ -229,12 +250,15 @@ export function useTerminalRemoteMic({
       return;
     }
     const run = ++runRef.current;
+    const controller = new AbortController();
+    starting.current = controller;
     set("starting");
     // Loaded on first use, like voice typing.
     void import("../voice/remoteMic")
       .then(({ startRemoteMic }) =>
         startRemoteMic({
-          connectionId: latest.current.connectionId,
+          connectionId,
+          signal: controller.signal,
           terminalId: terminal,
           context,
           dictate: dictating,
@@ -257,6 +281,7 @@ export function useTerminalRemoteMic({
             session.cancel();
             return;
           }
+          starting.current = null;
           sessionRef.current = session;
           if (dictating) {
             set("recording");
@@ -272,13 +297,14 @@ export function useTerminalRemoteMic({
         (error: unknown) => {
           void context.close().catch(() => undefined);
           if (runRef.current !== run) return;
+          starting.current = null;
           set("idle");
           latest.current.onError(
             error instanceof Error ? error.message : String(error),
           );
         },
       );
-  }, [cancelStart, finish, refreshStatus]);
+  }, [cancelStart, finish]);
 
   const toggle = useCallback(() => {
     const current = phaseRef.current;

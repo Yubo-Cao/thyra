@@ -245,10 +245,21 @@ export function createAuthenticatedRouter(
       return Response.json({ target_id: target }, { headers });
     }
     if (url.pathname === "/api/remote-mic") {
+      if (req.method === "POST") {
+        const dictate = url.searchParams.get("mode") === "dictate";
+        if (
+          !dictate &&
+          !localConnections.has(url.searchParams.get("connection_id") ?? "")
+        )
+          return new Response(null, { status: 409 });
+        await remoteMic.prepare(dictate);
+        return new Response(null, { status: 204 });
+      }
       const status = await remoteMic.status();
       return Response.json(
         {
           ...status,
+          prepare: true,
           connections: [...localConnections].filter((id) =>
             connectionManager.has(id),
           ),

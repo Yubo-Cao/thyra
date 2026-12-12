@@ -15,7 +15,7 @@ import type { Logger } from "../utils/logger";
  * script that copies the file to `out` and empties it, so the prompt is
  * empty again for the next take. Nothing is ever submitted.
  *
- * The process starts on first use and exits after IDLE_MS without takes.
+ * The process starts on preparation or first use and exits after IDLE_MS without takes.
  */
 
 /** F12, bound to `voice:pushToTalk` in the Chat context. */
@@ -165,6 +165,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
     release();
     const current = terminal;
     terminal = null;
+    take++;
     starting = null;
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = null;
@@ -235,6 +236,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
             void (async () => {
               for (const key of keys) {
                 await delay(TRUST_KEY_DELAY_MS);
+                if (terminal !== proc) return;
                 proc.write(key);
               }
             })();
@@ -249,9 +251,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
     void proc.exited.then((code) => {
       if (terminal !== proc) return;
       deps.logger.warn("transcriber exited", { code });
-      terminal = null;
-      starting = null;
-      release();
+      stop();
     });
     const deadline = now() + START_TIMEOUT_MS;
     while (!prompted || now() - lastOutputAt < QUIET_MS) {
@@ -267,15 +267,19 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
       await delay(POLL_MS);
     }
     await delay(WARMUP_MS);
+    if (terminal !== proc) throw new Error("Claude Code exited while starting");
     deps.logger.info("transcriber ready");
     return proc;
   }
 
   function ensure(): Promise<TranscriberTerminal> {
     if (terminal && !starting) return Promise.resolve(terminal);
-    starting ??= launch().finally(() => {
-      starting = null;
-    });
+    if (!starting) {
+      const pending = launch().finally(() => {
+        if (starting === pending) starting = null;
+      });
+      starting = pending;
+    }
     return starting;
   }
 
@@ -289,6 +293,8 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
     release();
     await delay(RELEASE_MS);
     await waitQuiet(SETTLE_QUIET_MS, SETTLE_TIMEOUT_MS);
+    if (terminal !== proc)
+      throw new Error("Claude Code exited during dictation");
     rmSync(out, { force: true });
     proc.write(CTRL_G);
     const deadline = now() + EXTRACT_TIMEOUT_MS;
@@ -307,6 +313,13 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
   return {
     available,
 
+    /** Load the voice module without pressing F12 or opening a microphone. */
+    async prepare() {
+      if (!available().available) return;
+      const proc = await ensure();
+      if (terminal === proc && !repeat) touch();
+    },
+
     /**
      * Start a take: Claude Code is recording the default microphone once
      * this resolves. The returned take ends with `finish` or `cancel`.
@@ -315,7 +328,8 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
       const id = ++take;
       const proc = await ensure();
       if (id !== take) throw new Error("dictation was cancelled");
-      touch();
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = null;
       release();
       proc.write(VOICE_KEY);
       repeat = setInterval(() => {
@@ -329,7 +343,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
           try {
             return await collect(proc);
           } finally {
-            touch();
+            if (terminal === proc) touch();
           }
         },
         /** Stop recording and throw the words away. */
@@ -341,7 +355,10 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
           proc.write(ESCAPE);
           try {
             await collect(proc);
-          } catch {}
+          } catch {
+          } finally {
+            if (terminal === proc) touch();
+          }
         },
       };
     },

@@ -1,6 +1,7 @@
 import {
   floatToS16le,
   REMOTE_MIC_FRAME_SAMPLES,
+  REMOTE_MIC_SAMPLE_RATE,
 } from "../../../shared/remoteMic";
 import { RemoteMicFramer } from "./remoteMicFramer";
 import { VoiceResampler } from "./voiceSegmenter";
@@ -19,11 +20,14 @@ declare function registerProcessor(
 
 /**
  * Mixes the (noise-suppressed) microphone to mono, low-passes and resamples
- * it to 16 kHz, and posts 20 ms s16le frames for the host-microphone socket,
+ * it to 16 kHz, and posts 10 ms s16le frames for the host-microphone socket,
  * with each frame's RMS level for the indicator.
  */
 class RemoteMicCaptureProcessor extends AudioWorkletProcessor {
-  private readonly resampler = new VoiceResampler(sampleRate);
+  private readonly resampler =
+    sampleRate === REMOTE_MIC_SAMPLE_RATE
+      ? null
+      : new VoiceResampler(sampleRate);
   private readonly framer = new RemoteMicFramer(REMOTE_MIC_FRAME_SAMPLES);
   private stopped = false;
 
@@ -54,11 +58,15 @@ class RemoteMicCaptureProcessor extends AudioWorkletProcessor {
     // A muted or ended source delivers no channels: send silence so the
     // host's recorder keeps receiving audio.
     const frames = channels[0]?.length ?? RENDER_QUANTUM;
-    const mono = new Float32Array(frames);
-    for (const channel of channels)
-      for (let index = 0; index < frames; index++)
-        mono[index]! += channel[index]! / channels.length;
-    for (const frame of this.framer.push(this.resampler.process(mono)))
+    const mono =
+      channels.length === 1 ? channels[0]! : new Float32Array(frames);
+    if (channels.length > 1)
+      for (const channel of channels)
+        for (let index = 0; index < frames; index++)
+          mono[index]! += channel[index]! / channels.length;
+    for (const frame of this.framer.push(
+      this.resampler ? this.resampler.process(mono) : mono,
+    ))
       this.post(frame);
     return true;
   }

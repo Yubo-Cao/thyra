@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,3 +113,41 @@ test("holds the voice key, then takes the prompt out through the editor", async 
   expect(writes.length).toBe(after);
   transcriber.stop();
 }, 15_000);
+
+test("preparation shares one launch, never presses F12 and expires when idle", async () => {
+  jest.useFakeTimers();
+  try {
+    const writes: string[] = [];
+    let launched = 0;
+    let killed = 0;
+    let clock = 0;
+    const transcriber = createClaudeTranscriber({
+      stateDir: mkdtempSync(join(tmpdir(), "thyra-transcriber-")),
+      logger: silent,
+      which: () => "/bin/claude",
+      env: {},
+      now: () => clock,
+      spawn: (_, options) => {
+        launched++;
+        options.onData("❯ prompt");
+        return {
+          write: (s) => writes.push(s),
+          kill: () => killed++,
+          exited: new Promise(() => {}),
+        };
+      },
+    });
+    const warm = Promise.all([transcriber.prepare(), transcriber.prepare()]);
+    clock = 600;
+    jest.advanceTimersByTime(600);
+    await Promise.resolve();
+    jest.advanceTimersByTime(3000);
+    await warm;
+    expect(launched).toBe(1);
+    expect(writes).toEqual([]);
+    jest.advanceTimersByTime(30 * 60_000);
+    expect(killed).toBe(1);
+  } finally {
+    jest.useRealTimers();
+  }
+});
