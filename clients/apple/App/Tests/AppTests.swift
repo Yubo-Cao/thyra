@@ -298,3 +298,17 @@ private actor ViewportRecorder: TerminalSession {
     migrated.servers[0].origin = URL(string: "https://thyra.yubo.fun")!
     #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(migrated)) == migrated)
 }
+
+@MainActor @Test func workspaceCacheIsScopedToOriginAndProfile() async throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    var server = AppSettings.seededServers[0]
+    let cache = WorkspaceCache(server: server, directory: dir)
+    cache.save([.init(id: "ws", title: "Workspace", tabs: [])])
+    #expect(await cache.load()?.first?.id == "ws")
+    server.origin = URL(string: "https://test.invalid")!
+    #expect(await WorkspaceCache(server: server, directory: dir).load() == nil)
+    cache.remove()
+    #expect(await cache.load() == nil)
+}

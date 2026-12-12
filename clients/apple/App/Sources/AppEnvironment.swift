@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import LocalShell
 import Observation
@@ -230,17 +231,27 @@ final class AppEnvironment {
 
     func workspace(_ server: ThyraServerProfile) -> ThyraWorkspaceModel {
         if let model = workspaces[server.id], connectedProfiles[server.id] == server { return model }
-        workspaces[server.id]?.disconnect()
+        workspaces[server.id]?.invalidateConnection()
         let model = ThyraWorkspaceModel(serverID: server.id, source: credentials)
         workspaces[server.id] = model
         connectedProfiles[server.id] = server
+        if !fake {
+            let cache = WorkspaceCache(server: server)
+            model.onSnapshot = { tree in cache.save(tree) }
+            Task { [weak model] in
+                if let saved = await cache.load() { model?.restoreSnapshot(saved) }
+            }
+            Task { [weak model] in await model?.connect() }
+        }
         return model
     }
     func reconcileServers() {
         for (id, old) in connectedProfiles where !settings.value.servers.contains(old) {
-            workspaces.removeValue(forKey: id)?.disconnect()
+            workspaces.removeValue(forKey: id)?.invalidateConnection()
             connectedProfiles.removeValue(forKey: id)
+            WorkspaceCache(server: old).remove()
         }
+        for server in settings.value.servers { _ = workspace(server) }
     }
     func open(_ descriptor: SessionDescriptor, id: UUID = UUID()) {
         do {
@@ -313,6 +324,7 @@ final class AppEnvironment {
         WindowDirectory.shared.refreshIdleTimer()
         guard returning else { return }
         settings.reload()
+        reconcileServers()
         for tab in tabs where !tab.ended { Task { await tab.session.foreground() } }
     }
     isolated deinit {
@@ -347,5 +359,38 @@ extension Credentials {
     func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {
         guard settings.value.servers.contains(server) else { throw ThyraClient.Failure.unknownConnection }
         try secrets.set(try session.map { try JSONEncoder().encode($0) }, for: SecretStore.tailnet(server))
+    }
+}
+
+/// Only the sidebar projection is cached. Keep it out of Documents, backups,
+/// and other profiles, and serialize disk access away from the main actor.
+struct WorkspaceCache: Sendable {
+    typealias Tree = [ThyraWorkspaceModel.Workspace]
+    private static let queue = DispatchQueue(label: "fun.yubo.thyra.workspace-cache", qos: .utility)
+    private let file: URL
+
+    init(server: ThyraServerProfile, directory: URL = .cachesDirectory) {
+        let identity = "\(server.id)|\(server.origin.absoluteString)|\(server.usesAuthCookie)"
+        let key = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        file = directory.appending(path: "workspace-\(key).json")
+    }
+
+    func load() async -> Tree? {
+        await withCheckedContinuation { continuation in
+            Self.queue.async {
+                let tree = try? JSONDecoder().decode(Tree.self, from: Data(contentsOf: file))
+                continuation.resume(returning: tree)
+            }
+        }
+    }
+
+    func save(_ tree: Tree) {
+        Self.queue.async {
+            try? JSONEncoder().encode(tree).write(to: file, options: [.atomic, .completeFileProtection])
+        }
+    }
+
+    func remove() {
+        Self.queue.async { try? FileManager.default.removeItem(at: file) }
     }
 }

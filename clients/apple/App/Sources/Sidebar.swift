@@ -29,15 +29,20 @@ struct Sidebar: View {
                     ) {
                         if expanded.contains(server.id) { ServerTree(model: model, server: server) }
                     } label: {
-                        HStack {
-                            SourceIcon(symbol: "server.rack")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(server.name).font(.body.weight(.medium))
-                                Text(server.origin.host ?? server.origin.absoluteString).font(.caption).foregroundStyle(
-                                    .secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                SourceIcon(symbol: "server.rack")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(server.name).font(.body.weight(.medium))
+                                    Text(server.origin.host ?? server.origin.absoluteString).font(.caption).foregroundStyle(
+                                        .secondary)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            if let tree = model.workspaces[server.id] {
+                                ServerStatus(tree: tree, fake: model.fake)
                             }
                         }
-                        .contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("server." + server.name)
                     .contextMenu { Button("Edit Server", systemImage: "pencil") { model.panel = .server(server) } }
@@ -136,18 +141,11 @@ struct Sidebar: View {
 struct ServerTree: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
-    @State private var tree: ThyraWorkspaceModel?
     var body: some View {
-        Group {
-            if let tree {
-                switch tree.state {
-                case .idle: Text("Disconnected").foregroundStyle(.secondary)
-                case .connecting: ProgressView("Connecting")
-                case .failed(let reason):
-                    Text(reason).font(.caption).foregroundStyle(.secondary)
-                    Button("Reconnect") { Task { await tree.connect() } }
-                case .connected:
-                    if tree.workspaces.isEmpty { Text("No workspaces").foregroundStyle(.secondary) }
+        if let tree = model.workspaces[server.id] {
+            Group {
+                if tree.state == .connected, tree.workspaces.isEmpty {
+                    Text("No workspaces").foregroundStyle(.secondary)
                 }
                 ForEach(tree.workspaces) { workspace in
                     DisclosureGroup {
@@ -175,11 +173,38 @@ struct ServerTree: View {
                     }
                 }
             }
-        }.task(id: server) {
-            let next = model.workspace(server)
-            tree = next
-            if !model.fake, next.state == .idle { await next.connect() }
         }
+    }
+}
+
+private struct ServerStatus: View {
+    let tree: ThyraWorkspaceModel
+    let fake: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch tree.state {
+            case .idle:
+                Text("Disconnected")
+            case .connecting:
+                ProgressView().controlSize(.mini)
+                VStack(alignment: .leading) {
+                    Text("Connecting")
+                    if let message = tree.lastError { Text(message).fixedSize(horizontal: false, vertical: true) }
+                }
+            case .connected:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Connected")
+            case .failed(let message):
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(message).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button("Retry") { Task { await tree.connect() } }
+                    .buttonStyle(.borderless).disabled(fake)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -209,7 +234,12 @@ struct SessionPicker: View {
                 }
                 ForEach(model.settings.value.servers) { server in
                     if matches(server.name + " " + server.origin.absoluteString) {
-                        DisclosureGroup(server.name) { ServerTree(model: model, server: server) }
+                        DisclosureGroup(server.name) {
+                            if let tree = model.workspaces[server.id] {
+                                ServerStatus(tree: tree, fake: model.fake)
+                            }
+                            ServerTree(model: model, server: server)
+                        }
                     }
                     if let tree = model.workspaces[server.id] {
                         ForEach(tree.workspaces) { ws in
