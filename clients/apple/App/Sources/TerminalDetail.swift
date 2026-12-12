@@ -39,9 +39,15 @@ struct TerminalDetail: View {
                                         ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
                                 )
                                 .frame(width: 7, height: 7)
-                                Text(current.status ?? "Connected").fontWeight(.medium)
-                                Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
-                                if let activity = current.agent { Text(activity) }
+                                if let status = current.status {
+                                    Text(status).fontWeight(.medium)
+                                } else if !compact {
+                                    Text("Connected").fontWeight(.medium)
+                                }
+                                if !compact || current.status == nil {
+                                    Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
+                                }
+                                if let activity = current.agent, current.status == nil { Text(activity) }
                             }
                             .font(.caption).foregroundStyle(.secondary)
                         }

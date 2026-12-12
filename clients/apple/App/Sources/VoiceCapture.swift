@@ -3,21 +3,25 @@ import ThyraKit
 
 /// One tap per device. The audio thread only converts and hands off a bounded
 /// amount of audio. A stalled network must not build an ever older recording.
-@MainActor
-final class VoiceCapture {
-    private static weak var owner: VoiceCapture?
-    private let engine = AVAudioEngine()
+actor VoiceCapture {
+    static let shared = VoiceCapture()
+    private var owner: UUID?
+    private var engine: AVAudioEngine?
     private var output: ThyraVoice.Samples.Continuation?
 
-    func start(level: @escaping @MainActor @Sendable (Float) -> Void) throws -> ThyraVoice.Samples {
+    func start(id: UUID, level: @escaping @MainActor @Sendable (Float) -> Void) throws -> ThyraVoice.Samples {
         try Task.checkCancellation()
-        guard Self.owner == nil else { throw SettingsFailure.invalid("Another window is recording.") }
-        Self.owner = self
+        guard owner == nil else { throw SettingsFailure.invalid("Another window is recording.") }
+        owner = id
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker])
             try session.setPreferredIOBufferDuration(0.01)
             try session.setActive(true)
+            try Task.checkCancellation()
+            guard session.isInputAvailable else { throw SettingsFailure.invalid("No microphone input available.") }
+            let engine = AVAudioEngine()
+            self.engine = engine
             let input = engine.inputNode
             let source = input.outputFormat(forBus: 0)
             guard source.sampleRate > 0, source.channelCount > 0,
@@ -30,7 +34,7 @@ final class VoiceCapture {
             try engine.start()
             return samples
         } catch {
-            stop()
+            stop(id: id)
             throw error
         }
     }
@@ -76,15 +80,16 @@ final class VoiceCapture {
         }
     }
 
-    func stop() {
-        guard Self.owner === self else { return }
-        Self.owner = nil
-        if let output {
+    func stop(id: UUID) {
+        guard owner == id else { return }
+        owner = nil
+        if let output, let engine {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
             output.finish()
             self.output = nil
         }
+        engine = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

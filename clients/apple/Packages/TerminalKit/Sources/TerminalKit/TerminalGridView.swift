@@ -121,6 +121,11 @@ final class TerminalGridView: TerminalView {
                 super.pressesBegan([press], with: event)
                 continue
             }
+            if physical.modifiers == .control, physical.key.lowercased() == "m",
+               markedTextRange == nil, !host.isAppShortcut(physical), let toggle = host.toggleMicrophone {
+                toggle()
+                continue
+            }
             if physical.modifiers == .command {
                 switch physical.key.lowercased() {
                 case "c" where hasActiveSelection: copy(nil); continue

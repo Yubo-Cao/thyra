@@ -3,13 +3,24 @@ import SwiftUI
 import TerminalKit
 import ThyraKit
 
+private final class MicrophoneControl: UIButton {
+    weak var tab: OpenTerminal?
+
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled, let tab else { return false }
+        tab.recorder.handle(.toggle, tab: tab)
+        return true
+    }
+}
+
 /// UIControl gives the toolbar and key strip the same down, release and
 /// cancellation events, including a release outside the original button.
 struct VoiceButton: UIViewRepresentable {
     let tab: OpenTerminal
 
     func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
+        let button = MicrophoneControl(type: .system)
+        button.tab = tab
         button.accessibilityLabel = "Host Microphone"
         button.accessibilityHint = "Tap to toggle or hold to talk. Control M toggles recording."
         func bind(_ event: UIControl.Event, _ input: VoiceHold.Event) {
@@ -96,7 +107,7 @@ final class PaneRecorder {
     private var operation: Task<Void, Never>?
     private var repeatKey: Task<Void, Never>?
     private var timer: Task<Void, Never>?
-    private var capture: VoiceCapture?
+    private var capture: UUID?
     private var stop: AsyncStream<Void>.Continuation?
 
     var label: String {
@@ -129,7 +140,7 @@ final class PaneRecorder {
         case .releaseKey:
             repeatKey?.cancel()
             schedule(.released, after: VoiceHold.releaseDelay, tab: tab)
-        case .close: capture?.stop()
+        case .close: endCapture()
         case .transcribe: stop?.yield()
         case nil: break
         }
@@ -159,13 +170,14 @@ final class PaneRecorder {
                     throw SettingsFailure.invalid("Allow microphone access in Settings to use the host microphone.")
                 }
                 try Task.checkCancellation()
-                let capture = VoiceCapture()
+                let capture = UUID()
                 self.capture = capture
-                let samples = try capture.start { [weak recorder = self, weak capture] value in
-                    guard let recorder, recorder.capture === capture, ContinuousClock.now >= recorder.nextLevel else { return }
+                let samples = try await VoiceCapture.shared.start(id: capture) { [weak recorder = self] value in
+                    guard let recorder, recorder.capture == capture, ContinuousClock.now >= recorder.nextLevel else { return }
                     recorder.level = value
                     recorder.nextLevel = .now + .milliseconds(30)
                 }
+                try Task.checkCancellation()
                 let (signal, stop) = AsyncStream<Void>.makeStream()
                 self.stop = stop
                 let transcript = try await voice.stream(mode, stop: signal) { [self] in
@@ -202,6 +214,12 @@ final class PaneRecorder {
         }
     }
 
+    private func endCapture() {
+        guard let capture else { return }
+        self.capture = nil
+        Task { await VoiceCapture.shared.stop(id: capture) }
+    }
+
     func cancel() {
         operation?.cancel()
         operation = nil
@@ -209,8 +227,7 @@ final class PaneRecorder {
         timer = nil
         repeatKey?.cancel()
         repeatKey = nil
-        capture?.stop()
-        capture = nil
+        endCapture()
         stop = nil
         hold = VoiceHold()
         level = 0
