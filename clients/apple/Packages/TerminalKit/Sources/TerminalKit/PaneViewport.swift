@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import SessionKit
 import UIKit
 
 /// A preserve-size attachment can be much larger than the detail column.
@@ -10,11 +11,31 @@ final class PaneViewport: UIScrollView {
     private let grid: TerminalGridView
     private var extent = PaneExtent()
     private var requested: TerminalFontSet?
+    private var localFont: UIFont?
+    private var revealCursor = false
+    private var lastBoundsSize = CGSize.zero
+
+    var localSize: TerminalSize {
+        let pixels = max(1, traitCollection.displayScale)
+        let font = localFont ?? grid.font
+        // Match SwiftTerm's pixel-snapped iOS metrics, including when the
+        // displayed font has a follower floor or a smaller backing texture.
+        let width = max(1, ("W".size(withAttributes: [.font: font]).width * pixels).rounded() / pixels)
+        let height = max(1, ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)))
+        return TerminalSize(columns: max(2, Int(bounds.width / width)), rows: max(2, Int(bounds.height / height)),
+                            pixelWidth: Int((bounds.width * pixels).rounded()), pixelHeight: Int((bounds.height * pixels).rounded()))
+    }
+
+    var pansHorizontally: Bool { contentSize.width > bounds.width + 0.5 }
+    var pansVertically: Bool { contentSize.height > bounds.height + 0.5 }
 
     init(grid: TerminalGridView) {
         self.grid = grid
         super.init(frame: .zero)
         contentInsetAdjustmentBehavior = .never
+        isDirectionalLockEnabled = true
+        panGestureRecognizer.maximumNumberOfTouches = 1
+        grid.panGestureRecognizer.require(toFail: panGestureRecognizer)
         addSubview(canvas)
         canvas.addSubview(grid)
         canvas.layer.anchorPoint = .zero
@@ -33,13 +54,23 @@ final class PaneViewport: UIScrollView {
 
     func fit(_ extent: PaneExtent) {
         let smaller = extent.rows < self.extent.rows || extent.columns < self.extent.columns
+        if self.extent.cursor != extent.cursor { revealCursor = true }
         self.extent = extent
         if smaller, let requested { apply(requested) }
         setNeedsLayout()
         layoutIfNeeded()
     }
 
-    func apply(_ fonts: TerminalFontSet) {
+    func apply(_ appearance: TerminalAppearance, following: Bool) {
+        let local = TerminalFontSet(appearance)
+        localFont = local.normal
+        var displayed = appearance
+        displayed.fontSize = appearance.paneFontSize(following: following, phone: traitCollection.userInterfaceIdiom == .phone)
+        apply(displayed == appearance ? local : TerminalFontSet(displayed))
+    }
+
+    private func apply(_ fonts: TerminalFontSet) {
+        if requested?.normal != fonts.normal { revealCursor = true }
         requested = fonts
         // SwiftTerm normally resizes the buffer synchronously against the
         // old frame when setting a font. A larger font would temporarily
@@ -74,12 +105,26 @@ final class PaneViewport: UIScrollView {
             grid.frame = canvas.bounds
             grid.layoutIfNeeded()
         }
-        let zoom = requested.normal.pointSize / TerminalAppearance().fontSize
-        let scale = min(requested.normal.pointSize / grid.font.pointSize,
-                        zoom * min(bounds.width / size.width, bounds.height / size.height))
-        canvas.transform = CGAffineTransform(scaleX: scale, y: scale)
+        // Never fit the repaint to the screen. Recover the requested
+        // point size even if a huge drawable needed a smaller backing font.
+        let scale = requested.normal.pointSize / grid.font.pointSize
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+        if canvas.transform != transform { canvas.transform = transform }
         let content = CGSize(width: size.width * scale, height: size.height * scale)
         if contentSize != content { contentSize = content }
+        if lastBoundsSize != bounds.size {
+            lastBoundsSize = bounds.size
+            revealCursor = true
+        }
+        // Manual panning must survive repaints with a stationary cursor.
+        guard revealCursor, !isDragging, !isDecelerating else { return }
+        revealCursor = false
+        guard let cursor = extent.cursor else { return }
+        let width = content.width / CGFloat(max(2, extent.columns))
+        let height = content.height / CGFloat(max(2, extent.rows))
+        let rect = CGRect(x: CGFloat(cursor.column - 1) * width, y: CGFloat(cursor.row - 1) * height,
+                          width: width, height: height)
+        if !bounds.contains(rect) { scrollRectToVisible(rect, animated: false) }
     }
 
     private func canvasSize() -> CGSize {

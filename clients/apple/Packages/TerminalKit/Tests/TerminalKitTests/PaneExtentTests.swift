@@ -44,3 +44,17 @@ private let tail = "\(csi)?7h\(csi)?25l"
     }
     #expect(extent == PaneExtent())
 }
+
+@Test func cursorTracksMovementInsideUnchangedRepaintAndCanHide() {
+    var extent = PaneExtent()
+    let edge = "\(csi)63;357H\(csi)1 q\(csi)?25h"
+    #expect(extent.update(Data((head + edge).utf8), reset: true) == true)
+    #expect(extent.cursor == .init(column: 357, row: 63))
+    let delta = "\(csi)0m\(csi)?7l"
+    #expect(extent.update(Data((delta + edge).utf8), reset: false) == false)
+    #expect(extent.update(Data((delta + "\(csi)2;7H\(csi)?25h").utf8), reset: false) == true)
+    #expect(extent.cursor == .init(column: 7, row: 2))
+    #expect(extent.columns == 357 && extent.rows == 63)
+    #expect(extent.update(Data((delta + tail).utf8), reset: false) == true)
+    #expect(extent.cursor == nil)
+}

@@ -10,6 +10,7 @@ public struct TerminalSurface: UIViewControllerRepresentable {
     public var onEvent: (SessionEvent) -> Void
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var isFollowingPane = true
     public var hapticBell = false
     public var accessoryKeys = AccessoryKey.defaults
 
@@ -30,6 +31,11 @@ public struct TerminalSurface: UIViewControllerRepresentable {
     }
 
     public func updateUIViewController(_ controller: TerminalViewController, context: Context) {
+        configure(controller)
+    }
+
+    /// Also used by hosts that retain a controller across SwiftUI navigation.
+    public func configure(_ controller: TerminalViewController) {
         controller.isAppShortcut = isAppShortcut
         controller.onEvent = onEvent
         controller.onOpenURL = onOpenURL
@@ -37,6 +43,7 @@ public struct TerminalSurface: UIViewControllerRepresentable {
         controller.hapticBell = hapticBell
         controller.accessoryKeys = accessoryKeys
         controller.replaceSession(session)
+        controller.isFollowingPane = isFollowingPane
         controller.applySurfaceAppearance(appearance)
     }
 

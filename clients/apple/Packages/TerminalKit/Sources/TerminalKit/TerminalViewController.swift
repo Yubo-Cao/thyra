@@ -14,11 +14,14 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public static let reconnectRequested = SessionEvent.status("Reconnect requested")
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var isFollowingPane = true {
+        didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
+    }
     public var hapticBell = false
     public var accessoryKeys = AccessoryKey.defaults { didSet { if oldValue != accessoryKeys { installAccessory() } } }
 
     private var grid: TerminalGridView?
-    private var viewport: PaneViewport?
+    private(set) var viewport: PaneViewport?
     private var gestures: TerminalGestures?
     private let badge = UIStackView()
     private let status = UILabel()
@@ -87,8 +90,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         grid.terminalDelegate = self
         grid.configureInput()
         grid.contentInsetAdjustmentBehavior = .never
-        gestures = TerminalGestures(grid: grid)
         if session.descriptor.kind == .thyra { viewport = PaneViewport(grid: grid) }
+        gestures = TerminalGestures(grid: grid)
         let surface: UIView = viewport ?? grid
         surface.translatesAutoresizingMaskIntoConstraints = false
         view.insertSubview(surface, at: 0)
@@ -109,9 +112,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     open func appearanceChanged() {
         guard let grid else { return }
-        let fonts = TerminalFontSet(appearance)
-        if let viewport { viewport.apply(fonts) }
-        else if grid.font != fonts.normal { fonts.apply(to: grid) }
+        if let viewport { viewport.apply(appearance, following: isFollowingPane) }
+        else {
+            let fonts = TerminalFontSet(appearance)
+            if grid.font != fonts.normal { fonts.apply(to: grid) }
+        }
         grid.optionAsMetaKey = appearance.optionIsMeta
         grid.changeScrollback(boundedHistory)
         applyCursor()
@@ -171,8 +176,12 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         let dims = grid.terminalDimensions
         guard dims.cols > 0, dims.rows > 0, !exited else { return }
         let scale = grid.traitCollection.displayScale
-        let size = TerminalSize(columns: dims.cols, rows: dims.rows, pixelWidth: Int((grid.bounds.width * scale).rounded()),
-                                pixelHeight: Int((grid.bounds.height * scale).rounded()))
+        // The remote canvas can be hundreds of columns wider than this
+        // window. Only the local bounds and the user's font drive resize.
+        let size = viewport?.localSize ?? TerminalSize(
+            columns: dims.cols, rows: dims.rows,
+            pixelWidth: Int((grid.bounds.width * scale).rounded()),
+            pixelHeight: Int((grid.bounds.height * scale).rounded()))
         guard connection != nil else {
             lastSize = size
             var fit: (@MainActor @Sendable (PaneExtent) -> Void)?
@@ -183,9 +192,6 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             }
             return
         }
-        // The measured canvas is a local projection of the shared pane.
-        // Echoing it as terminal.resize would resize the source for everyone.
-        guard viewport == nil else { return }
         guard size != pendingSize else { return }
         resizeTask?.cancel()
         pendingSize = nil

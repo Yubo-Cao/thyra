@@ -17,7 +17,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         super.init()
         let systemGestures = grid.gestureRecognizers ?? []
         let zoom = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:)))
-        grid.addGestureRecognizer(zoom)
+        // A mostly blank repaint may cover only a few columns of the pane.
+        let surface: UIView = grid.host?.viewport ?? grid
+        surface.addGestureRecognizer(zoom)
         hold.minimumPressDuration = 0.45
         hold.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
@@ -45,6 +47,11 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === scroll {
             guard grid.host?.session.prefersSemanticKeys == true else { return false }
+            if let viewport = grid.host?.viewport {
+                let delta = scroll.velocity(in: grid)
+                if abs(delta.x) > abs(delta.y) && viewport.pansHorizontally { return false }
+                if scroll.numberOfTouches < 2 && viewport.pansVertically { return false }
+            }
             // Reporting applications own the wheel; two-finger touch still browses history.
             return scroll.numberOfTouches >= 2 || grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
         }
@@ -140,6 +147,10 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
         guard let host = grid.host else { return }
         if gesture.state == .began { initialSize = host.appearance.fontSize }
+        if gesture.state == .cancelled {
+            host.appearance.fontSize = initialSize
+            return
+        }
         let size = min(48, max(8, (initialSize * gesture.scale).rounded()))
         if host.appearance.fontSize != size { host.appearance.fontSize = size }
         if gesture.state == .ended { host.onFontSizeChange(size) }

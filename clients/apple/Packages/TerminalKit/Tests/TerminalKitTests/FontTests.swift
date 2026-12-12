@@ -47,3 +47,15 @@ import Testing
         #expect(actual == expected)
     }
 }
+
+@Test func followFloorIsDeviceSpecificAndDoesNotAffectTheOwnedGrid() throws {
+    var appearance = try JSONDecoder().decode(TerminalAppearance.self, from: Data(#"{"fontSize":9}"#.utf8))
+    #expect(appearance.paneFontSize(following: true, phone: false) == 13)
+    #expect(appearance.paneFontSize(following: true, phone: true) == 12)
+    #expect(appearance.paneFontSize(following: false, phone: false) == 9)
+    appearance.minimumFollowFontSize = 16
+    #expect(appearance.paneFontSize(following: true, phone: true) == 16)
+    appearance.fontSize = 22
+    #expect(appearance.paneFontSize(following: true, phone: true) == 22)
+    #expect(try JSONDecoder().decode(TerminalAppearance.self, from: JSONEncoder().encode(appearance)) == appearance)
+}

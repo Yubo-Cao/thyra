@@ -71,13 +71,29 @@ final class SurfaceTests: XCTestCase {
         try await until { grid.accessibilityValue?.hasSuffix("edge") == true }
         XCTAssertEqual(grid.terminalDimensions.cols, 219)
         XCTAssertEqual(grid.terminalDimensions.rows, 51)
-        XCTAssertLessThanOrEqual(viewport.contentSize.width, viewport.bounds.width + 1)
+        XCTAssertGreaterThan(viewport.contentSize.width, viewport.bounds.width)
+        XCTAssertEqual(viewport.bounds.maxX, viewport.contentSize.width, accuracy: 1)
+        XCTAssertEqual(grid.font.pointSize, 14)
+        let initial = await session.sizes[0]
+        XCTAssertLessThan(initial.columns, 219)
+        viewport.contentOffset = .zero
+        session.output.yield(.reset)
+        session.output.yield(.output(Data(frame.utf8)))
+        var drained = false
+        host.onEvent = { if $0 == .status("drained") { drained = true } }
+        session.output.yield(.status("drained"))
+        try await until { drained }
+        XCTAssertEqual(viewport.contentOffset.x, 0)
+        let unchanged = await session.sizes
+        XCTAssertEqual(unchanged, [initial])
         host.appearance.fontSize = 20
         window.layoutIfNeeded()
         viewport.layoutIfNeeded()
         XCTAssertEqual(grid.terminalDimensions.cols, 219)
         XCTAssertEqual(grid.terminalDimensions.rows, 51)
         XCTAssertTrue(grid.accessibilityValue?.hasSuffix("edge") == true)
+        try await until { await session.sizes.last?.columns == viewport.localSize.columns }
+        XCTAssertLessThan(viewport.localSize.columns, initial.columns)
         host.appearance.fontSize = 48
         viewport.layoutIfNeeded()
         XCTAssertLessThanOrEqual(grid.bounds.width * grid.traitCollection.displayScale, 8192)
@@ -85,10 +101,19 @@ final class SurfaceTests: XCTestCase {
         host.appearance.fontSize = 14
         viewport.layoutIfNeeded()
         XCTAssertTrue(grid.accessibilityValue?.hasSuffix("edge") == true)
-        let sizes = await session.sizes
-        XCTAssertEqual(sizes.count, 1)
-        session.output.yield(.output(Data("\(csi)0m\(csi)?7l\(csi)51;1H\(csi)0m\(csi)2Kdelta\(csi)?7h\(csi)51;5H".utf8)))
+        window.layoutIfNeeded()
+        try await until { await session.sizes.last == initial }
+        host.appearance.fontSize = 9
+        window.layoutIfNeeded()
+        let smallGrid = viewport.localSize
+        XCTAssertEqual(grid.font.pointSize, grid.traitCollection.userInterfaceIdiom == .phone ? 12 : 13)
+        host.isFollowingPane = false
+        XCTAssertEqual(grid.font.pointSize, 9)
+        XCTAssertEqual(viewport.localSize, smallGrid)
+        XCTAssertGreaterThan(smallGrid.columns, initial.columns)
+        session.output.yield(.output(Data("\(csi)0m\(csi)?7l\(csi)51;1H\(csi)0m\(csi)2Kdelta\(csi)?7h\(csi)51;5H\(csi)?25h".utf8)))
         try await until { grid.accessibilityValue == "delta" }
+        XCTAssertLessThanOrEqual(viewport.contentOffset.x, 5 * grid.font.pointSize)
     }
 
     func testTerminalStaysInteractiveDuringOutputFlood() async throws {

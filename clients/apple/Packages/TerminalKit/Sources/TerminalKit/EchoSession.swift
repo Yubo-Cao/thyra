@@ -5,7 +5,8 @@ import SessionKit
 /// In-process preview backend. Pass captured VT bytes, including escape sequences, verbatim.
 public actor EchoSession: TerminalSession {
     public nonisolated let id = UUID()
-    public nonisolated let descriptor = SessionDescriptor(kind: .local, title: "Echo")
+    public nonisolated let descriptor: SessionDescriptor
+    public nonisolated var prefersSemanticKeys: Bool { descriptor.kind == .thyra }
     public nonisolated let events: AsyncStream<SessionEvent>
     private let output: AsyncStream<SessionEvent>.Continuation
     private let recording: Data
@@ -13,6 +14,11 @@ public actor EchoSession: TerminalSession {
     private var closed = false
 
     public init(recording: Data = Data("Echo terminal\r\n$ ".utf8)) {
+        self.init(recording: recording, kind: .local)
+    }
+
+    public init(recording: Data, kind: SessionDescriptor.Kind) {
+        descriptor = SessionDescriptor(kind: kind, title: "Echo")
         self.recording = recording
         (events, output) = AsyncStream.makeStream()
     }

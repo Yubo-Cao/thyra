@@ -4,6 +4,11 @@ import Foundation
 /// Measure the painted extent of Thyra's frame-to-ansi.ts format only. The
 /// actual text, grapheme handling and VT state always belong to SwiftTerm.
 struct PaneExtent: Equatable, Sendable {
+    struct Cursor: Equatable, Sendable {
+        let column: Int
+        let row: Int
+    }
+    private(set) var cursor: Cursor?
     private(set) var columns = 0
     private(set) var rows = 0
 
@@ -73,7 +78,11 @@ struct PaneExtent: Equatable, Sendable {
                 guard let x = Self.coordinate(args) else { return false }
                 column = x
                 next.include(column, row)
-            case 0x4a, 0x4b, 0x6d, 0x6c, 0x68, 0x71: break
+            case 0x68, 0x6c: // DECTCEM in the cursor tail, after the final CUP
+                if args.elementsEqual("?25".utf8) {
+                    next.cursor = command == 0x68 ? Cursor(column: min(1000, column), row: row) : nil
+                }
+            case 0x4a, 0x4b, 0x6d, 0x71: break
             default: return false
             }
         }
