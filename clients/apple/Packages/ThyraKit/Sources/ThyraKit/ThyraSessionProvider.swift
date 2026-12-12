@@ -56,6 +56,9 @@ public final class ThyraWorkspaceModel {
         public var title: String
         public var paneID: String       // stable Herdr pane used for mutations
         public var agent: String?       // agent name when herdr knows it ("claude", "codex"...)
+        /// The stable agent identity can differ from the customized display name.
+        public var agentID: String?
+        public var label: String?
         public var state: String?       // idle / working / blocked / done ...
         public var focused: Bool
         public init(id: String, title: String, agent: String? = nil, state: String? = nil, focused: Bool = false) {
@@ -73,6 +76,8 @@ public final class ThyraWorkspaceModel {
         public var id: String
         public var title: String
         public var tabs: [Tab]
+        /// Fallback for a workspace whose panes don't yet report agent states.
+        public var state: String?
         public init(id: String, title: String, tabs: [Tab]) { self.id = id; self.title = title; self.tabs = tabs }
     }
     public enum ConnectionState: Equatable, Sendable { case idle, connecting, connected, failed(String) }
@@ -231,8 +236,9 @@ public final class ThyraWorkspaceModel {
             guard let index = workspaces[ws].tabs[tab].panes.firstIndex(where: { $0.paneID == change.pane_id }) else { continue }
             var pane = workspaces[ws].tabs[tab].panes[index]
             pane.state = change.agent_status
+            if let identity = change.agent { pane.agentID = identity }
             pane.agent = change.display_agent ?? change.agent ?? pane.agent
-            if let title = change.title { pane.title = title }
+            if pane.label == nil, let title = change.title, !title.isEmpty { pane.title = title }
             enrichment?.cancel()
             agents.removeAll { $0.pane_id == pane.paneID }
             workspaces[ws].tabs[tab].panes[index] = pane
@@ -289,7 +295,7 @@ public final class ThyraWorkspaceModel {
         let byTab = Dictionary(grouping: panes, by: \.tab_id)
         let byWorkspace = Dictionary(grouping: tabs, by: \.workspace_id)
         return workspaces.map { ws in
-            Workspace(id: ws.workspace_id, title: ws.label, tabs: (byWorkspace[ws.workspace_id] ?? []).map { tab in
+            var workspace = Workspace(id: ws.workspace_id, title: ws.label, tabs: (byWorkspace[ws.workspace_id] ?? []).map { tab in
                 Tab(id: tab.tab_id, title: tab.label, panes: (byTab[tab.tab_id] ?? []).map { p in
                     let agent = byPane[p.pane_id]
                     var pane = Pane(id: p.terminal_id,
@@ -297,9 +303,13 @@ public final class ThyraWorkspaceModel {
                                     agent: agent?.display_agent ?? agent?.name ?? p.display_agent ?? agent?.agent ?? p.agent,
                                     state: agent?.agent_status ?? p.agent_status, focused: p.focused)
                     pane.paneID = p.pane_id
+                    pane.label = p.label
+                    pane.agentID = agent?.agent ?? p.agent
                     return pane
                 })
             })
+            workspace.state = ws.agent_status
+            return workspace
         }
     }
 

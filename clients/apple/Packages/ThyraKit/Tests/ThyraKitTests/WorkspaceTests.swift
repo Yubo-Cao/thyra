@@ -132,3 +132,26 @@ extension WorkspaceTests {
         await session.close()
     }
 }
+
+extension WorkspaceTests {
+    @Test func preservesAgentIdentityAndLabelsAlongsideDisplayText() throws {
+        let ws = ThyraRPC.Workspace(workspace_id: "w", number: 1, label: "Work", focused: true, pane_count: 1,
+                                    tab_count: 1, agent_status: "working")
+        let tab = ThyraRPC.Tab(tab_id: "tab", workspace_id: "w", number: 1, label: "Fix", focused: true,
+                               pane_count: 1, agent_status: "working")
+        let pane = ThyraRPC.Pane(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab", focused: true,
+                                 agent: "codex", agent_status: "working", display_agent: "Reviewer", title: "Busy",
+                                 label: "Review PR", revision: 1)
+        let result = try #require(ThyraWorkspaceModel.tree([ws], [tab], [pane], []).first)
+        let item = try #require(result.tabs.first?.panes.first)
+        #expect(result.state == "working")
+        #expect(item.agentID == "codex" && item.agent == "Reviewer")
+        #expect(item.label == "Review PR" && item.title == item.label)
+        let old = Data(#"""
+        {"id":"w","title":"Work","tabs":[{"id":"tab","title":"Fix","panes":[
+        {"id":"t","paneID":"p","title":"Shell","focused":false}]}]}
+        """#.utf8)
+        let cached = try JSONDecoder().decode(ThyraWorkspaceModel.Workspace.self, from: old)
+        #expect(cached.state == nil && cached.tabs.first?.panes.first?.agentID == nil)
+    }
+}
