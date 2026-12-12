@@ -257,7 +257,7 @@ func grep(_ args: [String], _ c: AppletContext) async throws -> Int {
   guard let pattern = o.values["e"] ?? files.popFirst() else {
     throw ShellFailure("expected pattern")
   }
-  let re = try NSRegularExpression(
+  let re = try shellRegex(
     pattern: pattern, options: o.flags.contains("i") ? .caseInsensitive : [])
   var found = false
   func search(_ input: ShellInput, _ label: String) async throws {

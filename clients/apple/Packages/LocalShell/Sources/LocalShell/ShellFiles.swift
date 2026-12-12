@@ -1,19 +1,10 @@
 import Darwin
 import Foundation
 
-struct ShellFailure: Error, CustomStringConvertible, Sendable {
-  let description: String
-  let number: Int32?
-  init(_ message: String, number: Int32? = nil) {
-    description = message
-    self.number = number
-  }
-}
-
 private func checked(_ result: Int32, _ path: String) throws -> Int32 {
   if result == -1 {
     let e = errno
-    throw ShellFailure("\(path): \(String(cString: strerror(e)))", number: e)
+    throw ShellFailure(errno: e, path: path)
   }
   return result
 }
@@ -114,15 +105,16 @@ struct ShellFiles: Sendable {
     let fd = try checked(
       openat(dir.fileDescriptor, name, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC), path)
     guard let stream = fdopendir(fd) else {
+      let e = errno
       Darwin.close(fd)
-      throw ShellFailure("cannot list \(path)")
+      throw ShellFailure(errno: e, path: path)
     }
     defer { closedir(stream) }
     var names: Set<String> = path == "/" ? Set(grants.keys) : []
     while true {
       errno = 0
       guard let entry = readdir(stream) else {
-        if errno != 0 { throw ShellFailure("cannot read directory \(path)") }
+        if errno != 0 { throw ShellFailure(errno: errno, path: path) }
         break
       }
       let name = withUnsafeBytes(of: &entry.pointee.d_name) {
@@ -149,7 +141,7 @@ struct ShellFiles: Sendable {
     var st = stat()
     _ = try checked(fstat(fd, &st), path)
     guard st.st_mode & S_IFMT == S_IFREG else {
-      throw ShellFailure("\(path): expected regular file")
+      throw ShellFailure(errno: st.st_mode & S_IFMT == S_IFDIR ? EISDIR : EINVAL, path: path)
     }
     if access != .read && st.st_nlink > 1 {
       throw ShellFailure("\(path): refusing to modify multiply linked file")

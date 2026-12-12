@@ -38,7 +38,7 @@ struct SedProgram {
     var s = script[...]
     if s.first == "/" {
       s = s.dropFirst()
-      address = try .regex(NSRegularExpression(pattern: delimited(&s, by: "/")))
+      address = try .regex(shellRegex(pattern: delimited(&s, by: "/")))
     } else if s.first == "$" {
       s = s.dropFirst()
       address = .last
@@ -56,7 +56,7 @@ struct SedProgram {
       guard let delimiter = s.popFirst(), delimiter != "\\" else {
         throw ShellFailure("expected substitution delimiter")
       }
-      let re = try NSRegularExpression(
+      let re = try shellRegex(
         pattern: delimited(&s, by: delimiter)
           .replacingOccurrences(of: "\\(", with: "(").replacingOccurrences(of: "\\)", with: ")"))
       var replacement = try delimited(&s, by: delimiter)[...]
@@ -156,7 +156,7 @@ private enum AWKPattern {
     case "": self = .all
     default:
       if s.hasPrefix("/") && s.hasSuffix("/") && s.count > 1 {
-        self = try .regex(NSRegularExpression(pattern: String(s.dropFirst().dropLast())))
+        self = try .regex(shellRegex(pattern: String(s.dropFirst().dropLast())))
         return
       }
       for op in ["==", "!=", ">=", "<=", ">", "<"] {
@@ -273,7 +273,7 @@ func registerEditors(_ registry: inout AppletRegistry) {
       guard let script = o.args.first else { throw ShellFailure("missing awk program") }
       let program = try AWKProgram(script)
       let sep = o.values["F"] ?? " "
-      let re = sep == " " ? nil : try NSRegularExpression(pattern: sep)
+      let re = sep == " " ? nil : try shellRegex(pattern: sep)
       var nr = 0
       var line = ""
       var fields: [String] = []

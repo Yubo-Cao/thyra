@@ -75,21 +75,7 @@ public actor LocalShellSession: TerminalSession {
   public func start(size: TerminalSize) async throws {
     guard !started, !closed else { return }
     self.size = Self.grid(size)
-    if let file = try? files.file("/.thyra_history") {
-      let end = try file.seekToEnd()
-      let partial = end > 256 * 1024
-      if partial { try file.seek(toOffset: end - 256 * 1024) } else { try file.seek(toOffset: 0) }
-      let bytes = try file.read(upToCount: 256 * 1024) ?? Data()
-      let records = String(decoding: bytes, as: UTF8.self).split(separator: "\n").dropFirst(
-        partial ? 1 : 0)
-      state.history = records.suffix(1000).map { record in
-        if record.hasPrefix("#thyra:"), let data = Data(base64Encoded: String(record.dropFirst(7)))
-        {
-          return String(decoding: data, as: UTF8.self)
-        }
-        return String(record)
-      }
-    }
+    state.history = ShellHistory.load(files)
     started = true
     output.yield(.title(descriptor.title))
     write("\u{1b}[?2004h")
@@ -240,7 +226,7 @@ public actor LocalShellSession: TerminalSession {
     } catch {
       continuation = ""
       state.status = 2
-      write("sh: \(error)\r\n")
+      write("sh: \(shellMessage(error))\r\n")
       redraw()
       return
     }
@@ -252,12 +238,7 @@ public actor LocalShellSession: TerminalSession {
     if state.history.last != text {
       state.history.append(text)
       if state.history.count > 1000 { state.history.removeFirst() }
-      let record =
-        text.contains("\n") || text.hasPrefix("#thyra:")
-        ? "#thyra:" + Data(text.utf8).base64EncodedString() : text
-      do {
-        try files.file("/.thyra_history", .append).write(contentsOf: Data((record + "\n").utf8))
-      } catch { write("history: \(error)\r\n") }
+      ShellHistory.append(text, to: files)
     }
     let id = UUID()
     jobID = id
@@ -276,7 +257,10 @@ public actor LocalShellSession: TerminalSession {
     job = Task.detached { [weak self] in
       var shell = Interpreter(state: initial, runtime: runtime)
       do { try await shell.run(program, Streams(input: keyboard, out: screen, err: screen)) } catch
-      { if !Task.isCancelled { try? await screen.print("sh: \(error)\n") } }
+      {
+        shell.state.status = 1
+        if !Task.isCancelled { try? await screen.print("sh: \(shellMessage(error))\n") }
+      }
       if Task.isCancelled { shell.state.status = 130 }
       await self?.completed(shell.state, id: id)
     }
