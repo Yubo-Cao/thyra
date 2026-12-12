@@ -75,7 +75,11 @@ struct LoopbackWebSocket {
         }
 
         func receive<T: Decodable>(_ type: T.Type) async throws -> T {
-            let data: Data = try await withTaskCancellationHandler {
+            try JSONDecoder().decode(type, from: await bytes())
+        }
+
+        func bytes() async throws -> Data {
+            try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     connection.receiveMessage { content, _, _, error in
                         if let error { continuation.resume(throwing: error) }
@@ -86,7 +90,6 @@ struct LoopbackWebSocket {
             } onCancel: {
                 connection.cancel()
             }
-            return try JSONDecoder().decode(type, from: data)
         }
 
         func close() { connection.cancel() }

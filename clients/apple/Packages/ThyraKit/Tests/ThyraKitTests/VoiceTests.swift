@@ -116,3 +116,47 @@ extension VoiceTests {
         #expect(throws: VoiceError.self) { try ThyraVoice.route(.init(available: false), connection: "host", agent: nil) }
     }
 }
+
+extension VoiceTests {
+    @Test func orderedTakeWaitsForItsOwnReadyAndKeepsTheBridgeOpen() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(monitorPath: false))
+        async let handshake = connection.connect()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.send(ThyraProtocol.Value.object([
+            "hello": .bool(true), "default_connection_id": .string("local"), "bridge_protocol_version": .number(2),
+            "capabilities": .object(["remote_mic_channel": .bool(true)]),
+        ]))
+        _ = try await handshake
+        let scope = try await connection.context()
+        let client = try await connection.voice(for: "t", in: scope)
+        #expect(client.multiplex)
+        async let result = client.stream(.microphone) {
+            ThyraVoice.Samples { sink in
+                sink.yield(Array(repeating: 0.5, count: 161))
+                sink.finish()
+            }
+        }
+        let grant = try await peer.receive(ThyraRPC.RpcRequest.self)
+        #expect(grant.method == "terminal.remote_mic")
+        #expect(grant.connection_id == "local")
+        #expect(grant.params == ["mode": .string("agent"), "terminal_id": .string("t")])
+        try await peer.reply(grant, result: ThyraRPC.TerminalRemoteMicResult(channel: 5))
+        #expect(try await peer.bytes() == MicChannel.packet(5, .start))
+        try await peer.send(ThyraRPC.MicEvent(control: .init(type: "remote_mic", channel: 4, code: 4100)))
+        try await peer.send(ThyraRPC.MicEvent(control: .init(type: "remote_mic", channel: 5,
+            message: #"{"type":"ready","source":"thyra_remote_mic"}"#)))
+        let pcm = Data(Array(repeating: [UInt8(0), UInt8(64)], count: 160).joined())
+        #expect(try await peer.bytes() == MicChannel.packet(5, .audio, pcm))
+        #expect(try await peer.bytes() == MicChannel.packet(5, .audio, Data([0, 64])))
+        let text = try await result
+        #expect(text == nil)
+        #expect(try await peer.bytes() == MicChannel.packet(5, .close))
+        #expect(try await connection.context() == scope)
+        await connection.close()
+    }
+}
