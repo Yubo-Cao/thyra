@@ -148,7 +148,7 @@ public final class ThyraWorkspaceModel {
                     guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
                     let name = event.name
                     if applyAgentEvent(event), refresh == nil { continue }
-                    if ["pane.", "workspace.", "tab.", "agent.", "worktree.", "layout."].contains(where: name.hasPrefix) {
+                    if name == "session.resync_required" || ["pane.", "workspace.", "tab.", "agent.", "worktree.", "layout."].contains(where: name.hasPrefix) {
                         scheduleRefresh(immediate: false)
                     }
                 }

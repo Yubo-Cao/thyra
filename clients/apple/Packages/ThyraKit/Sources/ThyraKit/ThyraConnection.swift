@@ -30,8 +30,17 @@ public actor ThyraConnection {
     }
 
     struct Retry {
-        var attempts = 0
-        mutating func next(initial: Duration) -> Duration {
+        private var attempts = 0
+        private var readySince: ContinuousClock.Instant?
+
+        mutating func connected(at now: ContinuousClock.Instant = .now) {
+            readySince = now
+        }
+
+        mutating func next(initial: Duration, at now: ContinuousClock.Instant = .now) -> Duration {
+            // A successful handshake alone doesn't mean the connection has recovered.
+            if let readySince, readySince.duration(to: now) >= .seconds(30) { attempts = 0 }
+            readySince = nil
             let delay = min(.seconds(30), initial * (1 << min(attempts, 10)))
             attempts = min(attempts + 1, 10)
             return delay
@@ -94,7 +103,7 @@ public actor ThyraConnection {
     private var retryTask: Task<Void, Never>?
     private var retry = Retry()
     private var monitor: NWPathMonitor?
-    private var previousPath: NWPath?
+    private var reachable: Bool?
     private var wanted = false
     private var subscribers: [UUID: Subscriber] = [:]
     private var pending: [String: Pending] = [:]
@@ -251,7 +260,7 @@ public actor ThyraConnection {
             self.hello = hello
             let current = try context()
             connecting = nil
-            retry = Retry()
+            retry.connected()
             publish(.ready(current, hello))
             pulse = Task { [weak self, interval = options.heartbeat] in
                 do {
@@ -259,11 +268,11 @@ public actor ThyraConnection {
                         try await Task.sleep(for: interval)
                         try await self?.ping(token)
                     }
-                } catch { await self?.lost(token, error) }
+                } catch { await self?.lost(token, error, operation: "heartbeat") }
             }
             return hello
         } catch {
-            lost(token, error)
+            lost(token, error, operation: "handshake")
             throw error
         }
     }
@@ -316,7 +325,7 @@ public actor ThyraConnection {
                     item.sent?.resume()
                 } catch {
                     item.sent?.resume(throwing: error)
-                    await self.lost(token, error)
+                    await self.lost(token, error, operation: "send")
                 }
             }
         }
@@ -327,7 +336,7 @@ public actor ThyraConnection {
                     guard let self else { return }
                     try await self.receive(Self.data(message), token: token)
                 }
-            } catch { await self?.lost(token, error) }
+            } catch { await self?.lost(token, error, operation: "receive") }
         }
     }
 
@@ -432,9 +441,11 @@ public actor ThyraConnection {
             }
             observeDisplay(push)
             publish(.push(push))
-            if let event = push.event, event.hasPrefix("connections.") || event.hasPrefix("connection.") ||
-                (event == "session.resync_required" && push.connection_id == hello?.default_connection_id) {
-                resume()
+            // session.resync_required invalidates the sidebar snapshot. Only a
+            // newer runtime for our own connection invalidates the attachment.
+            if let scope = try? context(), push.connection_id == scope.id,
+               let generation = scope.generation, let next = push.connection_generation, next > generation {
+                lost(token, Failure.disconnected, operation: "runtime changed")
             }
         }
     }
@@ -463,20 +474,21 @@ public actor ThyraConnection {
     /// Discards the suspended socket and establishes a fresh generation for every live viewer.
     public func resume() {
         guard wanted else { return }
-        lost(epoch, Failure.disconnected, immediate: true)
+        lost(epoch, Failure.disconnected, operation: "resume", immediate: true)
     }
 
     public func close() {
         wanted = false
         monitor?.cancel()
         monitor = nil
-        previousPath = nil
-        lost(epoch, Failure.disconnected)
+        reachable = nil
+        retry = Retry()
+        lost(epoch, Failure.disconnected, operation: "close")
         for subscriber in subscribers.values { subscriber.continuation.finish() }
         subscribers.removeAll()
     }
 
-    private func lost(_ token: UUID, _ error: any Error, immediate: Bool = false) {
+    private func lost(_ token: UUID, _ error: any Error, operation: String, immediate: Bool = false) {
         guard epoch == token else { return }
         epoch = UUID()
         hello = nil
@@ -501,7 +513,7 @@ public actor ThyraConnection {
         paneRead = nil
         guard wanted else { return }
         let delay: Duration = immediate ? .zero : retry.next(initial: options.initialRetry)
-        let reason = BridgeDiagnostics.report(error, operation: "socket")
+        let reason = BridgeDiagnostics.report(error, operation: operation)
         publish(.offline("Reconnecting. " + reason))
         retryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
@@ -526,9 +538,16 @@ public actor ThyraConnection {
 
     private func pathChanged(_ path: NWPath, monitor: NWPathMonitor?) {
         guard let monitor, self.monitor === monitor else { return }
-        let previous = previousPath
-        previousPath = path
-        if let previous, previous != path, path.status == .satisfied { resume() }
+        networkChanged(reachable: path.status == .satisfied)
+    }
+
+    // NWPath describes available routes, not the health of this WebSocket.
+    // A VPN can publish many different satisfied paths while TCP remains viable.
+    func networkChanged(reachable now: Bool) {
+        defer { reachable = now }
+        guard reachable == false, now, wanted, retryTask != nil, socket == nil, connecting == nil else { return }
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in _ = try? await self?.retryIfNeeded() }
     }
 
     private static func message(_ value: some Encodable) throws -> URLSessionWebSocketTask.Message {

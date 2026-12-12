@@ -89,3 +89,44 @@ struct ConnectionTests {
         await connection.close()
     }
 }
+
+extension ConnectionTests {
+    @Test func retriesEscalateAcrossBriefConnectionsUntilStable() {
+        let start = ContinuousClock.now
+        var retry = ThyraConnection.Retry()
+        for seconds in [1, 2, 4, 8, 16, 30] {
+            retry.connected(at: start)
+            #expect(retry.next(initial: .seconds(1), at: start + .seconds(4)) == .seconds(seconds))
+        }
+        retry.connected(at: start)
+        #expect(retry.next(initial: .seconds(1), at: start + .seconds(30)) == .seconds(1))
+    }
+
+    @Test func pathChurnAndSnapshotInvalidationKeepAWorkingSocket() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(2), monitorPath: false))
+        async let start = connection.connect()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
+            default_connection_id: "local", capabilities: .init()))
+        _ = try await start
+        let scope = try await connection.context()
+        for reachable in [true, true, false, true, true] {
+            await connection.networkChanged(reachable: reachable)
+        }
+        for event in ["session.resync_required", "connection.status", "connections.updated"] {
+            try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: event, data: [:]))
+        }
+        // The ordered reply proves the receiver has processed every notification.
+        let ping = try await connection.begin(.bridgePing, ThyraRPC.BridgePingParams(), in: nil)
+        let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+        try await peer.reply(rpc, result: ThyraRPC.BridgePingResult(ok: true))
+        _ = try await ping.value(ThyraRPC.BridgePingResult.self)
+        #expect(try await connection.context() == scope)
+        await connection.close()
+    }
+}
