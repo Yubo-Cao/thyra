@@ -356,3 +356,15 @@ private actor ViewportRecorder: TerminalSession {
     #expect(restored.appearance.minimumFollowFontSize == 16)
     #expect(try decode(#"{"appearance":{"minimumFollowFontSize":-1}}"#).appearance.minimumFollowFontSize == 8)
 }
+
+@Test func terminalShortcutMigrationAndBellPreferences() throws {
+    let previous = try decode(#"{"keybindings":{"search":"cmd+k"},"hapticBell":false}"#)
+    #expect(previous.keybindings["clear"] == "cmd+k")
+    #expect(previous.keybindings["search"] == "cmd+shift+p")
+    #expect(previous.keybindings["find"] == "cmd+f")
+    #expect(!previous.hapticBell)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(previous)) == previous)
+    let custom = try decode(#"{"keybindings":{"search":"cmd+k","clear":"cmd+l"}}"#)
+    #expect(custom.keybindings["search"] == "cmd+k")
+    #expect(custom.hapticBell)
+}

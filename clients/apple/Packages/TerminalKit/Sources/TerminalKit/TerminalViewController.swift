@@ -275,7 +275,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             (" ", " ", "Space", .control, .control),
         ]
         if toggleMicrophone != nil { bindings.append(("m", "m", "KeyM", .control, .control)) }
-        for ch in "acvxzbiu" {
+        for ch in "acvxzbiu." {
             let name = String(ch)
             bindings.append((name, name, "Key" + name.uppercased(), .command, .command))
         }
@@ -297,6 +297,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if input == "m", command.modifierFlags == .control { toggleMicrophone?(); return }
         if command.modifierFlags == .command {
             if input == "v" { grid.paste(nil); return }
+            if input == "a" { grid.selectAll(nil); return }
+            if input == "." { send(.init(key: "Escape", code: "Escape")); return }
             if input == "c", grid.hasActiveSelection { grid.copy(nil); return }
             send(.init(key: input, code: "Key" + input.uppercased(), modifiers: .command))
         } else if input == "\t" {
@@ -314,6 +316,73 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     open override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         grid?.released(presses)
         super.pressesCancelled(presses, with: event)
+    }
+
+    public func clearTerminal() {
+        guard let grid else { return }
+        grid.clearSelection()
+        grid.clearScrollback()
+        // Ask the line editor to redraw its prompt. Never inject a shell
+        // command or reset the remote terminal's modes.
+        if grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off {
+            send(.init(key: "l", code: "KeyL", modifiers: .control))
+        }
+    }
+
+    private var findBar: UIStackView?
+    private let query = UITextField()
+    private let result = UILabel()
+
+    public func showFind() {
+        guard findBar == nil else { query.becomeFirstResponder(); return }
+        query.placeholder = "Find in Scrollback"
+        query.borderStyle = .roundedRect
+        query.autocorrectionType = .no
+        query.autocapitalizationType = .none
+        query.returnKeyType = .search
+        query.clearButtonMode = .whileEditing
+        query.removeTarget(self, action: nil, for: .allEvents)
+        query.addTarget(self, action: #selector(findNextMatch), for: .editingDidEndOnExit)
+        result.font = .preferredFont(forTextStyle: .caption2)
+        result.text = nil
+        result.setContentCompressionResistancePriority(.required, for: .horizontal)
+        func button(_ label: String, _ symbol: String, _ action: @escaping @MainActor () -> Void) -> UIButton {
+            let button = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: symbol)) { _ in action() })
+            button.accessibilityLabel = label
+            button.widthAnchor.constraint(equalToConstant: 38).isActive = true
+            return button
+        }
+        let bar = UIStackView(arrangedSubviews: [query, result,
+            button("Previous", "chevron.up") { [weak self] in self?.find(previous: true) },
+            button("Next", "chevron.down") { [weak self] in self?.findNextMatch() },
+            button("Done", "xmark") { [weak self] in
+                guard let self else { return }
+                findBar?.removeFromSuperview()
+                findBar = nil
+                grid?.clearSearch()
+                _ = grid?.becomeFirstResponder()
+            }])
+        findBar = bar
+        bar.backgroundColor = .secondarySystemBackground
+        bar.isLayoutMarginsRelativeArrangement = true
+        bar.directionalLayoutMargins = .init(top: 5, leading: 8, bottom: 5, trailing: 4)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+        ])
+        query.becomeFirstResponder()
+    }
+
+    @objc private func findNextMatch() { find(previous: false) }
+
+    private func find(previous: Bool) {
+        guard let grid, let text = query.text, !text.isEmpty else { return }
+        let matched = previous ? grid.findPrevious(text) : grid.findNext(text)
+        let summary = grid.searchMatchSummary(text)
+        result.text = matched ? "\(summary.index)/\(summary.total)" : "No match"
     }
 
     open func paste(_ text: String) { if !exited { grid?.pasteText(text) } }

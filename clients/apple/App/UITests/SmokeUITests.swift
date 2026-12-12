@@ -31,7 +31,7 @@ final class SmokeUITests: XCTestCase {
         let input = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "terminal.")).firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap()
-        input.typeKey("k", modifierFlags: .command)
+        input.typeKey("p", modifierFlags: [.command, .shift])
         XCTAssertTrue(app.navigationBars["Command Palette"].waitForExistence(timeout: 5))
     }
 

@@ -54,6 +54,8 @@ struct TerminalDetail: View {
                         Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                         Menu {
                             Button("New Session", systemImage: "plus") { model.panel = .picker }
+                            Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
+                            Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
                             if !compact {
                                 Button("Move to New Window", systemImage: "macwindow.badge.plus") {
                                     openWindow(value: current.id)
@@ -261,6 +263,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         surface.onOpenURL = { [weak tab, weak model] url in
             if let tab { model?.openTerminalLink(url, in: tab) }
         }
+        surface.hapticBell = model.settings.value.hapticBell
         surface.isFollowingPane = tab.followingPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }

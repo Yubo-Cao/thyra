@@ -120,6 +120,8 @@ final class TerminalGridView: TerminalView {
                 switch physical.key.lowercased() {
                 case "c" where hasActiveSelection: copy(nil); continue
                 case "v": paste(nil); continue
+                case "a": selectAll(nil); continue
+                case ".": host.send(.init(key: "Escape", code: "Escape")); continue
                 default: break
                 }
             }

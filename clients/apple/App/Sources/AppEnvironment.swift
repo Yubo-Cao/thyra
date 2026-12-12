@@ -339,6 +339,18 @@ final class AppEnvironment {
         switch command {
         case "new": panel = .picker
         case "search": panel = .palette
+        case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()
+        case "find":
+            guard let tab = current, let controller = tab.controller as? TerminalViewController else { return }
+            if let pane = tab.session.backend as? ThyraSession {
+                Task {
+                    do {
+                        let history = try await pane.history()
+                        guard current === tab, controller.viewIfLoaded?.window != nil else { return }
+                        showText(history.text, title: history.truncated ? "Last 1,000 Lines" : "Scrollback", from: controller, find: true)
+                    } catch { self.error = error.localizedDescription }
+                }
+            } else { controller.showFind() }
         case "settings": panel = .settings
         case "close": if let selected { close(selected) }
         case "local": open(.localShell)

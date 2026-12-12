@@ -32,6 +32,9 @@ struct SettingsView: View {
                     Text("Underline").tag(TerminalAppearance.CursorStyle.underline)
                 }
                 Toggle("Blink Cursor", isOn: appearance(\.cursorBlinks))
+                Toggle("Haptic Bell", isOn: Binding(get: { store.value.hapticBell }, set: { value in
+                    store.edit { $0.hapticBell = value }
+                }))
                 Toggle("Option as Meta", isOn: appearance(\.optionIsMeta))
             }
             Section("Keyboard") {

@@ -30,9 +30,10 @@ struct AppSettings: Codable, Equatable {
     var keybindings = AppCommand.bindings
     var prefix = "ctrl+opt+cmd"
     var keepAwake = true
+    var hapticBell = true
     init() {}
 
-    enum CodingKeys: String, CodingKey { case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake }
+    enum CodingKeys: String, CodingKey { case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         servers = try values.decodeIfPresent([ServerEntry].self, forKey: .servers)?.map(\.value) ?? servers
@@ -72,6 +73,11 @@ struct AppSettings: Codable, Equatable {
         keybindings.merge(try values.decodeIfPresent([String: String].self, forKey: .keybindings) ?? [:]) { _, new in
             new
         }
+        // Prior builds persisted the entire default key map.
+        if keybindings["search"] == "cmd+k" && keybindings["clear"] == "cmd+k" {
+            keybindings["search"] = AppCommand.bindings["search"]
+        }
+        hapticBell = try values.decodeIfPresent(Bool.self, forKey: .hapticBell) ?? hapticBell
         prefix = try values.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
         keepAwake = try values.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? keepAwake
     }
