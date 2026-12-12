@@ -8,6 +8,13 @@ public enum TerminalLink {
               target.rangeOfCharacter(from: .controlCharacters) == nil,
               target == target.trimmingCharacters(in: .whitespaces),
               !target.contains("\\") else { return nil }
+        // SwiftTerm returns absolute paths as printed, including compiler
+        // locations. A path belongs to the session, never the device's cwd.
+        if target.hasPrefix("/") {
+            guard !target.hasPrefix("//"), !target.utf8.contains(0) else { return nil }
+            let path = target.replacingOccurrences(of: #":[0-9]+(:[0-9]+)?$"#, with: "", options: .regularExpression)
+            return URL(filePath: path, directoryHint: .notDirectory)
+        }
         let address = target.lowercased().hasPrefix("www.") ? "https://" + target : target
         guard let parts = URLComponents(string: address), parts.user == nil, parts.password == nil,
               let url = parts.url else { return nil }

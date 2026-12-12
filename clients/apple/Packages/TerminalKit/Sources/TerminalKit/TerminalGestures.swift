@@ -68,9 +68,14 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         return true
     }
 
+    private func actionableLink(at point: CGPoint) -> TerminalLinkRequest? {
+        guard let request = grid.linkRequest(at: point), TerminalLink.url(request.link) != nil else { return nil }
+        return request
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === linkTap {
-            return grid.linkRequest(at: linkTap.location(in: grid)) != nil
+            return actionableLink(at: linkTap.location(in: grid)) != nil
         }
         if gestureRecognizer === scroll {
             momentum?.cancel()
@@ -85,7 +90,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         }
         if gestureRecognizer === hold {
             return grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
-                || grid.linkRequest(at: hold.location(in: grid)) != nil
+                || actionableLink(at: hold.location(in: grid)) != nil
         }
         return true
     }
@@ -116,7 +121,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
               grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off || gesture.modifierFlags.contains(.command)
         else { return }
         let point = gesture.location(in: grid)
-        if grid.linkRequest(at: point) == nil { resolve(point, fallback: nil, menu: false) }
+        if actionableLink(at: point) == nil { resolve(point, fallback: nil, menu: false) }
     }
 
     private func resolve(_ point: CGPoint, fallback: String?, menu: Bool, explicit: Bool = false) {
@@ -161,7 +166,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     @objc private func selectOrOpen(_ gesture: UILongPressGestureRecognizer) {
         let point = gesture.location(in: grid)
         if gesture.state == .began {
-            if let request = grid.linkRequest(at: point) {
+            if let request = actionableLink(at: point) {
                 anchor = nil
                 resolve(point, fallback: request.link, menu: true, explicit: request.isExplicit)
                 return

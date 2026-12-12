@@ -71,6 +71,10 @@ import Testing
         #expect(TerminalLink.url(unsafe) == nil, "Unexpected URL \(unsafe)")
     }
     #expect(TerminalLink.url("file:///tmp/a%20b")?.path == "/tmp/a b")
+    #expect(TerminalLink.url("/src/main.swift:123:4")?.path == "/src/main.swift")
+    #expect(TerminalLink.url("/docs/note%20.txt:9")?.path == "/docs/note%20.txt")
+    #expect(TerminalLink.url("//host/path") == nil)
+    #expect(TerminalLink.url("relative/file.swift") == nil)
     #expect(TerminalLink.url("www.example.org")?.scheme == "https")
     let local = try #require(TerminalLink.url("http://127.0.0.1:8123/p%20a?q=one%26two#part"))
     #expect(TerminalLink.loopbackPort(local) == 8123)
