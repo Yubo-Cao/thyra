@@ -40,6 +40,25 @@ struct TerminalDetail: View {
                 .navigationTitle(compact ? current.title : "Terminal")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            if compact {
+                                Text(current.title).font(.subheadline.weight(.semibold))
+                            }
+                            HStack(spacing: 5) {
+                                Circle().fill(
+                                    current.ended
+                                        ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
+                                )
+                                .frame(width: 7, height: 7)
+                                Text(current.status ?? "Connected").fontWeight(.medium)
+                                Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
+                                if let activity = current.agent { Text(activity) }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                    }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                         Menu {
@@ -74,26 +93,30 @@ struct TerminalDetail: View {
     private var strip: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
-                HStack(spacing: 6) {
+                HStack(spacing: 3) {
                     ForEach(Array(model.tabs.enumerated()), id: \.element.id) { i, tab in
-                        HStack(spacing: 8) {
+                        HStack(spacing: 0) {
                             Button {
                                 model.select(tab.id)
                             } label: {
-                                HStack(spacing: 8) {
+                                HStack(spacing: 5) {
                                     Image(systemName: "apple.terminal").foregroundStyle(.secondary)
-                                    Text(tab.title).lineLimit(1)
+                                    Text(tab.title).lineLimit(1).frame(maxWidth: 200)
                                 }
+                                .padding(.leading, 8).frame(minHeight: 30).contentShape(Rectangle())
                             }.accessibilityLabel("Session \(i + 1), \(tab.title)")
-                            Button("Close \(tab.title)", systemImage: "xmark") { model.close(tab.id) }
-                                .labelStyle(.iconOnly).font(.caption2).foregroundStyle(.secondary)
+                            Button {
+                                model.close(tab.id)
+                            } label: {
+                                Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
+                                    .frame(width: 30, height: 30).contentShape(Rectangle())
+                            }.accessibilityLabel("Close \(tab.title)")
                         }
                         .font(.subheadline.weight(model.selected == tab.id ? .semibold : .regular))
-                        .padding(.horizontal, 12).frame(minHeight: 36)
                         .background(
-                            model.selected == tab.id ? Color(uiColor: .systemBackground) : .clear, in: Capsule()
+                            model.selected == tab.id ? Color.terminalAccent.opacity(0.15) : .clear,
+                            in: .rect(cornerRadius: 5)
                         )
-                        .overlay { Capsule().stroke(.quaternary, lineWidth: model.selected == tab.id ? 1 : 0) }
                         .id(tab.id)
                         .onDrag {
                             let activity = NSUserActivity(activityType: TerminalWindow.transferType)
@@ -110,8 +133,8 @@ struct TerminalDetail: View {
                         }
                     }
                     Button("New Session", systemImage: "plus") { model.panel = .picker }
-                        .labelStyle(.iconOnly).frame(width: 36, height: 36)
-                }.padding(.horizontal, 14).padding(.vertical, 6)
+                        .labelStyle(.iconOnly).frame(width: 30, height: 30)
+                }.padding(.horizontal, 8).padding(.vertical, 2)
             }
             .buttonStyle(.plain).scrollIndicators(.hidden)
             .background(.bar)
@@ -127,17 +150,9 @@ private struct TerminalPage: View {
     @State private var sticky: TerminalKey.Modifiers = []
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Circle().fill(tab.ended ? .secondary : (tab.status == nil ? Color.terminalAccent : .orange)).frame(
-                    width: 7, height: 7)
-                Text(tab.status ?? "Connected").font(.caption.weight(.medium))
-                Text(verbatim: "·").foregroundStyle(.tertiary)
-                Text(tab.session.descriptor.kind.rawValue.uppercased()).font(.caption.monospaced())
-                Spacer()
-                if let agent = tab.agent { Text(agent).font(.caption) }
+            if let status = tab.status, status.count > 30 {
+                Text(status).font(.caption).padding(.horizontal, 10).padding(.vertical, 3)
             }
-            .foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 9)
-            Divider()
             if visible {
                 PersistentSurface(tab: tab, model: model).accessibilityIdentifier("terminal.surface")
             } else {
