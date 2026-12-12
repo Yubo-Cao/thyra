@@ -73,8 +73,12 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     private func installGrid() {
-        let grid = TerminalGridView(frame: .zero, font: resolvedFont(),
+        let fonts = TerminalFontSet(appearance)
+        let grid = TerminalGridView(frame: .zero, font: fonts.normal,
                                     options: TerminalOptions(scrollback: boundedHistory))
+        fonts.apply(to: grid)
+        // Both renderers snap box, block and Powerline joins to the device grid.
+        grid.customBlockGlyphs = true
         self.grid = grid
         grid.host = self
         grid.terminalDelegate = self
@@ -98,17 +102,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     private var boundedHistory: Int { min(100_000, max(0, appearance.scrollbackLines)) }
 
-    private func resolvedFont() -> UIFont {
-        let size = min(48, max(8, appearance.fontSize))
-        if appearance.fontName != "SF Mono", let font = UIFont(name: appearance.fontName, size: size),
-           font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) { return font }
-        return .monospacedSystemFont(ofSize: size, weight: .regular)
-    }
-
     open func appearanceChanged() {
         guard let grid else { return }
-        let font = resolvedFont()
-        if grid.font != font { grid.font = font }
+        let fonts = TerminalFontSet(appearance)
+        if grid.font != fonts.normal { fonts.apply(to: grid) }
         grid.optionAsMetaKey = appearance.optionIsMeta
         grid.changeScrollback(boundedHistory)
         applyCursor()

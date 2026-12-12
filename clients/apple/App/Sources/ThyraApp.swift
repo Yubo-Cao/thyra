@@ -1,4 +1,5 @@
 import SwiftUI
+import TerminalKit
 
 @main
 struct ThyraApp: App {
@@ -7,6 +8,7 @@ struct ThyraApp: App {
     private let fake: Bool
 
     init() {
+        TerminalFonts.register()
         var file = URL.documentsDirectory.appending(path: "settings.json")
         var seed: Data?
         #if DEBUG

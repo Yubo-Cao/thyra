@@ -18,7 +18,9 @@ struct SettingsView: View {
                 }
                 Picker("Font", selection: appearance(\.fontName)) {
                     ForEach(
-                        Array(Set(["SF Mono", "Menlo", "Courier New", store.value.appearance.fontName])).sorted(),
+                        Array(Set([
+                            TerminalFonts.defaultName, "SF Mono", "Menlo", "Courier New", store.value.appearance.fontName,
+                        ])).sorted(),
                         id: \.self
                     ) { Text($0).tag($0) }
                 }

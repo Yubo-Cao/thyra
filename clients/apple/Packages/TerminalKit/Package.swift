@@ -10,7 +10,7 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.6"),
     ],
     targets: [
-        .target(name: "TerminalKit", dependencies: ["SessionKit", "SwiftTerm"]),
+        .target(name: "TerminalKit", dependencies: ["SessionKit", "SwiftTerm"], resources: [.process("Fonts")]),
         .testTarget(name: "TerminalKitTests", dependencies: ["TerminalKit", "SessionKit", "SwiftTerm"]),
     ]
 )

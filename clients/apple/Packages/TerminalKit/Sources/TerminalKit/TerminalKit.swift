@@ -16,7 +16,7 @@ public struct TerminalAppearance: Equatable, Hashable, Sendable, Codable {
     public var optionIsMeta: Bool
 
     public init(
-        fontName: String = "SF Mono", fontSize: Double = 14, theme: String = "auto",
+        fontName: String = TerminalFonts.defaultName, fontSize: Double = 14, theme: String = "auto",
         cursorStyle: CursorStyle = .block, cursorBlinks: Bool = true, scrollbackLines: Int = 10_000,
         optionIsMeta: Bool = true
     ) {
