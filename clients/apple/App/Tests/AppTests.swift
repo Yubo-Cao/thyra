@@ -23,7 +23,7 @@ private func decode(_ json: String) throws -> AppSettings {
     #expect(try decode(json) == settings)
     #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)) == settings)
     #expect(try decode(#"{"servers":[]}"#).servers.isEmpty)
-    #expect(try decode("{}").servers.map(\.name) == ["kitu", "dev"])
+    #expect(try decode("{}").servers.map(\.name) == ["kitu"])
     #expect(throws: (any Error).self) { try decode(#"{"hosts":[{"host":"x"},{"host":"x"}]}"#) }
 }
 
@@ -37,7 +37,7 @@ private func decode(_ json: String) throws -> AppSettings {
     #expect(try decode(String(contentsOf: file, encoding: .utf8)) == store.value)
     try Data("{".utf8).write(to: file, options: .atomic)
     #expect(!store.edit { $0.servers = [] })
-    #expect(store.value.servers.count == 2)
+    #expect(store.value.servers.count == 1)
     #expect(try String(contentsOf: file, encoding: .utf8) == "{")
 }
 
@@ -283,4 +283,18 @@ private actor ViewportRecorder: TerminalSession {
         throw error
     }
     try await identities.remove(id)
+}
+
+@Test func migratesOnlyUnmodifiedThyraSeeds() throws {
+    let old = #"{"id":"0E621C5C-7FB5-4AD2-87B9-91AB17DD5050","name":"kitu","origin":"https://thyra.yubo.fun"}"#
+    let dev = #"{"id":"E4C3FD3E-978A-49C0-A577-16A14D394351","name":"dev","origin":"https://dev.yubo.fun"}"#
+    let json = #"{"servers":[\#(old),\#(dev)]}"#
+    var migrated = try decode(json)
+    #expect(migrated.servers == AppSettings.seededServers)
+    #expect(migrated.servers.first?.origin.absoluteString == "https://dev.yubo.fun")
+    #expect(try decode(json.replacingOccurrences(of: "kitu", with: "custom")).servers.count == 2)
+    #expect(try decode(json.replacingOccurrences(of: "dev.yubo.fun", with: "example.org")).servers.count == 2)
+    #expect(try decode(#"{"servers":[\#(dev)]}"#).servers.first?.id == AppSettings.formerDevID)
+    migrated.servers[0].origin = URL(string: "https://thyra.yubo.fun")!
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(migrated)) == migrated)
 }

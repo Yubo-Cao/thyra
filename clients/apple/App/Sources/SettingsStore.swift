@@ -6,7 +6,7 @@ import SessionKit
 import TerminalKit
 
 struct AppSettings: Codable, Equatable {
-    static let seededServers = [
+    private static let oldSeeds = [
         ThyraServerProfile(
             id: UUID(uuidString: "0E621C5C-7FB5-4AD2-87B9-91AB17DD5050")!,
             name: "kitu", origin: URL(string: "https://thyra.yubo.fun")!),
@@ -14,6 +14,12 @@ struct AppSettings: Codable, Equatable {
             id: UUID(uuidString: "E4C3FD3E-978A-49C0-A577-16A14D394351")!,
             name: "dev", origin: URL(string: "https://dev.yubo.fun")!),
     ]
+    static let seededServers = [
+        ThyraServerProfile(id: oldSeeds[0].id, name: "kitu", origin: oldSeeds[1].origin)
+    ]
+    static let formerDevID = oldSeeds[1].id
+    // Once saved, an intentional edit back to the public listener must stick.
+    private var serverSeedVersion = 2
     static let standardKeys = [
         "Escape", "Control", "Option", "Tab", "ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "|", "~", "/", "-",
     ]
@@ -26,13 +32,24 @@ struct AppSettings: Codable, Equatable {
     var keepAwake = true
     init() {}
 
-    enum CodingKeys: String, CodingKey { case servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake }
+    enum CodingKeys: String, CodingKey { case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         servers = try values.decodeIfPresent([ServerEntry].self, forKey: .servers)?.map(\.value) ?? servers
         hosts = try values.decodeIfPresent([HostEntry].self, forKey: .hosts)?.map(\.value) ?? hosts
         guard Set(servers.map(\.id)).count == servers.count, Set(hosts.map(\.id)).count == hosts.count else {
             throw SettingsFailure.invalid("Profile IDs must be unique.")
+        }
+        if let version = try values.decodeIfPresent(Int.self, forKey: .serverSeedVersion) {
+            serverSeedVersion = version
+        } else if let index = servers.firstIndex(of: Self.oldSeeds[0]) {
+            servers[index] = Self.seededServers[0]
+            servers.removeAll { $0 == Self.oldSeeds[1] }
+        } else if servers.contains(Self.seededServers[0]) {
+            servers.removeAll { $0 == Self.oldSeeds[1] }
+        } else if let index = servers.firstIndex(of: Self.oldSeeds[1]),
+                  !servers.contains(where: { $0.id == Self.oldSeeds[0].id }) {
+            servers[index].name = "kitu"
         }
         if values.contains(.appearance) {
             let a = try values.nestedContainer(keyedBy: AppearanceKey.self, forKey: .appearance)

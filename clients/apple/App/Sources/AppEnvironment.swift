@@ -269,7 +269,13 @@ final class AppEnvironment {
     func restore(_ archive: WindowArchive) {
         guard tabs.isEmpty else { return }
         for entry in archive.tabs where !tabs.contains(where: { $0.id == entry.id }) {
-            open(entry.descriptor, id: entry.id)
+            var descriptor = entry.descriptor
+            if descriptor.kind == .thyra, descriptor.profileID == AppSettings.formerDevID,
+               !settings.value.servers.contains(where: { $0.id == AppSettings.formerDevID }),
+               let primary = AppSettings.seededServers.first, settings.value.servers.contains(primary) {
+                descriptor.profileID = primary.id
+            }
+            open(descriptor, id: entry.id)
         }
         if let selected = archive.selected { select(selected) }
     }

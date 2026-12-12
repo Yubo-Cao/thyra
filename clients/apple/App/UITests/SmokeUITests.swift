@@ -16,7 +16,7 @@ final class SmokeUITests: XCTestCase {
     func testSeededSidebarAndSettings() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["kitu"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["dev"].exists)
+        XCTAssertFalse(app.staticTexts["dev"].exists)
         app.buttons["settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["~/Documents"].exists)
