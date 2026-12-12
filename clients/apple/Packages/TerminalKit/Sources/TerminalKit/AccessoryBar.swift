@@ -10,6 +10,7 @@ final class AccessoryBar: UIInputView {
     private var alt = ModifierLatch()
     private var ctrlButton: UIButton?
     private var altButton: UIButton?
+    var dismiss: () -> Void = {}
     var send: (TerminalKey) -> Void = { _ in }
     var hasModifiers: Bool { ctrl.state != .off || alt.state != .off }
 
@@ -24,9 +25,28 @@ final class AccessoryBar: UIInputView {
         row.spacing = 4
         addSubview(scroller)
         scroller.addSubview(row)
+        let safe = safeAreaLayoutGuide
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            // Keep dismissal reachable even when the configured row scrolls.
+            let hide = UIButton(type: .system)
+            hide.translatesAutoresizingMaskIntoConstraints = false
+            hide.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
+            hide.accessibilityLabel = "Hide Keyboard"
+            hide.accessibilityIdentifier = "terminal.dismissKeyboard"
+            hide.addAction(UIAction { [weak self] _ in self?.dismiss() }, for: .touchUpInside)
+            addSubview(hide)
+            NSLayoutConstraint.activate([
+                hide.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+                hide.topAnchor.constraint(equalTo: topAnchor),
+                hide.bottomAnchor.constraint(equalTo: bottomAnchor),
+                hide.widthAnchor.constraint(equalToConstant: 44),
+                scroller.trailingAnchor.constraint(equalTo: hide.leadingAnchor),
+            ])
+        } else {
+            scroller.trailingAnchor.constraint(equalTo: safe.trailingAnchor).isActive = true
+        }
         NSLayoutConstraint.activate([
             scroller.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
-            scroller.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
             scroller.topAnchor.constraint(equalTo: topAnchor), scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
             row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 6),
             row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -6),
@@ -52,12 +72,13 @@ final class AccessoryBar: UIInputView {
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.tinted()
         config.cornerStyle = .medium
-        config.contentInsets = .init(top: 6, leading: 8, bottom: 6, trailing: 8)
+        config.contentInsets = .init(top: 6, leading: 5, bottom: 6, trailing: 5)
         if let symbol { config.image = UIImage(systemName: symbol) } else { config.title = title }
         button.configuration = config
         button.accessibilityLabel = title
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         stack.addArrangedSubview(button)
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 33).isActive = true
         button.heightAnchor.constraint(equalToConstant: 38).isActive = true
         return button
     }

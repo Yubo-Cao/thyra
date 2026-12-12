@@ -6,6 +6,13 @@ struct TerminalDetail: View {
     let model: AppEnvironment
     let compact: Bool
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.verticalSizeClass) private var height
+    @State private var keyboardVisible = false
+
+    private var fullScreenTyping: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && height == .compact && keyboardVisible
+            && !model.settings.value.softKeys.isEmpty
+    }
 
     var body: some View {
         Group {
@@ -26,6 +33,13 @@ struct TerminalDetail: View {
                 .background(Color.terminalPaper)
                 .navigationTitle(compact ? current.title : "Terminal")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar(fullScreenTyping ? .hidden : .automatic, for: .navigationBar)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    keyboardVisible = true
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    keyboardVisible = false
+                }
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         VStack(spacing: 0) {
@@ -40,7 +54,7 @@ struct TerminalDetail: View {
                                 .frame(width: 7, height: 7)
                                 Text(current.status ?? "Connected").fontWeight(.medium)
                                 Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
-                                if let activity = current.agent { Text(activity) }
+                                if let activity = current.agent, activity != "unknown" { Text(activity) }
                             }
                             .font(.caption).foregroundStyle(.secondary)
                         }
@@ -134,58 +148,11 @@ private struct TerminalPage: View {
     let tab: OpenTerminal
     let model: AppEnvironment
     let visible: Bool
-    @State private var sticky: TerminalKey.Modifiers = []
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let status = tab.status, status.count > 30 {
-                Text(status).font(.caption).padding(.horizontal, 10).padding(.vertical, 3)
-            }
-            if visible {
-                PersistentSurface(tab: tab, model: model).accessibilityIdentifier("terminal.surface")
-            } else {
-                Color.terminalPaper
-            }
-            if visible && !model.settings.value.softKeys.isEmpty {
-                Divider()
-                ScrollView(.horizontal) {
-                    HStack(spacing: 5) {
-                        ForEach(Array(model.settings.value.softKeys.enumerated()), id: \.offset) { _, key in
-                            Button {
-                                press(key)
-                            } label: {
-                                Text(Self.labels[key] ?? key).font(
-                                    .system(.callout, design: .monospaced).weight(.medium)
-                                )
-                                .frame(minWidth: 32, minHeight: 34).padding(.horizontal, 3)
-                                .background(
-                                    highlight(key)
-                                        ? Color.terminalAccent.opacity(0.22) : Color(uiColor: .tertiarySystemFill),
-                                    in: .rect(cornerRadius: 7))
-                            }.accessibilityLabel(key)
-                        }
-                    }.padding(.horizontal, 10).padding(.vertical, 6)
-                }.scrollIndicators(.hidden).background(.bar).buttonStyle(.plain)
-            }
-        }.onDisappear {
-            sticky = []
-            Task { await tab.session.setSticky([]) }
-        }
-    }
-
-    static let labels = [
-        "Escape": "esc", "Control": "⌃", "Option": "⌥", "Tab": "⇥",
-        "ArrowLeft": "←", "ArrowDown": "↓", "ArrowUp": "↑", "ArrowRight": "→", "Enter": "↵",
-    ]
-    private func highlight(_ key: String) -> Bool {
-        key == "Control" && sticky.contains(.control) || key == "Option" && sticky.contains(.option)
-    }
-    private func press(_ key: String) {
-        if key == "Control" || key == "Option" {
-            sticky.formSymmetricDifference(key == "Control" ? .control : .option)
-            let flags = sticky
-            Task { await tab.session.setSticky(flags) }
+        if visible {
+            PersistentSurface(tab: tab, model: model).accessibilityIdentifier("terminal.surface")
         } else {
-            Task { await tab.session.send(key: TerminalKey(key: key)) }
+            Color.terminalPaper
         }
     }
 }
@@ -193,7 +160,6 @@ private struct TerminalPage: View {
 // The host stays with the tab when NavigationStack pops or another tab becomes visible.
 // Reattaching the same controller preserves scrollback, selection and the backend event consumer.
 private struct PersistentSurface: UIViewControllerRepresentable {
-    @Environment(\.colorScheme) private var scheme
     let tab: OpenTerminal
     let model: AppEnvironment
 
@@ -209,7 +175,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 let content = AnyView(
                     FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
                         tab?.receive(.status(nil))
-                    }.environment(\.colorScheme, scheme))
+                    })
                 let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
                 preview.rootView = content
                 host = preview
@@ -219,7 +185,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         #else
             host = realSurface(appearance)
         #endif
-        host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        // Inherit appearance from the current window, including while this page is cached.
         tab.controller = host
         guard host.parent !== parent else { return }
         if host.parent != nil {
@@ -248,6 +214,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             session: tab.session, appearance: appearance,
             isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
             onEvent: { [weak tab] event in tab?.receive(event) })
+        surface.accessoryKeys = model.settings.value.accessoryKeys
         surface.isFollowingPane = tab.followingPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }

@@ -87,4 +87,30 @@ final class SmokeUITests: XCTestCase {
         XCTFail("Terminal background did not settle into the requested appearance")
         return XCUIScreen.main.screenshot()
     }
+
+    func testPhoneHasOneKeyboardAccessory() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"servers":[]}"#]
+        app.launch()
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.15)).tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        let dismiss = app.buttons["terminal.dismissKeyboard"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
+        XCTAssertFalse(app.buttons["Escape"].exists)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(dismiss.isHittable)
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 5))
+    }
 }

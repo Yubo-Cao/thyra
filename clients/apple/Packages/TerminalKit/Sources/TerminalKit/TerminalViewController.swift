@@ -30,6 +30,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private var resizeTask: Task<Void, Never>?
     private var lastSize: TerminalSize?
     private var pendingSize: TerminalSize?
+    private var keyboardSettles = ContinuousClock.now
     private var exited = false
     private var surfaceAppearance: TerminalAppearance?
     private var lastBell: TimeInterval = -.infinity
@@ -75,7 +76,20 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         for name in [NSNotification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
             NotificationCenter.default.addObserver(self, selector: #selector(refreshKeyboard), name: name, object: nil)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillMove(_:)),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         installGrid()
+    }
+
+    // SwiftUI's safe area and UIKit's keyboard guide can settle in different
+    // layout passes. Do not commit a transient grid between the two.
+    @objc private func keyboardWillMove(_ note: Notification) {
+        guard viewport != nil, viewIfLoaded?.window != nil,
+              let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double else { return }
+        keyboardSettles = .now + .seconds(duration)
+        resizeTask?.cancel()
+        pendingSize = nil
+        view.setNeedsLayout()
     }
 
     private func installGrid() {
@@ -147,8 +161,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     private func installAccessory() {
         guard let grid else { return }
-        let accessory = AccessoryBar(keys: accessoryKeys)
-        accessory.send = { [weak self] in self?.send($0) }
+        let accessory = accessoryKeys.isEmpty ? nil : AccessoryBar(keys: accessoryKeys)
+        accessory?.send = { [weak self] in self?.send($0) }
+        accessory?.dismiss = { [weak grid] in _ = grid?.resignFirstResponder() }
         grid.accessory = accessory
         grid.inputAssistantItem.leadingBarButtonGroups = []
         grid.inputAssistantItem.trailingBarButtonGroups = []
@@ -158,7 +173,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     @objc private func refreshKeyboard() {
         guard let grid else { return }
         grid.cancelRepeat()
-        grid.inputAccessoryView = GCKeyboard.coalesced == nil ? grid.accessory : nil
+        let hardwarePad = traitCollection.userInterfaceIdiom == .pad && GCKeyboard.coalesced != nil
+        grid.inputAccessoryView = hardwarePad ? nil : grid.accessory
         if grid.isFirstResponder { grid.reloadInputViews() }
     }
 
@@ -192,14 +208,19 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             }
             return
         }
-        guard size != pendingSize else { return }
+        func matches(_ previous: TerminalSize?) -> Bool {
+            if viewport == nil { return size == previous }
+            return size.columns == previous?.columns && size.rows == previous?.rows
+        }
+        guard !matches(pendingSize) else { return }
         resizeTask?.cancel()
         pendingSize = nil
-        guard size != lastSize else { return }
+        guard !matches(lastSize) else { return }
         pendingSize = size
+        let deadline = max(.now, keyboardSettles) + .milliseconds(viewport == nil ? 70 : 150)
         resizeTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(70))
-            guard !Task.isCancelled, let self, !exited else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self, !exited, grid === self.grid else { return }
             pendingSize = nil
             lastSize = size
             connection?.send(.resize(size))

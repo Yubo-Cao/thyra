@@ -102,7 +102,6 @@ actor WindowSession: TerminalSession {
     private var ready = false
     private var presented = false
     private var presentationRevision = 0
-    private var sticky: TerminalKey.Modifiers = []
     init(_ backend: any TerminalSession) { self.backend = backend }
     /// A preserve-size viewer can receive its initial paint while UIKit
     /// constructs the surface. The event stream buffers it until mounted.
@@ -131,24 +130,13 @@ actor WindowSession: TerminalSession {
             throw error
         }
     }
-    func setSticky(_ flags: TerminalKey.Modifiers) { sticky = flags }
     func send(_ data: Data) async {
         guard !closed else { return }
-        if !sticky.isEmpty, let text = String(data: data, encoding: .utf8), text.count == 1 {
-            await send(key: .init(key: text))
-        } else {
-            await backend.send(data)
-        }
+        await backend.send(data)
     }
     func send(key: TerminalKey) async {
         guard !closed else { return }
-        var key = key
-        key.modifiers.formUnion(sticky)
-        if prefersSemanticKeys {
-            await backend.send(key: key)
-        } else {
-            await backend.send(Data(KeyEncoder.xterm(key).utf8))
-        }
+        await backend.send(key: key)
     }
     func resize(_ size: TerminalSize) async {
         guard !closed else { return }

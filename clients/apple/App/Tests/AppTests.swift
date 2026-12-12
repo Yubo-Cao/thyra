@@ -3,6 +3,7 @@ import Foundation
 import SSHKit
 import SessionKit
 import Testing
+import TerminalKit
 import ThyraKit
 
 @testable import Thyra
@@ -177,6 +178,16 @@ private func decode(_ json: String) throws -> AppSettings {
         #expect(a.title == "editor" && a.ended && a.status == "Exited (0)")
     }
 
+    @Test func configuredKeyboardAccessory() throws {
+        #expect(AppSettings().accessoryKeys == AccessoryKey.defaults)
+        let custom = try decode(#"{"softKeys":["Option","ArrowRight","Control","|"]}"#)
+        #expect(custom.accessoryKeys == [
+            .alt, .key(label: "\u{2192}", key: .init(key: "ArrowRight", code: "ArrowRight")),
+            .control, .key(label: "|", key: .init(key: "|")),
+        ])
+        #expect(try decode(#"{"softKeys":[]}"#).accessoryKeys.isEmpty)
+    }
+
     @MainActor @Test func fakeInputAndSoftModifiers() async throws {
         let fake = FakeSession(.localShell)
         let session = WindowSession(fake)
@@ -185,8 +196,7 @@ private func decode(_ json: String) throws -> AppSettings {
         await session.send(key: .init(key: "d"))
         await session.send(key: .init(key: "Enter"))
         #expect(fake.history.suffix(2) == ["$ pwd", "~/Documents"])
-        await session.setSticky(.control)
-        await session.send(Data("c".utf8))
+        await session.send(key: .init(key: "c", modifiers: .control))
         #expect(fake.input == "\u{3}")
         await session.close()
     }

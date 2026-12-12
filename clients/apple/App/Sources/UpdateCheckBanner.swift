@@ -8,6 +8,7 @@ struct UpdateCheckBanner: ViewModifier {
     @State private var notice: String?
 
     func body(content: Content) -> some View {
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
         let active = phase == .active && !model.fake && NSClassFromString("XCTestCase") == nil
         let ready = active && enabled && model.panel == nil
         content
@@ -27,8 +28,8 @@ struct UpdateCheckBanner: ViewModifier {
                 await UpdateCheck.shared.refresh(running: running, bundleID: bundleID)
                 if let build = UpdateCheck.shared.takeNotice() { notice = build }
             }
-            .overlay(alignment: .top) {
-                if let notice, enabled {
+            .overlay(alignment: phone ? .bottom : .top) {
+                if let notice, enabled, !phone || !model.showTerminal {
                     HStack(spacing: 0) {
                         Button {
                             self.notice = nil

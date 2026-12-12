@@ -27,6 +27,32 @@ struct AppSettings: Codable, Equatable {
     var hosts: [SSHHostProfile] = []
     var appearance = TerminalAppearance()
     var softKeys = standardKeys
+
+    // Keep the swipeable arrow pad when the four arrows are together in their
+    // usual order. Custom layouts can move or remove individual arrows.
+    var accessoryKeys: [AccessoryKey] {
+        let arrows = ["ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight"]
+        let labels = ["Escape": "Esc", "Enter": "\u{21b5}", "ArrowLeft": "\u{2190}", "ArrowDown": "\u{2193}",
+                      "ArrowUp": "\u{2191}", "ArrowRight": "\u{2192}"]
+        var keys = softKeys[...]
+        var result: [AccessoryKey] = []
+        while let key = keys.first {
+            if keys.starts(with: arrows) {
+                result.append(.arrowPad)
+                keys = keys.dropFirst(arrows.count)
+                continue
+            }
+            keys = keys.dropFirst()
+            switch key {
+            case "Control": result.append(.control)
+            case "Option": result.append(.alt)
+            default:
+                result.append(.key(label: labels[key] ?? key, key: .init(key: key, code: key.count == 1 ? nil : key)))
+            }
+        }
+        return result
+    }
+
     var keybindings = AppCommand.bindings
     var prefix = "ctrl+opt+cmd"
     var keepAwake = true
