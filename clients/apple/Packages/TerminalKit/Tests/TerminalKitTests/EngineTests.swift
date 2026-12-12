@@ -31,3 +31,36 @@ private final class RecordedFeed: TerminalEngine {
     #expect(normal.contains("new"))
     #expect(!normal.contains("history"))
 }
+
+@Test func graphemesKeepTheirColumnsAcrossFragmentedReads() {
+    let host = Host()
+    let terminal = Terminal(delegate: host, options: TerminalOptions(cols: 40, rows: 4))
+    let samples: [(String, Int)] = [
+        ("\u{4e2d}", 2), ("\u{30ab}", 2), ("\u{d55c}", 2), ("\u{1f680}", 2),
+        ("\u{2764}\u{fe0f}", 2), ("\u{1f469}\u{1f3fd}\u{200d}\u{1f4bb}", 2),
+        ("e\u{301}", 1), ("\u{e900}", 1), ("\u{e901}", 1), ("\u{f120}", 1),
+        ("\u{f0001}", 1), ("\u{e0b0}", 1), ("\u{28ff}", 1),
+    ]
+    var column = 0
+    for (text, width) in samples {
+        for byte in text.utf8 { terminal.feed(buffer: [byte][...]) }
+        #expect(terminal.getText(col: column, row: 0) == text)
+        #expect(terminal.getCharData(col: column, row: 0)?.width == Int8(width))
+        if width == 2 { #expect(terminal.getCharData(col: column + 1, row: 0)?.width == 0) }
+        column += width
+    }
+    terminal.feed(text: "|")
+    #expect(terminal.getText(col: column, row: 0) == "|")
+}
+
+@Test func serverRepaintsAnchorAfterWideCellsWithoutAddingPadding() {
+    // frame-to-ansi.ts skips Herdr's continuation cell and emits CHA before
+    // the next glyph. TerminalStream passes these row bytes through verbatim.
+    let host = Host()
+    let terminal = Terminal(delegate: host, options: TerminalOptions(cols: 12, rows: 3))
+    let csi = "\u{1b}["
+    terminal.feed(text: "\(csi)?7l\(csi)2;1H\(csi)0m\(csi)2K\u{4e2d}\(csi)3G\u{1f680}\(csi)5G\u{e901} |")
+    #expect(terminal.getText(col: 2, row: 1) == "\u{1f680}")
+    #expect(terminal.getText(col: 4, row: 1) == "\u{e901}")
+    #expect(terminal.getText(col: 6, row: 1) == "|")
+}

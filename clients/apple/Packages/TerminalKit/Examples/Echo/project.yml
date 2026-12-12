@@ -7,7 +7,10 @@ targets:
   TerminalEcho:
     type: application
     platform: iOS
-    sources: [EchoApp.swift]
+    sources:
+      - EchoApp.swift
+      - path: Render.vt
+        buildPhase: resources
     dependencies: [{ package: TerminalKit }]
     settings:
       base:
