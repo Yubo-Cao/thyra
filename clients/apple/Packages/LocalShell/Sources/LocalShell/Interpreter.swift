@@ -142,7 +142,7 @@ struct Interpreter: Sendable {
       } catch is CancellationError { throw CancellationError() } catch is BrokenPipe {
         state.status = 141
       } catch {
-        try await streams.err.print("sh: \(error)\n")
+        try await streams.err.print("sh: \(shellMessage(error))\n")
         state.status = 1
       }
     case .simple(let words):
@@ -152,7 +152,7 @@ struct Interpreter: Sendable {
       } catch is CancellationError { throw CancellationError() } catch is BrokenPipe {
         state.status = 141
       } catch {
-        try await io.err.print("\(words.first?.literal ?? "sh"): \(error)\n")
+        try await io.err.print("sh: \(shellMessage(error))\n")
         state.status = 1
       }
     }
@@ -276,6 +276,25 @@ struct Interpreter: Sendable {
       state.vars.merge(assignments) { _, new in new }
       return 0
     }
+    do {
+      return try await dispatch(name, args: args, assignments: assignments, io: io)
+    } catch is CancellationError { throw CancellationError() } catch is BrokenPipe {
+      throw BrokenPipe()
+    } catch {
+      var message = shellMessage(error)
+      if let failure = error as? ShellFailure, let path = failure.path, let number = failure.number,
+        let operand = args.first(where: { (try? runtime.files.path($0, from: state.cwd)) == path })
+      {
+        message = shellMessage(ShellFailure(errno: number, path: operand))
+      }
+      try await io.err.print("\(printable(name)): \(message)\n")
+      return error is SyntaxIssue ? 2 : 1
+    }
+  }
+
+  private mutating func dispatch(
+    _ name: String, args: ArraySlice<String>, assignments: [String: String], io: Streams
+  ) async throws -> Int {
     if !assignments.isEmpty {
       var sub = try child()
       sub.state.vars.merge(assignments) { _, new in new }
@@ -301,7 +320,7 @@ struct Interpreter: Sendable {
       guard args.count <= 1 else { throw ShellFailure("too many arguments") }
       let dir = try runtime.files.path(
         args.first == "-" ? state.vars["OLDPWD"] ?? "/" : args.first ?? "/", from: state.cwd)
-      _ = try runtime.files.list(dir)
+      _ = try runtime.files.directory(dir)
       state.vars["OLDPWD"] = state.cwd
       state.cwd = dir
       state.vars["PWD"] = dir
@@ -341,7 +360,7 @@ struct Interpreter: Sendable {
       return try await sub.run(Parser.parse(String(decoding: text, as: UTF8.self)), io)
     default:
       guard let applet = runtime.registry[name] else {
-        try await io.err.print("\(name): command not found\n")
+        try await io.err.print("\(printable(name)): command not found\n")
         return 127
       }
       let snapshot = self

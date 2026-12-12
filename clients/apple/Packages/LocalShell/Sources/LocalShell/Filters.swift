@@ -63,15 +63,24 @@ func registerFilters(_ r: inout AppletRegistry) {
         let input = try c.input(arg)
         var counts = [Int](repeating: 0, count: 4)
         var inWord = false
+        let countLines = flags.contains("l")
+        let full = flags.contains("w") || flags.contains("m")
         while let data = try await input.read() {
-          for b in data {
-            let space = b == 32 || (9...13).contains(b)
-            if !space && !inWord { counts[1] += 1 }
-            inWord = !space
-            if b == 10 { counts[0] += 1 }
-            if b & 0xc0 != 128 { counts[2] += 1 }
-          }
           counts[3] += data.count
+          if !full && !countLines { continue }
+          data.withUnsafeBytes { bytes in
+            var lines = 0
+            for byte in bytes { lines += byte == 10 ? 1 : 0 }
+            counts[0] += lines
+            if full {
+              for byte in bytes {
+                let space = byte == 32 || (9...13).contains(byte)
+                if !space && !inWord { counts[1] += 1 }
+                inWord = !space
+                if byte & 0xc0 != 128 { counts[2] += 1 }
+              }
+            }
+          }
         }
         for i in totals.indices { totals[i] += counts[i] }
         try await report(counts, o.args.isEmpty ? nil : arg)
@@ -143,22 +152,35 @@ func registerFilters(_ r: inout AppletRegistry) {
       let a = try byteSet(o.args[0])
       let b = try o.args.count == 2 ? byteSet(o.args[1]) : []
       guard o.args.count == 1 || !b.isEmpty else { throw ShellFailure("empty replacement set") }
-      let set = Set(a)
-      let squeeze = Set(b.isEmpty ? a : b)
+      let delete = o.flags.contains("d")
+      var deleted = Array(repeating: false, count: 256)
+      var squeezed = deleted
+      if delete { for byte in a { deleted[Int(byte)] = true } }
+      if o.flags.contains("s") {
+        for byte in b.isEmpty ? a : b { squeezed[Int(byte)] = true }
+      }
       var table = Array(UInt8.min...UInt8.max)
       var previous: UInt8?
-      for (i, byte) in a.enumerated() where !b.isEmpty { table[Int(byte)] = b[min(i, b.count - 1)] }
+      if !delete && !b.isEmpty {
+        for (i, byte) in a.enumerated() { table[Int(byte)] = b[min(i, b.count - 1)] }
+      }
       while let data = try await c.stdin.read() {
-        var out = Data()
-        for byte in data {
-          if o.flags.contains("d") && set.contains(byte) { continue }
-          let mapped = o.flags.contains("d") ? byte : table[Int(byte)]
-          if !(o.flags.contains("s") && previous == mapped && squeeze.contains(mapped)) {
-            out.append(mapped)
+        var out = Data(count: data.count)
+        let length = out.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
+          data.withUnsafeBytes { source in
+            var index = 0
+            for byte in source where !deleted[Int(byte)] {
+              let mapped = table[Int(byte)]
+              if previous == mapped && squeezed[Int(mapped)] { continue }
+              dest[index] = mapped
+              index += 1
+              previous = mapped
+            }
+            return index
           }
-          previous = mapped
         }
-        try await c.stdout.write(out)
+        out.count = length
+        if !out.isEmpty { try await c.stdout.write(out) }
       }
     case "tee":
       let o = try Options(args, flags: "a")
@@ -257,18 +279,27 @@ func grep(_ args: [String], _ c: AppletContext) async throws -> Int {
   guard let pattern = o.values["e"] ?? files.popFirst() else {
     throw ShellFailure("expected pattern")
   }
-  let re = try NSRegularExpression(
+  let re = try shellRegex(
     pattern: pattern, options: o.flags.contains("i") ? .caseInsensitive : [])
+  let literal =
+    !o.flags.contains("i") && !pattern.isEmpty
+      && pattern.utf8.allSatisfy { (32...126).contains($0) && !"^$.*+?()[]{}|\\".utf8.contains($0) }
+    ? Data(pattern.utf8) : nil
   var found = false
-  func search(_ input: ShellInput, _ label: String) async throws {
-    var reader = LineReader(input)
+  func search(_ source: LineReader, _ label: String) async throws {
+    var reader = source
     var n = 0
     var count = 0
     let prefix = files.count > 1 || o.flags.contains("r") ? "\(label):" : ""
     while let data = try await reader.next() {
       n += 1
-      let line = lineText(data)
-      let hit = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+      let hit: Bool
+      if let literal {
+        hit = data.range(of: literal) != nil
+      } else {
+        let line = lineText(data)
+        hit = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+      }
       if hit == o.flags.contains("v") { continue }
       found = true
       count += 1
@@ -277,18 +308,41 @@ func grep(_ args: [String], _ c: AppletContext) async throws -> Int {
         return
       }
       if !o.flags.contains("c") {
-        try await c.stdout.print(prefix + (o.flags.contains("n") ? "\(n):" : "") + line + "\n")
+        try await c.stdout.print(
+          prefix + (o.flags.contains("n") ? "\(n):" : "") + lineText(data) + "\n")
       }
     }
     if o.flags.contains("c") { try await c.stdout.print(prefix + "\(count)\n") }
   }
   for arg in files.isEmpty ? [o.flags.contains("r") ? "." : "-"] : Array(files) {
     if arg != "-", o.flags.contains("r"), try c.files.info(c.path(arg)).directory {
-      try await walk(c.path(arg), files: c.files) { path, info, _ in
-        if info.regular { try await search(c.inputFile(path), path) }
+      // Overlap small disk reads, then emit matches in traversal order. At most eight
+      // open files or 512 KiB of initial data are retained, even on a large mount.
+      var batch: [ShellDirectory.Entry] = []
+      func flush() async throws {
+        guard !batch.isEmpty else { return }
+        let inputs = try await withThrowingTaskGroup(of: (Int, LineReader).self) { group in
+          for (index, entry) in batch.enumerated() {
+            group.addTask {
+              try Task.checkCancellation()
+              return (index, try entry.lines())
+            }
+          }
+          var inputs: [(Int, LineReader)] = []
+          for try await input in group { inputs.append(input) }
+          return inputs.sorted { $0.0 < $1.0 }
+        }
+        for (index, input) in inputs { try await search(input, batch[index].path) }
+        batch.removeAll(keepingCapacity: true)
       }
+      try await descendants(of: c.path(arg), files: c.files) { item in
+        guard item.isRegular else { return }
+        batch.append(item)
+        if batch.count == 8 { try await flush() }
+      }
+      try await flush()
     } else {
-      try await search(c.input(arg), arg)
+      try await search(LineReader(c.input(arg)), arg)
     }
   }
   return found ? 0 : 1

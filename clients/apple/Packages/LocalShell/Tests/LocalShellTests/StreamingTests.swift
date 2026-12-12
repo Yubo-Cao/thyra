@@ -74,3 +74,55 @@ import Testing
   #expect(h.page(endingAt: h.end - 2, rows: 2).map(lineText) == ["4996", "4997"])
   #expect(h.page(endingAt: h.end, rows: 2).map(lineText) == ["4998", "4999"])
 }
+
+@Test func streamingCountsAndTranslationsAcrossChunks() async throws {
+  let h = try Home()
+  let seq = try await h.evaluate("seq 1 1000000 | cat | tr 0 9 | cat | wc -l")
+  #expect(seq.text == "1000000\n" && seq.err.isEmpty)
+  #expect(try await h.evaluate("seq \(Int.max) \(Int.max)").text == "\(Int.max)\n")
+  #expect(try await h.evaluate("seq \(Int.min) -1 \(Int.min)").text == "\(Int.min)\n")
+  let pieces = [Data([0, 65, 65]), Data([65, 66, 255])]
+  let tr = try await h.evaluate("tr -ds B A", input: Chunks(pieces).input)
+  #expect(tr.out == Data([0, 65, 255]))
+  let input = Chunks([Data([0, 97, 10]).dropFirst(), Data([98]), Data([99, 10, 100])])
+  var reader = LineReader(input.input)
+  #expect(try await reader.next() == Data("a\n".utf8))
+  #expect(try await reader.next() == Data("bc\n".utf8))
+  #expect(try await reader.next() == Data([100]))
+  #expect(try await reader.next() == nil)
+}
+
+@Test func framesTranslateNewlinesAcrossWritesWithoutTouchingOtherBytes() {
+  var frame = TerminalFrame()
+  frame.append(Data())
+  #expect(frame.take() == nil)
+  frame.append(Data([0, 255, 13]))
+  #expect(frame.take() == Data([0, 255, 13]))
+  frame.append(Data([10, 10, 13]))
+  frame.append(Data([10, 65, 10]))
+  #expect(frame.take() == Data([10, 13, 10, 13, 10, 65, 13, 10]))
+  frame.append(Data(repeating: 0, count: 65536))
+  #expect(frame.full)
+  #expect(frame.take()?.count == 65536)
+  #expect(!frame.full)
+}
+
+@Test func editorRunsRespectPendingEscapesAndUTF8() {
+  var decoder = KeyDecoder()
+  var pending = Data("a string\t".utf8)
+  #expect(decoder.takePrintableRun(&pending) == "a string")
+  #expect(pending == Data([9]))
+  #expect(decoder.feed(27).isEmpty)
+  pending = Data("[A".utf8)
+  #expect(decoder.takePrintableRun(&pending) == nil)
+  #expect(pending.flatMap { decoder.feed($0) } == [.previous])
+  #expect(decoder.feed(195).isEmpty)
+  #expect(decoder.takePrintableRun(&pending) == nil)
+  #expect(decoder.feed(169) == [.insert("é")])
+  #expect(decoder.feed(13) == [.enter])
+  #expect(decoder.takePrintableRun(&pending) == "[A")
+  #expect(decoder.feed(10) == [.enter])
+  var editor = LineEditor()
+  editor.before = "abcdefghij"
+  #expect(editor.render(prompt: "$ ", columns: 6) == "\rfghij\u{1b}[K")
+}

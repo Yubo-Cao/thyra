@@ -10,7 +10,7 @@ func atomicWrite(
   defer { try? files.remove(tmp, directory: false) }
   let permissions = mode ?? (try? files.info(path).raw.st_mode)
   if let permissions, fchmod(handle.fileDescriptor, permissions & 0o777) != 0 {
-    throw ShellFailure("cannot set permissions on \(path)")
+    throw ShellFailure(errno: errno, path: path)
   }
   try await body(.file(handle))
   try Task.checkCancellation()

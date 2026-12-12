@@ -90,3 +90,43 @@ final class TerminalEvents: Sendable {
     s.producers.removeAll()
   }
 }
+
+/// Translate LF at the terminal boundary only. A CR can precede its LF in a different
+/// write or frame. Pass binary blocks with no newlines straight through.
+struct TerminalFrame {
+  private var previousCR = false
+  private var data = Data()
+  var full: Bool { data.count >= 64 * 1024 }
+
+  mutating func append(_ bytes: Data) {
+    guard !bytes.isEmpty else { return }
+    defer { previousCR = bytes.last == 13 }
+    let translated = bytes.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Data in
+      guard let start = src.baseAddress, memchr(start, 10, src.count) != nil else { return bytes }
+      var result = Data(count: src.count * 2)
+      let count = result.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+        var cr = previousCR
+        var i = 0
+        for byte in src {
+          if byte == 10 && !cr {
+            dst[i] = 13
+            i += 1
+          }
+          dst[i] = byte
+          i += 1
+          cr = byte == 13
+        }
+        return i
+      }
+      result.count = count
+      return result
+    }
+    if data.isEmpty { data = translated } else { data.append(translated) }
+  }
+
+  mutating func take() -> Data? {
+    guard !data.isEmpty else { return nil }
+    defer { data = Data() }
+    return data
+  }
+}

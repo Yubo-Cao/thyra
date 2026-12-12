@@ -98,13 +98,22 @@ func registerUtilities(_ r: inout AppletRegistry) {
       let step = nums.count == 3 ? nums[1] : 1
       let end = nums[nums.count - 1]
       guard step != 0 else { throw ShellFailure("zero step") }
+      // Keep the pipe bounded and cancellable without a rendezvous per number.
+      var bytes = [UInt8]()
+      bytes.reserveCapacity(65536 + 21)
       while step > 0 ? n <= end : n >= end {
-        try Task.checkCancellation()
-        try await out.print("\(n)\n")
+        bytes.append(contentsOf: String(n).utf8)
+        bytes.append(10)
+        if bytes.count >= 65536 {
+          try Task.checkCancellation()
+          try await out.write(Data(bytes))
+          bytes.removeAll(keepingCapacity: true)
+        }
         let (next, overflow) = n.addingReportingOverflow(step)
         if overflow { break }
         n = next
       }
+      if !bytes.isEmpty { try await out.write(Data(bytes)) }
     case "yes":
       let line = (args.isEmpty ? "y" : args.joined(separator: " ")) + "\n"
       let chunk = Data(String(repeating: line, count: max(1, 8192 / line.utf8.count)).utf8)

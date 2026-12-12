@@ -139,7 +139,7 @@ struct Lexer {
         let atStart = literal.isEmpty && word.fragments.isEmpty
         let operators =
           atStart && c == "2"
-          ? ["2>&1", "2>>", "2>"] : ["&&", "||", ">>", ";", "|", "<", ">", "&"]
+          ? ["2>&1", "2>>", "2>"] : ["&&", "||", ">>", ";;", ";", "|", "<", ">", "&"]
         if let op = operators.first(where: { starts($0) }) {
           flushWord()
           result.append(.symbol(op))
@@ -200,7 +200,8 @@ struct Parser {
     return true
   }
   private func expected(_ text: String) -> SyntaxIssue {
-    current == nil ? .incomplete("expected \(text)") : .invalid("expected \(text)")
+    if case .symbol(let op) = current { return .invalid("unexpected \(op)") }
+    return current == nil ? .incomplete("expected \(text)") : .invalid("expected \(text)")
   }
   private mutating func require(_ word: String) throws {
     guard keyword == word else { throw expected(word) }
@@ -211,6 +212,7 @@ struct Parser {
 
   mutating func parse() throws -> Node {
     let program = try list(until: [])
+    if case .symbol(let op) = current { throw SyntaxIssue.invalid("unexpected \(op)") }
     guard current == nil else { throw SyntaxIssue.invalid("unexpected token") }
     return program
   }
