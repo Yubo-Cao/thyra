@@ -5,6 +5,7 @@ import UIKit
 @MainActor
 final class SessionConnection {
     enum Input: Sendable {
+        case paste(@Sendable () async -> Void)
         case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(Int)
     }
 
@@ -62,6 +63,7 @@ final class SessionConnection {
                 for await command in commands {
                     guard !Task.isCancelled else { break }
                     switch command {
+                    case .paste(let perform): await perform()
                     case .bytes(let data): await session.send(data)
                     case .key(let key): await session.send(key: key)
                     case .resize(let size): await session.resize(size)

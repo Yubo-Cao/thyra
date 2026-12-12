@@ -63,6 +63,11 @@ final class TerminalGridView: TerminalView {
 
     override var hasText: Bool { true }
 
+    override func paste(_ sender: Any?) {
+        guard let host, host.pasteToPane != nil else { super.paste(sender); return }
+        if let text = UIPasteboard.general.string { host.paste(text) }
+    }
+
     override func insertText(_ text: String) {
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
             accessory.emit(.init(key: text == "\n" ? "Enter" : text))

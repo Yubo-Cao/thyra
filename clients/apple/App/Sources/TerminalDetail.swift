@@ -274,6 +274,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             ?? TerminalViewController(session: tab.session, appearance: appearance)
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
+            controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneLink = { [weak pane] row, col in
                 guard let link = await pane?.resolveLink(row: row, column: col),
                       let target = link.uri ?? link.url else { return nil }

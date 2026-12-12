@@ -80,3 +80,12 @@ extension StreamTests {
         #expect(stream.apply(frame(4, 3, false)) == .output(off, reset: false, sequence: 4))
     }
 }
+
+extension StreamTests {
+    @Test func pasteUsesThePanesAuthoritativeModeAndDoesNotSubmit() {
+        let params = ThyraSession.pasteParams("a\r\nb\nc\rd", pane: "p")
+        #expect(params.pane_id == "p")
+        #expect(params.keys == [])
+        #expect(params.text == "a\rb\rc\rd")
+    }
+}

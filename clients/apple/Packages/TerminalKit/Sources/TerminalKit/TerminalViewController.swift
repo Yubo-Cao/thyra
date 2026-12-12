@@ -385,7 +385,13 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         result.text = matched ? "\(summary.index)/\(summary.total)" : "No match"
     }
 
-    open func paste(_ text: String) { if !exited { grid?.pasteText(text) } }
+    public var pasteToPane: (@Sendable (String) async -> Void)?
+
+    open func paste(_ text: String) {
+        guard !exited else { return }
+        if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
+        else { grid?.pasteText(text) }
+    }
     open func copySelection() -> String? { grid?.getSelection() }
 
     func openLink(_ target: String) {

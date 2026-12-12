@@ -237,6 +237,22 @@ public actor ThyraSession: TerminalSession {
         }
     }
 
+    static func pasteParams(_ text: String, pane: String) -> ThyraRPC.PaneSendInputParams {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        return .init(text: normalized, keys: [], pane_id: pane)
+    }
+
+    public func paste(_ text: String) async {
+        guard !text.isEmpty, attached, let context else { return }
+        guard let pane else { output.yield(.status("No pane available for paste.")); return }
+        let params = Self.pasteParams(text, pane: pane)
+        do {
+            try await connection.orderedInput(terminal, in: context) { client in
+                _ = try await client.call(.paneSendInput, params, as: ThyraRPC.PaneSendInputResult.self, in: context)
+            }
+        } catch { output.yield(.status(error.localizedDescription)) }
+    }
+
     public func send(_ data: Data) async {
         guard !data.isEmpty, let context, attached else { return }
         await connection.input(.text(.init(data: data.base64EncodedString(), terminal_id: terminal)),
