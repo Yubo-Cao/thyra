@@ -22,8 +22,8 @@ final class TerminalGridView: TerminalView {
         preedit.layer.cornerRadius = 3
         preedit.clipsToBounds = true
         addSubview(preedit)
-        touchLinkActivation = .none
-        linkHighlightMode = .hoverWithModifier
+        touchLinkActivation = .tap
+        linkHighlightMode = .hover
         addInteraction(UIScribbleInteraction(delegate: self))
         // SwiftTerm exposes markedTextRange through UITextInput. Read it after UIKit
         // applies edits, without replacing the system's inputDelegate or shadow storage.
@@ -62,6 +62,11 @@ final class TerminalGridView: TerminalView {
     }
 
     override var hasText: Bool { true }
+
+    override func paste(_ sender: Any?) {
+        guard let host, host.pasteToPane != nil else { super.paste(sender); return }
+        if let text = UIPasteboard.general.string { host.paste(text) }
+    }
 
     override func insertText(_ text: String) {
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
@@ -116,10 +121,17 @@ final class TerminalGridView: TerminalView {
                 super.pressesBegan([press], with: event)
                 continue
             }
+            if physical.modifiers == .control, physical.key.lowercased() == "m",
+               markedTextRange == nil, !host.isAppShortcut(physical), let toggle = host.toggleMicrophone {
+                toggle()
+                continue
+            }
             if physical.modifiers == .command {
                 switch physical.key.lowercased() {
                 case "c" where hasActiveSelection: copy(nil); continue
                 case "v": paste(nil); continue
+                case "a": selectAll(nil); continue
+                case ".": host.send(.init(key: "Escape", code: "Escape")); continue
                 default: break
                 }
             }

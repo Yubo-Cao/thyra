@@ -12,12 +12,18 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var onEvent: (SessionEvent) -> Void = { _ in }
     /// Delivered to onEvent when the user taps Reconnect. Hosts supply a fresh session.
     public static let reconnectRequested = SessionEvent.status("Reconnect requested")
+    public typealias PaneLink = (target: String, regions: [(row: Int, start: Int, end: Int)])
+    public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var isFollowingPane = true {
         didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
     }
+    public var toggleMicrophone: (() -> Void)?
     public var hapticBell = false
+    public var accessoryLeadingButton: UIButton? {
+        didSet { if oldValue !== accessoryLeadingButton { installAccessory() } }
+    }
     public var accessoryKeys = AccessoryKey.defaults { didSet { if oldValue != accessoryKeys { installAccessory() } } }
 
     private var grid: TerminalGridView?
@@ -161,8 +167,15 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     private func installAccessory() {
         guard let grid else { return }
-        let accessory = accessoryKeys.isEmpty ? nil : AccessoryBar(keys: accessoryKeys)
-        accessory?.send = { [weak self] in self?.send($0) }
+        let accessory = accessoryKeys.isEmpty ? nil : AccessoryBar(keys: accessoryKeys, leadingButton: accessoryLeadingButton)
+        accessory?.send = { [weak self] key in
+            guard let self else { return }
+            if key.modifiers == .control, key.key.lowercased() == "m", !isAppShortcut(key), let toggleMicrophone {
+                toggleMicrophone()
+            } else {
+                send(key)
+            }
+        }
         accessory?.dismiss = { [weak grid] in _ = grid?.resignFirstResponder() }
         grid.accessory = accessory
         grid.inputAssistantItem.leadingBarButtonGroups = []
@@ -292,7 +305,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             ("\t", "Tab", "Tab", [], []), ("\t", "Tab", "Tab", .shift, .shift),
             (" ", " ", "Space", .control, .control),
         ]
-        for ch in "acvxzbiu" {
+        if toggleMicrophone != nil { bindings.append(("m", "m", "KeyM", .control, .control)) }
+        for ch in "acvxzbiu." {
             let name = String(ch)
             bindings.append((name, name, "Key" + name.uppercased(), .command, .command))
         }
@@ -311,8 +325,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     @objc private func systemBinding(_ command: UIKeyCommand) {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }
+        if input == "m", command.modifierFlags == .control { toggleMicrophone?(); return }
         if command.modifierFlags == .command {
             if input == "v" { grid.paste(nil); return }
+            if input == "a" { grid.selectAll(nil); return }
+            if input == "." { send(.init(key: "Escape", code: "Escape")); return }
             if input == "c", grid.hasActiveSelection { grid.copy(nil); return }
             send(.init(key: input, code: "Key" + input.uppercased(), modifiers: .command))
         } else if input == "\t" {
@@ -332,12 +349,84 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         super.pressesCancelled(presses, with: event)
     }
 
-    open func paste(_ text: String) { if !exited { grid?.pasteText(text) } }
+    public func clearTerminal() {
+        guard let grid else { return }
+        grid.clearSelection()
+        grid.clearScrollback()
+        // Ask the line editor to redraw its prompt. Never inject a shell
+        // command or reset the remote terminal's modes.
+        if grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off {
+            send(.init(key: "l", code: "KeyL", modifiers: .control))
+        }
+    }
+
+    private var findBar: UIStackView?
+    private let query = UITextField()
+    private let result = UILabel()
+
+    public func showFind() {
+        guard findBar == nil else { query.becomeFirstResponder(); return }
+        query.placeholder = "Find in Scrollback"
+        query.borderStyle = .roundedRect
+        query.autocorrectionType = .no
+        query.autocapitalizationType = .none
+        query.returnKeyType = .search
+        query.clearButtonMode = .whileEditing
+        query.removeTarget(self, action: nil, for: .allEvents)
+        query.addTarget(self, action: #selector(findNextMatch), for: .editingDidEndOnExit)
+        result.font = .preferredFont(forTextStyle: .caption2)
+        result.text = nil
+        result.setContentCompressionResistancePriority(.required, for: .horizontal)
+        func button(_ label: String, _ symbol: String, _ action: @escaping @MainActor () -> Void) -> UIButton {
+            let button = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: symbol)) { _ in action() })
+            button.accessibilityLabel = label
+            button.widthAnchor.constraint(equalToConstant: 38).isActive = true
+            return button
+        }
+        let bar = UIStackView(arrangedSubviews: [query, result,
+            button("Previous", "chevron.up") { [weak self] in self?.find(previous: true) },
+            button("Next", "chevron.down") { [weak self] in self?.findNextMatch() },
+            button("Done", "xmark") { [weak self] in
+                guard let self else { return }
+                findBar?.removeFromSuperview()
+                findBar = nil
+                grid?.clearSearch()
+                _ = grid?.becomeFirstResponder()
+            }])
+        findBar = bar
+        bar.backgroundColor = .secondarySystemBackground
+        bar.isLayoutMarginsRelativeArrangement = true
+        bar.directionalLayoutMargins = .init(top: 5, leading: 8, bottom: 5, trailing: 4)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bar)
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            bar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+        ])
+        query.becomeFirstResponder()
+    }
+
+    @objc private func findNextMatch() { find(previous: false) }
+
+    private func find(previous: Bool) {
+        guard let grid, let text = query.text, !text.isEmpty else { return }
+        let matched = previous ? grid.findPrevious(text) : grid.findNext(text)
+        let summary = grid.searchMatchSummary(text)
+        result.text = matched ? "\(summary.index)/\(summary.total)" : "No match"
+    }
+
+    public var pasteToPane: (@Sendable (String) async -> Void)?
+
+    open func paste(_ text: String) {
+        guard !exited else { return }
+        if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
+        else { grid?.pasteText(text) }
+    }
     open func copySelection() -> String? { grid?.getSelection() }
 
     func openLink(_ target: String) {
-        let address = target.lowercased().hasPrefix("www.") ? "https://" + target : target
-        if let url = URL(string: address), url.scheme != nil { onOpenURL(url) }
+        if let url = TerminalLink.url(target) { onOpenURL(url) }
     }
 
     private func receive(_ event: SessionEvent) {

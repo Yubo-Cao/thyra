@@ -16,6 +16,21 @@ public actor ThyraSession: TerminalSession {
     private var context: ThyraConnection.Context?
     private var terminal: String
     private var pane: String?
+    private var workspace: String?
+    private var linkFrame: String?
+    public private(set) var voiceAgent: String?
+    private var agentHandler: (@MainActor @Sendable (String?) -> Void)?
+
+    public func setVoiceAgentHandler(_ handler: @escaping @MainActor @Sendable (String?) -> Void) async {
+        agentHandler = handler
+        await handler(voiceAgent)
+    }
+
+    private func updateAgent(_ name: String?) {
+        guard name != voiceAgent else { return }
+        voiceAgent = name
+        Task { [agentHandler] in await agentHandler?(name) }
+    }
     private var size = TerminalSize.default
     private var assembler = TerminalStream()
     private var started = false
@@ -87,6 +102,7 @@ public actor ThyraSession: TerminalSession {
         }
         context = next
         attached = false
+        linkFrame = nil
         assembler.restart()
         retryTask?.cancel()
         resync?.cancel()
@@ -167,6 +183,7 @@ public actor ThyraSession: TerminalSession {
             case .frameMessage(let message) where message.terminal.terminal_id == terminal && presentation != .parked:
                 switch assembler.apply(message.terminal) {
                 case .output(let data, let reset, let seq):
+                    linkFrame = message.terminal.linkFrame
                     let follow = message.terminal.follow == true
                     if follow != following {
                         following = follow
@@ -180,6 +197,7 @@ public actor ThyraSession: TerminalSession {
                         try? await connection.acknowledge(.init(terminalID: terminal, sequence: seq), in: context)
                     }
                 case .resync:
+                    linkFrame = nil
                     resync = retryFullFrame(connection, terminal: terminal, context: context)
                 case .ignored: break
                 }
@@ -199,6 +217,8 @@ public actor ThyraSession: TerminalSession {
     }
 
     private func emit(_ record: ThyraRPC.Pane) {
+        workspace = record.workspace_id
+        updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
         output.yield(.agentState(record.agent_status))
     }
@@ -209,11 +229,13 @@ public actor ThyraSession: TerminalSession {
         case "pane.agent_status_changed":
             guard let status = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
                   status.pane_id == target else { return }
+            if let name = status.agent { updateAgent(name) }
             output.yield(.agentState(status.agent_status))
             if let title = status.title { output.yield(.title(title)) }
         case "pane.agent_detected":
             guard let agent = try? convert(event.data, to: ThyraRPC.PaneAgentDetectedEvent.self),
                   agent.pane_id == target else { return }
+            updateAgent(agent.released == true ? nil : agent.agent)
             if let status = agent.final_status { output.yield(.agentState(status)) }
         default:
             if let value = event.data["pane"], let record = try? convert(value, to: ThyraRPC.Pane.self),
@@ -222,6 +244,22 @@ public actor ThyraSession: TerminalSession {
                 if case .string(let title) = event.data["label"] ?? event.data["title"] { output.yield(.title(title)) }
             }
         }
+    }
+
+    static func pasteParams(_ text: String, pane: String) -> ThyraRPC.PaneSendInputParams {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        return .init(text: normalized, keys: [], pane_id: pane)
+    }
+
+    public func paste(_ text: String) async {
+        guard !text.isEmpty, attached, let context else { return }
+        guard let pane else { output.yield(.status("No pane available for paste.")); return }
+        let params = Self.pasteParams(text, pane: pane)
+        do {
+            try await connection.orderedInput(terminal, in: context) { client in
+                _ = try await client.call(.paneSendInput, params, as: ThyraRPC.PaneSendInputResult.self, in: context)
+            }
+        } catch { output.yield(.status(error.localizedDescription)) }
     }
 
     public func send(_ data: Data) async {
@@ -300,6 +338,11 @@ public actor ThyraSession: TerminalSession {
         await handler?(following)
     }
 
+    public func voice() async throws -> ThyraVoice {
+        guard attached, let context else { throw ThyraClient.Failure.disconnected }
+        return try await connection.voice(for: terminal, in: context)
+    }
+
     public func focus() async {
         guard let context, attached else { return }
         do {
@@ -332,4 +375,26 @@ public actor ThyraSession: TerminalSession {
 
 private extension TerminalSize {
     var clamped: Self { Self(columns: min(1000, max(1, columns)), rows: min(1000, max(1, rows))) }
+}
+
+extension ThyraSession {
+    public func resolveLink(row: Int, column: Int) async -> ThyraRPC.TerminalLinkResolveResult? {
+        guard let context, attached, let linkFrame, !linkFrame.isEmpty else { return nil }
+        let params = ThyraRPC.TerminalLinkResolveParams(frame: linkFrame, row: row, col: column, terminal_id: terminal)
+        let link = try? await connection.call(.terminalLinkResolve, params, as: ThyraRPC.TerminalLinkResolveResult.self, in: context)
+        guard self.context == context, self.linkFrame == linkFrame, attached else { return nil }
+        return link
+    }
+
+    public func previewFile(_ path: String) async throws -> ThyraRPC.FilePreview {
+        guard let context, attached, let workspace else { throw ThyraClient.Failure.disconnected }
+        let params = ThyraRPC.FileReadParams(workspace_id: workspace, path: path, scope: .filesystem)
+        return try await connection.call(.fileRead, params, as: ThyraRPC.FilePreview.self, in: context)
+    }
+
+    public func history() async throws -> ThyraRPC.TerminalHistoryData {
+        guard let context, attached, let pane else { throw ThyraClient.Failure.disconnected }
+        return try await connection.call(.terminalHistory, ThyraRPC.TerminalHistoryParams(lines: 1000, pane_id: pane),
+                                         as: ThyraRPC.TerminalHistoryData.self, in: context)
+    }
 }

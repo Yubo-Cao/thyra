@@ -31,7 +31,7 @@ final class SmokeUITests: XCTestCase {
         let input = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "terminal.")).firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.tap()
-        input.typeKey("k", modifierFlags: .command)
+        input.typeKey("p", modifierFlags: [.command, .shift])
         XCTAssertTrue(app.navigationBars["Command Palette"].waitForExistence(timeout: 5))
     }
 
@@ -106,6 +106,36 @@ final class SmokeUITests: XCTestCase {
         _ = try await settledScreenshot(dark: true)
     }
 
+    func testPaneMicrophone() async throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        XCTAssertTrue(app.buttons["Host Microphone"].waitForExistence(timeout: 8))
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        if phone {
+            let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+            XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+            terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.15)).tap()
+            if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+            let mic = app.buttons["terminal.accessoryMicrophone"]
+            XCTAssertTrue(mic.waitForExistence(timeout: 5))
+            XCTAssertTrue(mic.isHittable)
+            XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
+            XCTAssertFalse(app.buttons["Escape"].exists)
+        }
+        try await Task.sleep(for: .seconds(1))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = phone ? "iPhone-pane" : "iPad-pane"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testPhoneHasOneKeyboardAccessory() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let device = XCUIDevice.shared
@@ -124,6 +154,7 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
         XCTAssertFalse(app.buttons["Escape"].exists)
+        XCTAssertFalse(app.buttons["terminal.accessoryMicrophone"].exists)
         device.orientation = .landscapeLeft
         XCTAssertTrue(app.navigationBars.firstMatch.waitForNonExistence(timeout: 5))
         XCTAssertTrue(dismiss.isHittable)

@@ -46,6 +46,8 @@ final class OpenTerminal: Identifiable {
     var followingPane = true
     @ObservationIgnored private var presenter: UUID?
     @ObservationIgnored private var presentationRevision = 0
+    let recorder = PaneRecorder()
+    var voiceAgent: String?
     var agent: String?
     @ObservationIgnored var controller: UIViewController?
 
@@ -57,6 +59,7 @@ final class OpenTerminal: Identifiable {
         status = backend.descriptor.kind == .local ? nil : "Connecting"
         if let pane = backend as? ThyraSession {
             Task { [weak self] in
+                await pane.setVoiceAgentHandler { [weak self] agent in self?.voiceAgent = agent }
                 await pane.setFollowHandler { [weak self] following in self?.followingPane = following }
             }
         }
@@ -334,6 +337,18 @@ final class AppEnvironment {
         switch command {
         case "new": panel = .picker
         case "search": panel = .palette
+        case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()
+        case "find":
+            guard let tab = current, let controller = tab.controller as? TerminalViewController else { return }
+            if let pane = tab.session.backend as? ThyraSession {
+                Task {
+                    do {
+                        let history = try await pane.history()
+                        guard current === tab, controller.viewIfLoaded?.window != nil else { return }
+                        showText(history.text, title: history.truncated ? "Last 1,000 Lines" : "Scrollback", from: controller, find: true)
+                    } catch { self.error = error.localizedDescription }
+                }
+            } else { controller.showFind() }
         case "settings": panel = .settings
         case "close": if let selected { close(selected) }
         case "local": open(.localShell)

@@ -128,3 +128,37 @@ extension ThyraConnection {
         }
     }
 }
+
+extension ThyraConnection {
+    func voiceKey(_ terminal: String, in scope: Context) async throws {
+        try await orderedInput(terminal, in: scope) { client in
+            let params = ThyraRPC.TerminalKeyParams(keys: [.init(key: .f, fn: 12, mods: 0)], terminal_id: terminal)
+            let result = try await client.call(.terminalKey, params, as: ThyraRPC.TerminalKeyResult.self, in: scope)
+            guard result.ok else { throw Failure.unexpectedResponse }
+        }
+    }
+
+    // Paste is addressed by pane, keys by terminal. The bridge orders those
+    // queues independently, so fence both sides of a paste with actual replies.
+    func orderedInput(_ terminal: String, in scope: Context,
+                      perform: @escaping @Sendable (isolated ThyraConnection) async throws -> Void) async throws {
+        guard try context() == scope, let attachment = attachments[terminal], !attachment.viewers.isEmpty else {
+            throw Failure.disconnected
+        }
+        let lane = inputs[terminal] ?? InputLane()
+        inputs[terminal] = lane
+        let previous = lane.tail
+        let task = Task {
+            await previous?.value
+            try Task.checkCancellation()
+            guard inputs[terminal] === lane, !attachment.viewers.isEmpty else { throw Failure.disconnected }
+            attachment.display.sentInput = true
+            for reply in lane.replies { await reply.value }
+            lane.replies.removeAll()
+            try Task.checkCancellation()
+            try await perform(self)
+        }
+        lane.tail = Task { _ = await task.result }
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+}

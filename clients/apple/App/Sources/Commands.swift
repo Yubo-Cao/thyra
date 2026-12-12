@@ -11,7 +11,9 @@ struct AppCommand: Identifiable, Hashable {
         [
             newSession,
             .init(id: "close", title: "Close Session", chord: "cmd+w"),
-            .init(id: "search", title: "Command Palette", chord: "cmd+k"),
+            .init(id: "search", title: "Command Palette", chord: "cmd+shift+p"),
+            .init(id: "clear", title: "Clear Terminal", chord: "cmd+k"),
+            .init(id: "find", title: "Find in Scrollback", chord: "cmd+f"),
             settings,
             .init(id: "previous", title: "Previous Session", chord: "cmd+shift+["),
             .init(id: "next", title: "Next Session", chord: "cmd+shift+]"),

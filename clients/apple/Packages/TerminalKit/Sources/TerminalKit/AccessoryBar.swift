@@ -14,7 +14,7 @@ final class AccessoryBar: UIInputView {
     var send: (TerminalKey) -> Void = { _ in }
     var hasModifiers: Bool { ctrl.state != .off || alt.state != .off }
 
-    init(keys: [AccessoryKey]) {
+    init(keys: [AccessoryKey], leadingButton: UIButton?) {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
         autoresizingMask = [.flexibleWidth]
         scroller.showsHorizontalScrollIndicator = false
@@ -26,6 +26,18 @@ final class AccessoryBar: UIInputView {
         addSubview(scroller)
         scroller.addSubview(row)
         let safe = safeAreaLayoutGuide
+        // Keep hold-to-talk outside the scroll view so its pan recognizer
+        // cannot delay touch-down or cancel a recording.
+        if let leadingButton {
+            leadingButton.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(leadingButton)
+            NSLayoutConstraint.activate([
+                leadingButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+                leadingButton.topAnchor.constraint(equalTo: topAnchor),
+                leadingButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+                leadingButton.widthAnchor.constraint(equalToConstant: 44),
+            ])
+        }
         if UIDevice.current.userInterfaceIdiom == .phone {
             // Keep dismissal reachable even when the configured row scrolls.
             let hide = UIButton(type: .system)
@@ -46,7 +58,7 @@ final class AccessoryBar: UIInputView {
             scroller.trailingAnchor.constraint(equalTo: safe.trailingAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
-            scroller.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+            scroller.leadingAnchor.constraint(equalTo: leadingButton?.trailingAnchor ?? safe.leadingAnchor),
             scroller.topAnchor.constraint(equalTo: topAnchor), scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
             row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 6),
             row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -6),

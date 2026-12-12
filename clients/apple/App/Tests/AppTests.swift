@@ -1,3 +1,4 @@
+import AVFAudio
 import CryptoKit
 import Foundation
 import SSHKit
@@ -365,4 +366,39 @@ private actor ViewportRecorder: TerminalSession {
     let restored = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(configured))
     #expect(restored.appearance.minimumFollowFontSize == 16)
     #expect(try decode(#"{"appearance":{"minimumFollowFontSize":-1}}"#).appearance.minimumFollowFontSize == 8)
+}
+
+@Test func terminalShortcutMigrationAndBellPreferences() throws {
+    let previous = try decode(#"{"keybindings":{"search":"cmd+k"},"hapticBell":false}"#)
+    #expect(previous.keybindings["clear"] == "cmd+k")
+    #expect(previous.keybindings["search"] == "cmd+shift+p")
+    #expect(previous.keybindings["find"] == "cmd+f")
+    #expect(!previous.hapticBell)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(previous)) == previous)
+    let custom = try decode(#"{"keybindings":{"search":"cmd+k","clear":"cmd+l"}}"#)
+    #expect(custom.keybindings["search"] == "cmd+k")
+    #expect(custom.hapticBell)
+}
+
+@Test func microphoneResamplesDeviceBuffersWithoutRestartingTheConverter() async throws {
+    let source = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+    let target = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+    let converter = try #require(AVAudioConverter(from: source, to: target))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 480))
+    buffer.frameLength = 480
+    let channel = try #require(buffer.floatChannelData?[0])
+    for index in 0..<480 {
+        channel[index] = 0.25 * sin(Float(index) * .pi / 24)
+    }
+    let (samples, sink) = ThyraVoice.Samples.makeStream()
+    for _ in 0..<10 {
+        VoiceCapture.convert(buffer, with: converter, sink: sink) { _ in }
+    }
+    sink.finish()
+    var output = [Float]()
+    for try await block in samples { output += block }
+    // A streaming converter can retain a short filter tail at the boundary.
+    #expect((1536...1600).contains(output.count))
+    #expect((0.24...0.27).contains(output.max() ?? 0))
+    #expect((-0.27 ... -0.24).contains(output.min() ?? 0))
 }

@@ -12,8 +12,8 @@ struct TerminalStream {
     private var rows: [String]?
     private var tail = ""
     private var recovering = false
-
     private var fullBytes: Data?
+    private var reporting = false
 
     /// Sequence numbers belong to an attachment. The screen belongs to the viewer.
     /// Retain the last independent repaint until a delta actually changes it.
@@ -27,7 +27,7 @@ struct TerminalStream {
         guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
         if let next = frame.frame_seq, let sequence, next <= sequence { return .ignored }
         if let base = frame.base_seq, recovering || sequence != base || grid != size { return loseBase() }
-        let result: Data
+        var result: Data
         var replay = false
         switch frame {
         case .byteFrame(let f):
@@ -69,12 +69,20 @@ struct TerminalStream {
             result = repaint.isEmpty && nextTail == tail ? Data() : Data(("\u{1b}[0m\u{1b}[?7l" + repaint + nextTail).utf8)
             tail = nextTail
         }
+        // Only a real reset clears the viewer's mouse modes. An identical
+        // replay still carries fresh metadata and a sequence to acknowledge.
+        let reset = frame.base_seq == nil && !replay
+        if replay { result = Data() }
+        if reset { reporting = false }
+        let enabled = frame.mouse_reporting == true
+        if enabled != reporting {
+            result.append(contentsOf: (enabled ? "\u{1b}[?1006h\u{1b}[?1002h" : "\u{1b}[?1002l\u{1b}[?1006l").utf8)
+            reporting = enabled
+        }
         size = grid
         sequence = frame.frame_seq
         recovering = false
-        // Still process metadata and acknowledge the new base for subsequent deltas.
-        if replay { return .output(Data(), reset: false, sequence: sequence) }
-        return .output(result, reset: frame.base_seq == nil, sequence: sequence)
+        return .output(result, reset: reset, sequence: sequence)
     }
 
     private func position(_ row: Int) -> String { "\u{1b}[\(row + 1);1H" }

@@ -1,6 +1,7 @@
 import SessionKit
 import SwiftUI
 import TerminalKit
+import ThyraKit
 
 struct TerminalDetail: View {
     let model: AppEnvironment
@@ -66,9 +67,14 @@ struct TerminalDetail: View {
                         .lineLimit(1)
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if current.session.backend is ThyraSession {
+                            VoiceButton(tab: current).frame(width: 36, height: 40).id(current.id)
+                        }
                         Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                         Menu {
                             Button("New Session", systemImage: "plus") { model.panel = .picker }
+                            Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
+                            Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
                             if !compact {
                                 Button("Move to New Window", systemImage: "macwindow.badge.plus") {
                                     openWindow(value: current.id)
@@ -157,6 +163,9 @@ private struct TerminalPage: View {
     var body: some View {
         if visible {
             PersistentSurface(tab: tab, model: model, scheme: scheme).accessibilityIdentifier("terminal.surface")
+                .overlay(alignment: .top) {
+                    if tab.session.backend is ThyraSession { VoiceIndicator(tab: tab) }
+                }
         } else {
             Color.terminalPaper
         }
@@ -222,6 +231,10 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
             onEvent: { [weak tab] event in tab?.receive(event) })
         surface.accessoryKeys = model.settings.value.accessoryKeys
+        surface.onOpenURL = { [weak tab, weak model] url in
+            if let tab { model?.openTerminalLink(url, in: tab) }
+        }
+        surface.hapticBell = model.settings.value.hapticBell
         surface.isFollowingPane = tab.followingPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
@@ -231,6 +244,24 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         let controller = tab.controller as? TerminalViewController
             ?? TerminalViewController(session: tab.session, appearance: appearance)
         surface.configure(controller)
+        if let pane = tab.session.backend as? ThyraSession {
+            let voice = VoiceButton(tab: tab)
+            if controller.accessoryLeadingButton == nil {
+                let button = voice.makeButton()
+                button.accessibilityIdentifier = "terminal.accessoryMicrophone"
+                controller.accessoryLeadingButton = button
+            }
+            if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
+            controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
+            controller.resolvePaneLink = { [weak pane] row, col in
+                guard let link = await pane?.resolveLink(row: row, column: col),
+                      let target = link.uri ?? link.url else { return nil }
+                return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
+            }
+            controller.toggleMicrophone = { [weak tab] in
+                if let tab, !tab.ended, tab.status == nil { tab.recorder.handle(.toggle, tab: tab) }
+            }
+        }
         return controller
     }
 }
