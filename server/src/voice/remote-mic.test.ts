@@ -461,12 +461,63 @@ test("standby needs an explicit, effective default and expires even without a ta
   await mic.prepare(false);
   now = 31_000;
   jest.advanceTimersByTime(10);
-  expect(h.players[0]!.killed).toBe(true);
+  expect(h.players[0]!.ended).toBe(true);
   await mic.prepare(false);
   await mic.stop();
-  expect(h.players[1]!.killed).toBe(true);
+  expect(h.players[1]!.ended).toBe(true);
   await mic.prepare(false);
   expect(h.players).toHaveLength(2);
+});
+
+test("expiry closes stdin and waits for the old node before opening a take", async () => {
+  jest.useFakeTimers();
+  const h = harness();
+  let now = 0;
+  const mic = createRemoteMic({ ...h.deps, now: () => now });
+  await mic.prepare(false);
+  const old = h.players[0]!;
+  old.end = () => {
+    old.ended = true;
+  };
+  old.kill = () => {
+    old.killed = true;
+  };
+  now = 31_000;
+  jest.advanceTimersByTime(10);
+  expect(old.ended).toBe(true);
+  const page = h.peer();
+  const stream = mic.open(page);
+  jest.advanceTimersByTime(1000);
+  for (let i = 0; i < 50; i++) await Promise.resolve();
+  expect(old.killed).toBe(true);
+  expect(h.players).toHaveLength(1);
+  expect(page.sent).toEqual([]);
+  old.exit(137);
+  for (let i = 0; i < 50; i++) await Promise.resolve();
+  expect(h.players).toHaveLength(2);
+  expect(page.sent).toEqual([{ type: "ready", source: REMOTE_MIC_SOURCE }]);
+  await stream.close();
+});
+
+test("shutdown waits for the standby player to exit", async () => {
+  const h = harness();
+  await h.mic.prepare(false);
+  const player = h.players[0]!;
+  player.end = () => {
+    player.ended = true;
+  };
+  player.kill = () => {
+    player.killed = true;
+  };
+  let stopped = false;
+  const stop = h.mic.stop().then(() => {
+    stopped = true;
+  });
+  await settle();
+  expect(player.ended).toBe(true);
+  expect(stopped).toBe(false);
+  player.exit(0);
+  await stop;
 });
 
 test("a failed standby player is replaced on demand", async () => {

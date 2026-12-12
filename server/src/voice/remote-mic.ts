@@ -239,6 +239,9 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     pacer: PcmPacer;
     timer: ReturnType<typeof setInterval>;
   } | null = null;
+  // A timer can expire even while setup is waiting for the transcriber
+  // or metadata. A replacement must not share the retiring node's name.
+  let retiring = Promise.resolve();
   // Setup and teardown of successive streams run in order, so a new stream
   // reads the default its predecessor restored.
   let chain: Promise<void> = Promise.resolve();
@@ -395,6 +398,7 @@ export function createRemoteMic(deps: RemoteMicDeps) {
       try {
         player.kill();
       } catch {}
+      await player.exited;
     }
   }
 
@@ -406,9 +410,11 @@ export function createRemoteMic(deps: RemoteMicDeps) {
   }
 
   function discardStandby() {
-    try {
-      takeStandby()?.player.kill();
-    } catch {}
+    const output = takeStandby();
+    // pw-cat can be blocked reading the pipe. Stop feeding it, close
+    // stdin and reap it just as we do for a completed recording.
+    if (output) retiring = stopPlayer(output.player);
+    return retiring;
   }
 
   async function prepare(dictate: boolean) {
@@ -427,6 +433,7 @@ export function createRemoteMic(deps: RemoteMicDeps) {
       });
     await serial(async () => {
       if (stopped || active || standby) return;
+      await retiring;
       const [configured, effective] = await Promise.all([
         readMetadata(CONFIGURED_KEY),
         readMetadata(DEFAULT_KEY),
@@ -493,6 +500,10 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     session.previous =
       metadataNodeName(previous) === REMOTE_MIC_SOURCE ? null : previous;
     const warm = takeStandby();
+    if (!warm) {
+      await retiring;
+      if (closed()) return;
+    }
     const player = warm?.player ?? deps.spawn(playerCommand());
     session.player = player;
     if (warm) session.pacer = warm.pacer;
@@ -623,19 +634,20 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     },
 
     /** End the stream on shutdown, restoring the default source. */
-    stop(): Promise<void> {
+    async stop(): Promise<void> {
       stopped = true;
-      discardStandby();
       deps.transcriber?.stop();
-      return active
-        ? end(active, REMOTE_MIC_CLOSE.shutdown, "Thyra is stopping")
-        : chain;
+      if (active)
+        void end(active, REMOTE_MIC_CLOSE.shutdown, "Thyra is stopping");
+      await Promise.all([discardStandby(), chain]);
     },
 
     /** Best-effort restore at process exit, where nothing can be awaited. */
     stopSync() {
       stopped = true;
-      discardStandby();
+      try {
+        takeStandby()?.player.kill();
+      } catch {}
       deps.transcriber?.stop();
       const session = active;
       if (!session) return;
@@ -708,7 +720,7 @@ export function createHostRemoteMic(
           void proc.stdin.end();
         },
         kill() {
-          proc.kill();
+          proc.kill("SIGKILL");
         },
         exited: proc.exited.then(async (code) => {
           if (code !== 0)
