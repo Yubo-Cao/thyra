@@ -9,6 +9,35 @@ struct StreamTests {
                          bytes: Data(text.utf8).base64EncodedString(), frame_seq: seq, base_seq: base))
     }
 
+    @Test func replayAdoptsNewSequenceWithoutClearingTheScreen() {
+        var stream = TerminalStream()
+        _ = stream.apply(bytes("base", seq: 40))
+        _ = stream.apply(bytes("", seq: 41, base: 40))
+        stream.restart()
+        #expect(stream.apply(bytes("base", seq: 1)) == .output(Data(), reset: false, sequence: 1))
+        #expect(stream.apply(bytes("edit", seq: 2, base: 1)) == .output(Data("edit".utf8), reset: false, sequence: 2))
+        stream.restart()
+        #expect(stream.apply(bytes("base", seq: 1)) == .output(Data("base".utf8), reset: true, sequence: 1))
+        #expect(stream.apply(bytes("base", seq: 2, width: 5)) == .output(Data("base".utf8), reset: true, sequence: 2))
+        stream.restart()
+        #expect(stream.apply(bytes("edit", seq: 3, base: 2, width: 5)) == .resync)
+    }
+
+    @Test func rowReplayAfterEditsUsesCurrentRowsAndCursor() {
+        var stream = TerminalStream()
+        func frame(_ row: String, _ tail: String) -> ThyraRPC.WireFrame {
+            .rowFrame(.init(rows: [row], tail: tail, terminal_id: "t", width: 4, height: 1, full: true, frame_seq: 1))
+        }
+        _ = stream.apply(frame("one", "a"))
+        _ = stream.apply(.deltaFrame(.init(terminal_id: "t", width: 4, height: 1, full: false,
+            frame_seq: 2, base_seq: 1, changed: [.init(0, "two")], tail: "b")))
+        stream.restart()
+        #expect(stream.apply(frame("two", "b")) == .output(Data(), reset: false, sequence: 1))
+        stream.restart()
+        guard case .output(_, reset: true, sequence: 1) = stream.apply(frame("two", "c"))
+        else { Issue.record("Changed cursor suppressed"); return }
+    }
+
     @Test func sequencesANSIAndRecoversWithoutReplayingStaleBytes() {
         var stream = TerminalStream()
         #expect(stream.apply(bytes("delta", seq: 5, base: 2)) == .resync)

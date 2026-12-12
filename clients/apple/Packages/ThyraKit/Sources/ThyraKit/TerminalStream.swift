@@ -13,20 +13,38 @@ struct TerminalStream {
     private var tail = ""
     private var recovering = false
 
+    private var fullBytes: Data?
+
+    /// Sequence numbers belong to an attachment. The screen belongs to the viewer.
+    /// Retain the last independent repaint until a delta actually changes it.
+    mutating func restart() {
+        sequence = nil
+        recovering = false
+    }
+
     mutating func apply(_ frame: ThyraRPC.WireFrame) -> Update {
         let grid = TerminalSize(columns: frame.width, rows: frame.height)
         guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
         if let next = frame.frame_seq, let sequence, next <= sequence { return .ignored }
         if let base = frame.base_seq, recovering || sequence != base || grid != size { return loseBase() }
         let result: Data
+        var replay = false
         switch frame {
         case .byteFrame(let f):
             guard f.base_seq == nil || (f.frame_seq != nil && rows == nil),
                   let bytes = Data(base64Encoded: f.bytes) else { return loseBase() }
+            if f.base_seq == nil {
+                replay = size == grid && bytes == fullBytes
+                fullBytes = bytes
+            } else if !bytes.isEmpty {
+                fullBytes = nil
+            }
             result = bytes
             rows = nil
         case .rowFrame(let f):
             guard f.rows.count == grid.rows else { return loseBase() }
+            replay = size == grid && f.rows == rows && f.tail == tail
+            fullBytes = nil
             var repaint = "\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7l"
             for (index, row) in f.rows.enumerated() {
                 if index > 0 { repaint += position(index) }
@@ -54,6 +72,8 @@ struct TerminalStream {
         size = grid
         sequence = frame.frame_seq
         recovering = false
+        // Still process metadata and acknowledge the new base for subsequent deltas.
+        if replay { return .output(Data(), reset: false, sequence: sequence) }
         return .output(result, reset: frame.base_seq == nil, sequence: sequence)
     }
 

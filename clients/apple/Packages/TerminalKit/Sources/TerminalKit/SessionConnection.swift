@@ -38,12 +38,15 @@ final class SessionConnection {
                         await batch.flush()
                         await fitPane(extent)
                     }
-                    reset = false
-                    await batch.append(data)
+                    if reset {
+                        engine.resetScreen(repainting: data)
+                        reset = false
+                    } else {
+                        await batch.append(data)
+                    }
                 case .reset:
                     reset = true
                     await batch.flush()
-                    engine.resetScreen()
                     await onEvent(event)
                 default:
                     await batch.flush()

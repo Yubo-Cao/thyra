@@ -83,7 +83,7 @@ public actor ThyraSession: TerminalSession {
         }
         context = next
         attached = false
-        assembler = TerminalStream()
+        assembler.restart()
         retryTask?.cancel()
         resync?.cancel()
         let task = Task {
