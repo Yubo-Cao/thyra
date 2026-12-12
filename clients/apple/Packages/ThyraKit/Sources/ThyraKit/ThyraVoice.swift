@@ -5,7 +5,7 @@ struct VoiceError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-/// The mic has its own binary socket, separate from the terminal JSON-RPC stream.
+/// Use the bridge channel when negotiated, or a dedicated authenticated mic socket.
 /// Scope every request to the authenticated upgrade that displayed this pane.
 public struct ThyraVoice: Sendable {
     public enum Mode: Sendable { case microphone, dictate }
@@ -17,12 +17,9 @@ public struct ThyraVoice: Sendable {
     let connection: String
     let terminal: String
 
-    struct Status: Decodable {
-        let available: Bool
-        let connections: [String]?
-        let dictation: Bool?
-        let reason: String?
-    }
+    typealias Status = ThyraRPC.MicStatus
+    var bridge: (ThyraConnection, ThyraConnection.Context)?
+    var multiplex = false
 
     enum Message: Decodable, Equatable {
         case ready, transcript(String), failure(String)
@@ -40,22 +37,24 @@ public struct ThyraVoice: Sendable {
         }
     }
 
-    func request(_ path: String, dictate: Bool = false) throws -> URLRequest {
+    func request(_ path: String, dictate: Bool = false, prepare: Bool = false) throws -> URLRequest {
         guard let url = upgrade.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { throw ThyraClient.Failure.invalidOrigin }
         parts.path = path
         parts.query = nil
-        if path == "/ws/mic" {
+        if path == "/ws/mic" || prepare {
             var items = [URLQueryItem(name: "connection_id", value: connection),
                          URLQueryItem(name: "terminal_id", value: terminal)]
             if dictate { items.append(.init(name: "mode", value: "dictate")) }
             parts.queryItems = items
             parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        } else {
+        }
+        if path != "/ws/mic" {
             parts.scheme = parts.scheme == "wss" ? "https" : "http"
         }
         guard let target = parts.url else { throw ThyraClient.Failure.invalidOrigin }
         var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        if prepare { request.httpMethod = "POST" }
         request.httpShouldHandleCookies = false
         for field in ["Origin", "Cookie"] {
             request.setValue(upgrade.value(forHTTPHeaderField: field), forHTTPHeaderField: field)
@@ -106,58 +105,108 @@ public struct ThyraVoice: Sendable {
         return result.text
     }
 
-    func stream(_ mode: Mode, capture: @escaping Capture) async throws -> String? {
-        let socket = network.webSocketTask(with: try request("/ws/mic", dictate: mode == .dictate))
-        socket.maximumMessageSize = 512 * 1024
-        socket.resume()
-        defer { socket.cancel(with: .normalClosure, reason: nil) }
-        return try await withTaskCancellationHandler {
-            try await withThrowingTaskGroup(of: String?.self) { group in
-                defer {
-                    group.cancelAll()
-                    socket.cancel(with: .normalClosure, reason: nil)
-                }
-                let watchdog = Task {
-                    try await Task.sleep(for: .seconds(40))
-                    socket.cancel(with: .goingAway, reason: nil)
-                }
-                defer { watchdog.cancel() }
-                guard try await Self.receive(socket) == .ready else { throw VoiceError("Host microphone not ready.") }
-                watchdog.cancel()
-                try Task.checkCancellation()
-                let samples = try await capture()
-                group.addTask {
-                    let message = try await Self.receive(socket)
-                    guard mode == .dictate, case .transcript(let text) = message else {
-                        throw VoiceError("Unexpected host microphone response.")
-                    }
-                    return text
-                }
-                group.addTask {
-                    var audio = VoiceAudio()
-                    for try await block in samples {
-                        for frame in audio.push(block) { try await socket.send(.data(frame)) }
-                    }
-                    try Task.checkCancellation()
-                    let tail = audio.flush()
-                    if !tail.isEmpty { try await socket.send(.data(tail)) }
-                    if mode == .microphone {
-                        // Let the host play its queued audio before removing the virtual device.
-                        try await Task.sleep(for: .milliseconds(500))
-                        return nil
-                    }
-                    try await socket.send(.string(#"{"type":"stop"}"#))
-                    // PipeWire continues to receive paced silence while the host transcribes.
-                    try await Task.sleep(for: .seconds(30))
-                    throw ThyraClient.Failure.timedOut
-                }
-                return try await group.next() ?? nil
-            }
-        } onCancel: { socket.cancel(with: .goingAway, reason: nil) }
+    public func mode(agent: String?) async throws -> (mode: Mode, prepare: Bool) {
+        let status: Status = try await response(request("/api/remote-mic"))
+        return (try Self.route(status, connection: connection, agent: agent), status.prepare == true)
     }
 
-    private static func receive(_ socket: URLSessionWebSocketTask) async throws -> Message {
-        guard case .string(let text) = try await socket.receive() else { throw VoiceError("Invalid microphone reply.") }
+    static func route(_ status: Status, connection: String, agent: String?) throws -> Mode {
+        guard status.available else { throw VoiceError(status.reason ?? "Host microphone unavailable.") }
+        var name = (agent ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.hasSuffix(".exe") { name.removeLast(4) }
+        name = name.split { $0 == "_" || $0.isWhitespace }.joined(separator: "-")
+        if status.connections?.contains(connection) == true && ["claude", "claude-code"].contains(name) {
+            return .microphone
+        }
+        guard status.dictation == true else { throw VoiceError("Host dictation is unavailable for this pane.") }
+        return .dictate
+    }
+
+    public func prepare(_ mode: Mode) async {
+        guard let post = try? request("/api/remote-mic", dictate: mode == .dictate, prepare: true) else { return }
+        _ = try? await network.data(for: post)
+    }
+
+    public func pressVoiceKey() async throws {
+        guard let (client, scope) = bridge else { throw ThyraClient.Failure.disconnected }
+        try await client.voiceKey(terminal, in: scope)
+    }
+
+    /// The caller has checked status and warmed this pane. For dictation, signal
+    /// stop separately so audio still reaches the source until the reply.
+    public func stream(_ mode: Mode, stop: AsyncStream<Void>? = nil, capture: @escaping Capture) async throws -> String? {
+        let channel: MicChannel
+        if multiplex, let (client, scope) = bridge {
+            channel = try await client.micChannel(terminal, dictate: mode == .dictate, in: scope)
+        } else {
+            let socket = network.webSocketTask(with: try request("/ws/mic", dictate: mode == .dictate))
+            channel = .standalone(socket)
+        }
+        defer { channel.close() }
+        try await channel.send(.start, Data())
+        return try await withThrowingTaskGroup(of: String?.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(mode == .dictate ? 45 : 8))
+                throw VoiceError("The host microphone did not start in time.")
+            }
+            group.addTask {
+                guard try await Self.receive(channel) == .ready else { throw VoiceError("Host microphone not ready.") }
+                return nil
+            }
+            _ = try await group.next()
+            group.cancelAll()
+            return try await Self.pump(channel, mode: mode, stop: stop, capture: capture)
+        }
+    }
+
+    private static func pump(_ channel: MicChannel, mode: Mode, stop: AsyncStream<Void>?,
+                             capture: Capture) async throws -> String? {
+        try Task.checkCancellation()
+        let samples = try await capture()
+        return try await withThrowingTaskGroup(of: String?.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                let message = try await receive(channel)
+                guard mode == .dictate, case .transcript(let text) = message else {
+                    throw VoiceError("Unexpected host microphone response.")
+                }
+                return text
+            }
+            if mode == .dictate, let stop {
+                group.addTask {
+                    for await _ in stop { break }
+                    return try await requestTranscript(channel)
+                }
+            }
+            group.addTask {
+                var audio = VoiceAudio()
+                for try await block in samples {
+                    for frame in audio.push(block) {
+                        try Task.checkCancellation()
+                        try await channel.send(.audio, frame)
+                    }
+                }
+                try Task.checkCancellation()
+                let tail = audio.flush()
+                if !tail.isEmpty { try await channel.send(.audio, tail) }
+                if mode == .microphone { return nil }
+                return try await requestTranscript(channel)
+            }
+            return try await group.next() ?? nil
+        }
+    }
+
+    private static func requestTranscript(_ channel: MicChannel) async throws -> String? {
+        try Task.checkCancellation()
+        try await channel.send(.stop, Data())
+        try await Task.sleep(for: .seconds(30))
+        throw ThyraClient.Failure.timedOut
+    }
+
+    private static func receive(_ channel: MicChannel) async throws -> Message {
+        var messages = channel.events.makeAsyncIterator()
+        guard let text = try await messages.next() else { throw ThyraClient.Failure.disconnected }
         let message = try JSONDecoder().decode(Message.self, from: Data(text.utf8))
         if case .failure(let reason) = message { throw VoiceError(reason) }
         return message

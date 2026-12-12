@@ -15,6 +15,19 @@ public actor ThyraSession: TerminalSession {
     private var context: ThyraConnection.Context?
     private var terminal: String
     private var pane: String?
+    public private(set) var voiceAgent: String?
+    private var agentHandler: (@MainActor @Sendable (String?) -> Void)?
+
+    public func setVoiceAgentHandler(_ handler: @escaping @MainActor @Sendable (String?) -> Void) async {
+        agentHandler = handler
+        await handler(voiceAgent)
+    }
+
+    private func updateAgent(_ name: String?) {
+        guard name != voiceAgent else { return }
+        voiceAgent = name
+        Task { [agentHandler] in await agentHandler?(name) }
+    }
     private var size = TerminalSize.default
     private var assembler = TerminalStream()
     private var started = false
@@ -191,6 +204,7 @@ public actor ThyraSession: TerminalSession {
     }
 
     private func emit(_ record: ThyraRPC.Pane) {
+        updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
         output.yield(.agentState(record.agent_status))
     }
@@ -201,11 +215,13 @@ public actor ThyraSession: TerminalSession {
         case "pane.agent_status_changed":
             guard let status = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
                   status.pane_id == target else { return }
+            if let name = status.agent { updateAgent(name) }
             output.yield(.agentState(status.agent_status))
             if let title = status.title { output.yield(.title(title)) }
         case "pane.agent_detected":
             guard let agent = try? convert(event.data, to: ThyraRPC.PaneAgentDetectedEvent.self),
                   agent.pane_id == target else { return }
+            updateAgent(agent.released == true ? nil : agent.agent)
             if let status = agent.final_status { output.yield(.agentState(status)) }
         default:
             if let value = event.data["pane"], let record = try? convert(value, to: ThyraRPC.Pane.self),

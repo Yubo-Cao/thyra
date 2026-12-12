@@ -7,7 +7,7 @@ struct VoiceTests {
         var audio = VoiceAudio()
         #expect(audio.push([-2, -1, -0.5, 0, 0.5, 1, 2, .nan]).isEmpty)
         let frames = audio.push(Array(repeating: 0, count: 635))
-        #expect(frames.map(\.count) == [640, 640])
+        #expect(frames.map(\.count) == [320, 320, 320, 320])
         #expect(Array(frames[0].prefix(16)) == [0,128, 0,128, 0,192, 0,0, 0,64, 255,127, 255,127, 0,0])
         #expect(audio.flush() == Data(count: 6))
         #expect(audio.flush().isEmpty)
@@ -73,5 +73,46 @@ struct VoiceTests {
         try await peer.send(["type": "transcript", "text": "\u{4f60}\u{597d}"])
         let result = try await text
         #expect(result == "\u{4f60}\u{597d}")
+    }
+}
+
+extension VoiceTests {
+    @Test func holdToggleAndCancellation() {
+        var hold = VoiceHold()
+        let start = ContinuousClock.now
+        #expect(hold.handle(.down, dictate: false, now: start) == .start)
+        #expect(hold.handle(.up, dictate: false, now: start + .milliseconds(299)) == nil)
+        #expect(hold.phase == .starting)
+        #expect(hold.handle(.ready, dictate: false) == nil)
+        #expect(hold.phase == .recording)
+        #expect(hold.handle(.toggle, dictate: false) == .sendTail)
+        #expect(hold.handle(.toggle, dictate: false) == nil)
+        #expect(hold.handle(.tailSent, dictate: false) == .releaseKey)
+        #expect(hold.handle(.released, dictate: false) == .close)
+        #expect(hold.handle(.reset, dictate: false) == .cancel)
+        #expect(hold.handle(.down, dictate: true, now: start) == .start)
+        #expect(hold.handle(.up, dictate: true, now: start + .seconds(1)) == .cancel)
+        #expect(hold.handle(.ready, dictate: true) == nil)
+        #expect(hold.phase == .idle)
+        #expect(hold.handle(.down, dictate: true, now: start) == .start)
+        _ = hold.handle(.ready, dictate: true)
+        #expect(hold.handle(.up, dictate: true, now: start + .milliseconds(300)) == .sendTail)
+        #expect(hold.handle(.tailSent, dictate: true) == .transcribe)
+        #expect(hold.phase == .transcribing)
+    }
+
+    @Test func channelAndPrewarm() throws {
+        #expect(MicChannel.packet(0x12345678, .start) == Data([0, 1, 18, 52, 86, 120]))
+        #expect(MicChannel.packet(42, .audio, Data([1, 2])) == Data([0, 2, 0, 0, 0, 42, 1, 2]))
+        #expect(MicChannel.packet(1, .stop)[1] == 3)
+        #expect(MicChannel.packet(1, .close)[1] == 4)
+        let post = try voice("https://example.org").request("/api/remote-mic", prepare: true)
+        #expect(post.httpMethod == "POST")
+        #expect(post.url?.absoluteString == "https://example.org/api/remote-mic?connection_id=a%2Bb&terminal_id=t%261")
+        let status = ThyraVoice.Status(available: true, connections: ["host"], dictation: true)
+        #expect(try ThyraVoice.route(status, connection: "host", agent: "Claude Code.exe") == .microphone)
+        #expect(try ThyraVoice.route(status, connection: "host", agent: "codex") == .dictate)
+        #expect(try ThyraVoice.route(status, connection: "other", agent: "claude") == .dictate)
+        #expect(throws: VoiceError.self) { try ThyraVoice.route(.init(available: false), connection: "host", agent: nil) }
     }
 }

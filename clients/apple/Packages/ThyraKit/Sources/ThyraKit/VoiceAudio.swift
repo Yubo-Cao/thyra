@@ -2,7 +2,7 @@ import Foundation
 
 /// shared/remoteMic.ts and /api/voice/transcribe both take mono 16 kHz s16le.
 struct VoiceAudio {
-    static let frameBytes = 320 * 2
+    static let frameBytes = 160 * 2
     static let maxBytes = 300 * 16_000 * 2
     private var pending = Data()
 

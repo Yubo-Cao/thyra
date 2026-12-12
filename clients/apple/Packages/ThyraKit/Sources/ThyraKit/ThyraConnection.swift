@@ -85,6 +85,8 @@ public actor ThyraConnection {
     private let session: URLSession
     private let options: Options
     private let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    var micTake: MicTake?
+    private var hasMicChannel = false
     private var epoch = UUID()
     private var connecting: Task<ThyraRPC.BridgeHello, any Error>?
     private var socket: URLSessionWebSocketTask?
@@ -220,7 +222,10 @@ public actor ThyraConnection {
         self.socket = socket
         socket.resume()
         do {
-            return (socket, try await Self.handshake(socket, timeout: options.handshakeTimeout))
+            let bytes = try await Self.handshake(socket, timeout: options.handshakeTimeout)
+            guard epoch == token else { throw Failure.disconnected }
+            hasMicChannel = (try? JSONDecoder().decode(ThyraRPC.MicHello.self, from: bytes))?.capabilities.remote_mic_channel == true
+            return (socket, try Self.decodeHello(bytes))
         } catch {
             guard token == epoch else { throw Failure.disconnected }
             let status = (socket.response as? HTTPURLResponse)?.statusCode
@@ -268,9 +273,9 @@ public actor ThyraConnection {
         }
     }
 
-    private static func handshake(_ socket: URLSessionWebSocketTask, timeout: Duration) async throws -> ThyraRPC.BridgeHello {
-        try await withThrowingTaskGroup(of: ThyraRPC.BridgeHello.self) { group in
-            group.addTask { try decodeHello(data(await socket.receive())) }
+    private static func handshake(_ socket: URLSessionWebSocketTask, timeout: Duration) async throws -> Data {
+        try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask { try data(await socket.receive()) }
             group.addTask {
                 try await Task.sleep(for: timeout)
                 throw Failure.timedOut
@@ -337,7 +342,21 @@ public actor ThyraConnection {
 
     func voice(for terminal: String, in scope: Context) throws -> ThyraVoice {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
-        return ThyraVoice(network: session, upgrade: upgrade, connection: scope.id, terminal: terminal)
+        var voice = ThyraVoice(network: session, upgrade: upgrade, connection: scope.id, terminal: terminal)
+        voice.bridge = (self, scope)
+        voice.multiplex = hasMicChannel && hello?.rtc != true && hello?.direct_origin == nil
+        return voice
+    }
+
+    func writeMic(_ packet: Data) async throws {
+        guard let writer else { throw Failure.disconnected }
+        try await withCheckedThrowingContinuation { sent in
+            writer.yield(Outgoing(id: nil, message: .data(packet), sent: sent))
+        }
+    }
+
+    func matchesEpoch(_ scope: Context) -> Bool {
+        epoch == scope.epoch
     }
 
     func context(_ id: String? = nil) throws -> Context {
@@ -435,6 +454,12 @@ public actor ThyraConnection {
                 _ = BridgeDiagnostics.report(error, operation: "server push")
                 return
             }
+            if case .controlMessage(let msg) = push, msg.control.type == "remote_mic" {
+                if let event = try? decoder.decode(ThyraRPC.MicEvent.self, from: data) {
+                    micTake?.receive(event.control)
+                }
+                return
+            }
             observeDisplay(push)
             publish(.push(push))
             if let event = push.event, event.hasPrefix("connections.") || event.hasPrefix("connection.") ||
@@ -484,6 +509,8 @@ public actor ThyraConnection {
     private func lost(_ token: UUID, _ error: any Error, immediate: Bool = false) {
         guard epoch == token else { return }
         epoch = UUID()
+        micTake?.sink.finish(throwing: Failure.disconnected)
+        micTake = nil
         hello = nil
         connecting?.cancel()
         connecting = nil

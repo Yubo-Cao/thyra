@@ -128,3 +128,27 @@ extension ThyraConnection {
         }
     }
 }
+
+extension ThyraConnection {
+    /// Like a keyboard press, wait behind earlier input. Unlike typing, wait
+    /// for the actual reply so a denied press immediately stops the hold.
+    func voiceKey(_ terminal: String, in scope: Context) async throws {
+        guard try context() == scope, let attachment = attachments[terminal], !attachment.viewers.isEmpty else {
+            throw Failure.disconnected
+        }
+        let lane = inputs[terminal] ?? InputLane()
+        inputs[terminal] = lane
+        let previous = lane.tail
+        let task = Task {
+            await previous?.value
+            try Task.checkCancellation()
+            guard inputs[terminal] === lane, !attachment.viewers.isEmpty else { throw Failure.disconnected }
+            attachment.display.sentInput = true
+            let params = ThyraRPC.TerminalKeyParams(keys: [.init(key: .f, fn: 12, mods: 0)], terminal_id: terminal)
+            let result = try await call(.terminalKey, params, as: ThyraRPC.TerminalKeyResult.self, in: scope)
+            guard result.ok else { throw Failure.unexpectedResponse }
+        }
+        lane.tail = Task { _ = await task.result }
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+}
