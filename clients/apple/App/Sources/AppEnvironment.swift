@@ -1,0 +1,323 @@
+import Foundation
+import LocalShell
+import Observation
+import SSHKit
+import SessionKit
+import SwiftUI
+import TerminalKit
+import ThyraKit
+
+enum Panel: Identifiable, Equatable {
+    case settings, picker, palette
+    case server(ThyraServerProfile)
+    case host(SSHHostProfile)
+    case importHosts
+    case ports(SSHHostProfile)
+    var id: String {
+        switch self {
+        case .settings: "settings"
+        case .picker: "picker"
+        case .palette: "palette"
+        case .server(let s): "server-\(s.id)"
+        case .host(let h): "host-\(h.id)"
+        case .importHosts: "import"
+        case .ports(let h): "ports-\(h.id)"
+        }
+    }
+}
+
+struct WindowArchive: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        var descriptor: SessionDescriptor
+        var id: UUID
+    }
+    var tabs: [Entry]
+    var selected: UUID?
+}
+
+@MainActor @Observable
+final class OpenTerminal: Identifiable {
+    let id: UUID
+    let session: WindowSession
+    var title: String
+    var status: String? = "Connecting"
+    var ended = false
+    var agent: String?
+    @ObservationIgnored var controller: UIHostingController<AnyView>?
+
+    init(_ backend: any TerminalSession, id: UUID = UUID()) {
+        self.id = id
+        session = WindowSession(backend)
+        title = backend.descriptor.title
+    }
+
+    func receive(_ event: SessionEvent) {
+        switch event {
+        case .title(let text): if !text.isEmpty { title = text }
+        case .status(let text): status = text
+        case .output: if status == "Connecting" { status = nil }
+        case .agentState(let text): agent = text
+        case .exited(let code, let reason):
+            ended = true
+            status = reason ?? code.map { "Exited (\($0))" } ?? "Disconnected"
+        default: break
+        }
+    }
+}
+
+/// Remembers the negotiated viewport across suspensions. TerminalSurface still owns start and rendering.
+actor WindowSession: TerminalSession {
+    nonisolated let backend: any TerminalSession
+    nonisolated var id: UUID { backend.id }
+    nonisolated var descriptor: SessionDescriptor { backend.descriptor }
+    nonisolated var events: AsyncStream<SessionEvent> { backend.events }
+    nonisolated var prefersSemanticKeys: Bool { backend.prefersSemanticKeys }
+    private var size: TerminalSize?
+    private var startup: Task<Void, any Error>?
+    private var closed = false
+    private var ready = false
+    private var sticky: TerminalKey.Modifiers = []
+    init(_ backend: any TerminalSession) { self.backend = backend }
+    func start(size: TerminalSize) async throws {
+        guard !closed else { throw CancellationError() }
+        if let startup {
+            try await startup.value
+            return
+        }
+        self.size = size
+        let starting = Task { try await backend.start(size: size) }
+        startup = starting
+        do {
+            try await starting.value
+            if closed { throw CancellationError() }
+            ready = true
+        } catch {
+            startup = nil
+            self.size = nil
+            throw error
+        }
+    }
+    func setSticky(_ flags: TerminalKey.Modifiers) { sticky = flags }
+    func send(_ data: Data) async {
+        guard !closed else { return }
+        if !sticky.isEmpty, let text = String(data: data, encoding: .utf8), text.count == 1 {
+            await send(key: .init(key: text))
+        } else {
+            await backend.send(data)
+        }
+    }
+    func send(key: TerminalKey) async {
+        guard !closed else { return }
+        var key = key
+        key.modifiers.formUnion(sticky)
+        if prefersSemanticKeys {
+            await backend.send(key: key)
+        } else {
+            await backend.send(Data(KeyEncoder.xterm(key).utf8))
+        }
+    }
+    func resize(_ size: TerminalSize) async {
+        guard !closed else { return }
+        self.size = size
+        await backend.resize(size)
+    }
+    func foreground() async { if ready, let size { await backend.resize(size) } }
+    func scroll(lines: Int) async { if !closed { await backend.scroll(lines: lines) } }
+    func close() async {
+        guard !closed else { return }
+        closed = true
+        startup?.cancel()
+        size = nil
+        await backend.close()
+    }
+}
+
+@MainActor
+final class WindowDirectory {
+    static let shared = WindowDirectory()
+    let windows = NSHashTable<AppEnvironment>.weakObjects()
+    func refreshIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = windows.allObjects.contains { window in
+            window.active && window.settings.value.keepAwake && window.tabs.contains { !$0.ended }
+        }
+    }
+    func move(_ id: UUID, into destination: AppEnvironment) {
+        guard let source = windows.allObjects.first(where: { $0.tabs.contains { $0.id == id } }),
+            source !== destination, let tab = source.take(id)
+        else { return }
+        destination.tabs.append(tab)
+        destination.select(tab.id)
+    }
+}
+
+/// A provider can ask for credentials or open another session long after its tab has moved.
+/// Resolve the owning scene at request time. The initial source also works during construction.
+@MainActor
+private final class SessionRoute: SSHProfileSource, ThyraServerSource {
+    let initial: Credentials
+    var backendID: UUID?
+    private var window: AppEnvironment? {
+        guard let backendID else { return nil }
+        return WindowDirectory.shared.windows.allObjects.first { env in env.tabs.contains { $0.session.id == backendID }
+        }
+    }
+    private var source: Credentials { window?.credentials ?? initial }
+    init(_ initial: Credentials) { self.initial = initial }
+    func profile(id: UUID) async -> SSHHostProfile? { await source.profile(id: id) }
+    func server(id: UUID) async -> ThyraServerProfile? { await source.server(id: id) }
+    func prompt(_ request: SSHPrompt) async -> String? { await source.prompt(request) }
+    func confirmHostKey(_ request: HostKeyConfirmation) async -> Bool { await source.confirmHostKey(request) }
+    func authCookie(serverID: UUID) async -> String? { await source.authCookie(serverID: serverID) }
+    func open(_ descriptor: SessionDescriptor) { window?.open(descriptor) }
+}
+
+private struct RoutedProvider: SessionProvider {
+    let kind: SessionDescriptor.Kind
+    let source: Credentials
+    let factory: @MainActor @Sendable (SessionRoute) -> any SessionProvider
+
+    @MainActor func makeSession(for descriptor: SessionDescriptor) throws -> any TerminalSession {
+        let route = SessionRoute(source)
+        let backend = try factory(route).makeSession(for: descriptor)
+        route.backendID = backend.id
+        return backend
+    }
+}
+
+@MainActor @Observable
+final class AppEnvironment {
+    let settings: SettingsStore
+    let registry = SessionRegistry()
+    let credentials: Credentials
+    let portPool: PortPool
+    let fake: Bool
+    var tabs: [OpenTerminal] = []
+    var selected: UUID?
+    var showTerminal = false
+    var panel: Panel?
+    var error: String?
+    var active = false
+    private(set) var workspaces: [UUID: ThyraWorkspaceModel] = [:]
+    private var connectedProfiles: [UUID: ThyraServerProfile] = [:]
+    var current: OpenTerminal? { tabs.first { $0.id == selected } }
+    var archive: WindowArchive {
+        WindowArchive(tabs: tabs.map { .init(descriptor: $0.session.descriptor, id: $0.id) }, selected: selected)
+    }
+
+    init(settings: SettingsStore, fake: Bool = false, portPool: PortPool = PortPool()) {
+        self.settings = settings
+        self.fake = fake
+        credentials = Credentials(settings: settings)
+        self.portPool = portPool
+        registry.register(RoutedProvider(kind: .thyra, source: credentials) { ThyraSessionProvider(source: $0) })
+        registry.register(RoutedProvider(kind: .ssh, source: credentials) { SSHSessionProvider(source: $0) })
+        let home = settings.file.deletingLastPathComponent()
+        registry.register(
+            RoutedProvider(kind: .local, source: credentials) { route in
+                LocalShellProvider(home: home) { descriptor in await route.open(descriptor) }
+            })
+        #if DEBUG
+            if fake { for kind in SessionDescriptor.Kind.allCases { registry.register(FakeProvider(kind: kind)) } }
+        #endif
+        WindowDirectory.shared.windows.add(self)
+    }
+
+    func workspace(_ server: ThyraServerProfile) -> ThyraWorkspaceModel {
+        if let model = workspaces[server.id], connectedProfiles[server.id] == server { return model }
+        workspaces[server.id]?.disconnect()
+        let model = ThyraWorkspaceModel(serverID: server.id, source: credentials)
+        workspaces[server.id] = model
+        connectedProfiles[server.id] = server
+        return model
+    }
+    func reconcileServers() {
+        for (id, old) in connectedProfiles where !settings.value.servers.contains(old) {
+            workspaces.removeValue(forKey: id)?.disconnect()
+            connectedProfiles.removeValue(forKey: id)
+        }
+    }
+    func open(_ descriptor: SessionDescriptor, id: UUID = UUID()) {
+        do {
+            let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id)
+            tabs.append(tab)
+            select(tab.id)
+            panel = nil
+        } catch { self.error = error.localizedDescription }
+    }
+    func select(_ id: UUID) {
+        guard tabs.contains(where: { $0.id == id }) else { return }
+        selected = id
+        showTerminal = true
+    }
+    func take(_ id: UUID) -> OpenTerminal? {
+        guard let i = tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        let old = tabs.remove(at: i)
+        if selected == id { selected = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id }
+        if tabs.isEmpty { showTerminal = false }
+        return old
+    }
+    func close(_ id: UUID) {
+        guard let tab = take(id) else { return }
+        Task { await tab.session.close() }
+    }
+    func restore(_ archive: WindowArchive) {
+        guard tabs.isEmpty else { return }
+        for entry in archive.tabs where !tabs.contains(where: { $0.id == entry.id }) {
+            open(entry.descriptor, id: entry.id)
+        }
+        if let selected = archive.selected { select(selected) }
+    }
+    func perform(_ command: String) {
+        switch command {
+        case "new": panel = .picker
+        case "search": panel = .palette
+        case "settings": panel = .settings
+        case "close": if let selected { close(selected) }
+        case "local": open(.localShell)
+        case "larger", "smaller", "reset":
+            settings.edit { s in
+                s.appearance.fontSize =
+                    command == "reset" ? 14 : min(48, max(8, s.appearance.fontSize + (command == "larger" ? 1 : -1)))
+            }
+        case "previous", "next":
+            if let i = tabs.firstIndex(where: { $0.id == selected }) {
+                select(tabs[(i + (command == "next" ? 1 : -1) + tabs.count) % tabs.count].id)
+            }
+        default:
+            if command.hasPrefix("tab"), let n = Int(command.dropFirst(3)), tabs.indices.contains(n - 1) {
+                select(tabs[n - 1].id)
+            }
+        }
+    }
+    func isShortcut(_ key: TerminalKey) -> Bool {
+        AppCommand.all.contains { command in
+            Chord(settings.value.keybindings[command.id] ?? command.chord, prefix: settings.value.prefix)?.matches(key)
+                == true
+        }
+    }
+    func foreground(_ active: Bool) {
+        let returning = !self.active && active
+        self.active = active
+        WindowDirectory.shared.refreshIdleTimer()
+        guard returning else { return }
+        settings.reload()
+        for tab in tabs where !tab.ended { Task { await tab.session.foreground() } }
+    }
+    isolated deinit {
+        WindowDirectory.shared.windows.remove(self)
+        WindowDirectory.shared.refreshIdleTimer()
+        credentials.cancelAll()
+        for model in workspaces.values { model.disconnect() }
+        for tab in tabs { Task { await tab.session.close() } }
+    }
+}
+
+extension SessionDescriptor {
+    static let localShell = Self(kind: .local, title: "Local Shell")
+    static func ssh(_ host: SSHHostProfile) -> Self {
+        .init(kind: .ssh, profileID: host.id, target: host.startupCommand, title: host.name)
+    }
+    static func pane(_ pane: ThyraWorkspaceModel.Pane, server: ThyraServerProfile) -> Self {
+        .init(kind: .thyra, profileID: server.id, target: pane.id, title: pane.title)
+    }
+}

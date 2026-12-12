@@ -2,9 +2,174 @@ import SwiftUI
 
 @main
 struct ThyraApp: App {
+    @State private var settings: SettingsStore
+    @State private var portPool = PortPool()
+    private let fake: Bool
+
+    init() {
+        var file = URL.documentsDirectory.appending(path: "settings.json")
+        var seed: Data?
+        #if DEBUG
+            let args = ProcessInfo.processInfo.arguments
+            fake = args.contains("--fake-sessions")
+            if let i = args.firstIndex(of: "--settings-json"), args.indices.contains(i + 1) {
+                let input = args[i + 1]
+                if input.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                    file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+                    seed = Data(input.utf8)
+                } else {
+                    file = URL(fileURLWithPath: input)
+                }
+            }
+        #else
+            fake = false
+        #endif
+        _settings = State(initialValue: SettingsStore(file: file, seed: seed))
+    }
+
     var body: some Scene {
-        WindowGroup {
-            Text("Thyra")
+        WindowGroup("Thyra", for: UUID.self) { $route in
+            TerminalWindow(settings: settings, portPool: portPool, fake: fake, incoming: route)
+        }
+        .handlesExternalEvents(matching: [TerminalWindow.transferType])
+        .commands { TerminalCommands() }
+
+        WindowGroup("Forwarded Port", id: "port", for: BrowserRoute.self) { $route in
+            if let route, PortBrowser.accepts(route.url) {
+                PortBrowser(page: ForwardedPage.resolve(route), detached: true)
+            }
+        }
+    }
+}
+
+struct TerminalWindow: View {
+    static let transferType = "fun.yubo.thyra.move-terminal"
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openWindow) private var openWindow
+    @SceneStorage("terminal.archive.v1") private var saved: Data?
+    @SceneStorage("terminal.detail") private var lastDetail = false
+    @State private var model: AppEnvironment
+    @State private var restored = false
+    let incoming: UUID?
+
+    init(settings: SettingsStore, portPool: PortPool, fake: Bool, incoming: UUID?) {
+        _model = State(initialValue: AppEnvironment(settings: settings, fake: fake, portPool: portPool))
+        self.incoming = incoming
+        #if DEBUG
+            if fake || ProcessInfo.processInfo.arguments.contains("--settings-json") {
+                let scope = "test-" + settings.file.path
+                _saved = SceneStorage(scope + ".archive")
+                _lastDetail = SceneStorage(wrappedValue: false, scope + ".detail")
+            }
+        #endif
+    }
+
+    var body: some View {
+        @Bindable var window = model
+        Group {
+            if UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
+                NavigationStack {
+                    Sidebar(model: model)
+                        .navigationDestination(isPresented: $window.showTerminal) {
+                            TerminalDetail(model: model, compact: true)
+                        }
+                }
+            } else {
+                NavigationSplitView {
+                    Sidebar(model: model).navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 410)
+                } detail: {
+                    TerminalDetail(model: model, compact: false)
+                }
+                .navigationSplitViewStyle(.balanced)
+            }
+        }
+        .tint(.terminalAccent)
+        .focusedSceneValue(\.terminalWindow, model)
+        .sheet(item: $window.panel) { panel in
+            NavigationStack { PanelContent(model: model, panel: panel) }
+                .tint(.terminalAccent)
+                .modifier(PromptPresenter(credentials: model.credentials, enabled: true))
+                .modifier(IssuePresenter(model: model, enabled: true))
+        }
+        .modifier(PromptPresenter(credentials: model.credentials, enabled: model.panel == nil))
+        .modifier(IssuePresenter(model: model, enabled: model.panel == nil))
+        .onAppear {
+            guard !restored else { return }
+            if let saved, let state = try? JSONDecoder().decode(WindowArchive.self, from: saved) {
+                model.restore(state)
+                model.showTerminal = lastDetail && !model.tabs.isEmpty
+            }
+            if let incoming { WindowDirectory.shared.move(incoming, into: model) }
+            #if DEBUG
+                if model.fake, model.tabs.isEmpty, ProcessInfo.processInfo.arguments.contains("--preview-local") {
+                    model.open(.localShell)
+                }
+            #endif
+            restored = true
+        }
+        .onChange(of: model.archive) {
+            if restored { saved = try? JSONEncoder().encode(model.archive) }
+        }
+        .onChange(of: model.showTerminal) { lastDetail = model.showTerminal }
+        .onChange(of: phase, initial: true) { model.foreground(phase == .active) }
+        .onChange(of: model.settings.value.servers) { model.reconcileServers() }
+        .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
+        .onChange(of: model.settings.value.keepAwake) { WindowDirectory.shared.refreshIdleTimer() }
+        .onContinueUserActivity(Self.transferType) { activity in
+            if let raw = activity.userInfo?["tab"] as? String, let id = UUID(uuidString: raw) {
+                WindowDirectory.shared.move(id, into: model)
+            }
+        }
+    }
+}
+
+struct IssuePresenter: ViewModifier {
+    let model: AppEnvironment
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        content.alert(
+            "Thyra",
+            isPresented: Binding(
+                get: { enabled && (model.error ?? model.settings.issue) != nil },
+                set: {
+                    if !$0 {
+                        model.error = nil
+                        model.settings.issue = nil
+                    }
+                })
+        ) {
+            Button("OK") {
+                model.error = nil
+                model.settings.issue = nil
+            }
+        } message: {
+            Text(model.error ?? model.settings.issue ?? "")
+        }
+    }
+}
+
+extension Color {
+    static let terminalAccent = Color("TerminalAccent")
+    static let terminalPaper = Color("TerminalPaper")
+}
+
+struct PanelContent: View {
+    let model: AppEnvironment
+    let panel: Panel
+    var body: some View {
+        Group {
+            switch panel {
+            case .settings: SettingsView(model: model)
+            case .picker, .palette: SessionPicker(model: model, palette: panel == .palette)
+            case .server(let value): ServerEditor(model: model, server: value)
+            case .host(let value): HostEditor(model: model, host: value)
+            case .ports(let host): PortsView(model: model, host: host)
+            case .importHosts: ImportView(model: model)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { model.panel = nil } }
         }
     }
 }

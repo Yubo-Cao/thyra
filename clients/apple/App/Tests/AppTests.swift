@@ -1,4 +1,286 @@
+import CryptoKit
+import Foundation
+import SSHKit
+import SessionKit
 import Testing
+
 @testable import Thyra
 
-@Test func launches() {}
+private func decode(_ json: String) throws -> AppSettings {
+    try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+}
+
+@Test func settingsDecodePartialNestedValuesAndRoundTrip() throws {
+    let json =
+        #"{"hosts":[{"host":"box"}],"servers":[{"origin":"https://example.org"}],"appearance":{"fontSize":18},"keybindings":{"close":"ctrl+w"},"newField":123}"#
+    let settings = try decode(json)
+    #expect(settings.servers[0].name == "example.org")
+    #expect(settings.hosts[0].port == 22)
+    #expect(settings.appearance.fontSize == 18)
+    #expect(settings.appearance.optionIsMeta)
+    #expect(settings.keybindings["close"] == "ctrl+w")
+    #expect(settings.keybindings["new"] == "cmd+t")
+    #expect(try decode(json) == settings)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings)) == settings)
+    #expect(try decode(#"{"servers":[]}"#).servers.isEmpty)
+    #expect(try decode("{}").servers.map(\.name) == ["kitu", "dev"])
+    #expect(throws: (any Error).self) { try decode(#"{"hosts":[{"host":"x"},{"host":"x"}]}"#) }
+}
+
+@MainActor @Test func settingsMergeExternalEditAndPreserveMalformedFile() throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = SettingsStore(file: file)
+    try Data(#"{"keepAwake": false}"#.utf8).write(to: file, options: .atomic)
+    #expect(store.edit { $0.softKeys = ["Tab"] })
+    #expect(!store.value.keepAwake)
+    #expect(try decode(String(contentsOf: file, encoding: .utf8)) == store.value)
+    try Data("{".utf8).write(to: file, options: .atomic)
+    #expect(!store.edit { $0.servers = [] })
+    #expect(store.value.servers.count == 2)
+    #expect(try String(contentsOf: file, encoding: .utf8) == "{")
+}
+
+@MainActor @Test func settingsWatcherObservesReplacementAndInPlaceWrite() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = SettingsStore(file: file)
+    for (value, atomic) in [(false, true), (true, false)] {
+        try Data("{\"keepAwake\":\(value)}".utf8).write(to: file, options: atomic ? .atomic : [])
+        let timeout = ContinuousClock.now + .seconds(3)
+        while store.value.keepAwake != value && .now < timeout { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.value.keepAwake == value)
+    }
+}
+
+@Test func chordsMatchSemanticKeysAndLeaveOtherInputAlone() throws {
+    let prefix = "ctrl+opt+cmd"
+    for command in AppCommand.all { #expect(Chord(command.chord, prefix: prefix) != nil) }
+    let plus = try #require(Chord("cmd++", prefix: prefix))
+    #expect(plus.matches(.init(key: "+", modifiers: [.shift, .command])))
+    let previous = try #require(Chord("cmd+shift+[", prefix: prefix))
+    #expect(previous.matches(.init(key: "{", modifiers: [.shift, .command])))
+    let local = try #require(Chord("prefix+l", prefix: prefix))
+    #expect(local.matches(.init(key: "L", modifiers: [.control, .option, .command])))
+    #expect(!local.matches(.init(key: "l", modifiers: [.control])))
+    for bad in ["cmd", "ctrl+opt+", "k", "cmd+cmd+t", "oops+t", "shift+Tab"] {
+        #expect(Chord(bad, prefix: prefix) == nil)
+    }
+}
+
+@Test func importHonorsPrecedenceQuotesWildcardsAndNegation() throws {
+    let parsed = try SSHImport.parse(
+        """
+        Host dev prod
+            User me
+            HostName=%h.example
+            LocalForward 0 [::1]:3000
+            RemoteCommand "tmux new" -A # comment
+        Host * !prod
+            Port 2222
+        Host *
+            Port 22
+            User other
+            IdentityFile ~/.ssh/id
+        Match user root
+            Port 1
+        """)
+    #expect(parsed.hosts.map(\.name) == ["dev", "prod"])
+    #expect(parsed.hosts.map(\.port) == [2222, 22])
+    #expect(parsed.hosts[0].user == "me")
+    #expect(parsed.hosts[1].host == "prod.example")
+    #expect(parsed.hosts[1].startupCommand == "tmux new -A")
+    #expect(parsed.hosts[0].localForwards == [.init(localPort: 0, remoteHost: "::1", remotePort: 3000)])
+    #expect(parsed.skipped == ["Match", "identityfile"])
+    #expect(throws: (any Error).self) { try SSHImport.parse("Host 'unfinished") }
+    #expect(throws: (any Error).self) { try SSHImport.parse("Host x\n Port 65536") }
+    #expect(throws: (any Error).self) { try SSHImport.parse("User") }
+}
+
+@MainActor @Test func validateOriginsAndForwardURLs() {
+    #expect(ServerEditor.parseOrigin(" https://box:8000/ ")?.absoluteString == "https://box:8000")
+    for bad in ["ftp://box", "https://user:pass@box", "https://box/path", "https://box?token=x", "box"] {
+        #expect(ServerEditor.parseOrigin(bad) == nil)
+    }
+    #expect(PortBrowser.accepts(URL(string: "http://127.0.0.1:3000/")!))
+    #expect(!PortBrowser.accepts(URL(string: "https://example.org")!))
+    #expect(!PortForward(localPort: -1, remotePort: 22).valid)
+}
+
+@Test func keychainRoundTripAndOpenSSHPublicKeyEncoding() throws {
+    let store = SecretStore(service: "fun.yubo.thyra.test." + UUID().uuidString)
+    let id = try store.generateIdentity()
+    defer { try? store.set(nil, for: id) }
+    #expect(try store.identities() == [id])
+    let storedKey = try store.data(id)
+    let raw = try #require(storedKey)
+    let key = try Curve25519.Signing.PrivateKey(rawRepresentation: raw)
+    let expected =
+        Data([0, 0, 0, 11]) + Data("ssh-ed25519".utf8) + Data([0, 0, 0, 32]) + key.publicKey.rawRepresentation
+    #expect(try store.publicKey(id: id) == "ssh-ed25519 " + expected.base64EncodedString())
+    var host = SSHHostProfile(name: "Server", host: "example.org", user: "one")
+    let account = SecretStore.password(host)
+    host.user = "two"
+    #expect(SecretStore.password(host) != account)
+}
+
+@MainActor @Test func promptQueueHandlesCancellationAndLateReplies() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let source = Credentials(settings: SettingsStore(file: file))
+    let first = Task { await source.prompt(.init(profileName: "x", message: "First", isSecret: false)) }
+    while source.requests.isEmpty { await Task.yield() }
+    let firstID = try #require(source.requests.first?.id)
+    let second = Task {
+        await source.confirmHostKey(.init(host: "x", port: 22, keyType: "test", fingerprintSHA256: "SHA256:test"))
+    }
+    while source.requests.count < 2 { await Task.yield() }
+    first.cancel()
+    #expect(await first.value == nil)
+    source.answer(id: firstID, with: "late")
+    let secondID = try #require(source.requests.first?.id)
+    source.answer(id: secondID, with: "trust")
+    #expect(await second.value)
+    #expect(source.requests.isEmpty)
+}
+
+#if DEBUG
+    @MainActor @Test func sceneSelectionTransferAndRestoration() async throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let store = SettingsStore(file: file)
+        let first = AppEnvironment(settings: store, fake: true)
+        let other = AppEnvironment(settings: store, fake: true)
+        first.open(.localShell)
+        let a = try #require(first.current)
+        first.open(.localShell)
+        let b = try #require(first.current)
+        first.perform("next")
+        #expect(first.selected == a.id)
+        first.perform("tab2")
+        #expect(first.selected == b.id)
+        WindowDirectory.shared.move(a.id, into: other)
+        #expect(other.current === a)
+        #expect(first.current === b)
+        let data = try JSONEncoder().encode(other.archive)
+        first.close(b.id)
+        first.restore(try JSONDecoder().decode(WindowArchive.self, from: data))
+        #expect(first.archive == other.archive)
+        let before = first.archive
+        first.restore(before)
+        #expect(first.archive == before)
+        a.receive(.status("Reconnecting"))
+        #expect(a.status == "Reconnecting")
+        a.receive(.title("editor"))
+        a.receive(.exited(code: 0, reason: nil))
+        #expect(a.title == "editor" && a.ended && a.status == "Exited (0)")
+    }
+
+    @MainActor @Test func fakeInputAndSoftModifiers() async throws {
+        let fake = FakeSession(.localShell)
+        let session = WindowSession(fake)
+        try await session.start(size: .default)
+        await session.send(Data("pw".utf8))
+        await session.send(key: .init(key: "d"))
+        await session.send(key: .init(key: "Enter"))
+        #expect(fake.history.suffix(2) == ["$ pwd", "~/Documents"])
+        await session.setSticky(.control)
+        await session.send(Data("c".utf8))
+        #expect(fake.input == "\u{3}")
+        await session.close()
+    }
+#endif
+
+private actor ViewportRecorder: TerminalSession {
+    nonisolated let id = UUID()
+    nonisolated let descriptor = SessionDescriptor.localShell
+    nonisolated let events = AsyncStream<SessionEvent> { $0.finish() }
+    var starts = 0
+    var closes = 0
+    var sizes: [TerminalSize] = []
+    func start(size: TerminalSize) async throws { starts += 1 }
+    func resize(_ size: TerminalSize) async { sizes.append(size) }
+    func close() async { closes += 1 }
+    func send(_ data: Data) async {}
+}
+
+@Test func retainOneSessionAcrossRemountAndReplayLatestViewportOnForeground() async throws {
+    let backend = ViewportRecorder()
+    let session = WindowSession(backend)
+    let wide = TerminalSize(columns: 140, rows: 48)
+    await session.foreground()
+    try await session.start(size: .default)
+    try await session.start(size: .default)
+    await session.resize(wide)
+    await session.foreground()
+    await session.close()
+    await session.close()
+    await session.resize(.default)
+    await session.foreground()
+    #expect(await backend.starts == 1)
+    #expect(await backend.sizes == [wide, wide])
+    #expect(await backend.closes == 1)
+    await #expect(throws: CancellationError.self) { try await session.start(size: .default) }
+}
+
+@MainActor @Test func supplySavedCredentialsOnlyForTheirDestination() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = SettingsStore(file: file)
+    let secrets = SecretStore(service: "fun.yubo.thyra.test." + UUID().uuidString)
+    let source = Credentials(settings: store, secrets: secrets)
+    let server = ThyraServerProfile(name: "test", origin: URL(string: "https://test.invalid")!, usesAuthCookie: true)
+    let host = SSHHostProfile(name: "remote", host: "test.invalid", user: "user", auth: .password)
+    try secrets.set(Data("test=value".utf8), for: SecretStore.cookie(server))
+    try secrets.set(Data("test-password".utf8), for: SecretStore.password(host))
+    defer {
+        try? secrets.set(nil, for: SecretStore.cookie(server))
+        try? secrets.set(nil, for: SecretStore.password(host))
+    }
+    #expect(
+        store.edit {
+            $0.servers = [server]
+            $0.hosts = [host]
+        })
+    #expect(await source.authCookie(serverID: server.id) == "test=value")
+    #expect(await source.prompt(.init(profileName: "remote", message: "Password:", isSecret: true)) == "test-password")
+    #expect(
+        await source.prompt(.init(profileName: "remote", message: "Password for user@test.invalid", isSecret: true))
+            == "test-password")
+    let json = try String(contentsOf: file, encoding: .utf8)
+    #expect(!json.contains("test-password") && !json.contains("test=value"))
+}
+
+@MainActor @Test func windowsShareForwardsAndSerializePromptsForEachHost() {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let pool = PortPool()
+    let source = Credentials(settings: SettingsStore(file: file))
+    let id = UUID()
+    let ports = pool.ports(for: id)
+    #expect(pool.ports(for: id) === ports)
+    #expect(pool.ports(for: UUID()) !== ports)
+    #expect(ports.begin(using: source))
+    #expect(!ports.begin(using: source))
+    ports.finish()
+    #expect(ports.begin(using: source))
+    ports.finish()
+}
+
+@MainActor @Test func hostEditorSelectsAndSharesAProviderIdentity() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let source = Credentials(settings: SettingsStore(file: file))
+    let identities = HostIdentities(provider: SSHSessionProvider(source: source))
+    let id = try await identities.generate()
+    do {
+        let keys = try await identities.ids()
+        let exported = try await identities.publicKey(id)
+        #expect(keys.contains(id))
+        #expect(exported.hasPrefix("ssh-ed25519 "))
+    } catch {
+        try? await identities.remove(id)
+        throw error
+    }
+    try await identities.remove(id)
+}

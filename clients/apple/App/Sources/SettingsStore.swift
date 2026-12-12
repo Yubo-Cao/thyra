@@ -1,0 +1,183 @@
+import CryptoKit
+import Darwin
+import Foundation
+import Observation
+import SessionKit
+import TerminalKit
+
+struct AppSettings: Codable, Equatable {
+    static let seededServers = [
+        ThyraServerProfile(
+            id: UUID(uuidString: "0E621C5C-7FB5-4AD2-87B9-91AB17DD5050")!,
+            name: "kitu", origin: URL(string: "https://thyra.yubo.fun")!),
+        ThyraServerProfile(
+            id: UUID(uuidString: "E4C3FD3E-978A-49C0-A577-16A14D394351")!,
+            name: "dev", origin: URL(string: "https://dev.yubo.fun")!),
+    ]
+    static let standardKeys = [
+        "Escape", "Control", "Option", "Tab", "ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "|", "~", "/", "-",
+    ]
+    var servers = seededServers
+    var hosts: [SSHHostProfile] = []
+    var appearance = TerminalAppearance()
+    var softKeys = standardKeys
+    var keybindings = AppCommand.bindings
+    var prefix = "ctrl+opt+cmd"
+    var keepAwake = true
+    init() {}
+
+    enum CodingKeys: String, CodingKey { case servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        servers = try values.decodeIfPresent([ServerEntry].self, forKey: .servers)?.map(\.value) ?? servers
+        hosts = try values.decodeIfPresent([HostEntry].self, forKey: .hosts)?.map(\.value) ?? hosts
+        guard Set(servers.map(\.id)).count == servers.count, Set(hosts.map(\.id)).count == hosts.count else {
+            throw SettingsFailure.invalid("Profile IDs must be unique.")
+        }
+        if values.contains(.appearance) {
+            let a = try values.nestedContainer(keyedBy: AppearanceKey.self, forKey: .appearance)
+            appearance.fontName = try a.decodeIfPresent(String.self, forKey: .fontName) ?? appearance.fontName
+            appearance.fontSize = min(
+                48, max(8, try a.decodeIfPresent(Double.self, forKey: .fontSize) ?? appearance.fontSize))
+            appearance.theme = try a.decodeIfPresent(String.self, forKey: .theme) ?? appearance.theme
+            appearance.cursorStyle =
+                try a.decodeIfPresent(TerminalAppearance.CursorStyle.self, forKey: .cursorStyle)
+                ?? appearance.cursorStyle
+            appearance.cursorBlinks = try a.decodeIfPresent(Bool.self, forKey: .cursorBlinks) ?? appearance.cursorBlinks
+            appearance.optionIsMeta = try a.decodeIfPresent(Bool.self, forKey: .optionIsMeta) ?? appearance.optionIsMeta
+            appearance.scrollbackLines = max(
+                0, try a.decodeIfPresent(Int.self, forKey: .scrollbackLines) ?? appearance.scrollbackLines)
+        }
+        softKeys = try values.decodeIfPresent([String].self, forKey: .softKeys) ?? softKeys
+        keybindings.merge(try values.decodeIfPresent([String: String].self, forKey: .keybindings) ?? [:]) { _, new in
+            new
+        }
+        prefix = try values.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
+        keepAwake = try values.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? keepAwake
+    }
+    private enum AppearanceKey: String, CodingKey {
+        case fontName, fontSize, theme, cursorStyle, cursorBlinks, scrollbackLines, optionIsMeta
+    }
+}
+
+private func profileID(_ seed: String) -> UUID {
+    let b = Array(SHA256.hash(data: Data(seed.utf8)))
+    return UUID(
+        uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+}
+
+private struct ServerEntry: Decodable {
+    let id: UUID?, name: String?, origin: URL, usesAuthCookie: Bool?
+    var value: ThyraServerProfile {
+        .init(
+            id: id ?? profileID(origin.absoluteString), name: name ?? origin.host ?? "Server",
+            origin: origin, usesAuthCookie: usesAuthCookie ?? false)
+    }
+}
+
+private struct HostEntry: Decodable {
+    let id: UUID?, host: String, user: String?, name: String?, port: Int?, auth: SSHHostProfile.Auth?
+    let startupCommand: String?, jumpHostID: UUID?, localForwards: [PortForward]?, environment: [String: String]?,
+        vscodeCommand: String?
+    var value: SSHHostProfile {
+        .init(
+            id: id ?? profileID("\(user ?? "")@\(host):\(port ?? 22)/\(name ?? host)"),
+            name: name ?? host, host: host, port: port ?? 22, user: user ?? "", auth: auth ?? .automatic,
+            startupCommand: startupCommand, jumpHostID: jumpHostID, localForwards: localForwards ?? [],
+            environment: environment ?? [:], vscodeCommand: vscodeCommand)
+    }
+}
+
+enum SettingsFailure: LocalizedError {
+    case invalid(String)
+    var errorDescription: String? {
+        switch self {
+        case .invalid(let text): text
+        }
+    }
+}
+
+@MainActor @Observable
+final class SettingsStore {
+    let file: URL
+    private(set) var value = AppSettings()
+    var issue: String?
+    @ObservationIgnored private var directoryWatcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var fileWatcher: DispatchSourceFileSystemObject?
+    @ObservationIgnored private var previous: Data?
+
+    init(file: URL, seed: Data? = nil) {
+        self.file = file
+        do {
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: file.path) {
+                try (seed ?? Self.encode(value)).write(to: file, options: .atomic)
+            }
+            try read()
+        } catch { issue = error.localizedDescription }
+        directoryWatcher = watch(file.deletingLastPathComponent()) { [weak self] in self?.reopenFile() }
+        reopenFile()
+    }
+
+    private static func encode(_ value: AppSettings) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+
+    private func read() throws {
+        let data = try Data(contentsOf: file)
+        guard data != previous else { return }
+        value = try JSONDecoder().decode(AppSettings.self, from: data)
+        previous = data
+        issue = nil
+    }
+
+    func reload() {
+        do { try read() } catch { issue = error.localizedDescription }
+    }
+
+    @discardableResult
+    func edit(_ change: (inout AppSettings) -> Void) -> Bool {
+        do {
+            // A Files edit may have landed before its change notification.
+            try read()
+            var next = value
+            change(&next)
+            let data = try Self.encode(next)
+            try data.write(to: file, options: .atomic)
+            value = next
+            previous = data
+            issue = nil
+            return true
+        } catch {
+            issue = error.localizedDescription
+            return false
+        }
+    }
+
+    private func reopenFile() {
+        fileWatcher?.cancel()
+        fileWatcher = watch(file) { [weak self] in self?.reload() }
+        reload()
+    }
+
+    private func watch(_ url: URL, changed: @escaping @MainActor @Sendable () -> Void)
+        -> DispatchSourceFileSystemObject?
+    {
+        let fd = open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return nil }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { MainActor.assumeIsolated { changed() } }
+        source.setCancelHandler { Darwin.close(fd) }
+        source.resume()
+        return source
+    }
+
+    isolated deinit {
+        directoryWatcher?.cancel()
+        fileWatcher?.cancel()
+    }
+}

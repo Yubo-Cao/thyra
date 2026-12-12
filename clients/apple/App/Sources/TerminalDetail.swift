@@ -1,0 +1,319 @@
+import SessionKit
+import SwiftUI
+import TerminalKit
+
+struct TerminalDetail: View {
+    let model: AppEnvironment
+    let compact: Bool
+    @Environment(\.openWindow) private var openWindow
+    @State private var originalFont: Double?
+
+    var body: some View {
+        Group {
+            if let current = model.current {
+                VStack(spacing: 0) {
+                    if !compact { strip }
+                    if compact {
+                        TabView(selection: Binding(get: { model.selected ?? current.id }, set: { model.select($0) })) {
+                            ForEach(model.tabs) { tab in
+                                TerminalPage(tab: tab, model: model, visible: tab.id == model.selected).tag(tab.id)
+                            }
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                    } else {
+                        TerminalPage(tab: current, model: model, visible: true).id(current.id)
+                    }
+                }
+                .background(Color.terminalPaper)
+                .simultaneousGesture(
+                    MagnifyGesture().onChanged { _ in
+                        if originalFont == nil { originalFont = model.settings.value.appearance.fontSize }
+                    }.onEnded { value in
+                        if let originalFont {
+                            model.settings.edit {
+                                $0.appearance.fontSize = min(48, max(8, (originalFont * value.magnification).rounded()))
+                            }
+                        }
+                        originalFont = nil
+                    }
+                )
+                .navigationTitle(compact ? current.title : "Terminal")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
+                        Menu {
+                            Button("New Session", systemImage: "plus") { model.panel = .picker }
+                            if !compact {
+                                Button("Move to New Window", systemImage: "macwindow.badge.plus") {
+                                    openWindow(value: current.id)
+                                }
+                            }
+                            Button("Settings", systemImage: "gearshape") { model.panel = .settings }
+                            Button("Close Session", systemImage: "xmark", role: .destructive) {
+                                model.close(current.id)
+                            }
+                        } label: {
+                            Label("Session Actions", systemImage: "ellipsis")
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("Open a terminal", systemImage: "apple.terminal")
+                } description: {
+                    Text("Choose a pane, an SSH host, or a local shell.")
+                } actions: {
+                    Button("New Session", systemImage: "plus") { model.panel = .picker }.buttonStyle(.glassProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.terminalPaper)
+            }
+        }
+    }
+
+    private var strip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(Array(model.tabs.enumerated()), id: \.element.id) { i, tab in
+                        HStack(spacing: 8) {
+                            Button {
+                                model.select(tab.id)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "apple.terminal").foregroundStyle(.secondary)
+                                    Text(tab.title).lineLimit(1)
+                                }
+                            }.accessibilityLabel("Session \(i + 1), \(tab.title)")
+                            Button("Close \(tab.title)", systemImage: "xmark") { model.close(tab.id) }
+                                .labelStyle(.iconOnly).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline.weight(model.selected == tab.id ? .semibold : .regular))
+                        .padding(.horizontal, 12).frame(minHeight: 36)
+                        .background(
+                            model.selected == tab.id ? Color(uiColor: .systemBackground) : .clear, in: Capsule()
+                        )
+                        .overlay { Capsule().stroke(.quaternary, lineWidth: model.selected == tab.id ? 1 : 0) }
+                        .id(tab.id)
+                        .onDrag {
+                            let activity = NSUserActivity(activityType: TerminalWindow.transferType)
+                            activity.title = tab.title
+                            activity.userInfo = ["tab": tab.id.uuidString]
+                            activity.targetContentIdentifier = TerminalWindow.transferType + "/" + tab.id.uuidString
+                            return NSItemProvider(object: activity)
+                        }
+                        .contextMenu {
+                            Button("Move to New Window", systemImage: "macwindow.badge.plus") {
+                                openWindow(value: tab.id)
+                            }
+                            Button("Close Session", systemImage: "xmark", role: .destructive) { model.close(tab.id) }
+                        }
+                    }
+                    Button("New Session", systemImage: "plus") { model.panel = .picker }
+                        .labelStyle(.iconOnly).frame(width: 36, height: 36)
+                }.padding(.horizontal, 14).padding(.vertical, 6)
+            }
+            .buttonStyle(.plain).scrollIndicators(.hidden)
+            .background(.bar)
+            .onChange(of: model.selected) { if let id = model.selected { proxy.scrollTo(id) } }
+        }
+    }
+}
+
+private struct TerminalPage: View {
+    let tab: OpenTerminal
+    let model: AppEnvironment
+    let visible: Bool
+    @State private var sticky: TerminalKey.Modifiers = []
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Circle().fill(tab.ended ? .secondary : (tab.status == nil ? Color.terminalAccent : .orange)).frame(
+                    width: 7, height: 7)
+                Text(tab.status ?? "Connected").font(.caption.weight(.medium))
+                Text(verbatim: "·").foregroundStyle(.tertiary)
+                Text(tab.session.descriptor.kind.rawValue.uppercased()).font(.caption.monospaced())
+                Spacer()
+                if let agent = tab.agent { Text(agent).font(.caption) }
+            }
+            .foregroundStyle(.secondary).padding(.horizontal, 16).padding(.vertical, 9)
+            Divider()
+            if visible {
+                PersistentSurface(tab: tab, model: model).accessibilityIdentifier("terminal.surface")
+            } else {
+                Color.terminalPaper
+            }
+            if visible && !model.settings.value.softKeys.isEmpty {
+                Divider()
+                ScrollView(.horizontal) {
+                    HStack(spacing: 5) {
+                        ForEach(Array(model.settings.value.softKeys.enumerated()), id: \.offset) { _, key in
+                            Button {
+                                press(key)
+                            } label: {
+                                Text(Self.labels[key] ?? key).font(
+                                    .system(.callout, design: .monospaced).weight(.medium)
+                                )
+                                .frame(minWidth: 32, minHeight: 34).padding(.horizontal, 3)
+                                .background(
+                                    highlight(key)
+                                        ? Color.terminalAccent.opacity(0.22) : Color(uiColor: .tertiarySystemFill),
+                                    in: .rect(cornerRadius: 7))
+                            }.accessibilityLabel(key)
+                        }
+                    }.padding(.horizontal, 10).padding(.vertical, 6)
+                }.scrollIndicators(.hidden).background(.bar).buttonStyle(.plain)
+            }
+        }.onDisappear {
+            sticky = []
+            Task { await tab.session.setSticky([]) }
+        }
+    }
+
+    static let labels = [
+        "Escape": "esc", "Control": "⌃", "Option": "⌥", "Tab": "⇥",
+        "ArrowLeft": "←", "ArrowDown": "↓", "ArrowUp": "↑", "ArrowRight": "→", "Enter": "↵",
+    ]
+    private func highlight(_ key: String) -> Bool {
+        key == "Control" && sticky.contains(.control) || key == "Option" && sticky.contains(.option)
+    }
+    private func press(_ key: String) {
+        if key == "Control" || key == "Option" {
+            sticky.formSymmetricDifference(key == "Control" ? .control : .option)
+            let flags = sticky
+            Task { await tab.session.setSticky(flags) }
+        } else {
+            Task { await tab.session.send(key: TerminalKey(key: key)) }
+        }
+    }
+}
+
+// The host stays with the tab when NavigationStack pops or another tab becomes visible.
+// Reattaching the same controller preserves scrollback, selection and the backend event consumer.
+private struct PersistentSurface: UIViewControllerRepresentable {
+    @Environment(\.colorScheme) private var scheme
+    let tab: OpenTerminal
+    let model: AppEnvironment
+
+    func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
+    func updateUIViewController(_ parent: ShortcutHost, context: Context) {
+        parent.windowModel = model
+        let appearance = model.settings.value.appearance
+        let content: AnyView
+        #if DEBUG
+            if let fake = tab.session.backend as? FakeSession {
+                content = AnyView(
+                    FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
+                        tab?.receive(.status(nil))
+                    })
+            } else {
+                content = realSurface(appearance)
+            }
+        #else
+            content = realSurface(appearance)
+        #endif
+        let styled = AnyView(content.environment(\.colorScheme, scheme))
+        let host = tab.controller ?? UIHostingController(rootView: styled)
+        host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        host.rootView = styled
+        tab.controller = host
+        guard host.parent !== parent else { return }
+        if host.parent != nil {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        parent.addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        parent.view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: parent.view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: parent.view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: parent.view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: parent.view.bottomAnchor),
+        ])
+        host.didMove(toParent: parent)
+    }
+
+    private func realSurface(_ appearance: TerminalAppearance) -> AnyView {
+        AnyView(
+            TerminalSurface(
+                session: tab.session, appearance: appearance,
+                isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
+                onEvent: { [weak tab] event in tab?.receive(event) }))
+    }
+}
+
+/// Sits in the focused UIKit terminal's responder chain, including on iPhone without a menu bar.
+private final class ShortcutHost: UIViewController {
+    weak var windowModel: AppEnvironment?
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
+        return AppCommand.all.compactMap { item in
+            guard
+                let chord = Chord(
+                    model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)
+            else { return nil }
+            var flags: UIKeyModifierFlags = []
+            if chord.mods.contains(.command) { flags.insert(.command) }
+            if chord.mods.contains(.option) { flags.insert(.alternate) }
+            if chord.mods.contains(.shift) { flags.insert(.shift) }
+            if chord.mods.contains(.control) { flags.insert(.control) }
+            let command = UIKeyCommand(
+                title: item.title, action: #selector(handleShortcut(_:)), input: String(chord.key),
+                modifierFlags: flags, propertyList: item.id)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func handleShortcut(_ command: UIKeyCommand) {
+        if let id = command.propertyList as? String { windowModel?.perform(id) }
+    }
+}
+
+#if DEBUG
+    private struct FakeConsole: View {
+        @Environment(\.colorScheme) private var scheme
+        @Bindable var session: FakeSession
+        @FocusState private var typing: Bool
+        let appearance: TerminalAppearance
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(session.history.enumerated()), id: \.offset) { _, line in
+                            if line.hasPrefix("$ ") {
+                                HStack(spacing: 8) {
+                                    Text("❯").foregroundStyle(Color.terminalAccent)
+                                    Text(String(line.dropFirst(2)))
+                                }.padding(.top, 8)
+                            } else {
+                                Text(line).foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Text("❯").foregroundStyle(Color.terminalAccent)
+                            TextField("", text: $session.input).accessibilityLabel("Terminal input")
+                                .accessibilityIdentifier(scheme == .dark ? "terminal.dark" : "terminal.light")
+                                .focused($typing)
+                                .overlay(alignment: .leading) {
+                                    if !typing && session.input.isEmpty {
+                                        Rectangle().fill(Color.terminalAccent)
+                                            .frame(width: appearance.fontSize * 0.55, height: appearance.fontSize)
+                                            .allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit {
+                                    session.submit()
+                                }
+                        }.padding(.top, 8).id("input")
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                }.onChange(of: session.history) { proxy.scrollTo("input", anchor: .bottom) }
+            }
+            .font(.system(size: appearance.fontSize, design: .monospaced))
+            .background(Color.terminalPaper)
+        }
+    }
+#endif
