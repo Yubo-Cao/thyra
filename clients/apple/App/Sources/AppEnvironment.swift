@@ -43,13 +43,31 @@ final class OpenTerminal: Identifiable {
     var title: String
     var status: String? = "Connecting"
     var ended = false
+    var followingPane = true
+    @ObservationIgnored private var presenter: UUID?
+    @ObservationIgnored private var presentationRevision = 0
     var agent: String?
-    @ObservationIgnored var controller: UIHostingController<AnyView>?
+    @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID()) {
         self.id = id
         session = WindowSession(backend)
         title = backend.descriptor.title
+        if let pane = backend as? ThyraSession {
+            Task { [weak self] in
+                await pane.setFollowHandler { [weak self] following in self?.followingPane = following }
+            }
+        }
+    }
+
+    // During a window transfer UIKit can dismantle the old host after
+    // the new one has appeared. Only the current presenter can resign.
+    func present(_ visible: Bool, from host: UUID) {
+        guard session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
+        presenter = visible ? host : nil
+        presentationRevision += 1
+        let revision = presentationRevision
+        Task { [session] in await session.present(visible, revision: revision) }
     }
 
     func receive(_ event: SessionEvent) {
@@ -78,6 +96,8 @@ actor WindowSession: TerminalSession {
     private var startup: Task<Void, any Error>?
     private var closed = false
     private var ready = false
+    private var presented = false
+    private var presentationRevision = 0
     private var sticky: TerminalKey.Modifiers = []
     init(_ backend: any TerminalSession) { self.backend = backend }
     /// A preserve-size viewer can receive its initial paint while UIKit
@@ -95,7 +115,12 @@ actor WindowSession: TerminalSession {
         do {
             try await starting.value
             if closed { throw CancellationError() }
-            ready = true
+            if let pane = backend as? ThyraSession {
+                // Replace the speculative 80x24 grid before taking a display.
+                await pane.resize(size)
+                ready = true
+                await pane.setActive(presented)
+            } else { ready = true }
         } catch {
             startup = nil
             self.size = nil
@@ -126,7 +151,15 @@ actor WindowSession: TerminalSession {
         self.size = size
         await backend.resize(size)
     }
-    func foreground() async { if ready, let size { await backend.resize(size) } }
+    func present(_ visible: Bool, revision: Int) async {
+        guard !closed, revision > presentationRevision else { return }
+        presentationRevision = revision
+        presented = visible
+        if ready, let pane = backend as? ThyraSession { await pane.setActive(visible) }
+    }
+    func foreground() async {
+        if ready, !(backend is ThyraSession), let size { await backend.resize(size) }
+    }
     func scroll(lines: Int) async { if !closed { await backend.scroll(lines: lines) } }
     func close() async {
         guard !closed else { return }

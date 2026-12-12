@@ -348,3 +348,11 @@ private actor ViewportRecorder: TerminalSession {
     #expect(await backend.starts == 1)
     #expect(await backend.sizes == [size])
 }
+
+@Test func sharedPaneFontFloorPersistsAndRespectsTheSupportedRange() throws {
+    #expect(try decode("{}").appearance.minimumFollowFontSize == nil)
+    let configured = try decode(#"{"appearance":{"minimumFollowFontSize":16}}"#)
+    let restored = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(configured))
+    #expect(restored.appearance.minimumFollowFontSize == 16)
+    #expect(try decode(#"{"appearance":{"minimumFollowFontSize":-1}}"#).appearance.minimumFollowFontSize == 8)
+}

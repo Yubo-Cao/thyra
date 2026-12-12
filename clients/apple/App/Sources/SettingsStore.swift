@@ -56,6 +56,9 @@ struct AppSettings: Codable, Equatable {
             appearance.fontName = try a.decodeIfPresent(String.self, forKey: .fontName) ?? appearance.fontName
             appearance.fontSize = min(
                 48, max(8, try a.decodeIfPresent(Double.self, forKey: .fontSize) ?? appearance.fontSize))
+            if let floor = try a.decodeIfPresent(Double.self, forKey: .minimumFollowFontSize) {
+                appearance.minimumFollowFontSize = min(48, max(8, floor))
+            }
             appearance.theme = try a.decodeIfPresent(String.self, forKey: .theme) ?? appearance.theme
             appearance.cursorStyle =
                 try a.decodeIfPresent(TerminalAppearance.CursorStyle.self, forKey: .cursorStyle)
@@ -73,7 +76,7 @@ struct AppSettings: Codable, Equatable {
         keepAwake = try values.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? keepAwake
     }
     private enum AppearanceKey: String, CodingKey {
-        case fontName, fontSize, theme, cursorStyle, cursorBlinks, scrollbackLines, optionIsMeta
+        case fontName, fontSize, minimumFollowFontSize, theme, cursorStyle, cursorBlinks, scrollbackLines, optionIsMeta
     }
 }
 

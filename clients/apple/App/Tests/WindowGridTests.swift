@@ -1,0 +1,88 @@
+import SessionKit
+import SwiftUI
+import XCTest
+@testable import Thyra
+@testable import ThyraKit
+
+final class WindowGridTests: XCTestCase {
+    @MainActor func testSceneHandsBackDisplay() async throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let server = ThyraServerProfile(name: "Isolated", origin: URL(string: "http://127.0.0.1:\(port)")!)
+        let store = SettingsStore(file: file, seed: Data(#"{"servers":[]}"#.utf8))
+        XCTAssertTrue(store.edit { $0.servers = [server] })
+        let model = AppEnvironment(settings: store)
+        let tree = model.workspace(server)
+        await tree.connect()
+        let name = "Window-\(UUID())"
+        try await tree.createWorkspace(title: name)
+        let workspace = try XCTUnwrap(tree.workspaces.first { $0.title == name })
+        let pane = try XCTUnwrap(workspace.tabs.first?.panes.first)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: NavigationStack {
+            TerminalDetail(model: model, compact: false)
+        })
+        let connection = ThyraSessionProvider(source: model.credentials).connection(for: server.id)
+        func waitForOwnership(_ expected: Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline {
+                let presence = try await connection.call(.collaborationList, ThyraRPC.CollaborationListParams(),
+                    as: ThyraRPC.CollaborationListResult.self, in: connection.context())
+                if (presence.snapshot.display_owners ?? []).contains(where: { $0.pane_id == pane.paneID }) == expected { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw ThyraClient.Failure.timedOut
+        }
+        let observer = UUID()
+        let updates = await connection.subscribe(observer, frames: true, terminal: pane.id)
+        defer { Task { await connection.unsubscribe(observer) } }
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        do {
+            model.open(.pane(pane, server: server))
+            let tab = try XCTUnwrap(model.current)
+            model.foreground(true)
+            try await waitForOwnership(true)
+            let initial = try await Self.waitForWidth(updates)
+            model.perform("larger")
+            let enlarged = try await Self.waitForWidth(updates, below: initial)
+            XCTAssertLessThan(enlarged, initial)
+            model.foreground(false)
+            try await waitForOwnership(false)
+            model.foreground(true)
+            try await waitForOwnership(true)
+            model.open(.localShell)
+            try await waitForOwnership(false)
+            model.select(tab.id)
+            try await waitForOwnership(true)
+            model.close(tab.id)
+            try await waitForOwnership(false)
+        } catch {
+            try? await tree.closeWorkspace(workspace.id)
+            throw error
+        }
+        try await tree.closeWorkspace(workspace.id)
+    }
+
+    private static func waitForWidth(_ updates: AsyncStream<ThyraConnection.Update>, below limit: Int = .max) async throws -> Int {
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            group.addTask {
+                for await update in updates {
+                    if case .push(.frameMessage(let frame)) = update, frame.terminal.follow != true,
+                       frame.terminal.width < limit { return frame.terminal.width }
+                }
+                throw ThyraClient.Failure.disconnected
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw ThyraClient.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            guard let width = try await group.next() else { throw ThyraClient.Failure.disconnected }
+            return width
+        }
+    }
+}

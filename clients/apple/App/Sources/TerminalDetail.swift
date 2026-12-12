@@ -6,7 +6,6 @@ struct TerminalDetail: View {
     let model: AppEnvironment
     let compact: Bool
     @Environment(\.openWindow) private var openWindow
-    @State private var originalFont: Double?
 
     var body: some View {
         Group {
@@ -25,18 +24,6 @@ struct TerminalDetail: View {
                     }
                 }
                 .background(Color.terminalPaper)
-                .simultaneousGesture(
-                    MagnifyGesture().onChanged { _ in
-                        if originalFont == nil { originalFont = model.settings.value.appearance.fontSize }
-                    }.onEnded { value in
-                        if let originalFont {
-                            model.settings.edit {
-                                $0.appearance.fontSize = min(48, max(8, (originalFont * value.magnification).rounded()))
-                            }
-                        }
-                        originalFont = nil
-                    }
-                )
                 .navigationTitle(compact ? current.title : "Terminal")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -213,24 +200,26 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
         parent.windowModel = model
+        parent.configure(tab, eligible: model.active && model.selected == tab.id && model.panel == nil
+                         && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
         let appearance = model.settings.value.appearance
-        let content: AnyView
+        let host: UIViewController
         #if DEBUG
             if let fake = tab.session.backend as? FakeSession {
-                content = AnyView(
+                let content = AnyView(
                     FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
                         tab?.receive(.status(nil))
-                    })
+                    }.environment(\.colorScheme, scheme))
+                let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
+                preview.rootView = content
+                host = preview
             } else {
-                content = realSurface(appearance)
+                host = realSurface(appearance)
             }
         #else
-            content = realSurface(appearance)
+            host = realSurface(appearance)
         #endif
-        let styled = AnyView(content.environment(\.colorScheme, scheme))
-        let host = tab.controller ?? UIHostingController(rootView: styled)
         host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
-        host.rootView = styled
         tab.controller = host
         guard host.parent !== parent else { return }
         if host.parent != nil {
@@ -250,18 +239,64 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         host.didMove(toParent: parent)
     }
 
-    private func realSurface(_ appearance: TerminalAppearance) -> AnyView {
-        AnyView(
-            TerminalSurface(
-                session: tab.session, appearance: appearance,
-                isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
-                onEvent: { [weak tab] event in tab?.receive(event) }))
+    static func dismantleUIViewController(_ parent: ShortcutHost, coordinator: ()) {
+        parent.configure(nil, eligible: false)
+    }
+
+    private func realSurface(_ appearance: TerminalAppearance) -> TerminalViewController {
+        var surface = TerminalSurface(
+            session: tab.session, appearance: appearance,
+            isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
+            onEvent: { [weak tab] event in tab?.receive(event) })
+        surface.isFollowingPane = tab.followingPane
+        surface.onFontSizeChange = { [weak model] size in
+            model?.settings.edit { $0.appearance.fontSize = size }
+        }
+        // Retain the engine itself. SwiftUI may dismantle a representable
+        // inside an offscreen hosting controller, closing its session.
+        let controller = tab.controller as? TerminalViewController
+            ?? TerminalViewController(session: tab.session, appearance: appearance)
+        surface.configure(controller)
+        return controller
     }
 }
 
 /// Sits in the focused UIKit terminal's responder chain, including on iPhone without a menu bar.
 private final class ShortcutHost: UIViewController {
     weak var windowModel: AppEnvironment?
+    private weak var openTab: OpenTerminal?
+    private let presenter = UUID()
+    private var eligible = false
+    private var visible = false
+
+    func configure(_ openTab: OpenTerminal?, eligible: Bool) {
+        if self.openTab !== openTab { self.openTab?.present(false, from: presenter) }
+        self.openTab = openTab
+        self.eligible = eligible
+        updatePresentation()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        visible = true
+        for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(updatePresentation), name: name, object: view.window)
+        }
+        updatePresentation()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        visible = false
+        for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
+        updatePresentation()
+    }
+
+    @objc private func updatePresentation() {
+        openTab?.present(visible && eligible && viewIfLoaded?.window?.isKeyWindow == true, from: presenter)
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
