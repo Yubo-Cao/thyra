@@ -25,3 +25,5 @@ Open Settings and tap Debug. Remote sending defaults to on for devices and off f
 App code can call `Logger.log("workspace.refresh", session: id, duration: elapsed)`. Use a constant event name. Terminal content, exception text, addresses and credentials must stay out of logs. The `launch` UUID groups one process run. The `session` UUID identifies a terminal or falls back to the launch UUID for app events.
 
 On the build Mac, run `swift test` here to exercise the shared app sources, including a real POST and tail against a temporary Python collector. The deployed service only needs Python.
+
+For a Thyra session, `reason` identifies the operation or lifecycle transition. Failures include `error_domain`, `code`, and a sanitized `error_description`. A reconnect can include `websocket_close` and `retry_ms`. The `session.resize` event reports the grid in `columns` and `rows` and whether the server accepted or skipped it. Filter by the session UUID to distinguish a socket reconnect from a display handoff.

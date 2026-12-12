@@ -24,7 +24,10 @@ struct SessionTests {
         let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
         let connection = try ThyraConnection(origin: origin, cookie: "sid=test", session: URLSession(configuration: .ephemeral),
             options: .init(timeout: .seconds(3), heartbeat: .seconds(60), initialRetry: .milliseconds(10), monitorPath: false))
-        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "term", title: "Shell"), connection: connection)
+        let diagnostics = Mutex<[ThyraDiagnostic]>([])
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "term", title: "Shell"), connection: connection) { _, event in
+            diagnostics.withLock { $0.append(event) }
+        }
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 for index in 0...1 {
@@ -121,6 +124,13 @@ struct SessionTests {
                 }
                 #expect(first && recovered && sawStatus)
                 await session.close()
+                let events = diagnostics.withLock { $0 }
+                let loss = try #require(events.first { String(describing: $0.name) == "session.reconnecting" })
+                #expect(String(describing: loss.reason) == "receive")
+                #expect(loss.delay == .milliseconds(10))
+                #expect(loss.failure?.domain.isEmpty == false)
+                #expect(loss.failure?.description.isEmpty == false)
+                #expect(events.last.map { String(describing: $0.reason) } == "local close")
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(15))

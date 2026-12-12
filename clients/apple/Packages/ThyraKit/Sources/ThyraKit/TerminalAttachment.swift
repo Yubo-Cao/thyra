@@ -107,7 +107,7 @@ extension ThyraConnection {
 
     /// Admission is ordered on this actor for both input methods and all windows sharing the terminal.
     func input(_ input: Input, terminal: String, viewer: UUID, context: Context,
-               onError: @escaping @Sendable (String) -> Void) {
+               onError: @escaping @Sendable (any Error) -> Void) {
         guard (try? self.context()) == context, attachments[terminal]?.viewers.contains(viewer) == true else { return }
         attachments[terminal]?.display.sentInput = true
         let lane = inputs[terminal] ?? InputLane()
@@ -122,9 +122,9 @@ extension ThyraConnection {
                 let reply = try input.start(on: self, context: context)
                 lane.replies.append(Task {
                     do { try await input.check(reply) }
-                    catch { onError(error.localizedDescription) }
+                    catch { onError(error) }
                 })
-            } catch { onError(error.localizedDescription) }
+            } catch { onError(error) }
         }
     }
 }

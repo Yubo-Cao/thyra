@@ -49,6 +49,7 @@ public actor ThyraConnection {
 
     private struct Subscriber {
         let frames: Bool
+        let report: @Sendable (ThyraDiagnostic) -> Void
         var terminal: String?
         let continuation: AsyncStream<Update>.Continuation
     }
@@ -177,14 +178,19 @@ public actor ThyraConnection {
         return request
     }
 
-    func subscribe(_ id: UUID, frames: Bool, terminal: String? = nil) -> AsyncStream<Update> {
+    func subscribe(_ id: UUID, frames: Bool, terminal: String? = nil,
+                   report: @escaping @Sendable (ThyraDiagnostic) -> Void = { _ in }) -> AsyncStream<Update> {
         let (events, continuation) = AsyncStream<Update>.makeStream()
-        subscribers[id] = Subscriber(frames: frames, terminal: terminal, continuation: continuation)
+        subscribers[id] = Subscriber(frames: frames, report: report, terminal: terminal, continuation: continuation)
         continuation.onTermination = { [weak self] reason in
             if case .cancelled = reason { Task { await self?.unsubscribe(id) } }
         }
         if let hello, let context = try? context() { continuation.yield(.ready(context, hello)) }
         return events
+    }
+
+    func report(_ diagnostic: ThyraDiagnostic, to viewer: UUID) {
+        subscribers[viewer]?.report(diagnostic)
     }
 
     func routeFrames(for id: UUID, to terminal: String) {
@@ -488,8 +494,9 @@ public actor ThyraConnection {
         subscribers.removeAll()
     }
 
-    private func lost(_ token: UUID, _ error: any Error, operation: String, immediate: Bool = false) {
+    private func lost(_ token: UUID, _ error: any Error, operation: StaticString, immediate: Bool = false) {
         guard epoch == token else { return }
+        let closeCode = socket?.closeCode.rawValue
         epoch = UUID()
         hello = nil
         connecting?.cancel()
@@ -513,7 +520,10 @@ public actor ThyraConnection {
         paneRead = nil
         guard wanted else { return }
         let delay: Duration = immediate ? .zero : retry.next(initial: options.initialRetry)
-        let reason = BridgeDiagnostics.report(error, operation: operation)
+        let reason = BridgeDiagnostics.report(error, operation: String(describing: operation))
+        let loss = ThyraDiagnostic("session.reconnecting", operation, error: error, delay: delay,
+                                   closeCode: closeCode == 0 ? nil : closeCode)
+        for subscriber in subscribers.values { subscriber.report(loss) }
         publish(.offline("Reconnecting. " + reason))
         retryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }

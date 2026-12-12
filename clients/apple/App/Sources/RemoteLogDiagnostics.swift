@@ -46,8 +46,7 @@ final class RemoteLogDiagnostics: NSObject, MXMetricManagerSubscriber, Sendable 
             case .error: .error
             default: .info
             }
-            Logger.events.continuation.yield(.init(name: "os_log", date: entry.date, level: level,
-                code: Int(entry.level.rawValue)))
+            Logger.events.continuation.yield(.init(name: "os_log", date: entry.date, level: level))
             remaining -= 1
             if remaining == 0 { break }
         }

@@ -36,11 +36,12 @@ public extension ThyraServerSource {
 public struct ThyraSessionProvider: SessionProvider {
     public let kind = SessionDescriptor.Kind.thyra
     public let source: any ThyraServerSource
+    public var onDiagnostic: (@Sendable (UUID, ThyraDiagnostic) -> Void)?
     public init(source: any ThyraServerSource) { self.source = source }
 
     @MainActor public func makeSession(for descriptor: SessionDescriptor) throws -> any TerminalSession {
         guard descriptor.kind == .thyra, let id = descriptor.profileID else { throw ThyraClient.Failure.unknownConnection }
-        return try ThyraSession(descriptor: descriptor, connection: connection(for: id))
+        return try ThyraSession(descriptor: descriptor, connection: connection(for: id), onDiagnostic: onDiagnostic)
     }
 
     @MainActor public func connection(for serverID: UUID) -> ThyraConnection {

@@ -71,7 +71,11 @@ final class OpenTerminal: Identifiable {
     }
 
     func receive(_ event: SessionEvent) {
-        Logger.receive(event, session: session.id)
+        // Thyra reports at the source, before an Error becomes UI text and
+        // even when a speculative viewer has no mounted event consumer.
+        if !(session.backend is ThyraSession) || event == TerminalViewController.reconnectRequested {
+            Logger.receive(event, session: session.id)
+        }
         switch event {
         case .title(let text): if !text.isEmpty { title = text }
         case .status(let text): status = text
@@ -104,7 +108,7 @@ actor WindowSession: TerminalSession {
     /// constructs the surface. The event stream buffers it until mounted.
     func prepareViewer() {
         guard startup == nil, !closed else { return }
-        startup = Task { try await backend.start(size: .default) }
+        startup = Task { try await Logger.start(backend, size: .default) }
     }
 
     func start(size: TerminalSize) async throws {
@@ -253,7 +257,11 @@ final class AppEnvironment {
         self.fake = fake
         credentials = Credentials(settings: settings)
         self.portPool = portPool
-        registry.register(RoutedProvider(kind: .thyra, source: credentials) { ThyraSessionProvider(source: $0) })
+        registry.register(RoutedProvider(kind: .thyra, source: credentials) { source in
+            var provider = ThyraSessionProvider(source: source)
+            provider.onDiagnostic = Logger.bridge
+            return provider
+        })
         registry.register(RoutedProvider(kind: .ssh, source: credentials) { SSHSessionProvider(source: $0) })
         let home = settings.file.deletingLastPathComponent()
         registry.register(

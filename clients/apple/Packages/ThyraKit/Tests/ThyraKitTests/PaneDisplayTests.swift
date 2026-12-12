@@ -1,6 +1,7 @@
 import Foundation
 import SessionKit
 import Testing
+import Synchronization
 @testable import ThyraKit
 
 struct PaneDisplayTests {
@@ -13,13 +14,20 @@ struct PaneDisplayTests {
         let port = try await server.start()
         let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
         let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(2), monitorPath: false))
-        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
+        let decisions = Mutex<[String]>([])
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection) { _, event in
+            if String(describing: event.name) == "session.resize", let grid = event.size {
+                decisions.withLock { $0.append("\(event.reason) \(grid.columns)x\(grid.rows)") }
+            }
+        }
         async let exercise: Void = {
             try await session.start(size: .default)
             await session.resize(.init(columns: 99, rows: 32))
             await session.setActive(true)
             await session.setActive(true)
+            await session.resize(.init(columns: 99, rows: 32, pixelWidth: 1200))
             await session.resize(.init(columns: 84, rows: 30))
+            await session.resize(.init(columns: 84, rows: 30, pixelHeight: 620))
             await session.setActive(false)
             await session.resize(.default)
             await session.close()
@@ -75,6 +83,14 @@ struct PaneDisplayTests {
                     if outcome != .lostDisplay { expected.append("release") }
                 }
                 #expect(trace == expected)
+                let logged = decisions.withLock { $0 }
+                switch outcome {
+                case .pinned: #expect(logged == ["pinned 99x32"])
+                case .skippedFocus: #expect(logged == ["focus skipped 99x32"])
+                case .skippedResize: #expect(logged == ["follow 99x32"])
+                case .lostDisplay: #expect(logged == ["applied 99x32"])
+                case .accepted: #expect(logged == ["applied 99x32", "applied 84x30"])
+                }
                 return
             default: throw ThyraClient.Failure.unexpectedResponse
             }

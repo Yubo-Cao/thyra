@@ -1,6 +1,7 @@
 import Foundation
 import SessionKit
 import Testing
+import ThyraKit
 
 @Test func restrictCollectorURLs() {
     #expect(RemoteLogEndpoint.parse(RemoteLogEndpoint.standard)?.port == 9448)
@@ -126,4 +127,24 @@ private actor FakeCollector {
     await sender.configure(nil)
     await sender.record(.init(name: "local"))
     #expect(try await sender.export().split(separator: 10).count == 2)
+}
+
+@Test func diagnosticFieldsExcludeServerTextAndURLs() throws {
+    let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost,
+        userInfo: [NSLocalizedDescriptionKey: "secret", NSURLErrorFailingURLErrorKey: URL(string: "https://secret")!])
+    let failure = ThyraDiagnostic.Failure(error)
+    let context = RemoteLogContext(device: "Test", build: "1")
+    let line = try context.encode(.init(name: "session.reconnecting", code: failure.code,
+        reason: "receive", failure: failure, retry: .seconds(2), grid: .default, closeCode: 1001))
+    let json = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+    #expect(json["reason"] as? String == "receive")
+    #expect(json["error_domain"] as? String == NSURLErrorDomain)
+    #expect(json["code"] as? Int == NSURLErrorNetworkConnectionLost)
+    #expect(json["error_description"] as? String == failure.description)
+    #expect(json["retry_ms"] as? Int == 2000)
+    #expect(json["websocket_close"] as? Int == 1001)
+    #expect(json["columns"] as? Int == 80)
+    #expect(json["rows"] as? Int == 24)
+    #expect(!String(decoding: line, as: UTF8.self).contains("secret"))
+    #expect(!ThyraDiagnostic.Failure(ThyraRPC.RpcError(message: "secret")).description.contains("secret"))
 }

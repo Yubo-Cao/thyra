@@ -5,6 +5,6 @@ import PackageDescription
 let package = Package(
     name: "ThyraDiagnostics",
     platforms: [.macOS(.v26)],
-    dependencies: [.package(path: "../../Packages/SessionKit")],
-    targets: [.testTarget(name: "DiagnosticsTests", dependencies: ["SessionKit"], path: "Tests")]
+    dependencies: [.package(path: "../../Packages/SessionKit"), .package(path: "../../Packages/ThyraKit")],
+    targets: [.testTarget(name: "DiagnosticsTests", dependencies: ["SessionKit", "ThyraKit"], path: "Tests")]
 )

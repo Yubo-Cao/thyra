@@ -49,6 +49,10 @@ extension ThyraConnection {
         guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
         let display = shared.display
         display.sizes[viewer] = size
+        if display.windows.last == viewer {
+            await resizeDisplay(shared, terminal: terminal, scope: scope)
+            return
+        }
         display.windows.removeAll { $0 == viewer }
         display.windows.append(viewer)
         display.pane = pane
@@ -75,7 +79,7 @@ extension ThyraConnection {
     private func acquire(_ shared: SharedAttachment, terminal: String, scope: Context) async {
         let display = shared.display
         func current() -> Bool { attachments[terminal] === shared && !display.windows.isEmpty }
-        guard current() else { return }
+        guard current(), let viewer = display.windows.last else { return }
         do {
             if let pane = display.pane, let participant = hello?.participant_id {
                 // Unpinned displays expire with the participant. Never force a writer
@@ -83,19 +87,30 @@ extension ThyraConnection {
                 let presence = try await updatePresence(pane, in: scope)
                 guard current(), !(presence.snapshot.display_owners ?? []).contains(where: {
                     $0.pane_id == pane && $0.pinned
-                }) else { return }
+                }) else {
+                    if current() { report(.init("session.resize", "pinned", size: display.sizes[viewer]), to: viewer) }
+                    return
+                }
                 let result = try await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .take, pane_id: pane),
                                             as: ThyraRPC.TerminalDisplayResult.self, in: scope)
                 display.tookDisplay = result.display_owners.contains {
                     $0.pane_id == pane && $0.participant_id == participant && !$0.pinned
                 }
-                guard current(), display.tookDisplay else { return }
+                guard current() else { return }
+                guard display.tookDisplay else {
+                    report(.init("session.resize", "display unavailable", size: display.sizes[viewer]), to: viewer)
+                    return
+                }
             }
             let focus = try await call(.terminalFocus, ThyraRPC.TerminalFocusParams(terminal_id: terminal),
                                        as: ThyraRPC.TerminalFocusResult.self, in: scope)
             let permitted = display.tookDisplay || hello?.participant_id == nil || display.pane == nil
             display.canResize = current() && permitted && focus.ok && focus.skipped != true
+            if current(), !display.canResize {
+                report(.init("session.resize", "focus skipped", size: display.sizes[viewer]), to: viewer)
+            }
         } catch {
+            report(.init("session.resize", "acquire failed", error: error, size: display.sizes[viewer]), to: viewer)
             // A view-only grant or a foreign claim still permits the original stream.
             display.canResize = false
         }
@@ -110,8 +125,21 @@ extension ThyraConnection {
             let reply = try await call(.terminalResize,
                 ThyraRPC.TerminalResizeParams(cols: size.columns, rows: size.rows, terminal_id: terminal),
                 as: ThyraRPC.TerminalResizeResult.self, in: scope)
-            if !reply.ok || reply.skipped == true { display.canResize = false }
-        } catch { display.canResize = false }
+            if !reply.ok || reply.skipped == true {
+                display.canResize = false
+                let reason: StaticString = switch reply.reason {
+                case .follow: "follow"
+                case .displayOwner: "display owner"
+                default: "skipped"
+                }
+                report(.init("session.resize", reason, size: size), to: viewer)
+            } else {
+                report(.init("session.resize", "applied", size: size), to: viewer)
+            }
+        } catch {
+            display.canResize = false
+            report(.init("session.resize", "failed", error: error, size: size), to: viewer)
+        }
     }
 
     func withdraw(_ viewer: UUID, from shared: SharedAttachment, terminal: String, scope: Context) async {

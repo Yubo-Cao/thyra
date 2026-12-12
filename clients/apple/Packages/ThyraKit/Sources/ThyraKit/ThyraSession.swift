@@ -9,6 +9,7 @@ public actor ThyraSession: TerminalSession {
 
     private let output: AsyncStream<SessionEvent>.Continuation
     private let connection: ThyraConnection
+    private let report: @Sendable (ThyraDiagnostic) -> Void
     private var listener: Task<Void, Never>?
     private var attaching: Task<Void, any Error>?
     private var resync: Task<Void, Never>?
@@ -29,7 +30,9 @@ public actor ThyraSession: TerminalSession {
     private var following = true
     private var followHandler: (@MainActor @Sendable (Bool) -> Void)?
 
-    init(descriptor: SessionDescriptor, connection: ThyraConnection) throws {
+    init(descriptor: SessionDescriptor, connection: ThyraConnection,
+         onDiagnostic: (@Sendable (UUID, ThyraDiagnostic) -> Void)? = nil) throws {
+        report = { [id] event in onDiagnostic?(id, event) }
         guard let target = descriptor.target, !target.isEmpty else { throw ThyraClient.Failure.invalidTerminal }
         self.descriptor = descriptor
         terminal = target
@@ -53,8 +56,9 @@ public actor ThyraSession: TerminalSession {
         guard !started, !closed else { throw ThyraClient.Failure.alreadyAttached }
         started = true
         self.size = size.clamped
+        report(.init("session.connecting", "start"))
         output.yield(.status("Connecting"))
-        let updates = await connection.subscribe(id, frames: true, terminal: terminal)
+        let updates = await connection.subscribe(id, frames: true, terminal: terminal, report: report)
         do {
             try await connection.connect()
             let context = try await connection.context()
@@ -65,11 +69,11 @@ public actor ThyraSession: TerminalSession {
                     guard let self else { return }
                     await self.receive(update)
                 }
-                if !Task.isCancelled { await self?.finish(reason: ThyraClient.Failure.disconnected.localizedDescription) }
+                if !Task.isCancelled { await self?.finish(reason: ThyraClient.Failure.disconnected.localizedDescription, cause: "connection closed") }
             }
             try await initial.value
         } catch {
-            await finish(reason: error.localizedDescription)
+            await finish(reason: error.localizedDescription, cause: "startup", error: error)
             throw error
         }
     }
@@ -101,6 +105,7 @@ public actor ThyraSession: TerminalSession {
                 try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: requested, context: next)
                 guard context == next, !closed else { throw CancellationError() }
                 attached = true
+                report(.init("session.connected", previouslyAttached ? "reattached" : "attached"))
                 previouslyAttached = true
                 retry = ThyraConnection.Retry()
                 output.yield(.status(nil))
@@ -111,6 +116,7 @@ public actor ThyraSession: TerminalSession {
                 }
             } catch {
                 if !closed, context == next {
+                    report(.init("session.status", "terminal.attach", error: error))
                     output.yield(.status(error.localizedDescription))
                     if previouslyAttached {
                         await connection.detach(viewer: id, terminal: terminal, context: next)
@@ -127,6 +133,7 @@ public actor ThyraSession: TerminalSession {
     private func scheduleRetry(in failed: ThyraConnection.Context) {
         guard context == failed, !closed else { return }
         let delay = retry.next(initial: .seconds(1))
+        report(.init("session.reconnecting", "retry attach", delay: delay))
         retryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             await self?.retryAttach(in: failed)
@@ -151,6 +158,7 @@ public actor ThyraSession: TerminalSession {
             _ = activate(context)
         case .push(let push):
             if case .controlMessage(let message) = push {
+                report(.init("session.status", message.control.type == "pause_connection" ? "pause_connection" : "server control"))
                 output.yield(.status(message.control.reason ?? message.control.type))
                 return
             }
@@ -183,7 +191,7 @@ public actor ThyraSession: TerminalSession {
                     pane = message.terminal_closed.pane_id ?? pane
                     self.context = nil
                     _ = activate(context)
-                } else { await finish(reason: message.terminal_closed.reason) }
+                } else { await finish(reason: message.terminal_closed.reason, cause: ThyraDiagnostic.exitReason(message.terminal_closed.reason)) }
             case .herdrEventMsg(let event): receive(event)
             default: break
             }
@@ -219,7 +227,10 @@ public actor ThyraSession: TerminalSession {
     public func send(_ data: Data) async {
         guard !data.isEmpty, let context, attached else { return }
         await connection.input(.text(.init(data: data.base64EncodedString(), terminal_id: terminal)),
-                               terminal: terminal, viewer: id, context: context) { [output] in output.yield(.status($0)) }
+                               terminal: terminal, viewer: id, context: context) { [output, report] error in
+            report(.init("session.status", "terminal.input", error: error))
+            output.yield(.status(error.localizedDescription))
+        }
     }
 
     public func send(key: SessionKit.TerminalKey) async {
@@ -231,11 +242,16 @@ public actor ThyraSession: TerminalSession {
             return
         }
         await connection.input(.key(.init(keys: [wireKey], terminal_id: terminal)),
-                               terminal: terminal, viewer: id, context: context) { [output] in output.yield(.status($0)) }
+                               terminal: terminal, viewer: id, context: context) { [output, report] error in
+            report(.init("session.status", "terminal.key", error: error))
+            output.yield(.status(error.localizedDescription))
+        }
     }
 
     public func resize(_ size: TerminalSize) async {
-        self.size = size.clamped
+        let grid = size.clamped
+        guard grid != self.size else { return }
+        self.size = grid
         guard let context, attached, presentation == .active else { return }
         await connection.resize(viewer: id, terminal: terminal, size: self.size, in: context)
     }
@@ -247,7 +263,10 @@ public actor ThyraSession: TerminalSession {
             let params = ThyraRPC.TerminalScrollParams(direction: lines > 0 ? .up : .down,
                 lines: Int(min(lines.magnitude, 1000)), source: .history, terminal_id: terminal)
             _ = try await connection.call(.terminalScroll, params, as: ThyraRPC.TerminalScrollResult.self, in: context)
-        } catch { output.yield(.status(error.localizedDescription)) }
+        } catch {
+            report(.init("session.status", "terminal.scroll", error: error))
+            output.yield(.status(error.localizedDescription))
+        }
     }
 
     /// Sessions start as preserve-size viewers. Resigning an active display
@@ -286,15 +305,19 @@ public actor ThyraSession: TerminalSession {
         do {
             _ = try await connection.call(.terminalFocus, ThyraRPC.TerminalFocusParams(terminal_id: terminal),
                                           as: ThyraRPC.TerminalFocusResult.self, in: context)
-        } catch { output.yield(.status(error.localizedDescription)) }
+        } catch {
+            report(.init("session.status", "terminal.focus", error: error))
+            output.yield(.status(error.localizedDescription))
+        }
     }
 
     public func resume() async { await connection.resume() }
-    public func close() async { await finish(reason: nil) }
+    public func close() async { await finish(reason: nil, cause: "local close") }
 
-    private func finish(reason: String?) async {
+    private func finish(reason: String?, cause: StaticString, error: (any Error)? = nil) async {
         guard !closed else { return }
         closed = true
+        report(.init("session.exited", cause, error: error))
         attached = false
         attaching?.cancel()
         retryTask?.cancel()

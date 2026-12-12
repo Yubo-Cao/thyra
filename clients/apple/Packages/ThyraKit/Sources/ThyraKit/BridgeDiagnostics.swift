@@ -1,5 +1,66 @@
 import Foundation
 import OSLog
+import SessionKit
+
+/// Only app-defined operations and server-independent error descriptions are
+/// safe to forward. Never serialize userInfo, RPC messages, or socket close text.
+public struct ThyraDiagnostic: Sendable {
+    public let name: StaticString
+    public let reason: StaticString
+    public let failure: Failure?
+    public let delay: Duration?
+    public let size: TerminalSize?
+    public let closeCode: Int?
+
+    public struct Failure: Sendable {
+        public let domain: String
+        public let code: Int
+        public let description: String
+
+        public init(_ error: any Error) {
+            let ns = error as NSError
+            domain = ns.domain
+            code = ns.code
+            switch error {
+            case let known as ThyraClient.Failure: description = known.localizedDescription
+            case let rpc as ThyraRPC.RpcError:
+                switch rpc.message {
+                case "no terminal attached": description = "No terminal attached"
+                case "connection changed during request": description = "Runtime changed during request"
+                default: description = "The bridge rejected the request"
+                }
+            case is DecodingError: description = "Unsupported bridge reply"
+            case is CancellationError: description = "Cancelled"
+            case TailnetSignIn.Failure.rejected(let status): description = "Sign-in HTTP \(status)"
+            default:
+                // Reconstruct without any failing URLs, filenames or peer-supplied strings.
+                description = NSError(domain: ns.domain, code: ns.code).localizedDescription
+            }
+        }
+    }
+
+    init(_ name: StaticString, _ reason: StaticString, error: (any Error)? = nil,
+         delay: Duration? = nil, size: TerminalSize? = nil, closeCode: Int? = nil) {
+        self.name = name
+        self.reason = reason
+        failure = error.map(Failure.init)
+        self.delay = delay
+        self.size = size
+        self.closeCode = closeCode
+    }
+
+    static func exitReason(_ reason: String?) -> StaticString {
+        switch reason {
+        case "terminal_gone": "terminal_gone"
+        case "terminal_replaced": "terminal_replaced"
+        case "terminal_configuration_changed": "terminal_configuration_changed"
+        case "stream_closed": "stream_closed"
+        case let text? where text.contains("taken over"): "taken_over"
+        default: "server closed terminal"
+        }
+    }
+}
+
 
 /// No response bodies, session IDs, URLs, terminal contents or arbitrary RPC
 /// error strings cross into the unified log or the sidebar.
@@ -39,7 +100,8 @@ enum BridgeDiagnostics {
         default:
             message = "Could not connect. Check your network and server settings."
         }
-        logger.error("\(detail, privacy: .public)")
+        let description = ThyraDiagnostic.Failure(error).description
+        logger.error("\(detail, privacy: .public) \(description, privacy: .public)")
         return message
     }
 
