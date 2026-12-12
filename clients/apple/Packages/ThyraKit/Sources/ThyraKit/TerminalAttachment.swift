@@ -4,6 +4,8 @@ import SessionKit
 extension ThyraConnection {
     final class SharedAttachment {
         var viewers: Set<UUID>
+        let display = PaneDisplay()
+        var retiring: Task<Void, Never>?
         let attach: Task<Void, any Error>
         init(viewer: UUID, attach: Task<Void, any Error>) {
             viewers = [viewer]
@@ -14,6 +16,11 @@ extension ThyraConnection {
     func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, refreshForNewViewer: Bool = true) async throws {
         guard try self.context() == context else { throw Failure.disconnected }
         if let existing = attachments[terminal] {
+            if let retiring = existing.retiring {
+                await retiring.value
+                return try await attach(viewer: viewer, terminal: terminal, pane: pane, size: size,
+                                        context: context, refreshForNewViewer: refreshForNewViewer)
+            }
             existing.viewers.insert(viewer)
             try await existing.attach.value
             // A new local window needs its own complete base even when the server already has a viewer.
@@ -33,17 +40,30 @@ extension ThyraConnection {
 
     func detach(viewer: UUID, terminal: String, context: Context) async {
         guard (try? self.context()) == context, let shared = attachments[terminal],
-              shared.viewers.remove(viewer) != nil, shared.viewers.isEmpty else { return }
-        // Flush admitted keystrokes before detaching. A newly joined window can take over this attachment.
+              shared.viewers.remove(viewer) != nil else { return }
+        guard shared.viewers.isEmpty else {
+            await withdraw(viewer, from: shared, terminal: terminal, scope: context)
+            return
+        }
+        // Finish the handoff even when SwiftUI cancels the initiating task.
+        let task = Task { await retire(shared, viewer: viewer, terminal: terminal, context: context) }
+        shared.retiring = task
+        await task.value
+    }
+
+    private func retire(_ shared: SharedAttachment, viewer: UUID, terminal: String, context: Context) async {
+        // Input may acquire a writer claim. Flush it before releasing the pane.
         if let lane = inputs[terminal] {
             await lane.tail?.value
             for reply in lane.replies { await reply.value }
         }
         guard (try? self.context()) == context, attachments[terminal] === shared, shared.viewers.isEmpty else { return }
-        attachments.removeValue(forKey: terminal)
+        await withdraw(viewer, from: shared, terminal: terminal, scope: context)
+        guard attachments[terminal] === shared else { return }
         inputs.removeValue(forKey: terminal)
         _ = try? await call(.terminalDetach, ThyraRPC.TerminalDetachParams(terminal_id: terminal),
                             as: ThyraRPC.TerminalDetachResult.self, in: context)
+        if attachments[terminal] === shared { attachments.removeValue(forKey: terminal) }
     }
 
     func focus(terminal: String, pane: String?, in context: Context) async throws {
@@ -89,6 +109,7 @@ extension ThyraConnection {
     func input(_ input: Input, terminal: String, viewer: UUID, context: Context,
                onError: @escaping @Sendable (String) -> Void) {
         guard (try? self.context()) == context, attachments[terminal]?.viewers.contains(viewer) == true else { return }
+        attachments[terminal]?.display.sentInput = true
         let lane = inputs[terminal] ?? InputLane()
         inputs[terminal] = lane
         let window = hello?.capabilities.terminal_input_pipeline == true ? 8 : 1

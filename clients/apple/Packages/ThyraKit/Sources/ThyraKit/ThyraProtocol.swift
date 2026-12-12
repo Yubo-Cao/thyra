@@ -168,6 +168,7 @@ private protocol FrameDimensions {
     var height: Int { get }
     var full: Bool { get }
     var mouse_reporting: Bool? { get }
+    var follow: Bool? { get }
 }
 
 extension ThyraRPC.ByteFrame: FrameDimensions {}
@@ -187,6 +188,7 @@ extension ThyraRPC.WireFrame {
     public var height: Int { dimensions.height }
     public var full: Bool { dimensions.full }
     public var mouse_reporting: Bool? { dimensions.mouse_reporting }
+    public var follow: Bool? { dimensions.follow }
     public var frame_seq: Int? {
         switch self {
         case .byteFrame(let frame): frame.frame_seq

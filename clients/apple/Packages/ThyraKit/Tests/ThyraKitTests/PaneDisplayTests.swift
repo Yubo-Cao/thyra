@@ -1,0 +1,83 @@
+import Foundation
+import SessionKit
+import Testing
+@testable import ThyraKit
+
+struct PaneDisplayTests {
+    enum Outcome: CaseIterable { case pinned, skippedFocus, skippedResize, lostDisplay, accepted }
+
+    @Test(arguments: Outcome.allCases)
+    func sizesOnlyWhilePermitted(_ outcome: Outcome) async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(2), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
+        async let exercise: Void = {
+            try await session.start(size: .default)
+            await session.resize(.init(columns: 99, rows: 32))
+            await session.setActive(true)
+            await session.setActive(true)
+            await session.resize(.init(columns: 84, rows: 30))
+            await session.setActive(false)
+            await session.resize(.default)
+            await session.close()
+        }()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
+                                             participant_id: "pad", capabilities: .init()))
+        var trace: [String] = []
+        let owner = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "pad", pinned: false, since_unix_ms: 1)
+        let pin = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "desktop", pinned: true, since_unix_ms: 1)
+        while true {
+            let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+            switch ThyraRPC.Method(rawValue: rpc.method) {
+            case .paneList:
+                try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                    .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab",
+                          focused: true, agent_status: "idle", revision: 1)
+                ]))
+            case .terminalAttach:
+                #expect(rpc.params?["preserve_size"] == .bool(true))
+                try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+            case .collaborationUpdate:
+                trace.append("presence")
+                try await peer.reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                    participants: [], pane_claims: [], display_owners: outcome == .pinned ? [pin] : [], lease_ttl_ms: 45000)))
+            case .terminalDisplay:
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalDisplayParams.self)
+                #expect(params.pane_id == "p")
+                trace.append(params.action.rawValue)
+                try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: params.action == .take ? [owner] : []))
+            case .terminalFocus:
+                trace.append("focus")
+                #expect(rpc.params?["terminal_id"] == .string("t"))
+                try await peer.reply(rpc, result: ThyraRPC.TerminalFocusResult(ok: true, skipped: outcome == .skippedFocus))
+            case .terminalResize:
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalResizeParams.self)
+                trace.append("\(params.cols ?? 0)x\(params.rows ?? 0)")
+                if outcome == .lostDisplay {
+                    try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: "collaboration.display",
+                        data: convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [pin]))))
+                }
+                try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true, skipped: outcome == .skippedResize,
+                    reason: outcome == .skippedResize ? .follow : nil))
+            case .terminalDetach:
+                try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+                try await exercise
+                var expected = ["presence"]
+                if outcome != .pinned {
+                    expected += ["take", "focus"]
+                    if outcome != .skippedFocus { expected.append("99x32") }
+                    if outcome == .accepted { expected.append("84x30") }
+                    if outcome != .lostDisplay { expected.append("release") }
+                }
+                #expect(trace == expected)
+                return
+            default: throw ThyraClient.Failure.unexpectedResponse
+            }
+        }
+    }
+}

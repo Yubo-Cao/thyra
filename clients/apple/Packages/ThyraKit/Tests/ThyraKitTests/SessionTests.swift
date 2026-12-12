@@ -35,6 +35,7 @@ struct SessionTests {
                     try await peer.send(hello)
                     var held: ThyraRPC.RpcRequest?
                     var operations: [String] = []
+                    var sizes: [Int] = []
                     while true {
                         let request = try await peer.receive(ThyraProtocol.Request<ThyraProtocol.Value>.self)
                         if request.id == nil {
@@ -77,11 +78,15 @@ struct SessionTests {
                             try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: "pane.agent_status_changed",
                                                                       data: convert(change)))
                         case .terminalResize:
-                            #expect(rpc.params?["cols"] == .number(120))
+                            let size = try convert(rpc.params, to: ThyraRPC.TerminalResizeParams.self)
+                            sizes.append(try #require(size.cols))
                             try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true))
                         case .terminalScroll:
+                            #expect(sizes == [80, 120])
                             #expect(rpc.params?["direction"] == .string("up") && rpc.params?["lines"] == .number(3))
                             try await peer.reply(rpc, result: ThyraRPC.TerminalScrollResult(ok: true))
+                        case .collaborationRelease:
+                            try await peer.reply(rpc, result: ThyraRPC.CollaborationReleaseResult(released: true))
                         case .terminalDetach:
                             try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
                             return
@@ -92,6 +97,7 @@ struct SessionTests {
                 }
             }
             group.addTask {
+                await session.setActive(true)
                 try await session.start(size: .default)
                 #expect(cookie.withLock { $0 } == "sid=test")
                 await session.send(Data("abc".utf8))

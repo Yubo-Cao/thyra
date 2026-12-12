@@ -23,7 +23,11 @@ public actor ThyraSession: TerminalSession {
     private var previouslyAttached = false
     private var retry = ThyraConnection.Retry()
     private var retryTask: Task<Void, Never>?
-    private var active = true
+    // A speculative attach is a passive viewer until a mounted window opts in.
+    private enum Presentation { case watching, active, parked }
+    private var presentation = Presentation.watching
+    private var following = true
+    private var followHandler: (@MainActor @Sendable (Bool) -> Void)?
 
     init(descriptor: SessionDescriptor, connection: ThyraConnection) throws {
         guard let target = descriptor.target, !target.isEmpty else { throw ThyraClient.Failure.invalidTerminal }
@@ -72,6 +76,11 @@ public actor ThyraSession: TerminalSession {
 
     private func activate(_ next: ThyraConnection.Context) -> Task<Void, any Error> {
         if next == context, let attaching { return attaching }
+        if presentation == .parked {
+            context = next
+            attaching = nil
+            return Task {}
+        }
         context = next
         attached = false
         assembler = TerminalStream()
@@ -95,8 +104,11 @@ public actor ThyraSession: TerminalSession {
                 previouslyAttached = true
                 retry = ThyraConnection.Retry()
                 output.yield(.status(nil))
-                if size != requested { await resize(size) }
-                if active { await focus() }
+                if presentation == .active {
+                    await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, in: next)
+                } else if presentation == .parked {
+                    await park(in: next)
+                }
             } catch {
                 if !closed, context == next {
                     output.yield(.status(error.localizedDescription))
@@ -144,9 +156,14 @@ public actor ThyraSession: TerminalSession {
             }
             guard let context, context.matches(push) else { return }
             switch push {
-            case .frameMessage(let message) where message.terminal.terminal_id == terminal:
+            case .frameMessage(let message) where message.terminal.terminal_id == terminal && presentation != .parked:
                 switch assembler.apply(message.terminal) {
                 case .output(let data, let reset, let seq):
+                    let follow = message.terminal.follow == true
+                    if follow != following {
+                        following = follow
+                        await followHandler?(follow)
+                    }
                     resync?.cancel()
                     resync = nil
                     if reset { output.yield(.reset) }
@@ -219,12 +236,8 @@ public actor ThyraSession: TerminalSession {
 
     public func resize(_ size: TerminalSize) async {
         self.size = size.clamped
-        guard let context, attached else { return }
-        do {
-            _ = try await connection.call(.terminalResize,
-                ThyraRPC.TerminalResizeParams(cols: self.size.columns, rows: self.size.rows, terminal_id: terminal),
-                as: ThyraRPC.TerminalResizeResult.self, in: context)
-        } catch { output.yield(.status(error.localizedDescription)) }
+        guard let context, attached, presentation == .active else { return }
+        await connection.resize(viewer: id, terminal: terminal, size: self.size, in: context)
     }
 
     /// Positive lines move into scrollback. Negative lines move toward the live prompt.
@@ -237,9 +250,35 @@ public actor ThyraSession: TerminalSession {
         } catch { output.yield(.status(error.localizedDescription)) }
     }
 
+    /// Sessions start as preserve-size viewers. Resigning an active display
+    /// parks the attachment until the window presents this pane again.
     public func setActive(_ active: Bool) async {
-        self.active = active
-        if active { await focus() }
+        guard !closed, (presentation == .active) != active else { return }
+        presentation = active ? .active : .parked
+        guard let context else { return }
+        if !active {
+            if attached { await park(in: context) }
+        } else if attached {
+            await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, in: context)
+        } else if attaching == nil {
+            try? await activate(context).value
+        }
+    }
+
+    // Releasing the unpinned display alone leaves this socket as sticky
+    // sizer. Detach to trigger the server's handoff to a remaining viewer.
+    private func park(in context: ThyraConnection.Context) async {
+        attached = false
+        attaching = nil
+        retryTask?.cancel()
+        resync?.cancel()
+        await connection.detach(viewer: id, terminal: terminal, context: context)
+    }
+
+    /// Reports the bridge's follow flag on accepted frames, including cursor-only deltas.
+    public func setFollowHandler(_ handler: (@MainActor @Sendable (Bool) -> Void)?) async {
+        followHandler = handler
+        await handler?(following)
     }
 
     public func focus() async {

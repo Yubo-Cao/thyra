@@ -75,3 +75,78 @@ struct LocalBridgeTests {
         #expect(!model.workspaces.contains { $0.id == workspace.id })
     }
 }
+
+extension LocalBridgeTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"] != nil))
+    @MainActor func handsGridBackToDesktop() async throws {
+        let port = try #require(ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init))
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        let source = TestServerSource(profile: .init(name: "Loopback", origin: origin))
+        let model = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        await model.connect()
+        defer { model.disconnect() }
+        let name = "Grid-\(UUID())"
+        try await model.createWorkspace(title: name)
+        let workspace = try #require(model.workspaces.first { $0.title == name })
+        let desktop = try ThyraConnection(origin: origin)
+        do {
+            let pane = try #require(workspace.tabs.first?.panes.first)
+            try await desktop.connect()
+            let scope = try await desktop.context()
+            let frames = await desktop.subscribe(UUID(), frames: true, terminal: pane.id)
+            _ = try await desktop.call(.terminalAttach, ThyraRPC.TerminalAttachParams(
+                terminal_id: pane.id, pane_id: pane.paneID, cols: 240, rows: 62),
+                as: ThyraRPC.TerminalAttachResult.self, in: scope)
+            let tablet = ThyraSessionProvider(source: source).connection(for: source.profile.id)
+            let session = try ThyraSession(descriptor: .init(kind: .thyra, target: pane.id, title: name), connection: tablet)
+            try await session.start(size: .default)
+            await session.resize(.init(columns: 96, rows: 36))
+            await session.setActive(true)
+            try await Self.waitForFrame(frames, width: 96, following: true)
+            await session.resize(.init(columns: 73, rows: 26))
+            try await Self.waitForFrame(frames, width: 73, following: true)
+            // A second scene shares the socket. Its departure must restore
+            // the first scene's size without giving the pane to the desktop.
+            let second = try ThyraSession(descriptor: session.descriptor, connection: tablet)
+            await second.setActive(true)
+            try await second.start(size: .init(columns: 88, rows: 32))
+            try await Self.waitForFrame(frames, width: 88, following: true)
+            await session.resize(.init(columns: 74, rows: 28))
+            await second.close()
+            try await Self.waitForFrame(frames, width: 74, following: true)
+            await session.send(Data(" ".utf8))
+            await session.setActive(false)
+            let reply = try await desktop.call(.terminalResize, ThyraRPC.TerminalResizeParams(
+                cols: 240, rows: 62, terminal_id: pane.id), as: ThyraRPC.TerminalResizeResult.self, in: scope)
+            #expect(reply.skipped != true)
+            try await Self.waitForFrame(frames, width: 240, following: false)
+            await session.setActive(true)
+            try await Self.waitForFrame(frames, width: 74, following: true)
+            await session.close()
+        } catch {
+            await desktop.close()
+            try? await model.closeWorkspace(workspace.id)
+            throw error
+        }
+        await desktop.close()
+        try await model.closeWorkspace(workspace.id)
+    }
+
+    private static func waitForFrame(_ frames: AsyncStream<ThyraConnection.Update>, width: Int, following: Bool) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for await update in frames {
+                    if case .push(.frameMessage(let message)) = update,
+                       message.terminal.width == width, (message.terminal.follow == true) == following { return }
+                }
+                throw ThyraClient.Failure.disconnected
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(6))
+                throw ThyraClient.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+}

@@ -430,6 +430,7 @@ public actor ThyraConnection {
                 _ = BridgeDiagnostics.report(error, operation: "server push")
                 return
             }
+            observeDisplay(push)
             publish(.push(push))
             if let event = push.event, event.hasPrefix("connections.") || event.hasPrefix("connection.") ||
                 (event == "session.resync_required" && push.connection_id == hello?.default_connection_id) {
@@ -453,6 +454,10 @@ public actor ThyraConnection {
         guard token == epoch else { throw Failure.disconnected }
         let result = try await call(.bridgePing, ThyraRPC.BridgePingParams(), as: ThyraRPC.BridgePingResult.self)
         guard result.ok else { throw Failure.unexpectedResponse }
+        // One presence lease covers all displays on this socket.
+        if let pane = attachments.values.first(where: { $0.display.tookDisplay })?.display.pane {
+            _ = try? await updatePresence(pane, in: context())
+        }
     }
 
     /// Discards the suspended socket and establishes a fresh generation for every live viewer.
