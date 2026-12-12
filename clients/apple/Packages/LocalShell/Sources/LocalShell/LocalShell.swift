@@ -56,7 +56,9 @@ public actor LocalShellSession: TerminalSession {
   private var raw = false
   private var inputEOF = false
   private var reading: CheckedContinuation<Data?, Never>?
-  private var previousCR = false
+  private var frame = TerminalFrame()
+  private var flushTask: Task<Void, Never>?
+  private var primaryPrompt: String?
 
   public init(provider: LocalShellProvider, descriptor: SessionDescriptor) throws {
     self.provider = provider
@@ -95,6 +97,7 @@ public actor LocalShellSession: TerminalSession {
   public func close() { finish(code: nil) }
   private func finish(code: Int32?) {
     guard !closed else { return }
+    flushFrame()
     closed = true
     job?.cancel()
     job = nil
@@ -107,24 +110,31 @@ public actor LocalShellSession: TerminalSession {
   }
   private func write(_ text: String) { output.yield(.output(Data(text.utf8))) }
   private func redraw() {
-    let ps = job != nil ? "" : continuation.isEmpty ? prompt(for: state) : "> "
+    if primaryPrompt == nil { primaryPrompt = prompt(for: state) }
+    let ps = job != nil ? "" : continuation.isEmpty ? primaryPrompt ?? "" : "> "
     write(editor.render(prompt: ps, columns: size.columns))
   }
 
   public func send(_ data: Data) {
     guard started, !closed else { return }
-    for byte in data {
-      if job != nil && byte == 3 {
+    // Paste whole runs. Drain before Ctrl-C so it can interrupt a command submitted
+    // earlier in this same packet.
+    var start = data.startIndex
+    for index in data.indices where data[index] == 3 {
+      pending.append(data[start..<index])
+      drain()
+      if job != nil {
         pending.removeAll()
         job?.cancel()
-        reading?.resume(returning: nil)
-        reading = nil
+        deliver(nil)
+        flushFrame()
         write("^C\r\n")
       } else {
-        pending.append(byte)
+        pending.append(3)
       }
-      if byte == 13 || byte == 10 || byte == 4 { drain() }
+      start = index + 1
     }
+    pending.append(data[start...])
     drain()
   }
 
@@ -135,6 +145,11 @@ public actor LocalShellSession: TerminalSession {
         let byte = pending.removeFirst()
         deliver(Data([byte]))
         break
+      }
+      if let run = decoder.takePrintableRun(&pending) {
+        editor.before += run
+        changed = true
+        continue
       }
       let byte = pending.removeFirst()
       for key in decoder.feed(byte) {
@@ -190,6 +205,7 @@ public actor LocalShellSession: TerminalSession {
   }
   private func read(_ id: UUID) async -> Data? {
     guard jobID == id, !inputEOF, !Task.isCancelled, reading == nil else { return nil }
+    flushFrame()
     return await withTaskCancellationHandler {
       await withCheckedContinuation {
         reading = $0
@@ -205,15 +221,26 @@ public actor LocalShellSession: TerminalSession {
     raw = value
   }
   private func display(_ bytes: Data, id: UUID) async throws {
+    guard !bytes.isEmpty else { return }
     try await output.ready()
     guard jobID == id else { throw CancellationError() }
-    var result = Data()
-    for byte in bytes {
-      if byte == 10 && !previousCR { result.append(13) }
-      result.append(byte)
-      previousCR = byte == 13
+    frame.append(bytes)
+    if frame.full {
+      flushFrame()
+    } else if flushTask == nil {
+      // At most one display interval on a 120 Hz iPad. Flush synchronously at
+      // keyboard reads and prompt/exit boundaries, even for very short commands.
+      flushTask = Task {
+        try? await Task.sleep(for: .milliseconds(8))
+        if !Task.isCancelled { flushFrame() }
+      }
     }
-    if !result.isEmpty { output.yield(.output(result)) }
+  }
+
+  private func flushFrame() {
+    flushTask?.cancel()
+    flushTask = nil
+    if let data = frame.take() { output.yield(.output(data)) }
   }
 
   private func submit(_ line: String) {
@@ -243,7 +270,7 @@ public actor LocalShellSession: TerminalSession {
     let id = UUID()
     jobID = id
     inputEOF = false
-    previousCR = false
+    frame = TerminalFrame()
     let keyboard = ShellInput { [weak self] in await self?.read(id) }
     let screen = ShellOutput(isTerminal: true) { [weak self] bytes in
       try await self?.display(bytes, id: id)
@@ -268,6 +295,8 @@ public actor LocalShellSession: TerminalSession {
 
   private func completed(_ result: ShellState, id: UUID) {
     guard jobID == id, !closed else { return }
+    flushFrame()
+    primaryPrompt = nil
     state = result
     job = nil
     jobID = nil

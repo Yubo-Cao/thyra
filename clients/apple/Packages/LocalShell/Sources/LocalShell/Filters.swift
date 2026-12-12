@@ -63,15 +63,24 @@ func registerFilters(_ r: inout AppletRegistry) {
         let input = try c.input(arg)
         var counts = [Int](repeating: 0, count: 4)
         var inWord = false
+        let countLines = flags.contains("l")
+        let full = flags.contains("w") || flags.contains("m")
         while let data = try await input.read() {
-          for b in data {
-            let space = b == 32 || (9...13).contains(b)
-            if !space && !inWord { counts[1] += 1 }
-            inWord = !space
-            if b == 10 { counts[0] += 1 }
-            if b & 0xc0 != 128 { counts[2] += 1 }
-          }
           counts[3] += data.count
+          if !full && !countLines { continue }
+          data.withUnsafeBytes { bytes in
+            var lines = 0
+            for byte in bytes { lines += byte == 10 ? 1 : 0 }
+            counts[0] += lines
+            if full {
+              for byte in bytes {
+                let space = byte == 32 || (9...13).contains(byte)
+                if !space && !inWord { counts[1] += 1 }
+                inWord = !space
+                if byte & 0xc0 != 128 { counts[2] += 1 }
+              }
+            }
+          }
         }
         for i in totals.indices { totals[i] += counts[i] }
         try await report(counts, o.args.isEmpty ? nil : arg)
@@ -143,22 +152,35 @@ func registerFilters(_ r: inout AppletRegistry) {
       let a = try byteSet(o.args[0])
       let b = try o.args.count == 2 ? byteSet(o.args[1]) : []
       guard o.args.count == 1 || !b.isEmpty else { throw ShellFailure("empty replacement set") }
-      let set = Set(a)
-      let squeeze = Set(b.isEmpty ? a : b)
+      let delete = o.flags.contains("d")
+      var deleted = Array(repeating: false, count: 256)
+      var squeezed = deleted
+      if delete { for byte in a { deleted[Int(byte)] = true } }
+      if o.flags.contains("s") {
+        for byte in b.isEmpty ? a : b { squeezed[Int(byte)] = true }
+      }
       var table = Array(UInt8.min...UInt8.max)
       var previous: UInt8?
-      for (i, byte) in a.enumerated() where !b.isEmpty { table[Int(byte)] = b[min(i, b.count - 1)] }
+      if !delete && !b.isEmpty {
+        for (i, byte) in a.enumerated() { table[Int(byte)] = b[min(i, b.count - 1)] }
+      }
       while let data = try await c.stdin.read() {
-        var out = Data()
-        for byte in data {
-          if o.flags.contains("d") && set.contains(byte) { continue }
-          let mapped = o.flags.contains("d") ? byte : table[Int(byte)]
-          if !(o.flags.contains("s") && previous == mapped && squeeze.contains(mapped)) {
-            out.append(mapped)
+        var out = Data(count: data.count)
+        let length = out.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
+          data.withUnsafeBytes { source in
+            var index = 0
+            for byte in source where !deleted[Int(byte)] {
+              let mapped = table[Int(byte)]
+              if previous == mapped && squeezed[Int(mapped)] { continue }
+              dest[index] = mapped
+              index += 1
+              previous = mapped
+            }
+            return index
           }
-          previous = mapped
         }
-        try await c.stdout.write(out)
+        out.count = length
+        if !out.isEmpty { try await c.stdout.write(out) }
       }
     case "tee":
       let o = try Options(args, flags: "a")

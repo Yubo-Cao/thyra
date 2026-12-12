@@ -15,6 +15,19 @@ struct KeyDecoder {
   private var needed = 0
   private var afterCR = false
   private var pasting = false
+  mutating func takePrintableRun(_ bytes: inout Data) -> String? {
+    guard escape.isEmpty, utf8.isEmpty, let first = bytes.first, (32...126).contains(first) else {
+      return nil
+    }
+    afterCR = false
+    let count = bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+      raw.firstIndex(where: { !(32...126).contains($0) }) ?? raw.count
+    }
+    let text = String(decoding: bytes.prefix(count), as: UTF8.self)
+    bytes.removeFirst(count)
+    return text
+  }
+
   mutating func feed(_ byte: UInt8) -> [EditKey] {
     if afterCR {
       afterCR = false
@@ -148,6 +161,13 @@ struct LineEditor {
   /// A horizontal viewport avoids terminal autowrap and stale rows after a resize.
   func render(prompt: String, columns: Int) -> String {
     let width = max(1, min(8192, columns) - 1)
+    if after.isEmpty && before.utf8.allSatisfy({ (32...126).contains($0) })
+      && prompt.utf8.allSatisfy({ (32...126).contains($0) })
+    {
+      let line = prompt + before
+      let visible = String(decoding: line.utf8.suffix(width), as: UTF8.self)
+      return "\r" + visible + "\u{1b}[K"
+    }
     let left = printable(prompt + before)
     var leftWidth = 0
     var rightWidth = 0
@@ -169,7 +189,8 @@ struct LineEditor {
 }
 
 func printable(_ s: String) -> String {
-  String(
+  if s.utf8.allSatisfy({ (32...126).contains($0) }) { return s }
+  return String(
     s.unicodeScalars.map {
       $0.value < 32 || (127...159).contains($0.value) ? Character(" ") : Character($0)
     })

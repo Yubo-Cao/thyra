@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SessionKit
 
@@ -10,7 +11,7 @@ public struct ShellInput: Sendable {
   static func file(_ handle: FileHandle) -> Self {
     Self {
       try Task.checkCancellation()
-      return try handle.read(upToCount: 32 * 1024)
+      return try handle.read(upToCount: 128 * 1024)
     }
   }
 
@@ -117,7 +118,12 @@ struct LineReader {
       try Task.checkCancellation()
       if offset < buffer.endIndex {
         let tail = buffer[offset...]
-        let newline = tail.firstIndex(of: 10)
+        let newline = tail.withUnsafeBytes { bytes -> Int? in
+          guard let start = bytes.baseAddress, let match = memchr(start, 10, bytes.count) else {
+            return nil
+          }
+          return offset + start.distance(to: match)
+        }
         let end = newline.map { $0 + 1 } ?? buffer.endIndex
         guard end - offset <= (64 << 20) - line.count else {
           throw ShellFailure("line exceeds 64 MiB")
