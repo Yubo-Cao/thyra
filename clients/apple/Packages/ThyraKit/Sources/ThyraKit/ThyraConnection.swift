@@ -48,7 +48,7 @@ public actor ThyraConnection {
         func value<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
             var iterator = stream.makeAsyncIterator()
             guard let value = try await iterator.next() else { throw Failure.disconnected }
-            return try convert(value)
+            return try ListCompatibility.decode(type, from: value)
         }
     }
     private struct Pending {

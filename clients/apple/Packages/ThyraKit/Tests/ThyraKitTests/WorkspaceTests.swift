@@ -27,3 +27,31 @@ struct WorkspaceTests {
         #expect(tree.first?.tabs.last?.panes.first?.state == "idle")
     }
 }
+
+extension WorkspaceTests {
+    @Test func acceptsFractionalFileTimesAndLegacyListMetadata() throws {
+        let raw = Data(#"""
+        {"agents":[{"pane_id":"p","terminal_id":"t","workspace_id":"w","tab_id":"tab",
+         "focused":true,"agent_status":"new-status","last_activity_at":1797037802773.0818,
+         "revision":1,"extension":true}]}
+        """#.utf8)
+        let value = try JSONDecoder().decode(ThyraProtocol.Value.self, from: raw)
+        let agents = try ListCompatibility.decode(ThyraRPC.AgentListResult.self, from: value)
+        #expect(agents.agents.first?.last_activity_at == 1797037802773)
+        #expect(agents.agents.first?.agent_status == "new-status")
+        let panes = try ListCompatibility.decode(ThyraRPC.PaneListResult.self, from: .object([
+            "panes": .array([.object(["pane_id": .number(3), "terminal_id": .string("t"),
+                "workspace_id": .string("w"), "tab_id": .number(7), "revision": .string("2")])])
+        ]))
+        #expect(panes.panes.first?.pane_id == "3")
+        #expect(panes.panes.first?.revision == 2)
+        let workspace = try ListCompatibility.decode(ThyraRPC.WorkspaceListResult.self, from: .object([
+            "workspaces": .array([.object(["workspace_id": .number(12), "access": .string("future")])])
+        ]))
+        #expect(workspace.workspaces.first?.label == "12")
+        #expect(workspace.workspaces.first?.access?.rawValue == "future")
+        #expect(throws: DecodingError.self) {
+            try ListCompatibility.decode(ThyraRPC.TabListResult.self, from: .object(["tabs": .array([.object([:])])]))
+        }
+    }
+}
