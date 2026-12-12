@@ -86,3 +86,36 @@ private actor Transcript {
   try await log.until { text, code in text.contains("\r\nokay\r\n") && code == 0 }
   await consumer.value
 }
+
+@Test func outputArrivesWhileCommandIsStillRunning() async throws {
+  let home = try Home()
+  let session = try LocalShellSession(
+    provider: .init(home: home.url), descriptor: .init(kind: .local, title: "Shell"))
+  let log = Transcript()
+  let consumer = Task { await log.consume(session.events) }
+  try await session.start(size: .default)
+  await session.send(Data("echo ready; sleep 999\r".utf8))
+  try await log.until { text, _ in text.hasSuffix("\r\nready\r\n") }
+  await session.send(Data("\u{3}PS1='changed$ '\recho next\rexit\r".utf8))
+  try await log.until { _, code in code == 0 }
+  await consumer.value
+  let text = await log.text
+  #expect(text.contains("changed$ "))
+  #expect(text.contains("\r\nnext\r\n"))
+}
+
+@Test func completionUsesDirectoryTypeWithoutFollowingLinks() async throws {
+  let home = try Home()
+  try FileManager.default.createDirectory(
+    at: home.url.appendingPathComponent("New Folder"), withIntermediateDirectories: false)
+  try home.put("nested\n", "New Folder/inside")
+  let session = try LocalShellSession(
+    provider: .init(home: home.url), descriptor: .init(kind: .local, title: "Shell"))
+  let log = Transcript()
+  let consumer = Task { await log.consume(session.events) }
+  try await session.start(size: .default)
+  await session.send(Data("cat New\tins\t\rexit\r".utf8))
+  try await log.until { _, code in code == 0 }
+  await consumer.value
+  #expect(await log.text.contains("\r\nnested\r\n"))
+}

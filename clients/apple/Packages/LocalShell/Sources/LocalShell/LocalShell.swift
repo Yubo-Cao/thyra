@@ -66,7 +66,7 @@ public actor LocalShellSession: TerminalSession {
     files = try ShellFiles(home: provider.home, grants: provider.grantedDirectories)
     if let cwd = descriptor.target {
       state.cwd = try files.path(cwd, from: "/")
-      _ = try files.list(state.cwd)
+      _ = try files.directory(state.cwd)
       state.vars["PWD"] = state.cwd
     }
     let queue = TerminalEvents()
@@ -317,27 +317,34 @@ public actor LocalShellSession: TerminalSession {
     let token = word.text
     var choices: [String] = []
     if word.command && !token.contains("/") {
-      choices = (provider.registry.names + builtinNames + Array(state.aliases.keys)).filter {
-        $0.hasPrefix(token)
-      }
+      let names = provider.registry.names + builtinNames + Array(state.aliases.keys)
+      choices = Array(Set(names.filter { $0.hasPrefix(token) }))
     } else {
       let base = token.lastIndex(of: "/").map { String(token[...$0]) } ?? ""
       let fragment = String(token.dropFirst(base.count))
       let dir = base.hasPrefix("~/") ? String(base.dropFirst()) : base.isEmpty ? "." : base
-      if let path = try? files.path(dir, from: state.cwd), let entries = try? files.list(path) {
-        choices = entries.filter {
-          $0.hasPrefix(fragment) && (!$0.hasPrefix(".") || fragment.hasPrefix("."))
-        }.map {
-          base + $0 + ((try? files.info(join(path, $0)).directory) == true ? "/" : "")
+      if let path = try? files.path(dir, from: state.cwd) {
+        do {
+          let directory = try files.directory(path)
+          while let entry = try directory.next() {
+            if entry.name.hasPrefix(fragment)
+              && (!entry.name.hasPrefix(".") || fragment.hasPrefix("."))
+            {
+              choices.append(base + entry.name + (entry.isDirectory ? "/" : ""))
+            }
+          }
+        } catch {
+          output.yield(.bell)
+          return
         }
       }
     }
-    choices = Array(Set(choices)).sorted()
+    choices.sort()
     guard let first = choices.first else {
       output.yield(.bell)
       return
     }
-    let common = choices.dropFirst().reduce(first) { $0.commonPrefix(with: $1) }
+    let common = first.commonPrefix(with: choices.last ?? first)
     let extra = common.dropFirst(token.count)
     if choices.count == 1 || !extra.isEmpty {
       editor.before = String(prefix[..<word.start]) + word.encoded(common)

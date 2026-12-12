@@ -320,7 +320,7 @@ struct Interpreter: Sendable {
       guard args.count <= 1 else { throw ShellFailure("too many arguments") }
       let dir = try runtime.files.path(
         args.first == "-" ? state.vars["OLDPWD"] ?? "/" : args.first ?? "/", from: state.cwd)
-      _ = try runtime.files.list(dir)
+      _ = try runtime.files.directory(dir)
       state.vars["OLDPWD"] = state.cwd
       state.cwd = dir
       state.vars["PWD"] = dir

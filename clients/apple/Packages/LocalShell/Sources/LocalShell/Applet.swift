@@ -109,7 +109,11 @@ struct LineReader {
   private var buffer = Data()
   private var offset = 0
   private var eof = false
-  init(_ input: ShellInput) { self.input = input }
+  init(_ input: ShellInput, initial: Data = Data()) {
+    self.input = input
+    buffer = initial
+    offset = initial.startIndex
+  }
 
   /// Includes the newline, preserving unterminated last lines for byte-oriented filters.
   mutating func next() async throws -> Data? {

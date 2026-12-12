@@ -100,28 +100,17 @@ struct ShellFiles: Sendable {
     return FileInfo(raw: st)
   }
 
-  func list(_ path: String) throws -> [String] {
+  func directory(_ path: String) throws -> ShellDirectory {
     let (dir, name) = try parent(path)
     let fd = try checked(
       openat(dir.fileDescriptor, name, O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC), path)
-    guard let stream = fdopendir(fd) else {
-      let e = errno
-      Darwin.close(fd)
-      throw ShellFailure(errno: e, path: path)
-    }
-    defer { closedir(stream) }
-    var names: Set<String> = path == "/" ? Set(grants.keys) : []
-    while true {
-      errno = 0
-      guard let entry = readdir(stream) else {
-        if errno != 0 { throw ShellFailure(errno: errno, path: path) }
-        break
-      }
-      let name = withUnsafeBytes(of: &entry.pointee.d_name) {
-        String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
-      }
-      if name != ".", name != ".." { names.insert(name) }
-    }
+    return try ShellDirectory(fd: fd, path: path, mounts: path == "/" ? Set(grants.keys) : [])
+  }
+
+  func list(_ path: String) throws -> [String] {
+    let dir = try directory(path)
+    var names: [String] = []
+    while let entry = try dir.next() { names.append(entry.name) }
     return names.sorted()
   }
 
@@ -129,6 +118,12 @@ struct ShellFiles: Sendable {
 
   func file(_ path: String, _ access: Access = .read) throws -> FileHandle {
     let (dir, name) = try parent(path)
+    return try Self.openFile(dir, name: name, path: path, access: access).handle
+  }
+
+  fileprivate static func openFile(
+    _ dir: FileHandle, name: String, path: String, access: Access
+  ) throws -> (handle: FileHandle, size: Int64) {
     var flags = O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
     switch access {
     case .read: flags |= O_RDONLY
@@ -148,7 +143,7 @@ struct ShellFiles: Sendable {
     }
     if access == .truncate { try handle.truncate(atOffset: 0) }
     if access == .touch { _ = try checked(futimens(fd, nil), path) }
-    return handle
+    return (handle, st.st_size)
   }
 
   func mkdir(_ path: String) throws {
@@ -190,3 +185,89 @@ struct ShellFiles: Sendable {
 
 func join(_ dir: String, _ name: String) -> String { dir == "/" ? "/" + name : dir + "/" + name }
 func matches(_ pattern: String, _ name: String) -> Bool { fnmatch(pattern, name, 0) == 0 }
+
+/// One open directory per enumeration. Entries retain their pinned parent so stat and
+/// open need no additional path walks. Never trust d_type for access checks.
+final class ShellDirectory {
+  struct Entry: Sendable {
+    let name: String
+    let type: UInt8
+    fileprivate let parent: FileHandle?
+    fileprivate let directory: String
+    var path: String { join(directory, name) }
+    var isDirectory: Bool { type == DT_DIR }
+    var isRegular: Bool { type == DT_REG }
+
+    func info(_ files: ShellFiles) throws -> FileInfo {
+      guard let parent else { return try files.info(path) }
+      var st = stat()
+      if fstatat(parent.fileDescriptor, name, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+        throw ShellFailure(errno: errno, path: path)
+      }
+      return FileInfo(raw: st)
+    }
+
+    func lines() throws -> LineReader {
+      guard let parent else { throw ShellFailure(errno: EISDIR, path: path) }
+      let (handle, size) = try ShellFiles.openFile(parent, name: name, path: path, access: .read)
+      // The open descriptor was already statted. Read small files once, without a
+      // second 128 KiB allocation and read just to discover EOF.
+      if size > 0 && size <= 64 * 1024 {
+        let bytes = try handle.read(upToCount: Int(size)) ?? Data()
+        if bytes.count == size { return LineReader(.empty, initial: bytes) }
+        return LineReader(.file(handle), initial: bytes)
+      }
+      return LineReader(.file(handle))
+    }
+  }
+
+  private let handle: FileHandle
+  private let stream: UnsafeMutablePointer<DIR>
+  private let path: String
+  private let mounts: Set<String>
+  private var virtual: Set<String>.Iterator
+
+  fileprivate init(fd: Int32, path: String, mounts: Set<String>) throws {
+    handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    let copy = try checked(fcntl(fd, F_DUPFD_CLOEXEC, 0), path)
+    guard let stream = fdopendir(copy) else {
+      let code = errno
+      Darwin.close(copy)
+      throw ShellFailure(errno: code, path: path)
+    }
+    self.stream = stream
+    self.path = path
+    self.mounts = mounts
+    virtual = mounts.makeIterator()
+  }
+
+  deinit { closedir(stream) }
+
+  func next() throws -> Entry? {
+    try Task.checkCancellation()
+    if let name = virtual.next() {
+      return Entry(name: name, type: UInt8(DT_DIR), parent: nil, directory: path)
+    }
+    while true {
+      errno = 0
+      guard let item = readdir(stream) else {
+        if errno != 0 { throw ShellFailure(errno: errno, path: path) }
+        return nil
+      }
+      let length = Int(item.pointee.d_namlen)
+      let name = withUnsafeBytes(of: &item.pointee.d_name) {
+        String(decoding: $0.prefix(length), as: UTF8.self)
+      }
+      if name == "." || name == ".." || mounts.contains(name) { continue }
+      var type = item.pointee.d_type
+      if type == DT_UNKNOWN {
+        var st = stat()
+        if fstatat(handle.fileDescriptor, name, &st, AT_SYMLINK_NOFOLLOW) != 0 {
+          throw ShellFailure(errno: errno, path: join(path, name))
+        }
+        type = UInt8((st.st_mode & S_IFMT) >> 12)
+      }
+      return Entry(name: name, type: type, parent: handle, directory: path)
+    }
+  }
+}

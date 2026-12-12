@@ -16,6 +16,23 @@ func walk(
     }
   }
 }
+/// Stream descendants in filesystem order. Keep only pending subdirectories, not
+/// every path in the tree or one open descriptor per level of nesting.
+func descendants(
+  of root: String, files: ShellFiles, maxDepth: Int = .max,
+  visit: (ShellDirectory.Entry) async throws -> Void
+) async throws {
+  guard maxDepth > 0 else { return }
+  var pending = [(root, 1)]
+  while let (path, depth) = pending.popLast() {
+    let directory = try files.directory(path)
+    while let entry = try directory.next() {
+      try await visit(entry)
+      if entry.isDirectory && depth < maxDepth { pending.append((entry.path, depth + 1)) }
+    }
+  }
+}
+
 private func humanSize(_ n: Int64) -> String {
   var x = Double(n)
   var unit = 0
@@ -49,42 +66,51 @@ func registerFiles(_ r: inout AppletRegistry) {
     case "ls":
       let o = try Options(args, flags: "lahR1")
       var first = true
-      func entry(_ path: String, name: String) async throws {
+      let long = o.flags.contains("l")
+      let recursive = o.flags.contains("R")
+      let all = o.flags.contains("a")
+      var lastDate: (time_t, String)?
+      func entry(_ name: String, _ info: FileInfo?) async throws {
         var line = ""
-        if o.flags.contains("l") {
-          let info = try fs.info(path)
+        if long, let info {
           let size = o.flags.contains("h") ? humanSize(info.size) : "\(info.size)"
-          let date = Date(timeIntervalSince1970: Double(info.raw.st_mtimespec.tv_sec))
+          let seconds = info.raw.st_mtimespec.tv_sec
+          if lastDate?.0 != seconds {
+            lastDate = (seconds, Date(timeIntervalSince1970: Double(seconds)).ISO8601Format())
+          }
           line =
-            "\(modeString(info)) \(info.raw.st_nlink) \(info.raw.st_uid) \(info.raw.st_gid) \(size) \(date.ISO8601Format()) "
+            "\(modeString(info)) \(info.raw.st_nlink) \(info.raw.st_uid) \(info.raw.st_gid) \(size) \(lastDate?.1 ?? "") "
         }
         try await c.stdout.print(line + printable(name) + "\n")
       }
       for arg in o.args.isEmpty ? ["."] : o.args {
         let root = try c.path(arg)
-        if try !fs.info(root).directory {
-          try await entry(root, name: arg)
+        let info = try fs.info(root)
+        if !info.directory {
+          try await entry(arg, info)
           continue
         }
         var stack = [root]
         while let dir = stack.popLast() {
           try Task.checkCancellation()
-          if o.args.count > 1 || o.flags.contains("R") {
+          if o.args.count > 1 || recursive {
             try await c.stdout.print((first ? "" : "\n") + printable(dir) + ":\n")
             first = false
           }
-          let names = try fs.list(dir).filter { o.flags.contains("a") || !$0.hasPrefix(".") }
-          if o.flags.contains("a") {
-            try await entry(dir, name: ".")
-            try await entry(dir == "/" ? "/" : fs.path("..", from: dir), name: "..")
+          let directory = try fs.directory(dir)
+          var entries: [ShellDirectory.Entry] = []
+          while let item = try directory.next() {
+            if all || !item.name.hasPrefix(".") { entries.append(item) }
           }
-          var children: [String] = []
-          for name in names {
-            let path = join(dir, name)
-            try await entry(path, name: name)
-            if o.flags.contains("R"), try fs.info(path).directory { children.append(path) }
+          entries.sort { $0.name < $1.name }
+          if all {
+            try await entry(".", long ? fs.info(dir) : nil)
+            try await entry("..", long ? fs.info(dir == "/" ? "/" : fs.path("..", from: dir)) : nil)
           }
-          stack += children.reversed()
+          for item in entries { try await entry(item.name, long ? item.info(fs) : nil) }
+          if recursive {
+            for item in entries.reversed() where item.isDirectory { stack.append(item.path) }
+          }
         }
       }
     case "touch", "mkdir", "rmdir", "rm":
@@ -228,14 +254,25 @@ func registerFiles(_ r: inout AppletRegistry) {
         }
       }
       let path = try c.path(root)
-      try await walk(path, files: fs, maxDepth: depth) { p, info, _ in
-        let basename = (p as NSString).lastPathComponent
-        guard pattern.map({ matches($0, basename) }) ?? true,
-          type == nil || type == (info.directory ? "d" : info.regular ? "f" : "l")
-        else { return }
-        let suffix = p == path ? "" : String(p.dropFirst(path == "/" ? 0 : path.count))
-        try await c.stdout.print(
-          (root == "/" ? (suffix.isEmpty ? "/" : suffix) : root + suffix) + "\n")
+      let info = try fs.info(path)
+      func wanted(_ name: String, directory: Bool, regular: Bool) -> Bool {
+        (pattern.map { matches($0, name) } ?? true)
+          && (type == nil || type == (directory ? "d" : regular ? "f" : "l"))
+      }
+      if wanted(
+        (path as NSString).lastPathComponent, directory: info.directory, regular: info.regular)
+      {
+        try await c.stdout.print(root + "\n")
+      }
+      if info.directory {
+        let offset = path == "/" ? 0 : path.count
+        try await descendants(of: path, files: fs, maxDepth: depth) { item in
+          guard wanted(item.name, directory: item.isDirectory, regular: item.isRegular) else {
+            return
+          }
+          let suffix = item.path.dropFirst(offset)
+          try await c.stdout.print((root == "/" ? "" : root) + suffix + "\n")
+        }
       }
     default: break
     }

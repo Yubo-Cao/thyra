@@ -281,16 +281,25 @@ func grep(_ args: [String], _ c: AppletContext) async throws -> Int {
   }
   let re = try shellRegex(
     pattern: pattern, options: o.flags.contains("i") ? .caseInsensitive : [])
+  let literal =
+    !o.flags.contains("i") && !pattern.isEmpty
+      && pattern.utf8.allSatisfy { (32...126).contains($0) && !"^$.*+?()[]{}|\\".utf8.contains($0) }
+    ? Data(pattern.utf8) : nil
   var found = false
-  func search(_ input: ShellInput, _ label: String) async throws {
-    var reader = LineReader(input)
+  func search(_ source: LineReader, _ label: String) async throws {
+    var reader = source
     var n = 0
     var count = 0
     let prefix = files.count > 1 || o.flags.contains("r") ? "\(label):" : ""
     while let data = try await reader.next() {
       n += 1
-      let line = lineText(data)
-      let hit = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+      let hit: Bool
+      if let literal {
+        hit = data.range(of: literal) != nil
+      } else {
+        let line = lineText(data)
+        hit = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
+      }
       if hit == o.flags.contains("v") { continue }
       found = true
       count += 1
@@ -299,18 +308,41 @@ func grep(_ args: [String], _ c: AppletContext) async throws -> Int {
         return
       }
       if !o.flags.contains("c") {
-        try await c.stdout.print(prefix + (o.flags.contains("n") ? "\(n):" : "") + line + "\n")
+        try await c.stdout.print(
+          prefix + (o.flags.contains("n") ? "\(n):" : "") + lineText(data) + "\n")
       }
     }
     if o.flags.contains("c") { try await c.stdout.print(prefix + "\(count)\n") }
   }
   for arg in files.isEmpty ? [o.flags.contains("r") ? "." : "-"] : Array(files) {
     if arg != "-", o.flags.contains("r"), try c.files.info(c.path(arg)).directory {
-      try await walk(c.path(arg), files: c.files) { path, info, _ in
-        if info.regular { try await search(c.inputFile(path), path) }
+      // Overlap small disk reads, then emit matches in traversal order. At most eight
+      // open files or 512 KiB of initial data are retained, even on a large mount.
+      var batch: [ShellDirectory.Entry] = []
+      func flush() async throws {
+        guard !batch.isEmpty else { return }
+        let inputs = try await withThrowingTaskGroup(of: (Int, LineReader).self) { group in
+          for (index, entry) in batch.enumerated() {
+            group.addTask {
+              try Task.checkCancellation()
+              return (index, try entry.lines())
+            }
+          }
+          var inputs: [(Int, LineReader)] = []
+          for try await input in group { inputs.append(input) }
+          return inputs.sorted { $0.0 < $1.0 }
+        }
+        for (index, input) in inputs { try await search(input, batch[index].path) }
+        batch.removeAll(keepingCapacity: true)
       }
+      try await descendants(of: c.path(arg), files: c.files) { item in
+        guard item.isRegular else { return }
+        batch.append(item)
+        if batch.count == 8 { try await flush() }
+      }
+      try await flush()
     } else {
-      try await search(c.input(arg), arg)
+      try await search(LineReader(c.input(arg)), arg)
     }
   }
   return found ? 0 : 1
