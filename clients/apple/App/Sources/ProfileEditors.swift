@@ -1,5 +1,6 @@
 import SessionKit
 import SwiftUI
+import ThyraKit
 import UniformTypeIdentifiers
 
 extension String {
@@ -35,10 +36,13 @@ struct ServerEditor: View {
                 TextField("https://server.example.com", text: $origin).keyboardType(.URL).codeInput()
             }
             Section("Authentication") {
-                Toggle("Use Session Cookie", isOn: $server.usesAuthCookie)
+                Toggle("Use Manual Session Cookie", isOn: $server.usesAuthCookie)
                 if server.usesAuthCookie {
                     SecureField(original.usesAuthCookie ? "Replace saved cookie" : "name=value", text: $cookie)
                         .codeInput()
+                } else if let url = Self.parseOrigin(origin), TailnetSignIn.supports(url) {
+                    Label("Sign in automatically with Tailscale", systemImage: "lock.shield")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             if model.settings.value.servers.contains(where: { $0.id == server.id }) {
@@ -56,6 +60,7 @@ struct ServerEditor: View {
         .confirmationDialog("Delete \(original.name)?", isPresented: $deleting) {
             Button("Delete Server", role: .destructive) {
                 do {
+                    try model.credentials.secrets.set(nil, for: SecretStore.tailnet(original))
                     try model.credentials.secrets.set(nil, for: SecretStore.cookie(original))
                     if model.settings.edit({ $0.servers.removeAll { $0.id == server.id } }) { model.panel = nil }
                 } catch { model.error = error.localizedDescription }
@@ -69,6 +74,9 @@ struct ServerEditor: View {
         do {
             if server.usesAuthCookie && !cookie.isEmpty {
                 try model.credentials.secrets.set(Data(cookie.utf8), for: SecretStore.cookie(server))
+            }
+            if server.usesAuthCookie || original.origin != url {
+                try model.credentials.secrets.set(nil, for: SecretStore.tailnet(original))
             }
             if !server.usesAuthCookie || original.origin != url {
                 try model.credentials.secrets.set(nil, for: SecretStore.cookie(original))

@@ -168,6 +168,12 @@ private final class SessionRoute: SSHProfileSource, ThyraServerSource {
     func prompt(_ request: SSHPrompt) async -> String? { await source.prompt(request) }
     func confirmHostKey(_ request: HostKeyConfirmation) async -> Bool { await source.confirmHostKey(request) }
     func authCookie(serverID: UUID) async -> String? { await source.authCookie(serverID: serverID) }
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session? {
+        try await source.tailnetSession(for: server)
+    }
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {
+        try await source.saveTailnetSession(session, for: server)
+    }
     func open(_ descriptor: SessionDescriptor) { window?.open(descriptor) }
 }
 
@@ -319,5 +325,21 @@ extension SessionDescriptor {
     }
     static func pane(_ pane: ThyraWorkspaceModel.Pane, server: ThyraServerProfile) -> Self {
         .init(kind: .thyra, profileID: server.id, target: pane.id, title: pane.title)
+    }
+}
+
+extension SecretStore {
+    static func tailnet(_ server: ThyraServerProfile) -> String { "tailnet/" + cookie(server) }
+}
+
+extension Credentials {
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session? {
+        guard let data = try secrets.data(SecretStore.tailnet(server)) else { return nil }
+        return try? JSONDecoder().decode(TailnetSignIn.Session.self, from: data)
+    }
+
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {
+        guard settings.value.servers.contains(server) else { throw ThyraClient.Failure.unknownConnection }
+        try secrets.set(try session.map { try JSONEncoder().encode($0) }, for: SecretStore.tailnet(server))
     }
 }

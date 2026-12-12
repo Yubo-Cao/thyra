@@ -62,7 +62,7 @@ public actor ThyraConnection {
         var sent: CheckedContinuation<Void, any Error>?
     }
 
-    private let endpoint: @Sendable () async throws -> (URL, String?)
+    private let endpoint: @Sendable (_ refresh: Bool) async throws -> (origin: URL, cookie: String?, renewable: Bool)
     private let session: URLSession
     private let options: Options
     private let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
@@ -85,17 +85,34 @@ public actor ThyraConnection {
     var inputs: [String: InputLane] = [:]
 
     public init(serverID: UUID, source: any ThyraServerSource) {
-        endpoint = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCache = nil
+        config.urlCredentialStorage = nil
+        let network = URLSession(configuration: config, delegate: BridgeNetworkDelegate(), delegateQueue: nil)
+        session = network
+        endpoint = { refresh in
             guard let profile = await source.server(id: serverID) else { throw Failure.unknownConnection }
-            return (profile.origin, await source.authCookie(serverID: serverID))
+            if !profile.usesAuthCookie, TailnetSignIn.supports(profile.origin) {
+                if !refresh, let cached = try await source.tailnetSession(for: profile), cached.valid {
+                    return (profile.origin, cached.cookie, true)
+                }
+                if refresh { try await source.saveTailnetSession(nil, for: profile) }
+                let signedIn = try await TailnetSignIn.signIn { try await network.data(for: $0) }
+                try Task.checkCancellation()
+                try await source.saveTailnetSession(signedIn, for: profile)
+                return (profile.origin, signedIn.cookie, false)
+            }
+            let cookie = await source.authCookie(serverID: serverID)
+            guard await source.server(id: serverID) == profile else { throw Failure.unknownConnection }
+            return (profile.origin, cookie, false)
         }
-        session = URLSession(configuration: .ephemeral)
         options = Options()
     }
 
     init(origin: URL, cookie: String? = nil, session: URLSession = .shared, options: Options = Options()) throws {
         _ = try Self.upgrade(origin: origin, cookie: cookie, nonce: "")
-        endpoint = { (origin, cookie) }
+        endpoint = { _ in (origin, cookie, false) }
         self.session = session
         self.options = options
     }
@@ -173,16 +190,32 @@ public actor ThyraConnection {
         return try await task.value
     }
 
+    private func open(_ token: UUID, refresh: Bool = false) async throws -> (URLSessionWebSocketTask, ThyraRPC.BridgeHello) {
+        let (origin, cookie, renewable) = try await endpoint(refresh)
+        guard token == epoch else { throw Failure.disconnected }
+        let request = try Self.upgrade(origin: origin, cookie: cookie, nonce: nonce)
+        let socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = 32 * 1024 * 1024
+        self.socket = socket
+        socket.resume()
+        do {
+            return (socket, try await Self.handshake(socket, timeout: options.handshakeTimeout))
+        } catch {
+            guard token == epoch else { throw Failure.disconnected }
+            let status = (socket.response as? HTTPURLResponse)?.statusCode
+            // URLSession can report a rejected upgrade as badServerResponse
+            // without exposing the HTTP status. Only retry a cached credential once.
+            if status == 401 || (status == nil && (error as? URLError)?.code == .badServerResponse) {
+                if renewable && !refresh { return try await open(token, refresh: true) }
+                if status == 401 { throw TailnetSignIn.Failure.signInRequired }
+            }
+            throw error
+        }
+    }
+
     private func establish(_ token: UUID) async throws -> ThyraRPC.BridgeHello {
         do {
-            let (origin, cookie) = try await endpoint()
-            guard token == epoch else { throw Failure.disconnected }
-            let request = try Self.upgrade(origin: origin, cookie: cookie, nonce: nonce)
-            let socket = session.webSocketTask(with: request)
-            socket.maximumMessageSize = 32 * 1024 * 1024
-            self.socket = socket
-            socket.resume()
-            let hello = try await Self.handshake(socket, timeout: options.handshakeTimeout)
+            let (socket, hello) = try await open(token)
             guard hello.hello, hello.bridge_protocol_version == 2, !hello.default_connection_id.isEmpty else {
                 throw Failure.invalidHello
             }

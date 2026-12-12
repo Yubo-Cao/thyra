@@ -6,6 +6,13 @@ import SessionKit
 public protocol ThyraServerSource: Sendable {
     func server(id: UUID) async -> ThyraServerProfile?
     func authCookie(serverID: UUID) async -> String?
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session?
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws
+}
+
+public extension ThyraServerSource {
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session? { nil }
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {}
 }
 
 /// Server profile IDs are stable across windows and their independently constructed sidebar models.
