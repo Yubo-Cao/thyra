@@ -2,52 +2,28 @@ import SessionKit
 import SwiftUI
 import ThyraKit
 
+@MainActor var sidebarRowHeight: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 38 : 29 }
+
 struct SourceIcon: View {
     let symbol: String
     var color: Color = .terminalAccent
     var body: some View {
-        Image(systemName: symbol).font(.system(size: 16, weight: .medium))
-            .foregroundStyle(color).frame(width: 34, height: 34)
-            .background(color.opacity(0.10), in: .rect(cornerRadius: 9))
+        Image(systemName: symbol).font(.subheadline.weight(.medium))
+            .foregroundStyle(color).frame(width: 20)
             .accessibilityHidden(true)
     }
 }
 
 struct Sidebar: View {
     let model: AppEnvironment
-    @State private var expanded: Set<UUID> = []
+
     var body: some View {
         List {
-            Section("Thyra Servers") {
-                ForEach(model.settings.value.servers) { server in
-                    DisclosureGroup(
-                        isExpanded: Binding(
-                            get: { expanded.contains(server.id) },
-                            set: { on in
-                                if on { expanded.insert(server.id) } else { expanded.remove(server.id) }
-                            })
-                    ) {
-                        if expanded.contains(server.id) { ServerTree(model: model, server: server) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                SourceIcon(symbol: "server.rack")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(server.name).font(.body.weight(.medium))
-                                    Text(server.origin.host ?? server.origin.absoluteString).font(.caption).foregroundStyle(
-                                        .secondary)
-                                }
-                            }
-                            .contentShape(Rectangle())
-                            if let tree = model.workspaces[server.id] {
-                                ServerStatus(tree: tree, fake: model.fake)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("server." + server.name)
-                    .contextMenu { Button("Edit Server", systemImage: "pencil") { model.panel = .server(server) } }
-                    .swipeActions { Button("Edit") { model.panel = .server(server) }.tint(.terminalAccent) }
-                }
+            ForEach(model.settings.value.servers) { server in
+                ServerRows(model: model, server: server)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
             Section("SSH Hosts") {
                 ForEach(model.settings.value.hosts) { host in
@@ -82,6 +58,7 @@ struct Sidebar: View {
                     }
                 }
             }
+            .listRowSeparator(.hidden)
             Section("On This Device") {
                 Button {
                     model.open(.localShell)
@@ -94,6 +71,7 @@ struct Sidebar: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("open.local")
             }
+            .listRowSeparator(.hidden)
             if !model.tabs.isEmpty {
                 Section("Open Sessions") {
                     ForEach(model.tabs) { tab in
@@ -113,10 +91,16 @@ struct Sidebar: View {
                         .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
                     }
                 }
+                .listRowSeparator(.hidden)
             }
         }
-        .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, sidebarRowHeight)
+        .font(.subheadline)
+        .listStyle(.plain)
+        .listSectionSpacing(.compact)
+        .scrollContentBackground(.hidden)
         .navigationTitle("Thyra")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("Settings", systemImage: "gearshape") { model.panel = .settings }.accessibilityIdentifier(
@@ -138,41 +122,40 @@ struct Sidebar: View {
     }
 }
 
-struct ServerTree: View {
+private struct ServerRows: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
+    @State private var collapsed = false
+
     var body: some View {
-        if let tree = model.workspaces[server.id] {
-            Group {
-                if tree.state == .connected, tree.workspaces.isEmpty {
-                    Text("No workspaces").foregroundStyle(.secondary)
+        let tree = model.workspaces[server.id]
+        Button {
+            collapsed.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                SourceIcon(symbol: "server.rack")
+                Text(server.name).font(.subheadline.bold())
+                Text(server.origin.host ?? server.origin.absoluteString).font(.footnote).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if tree?.state == .connected {
+                    Image(systemName: "checkmark.circle.fill").font(.footnote)
+                        .foregroundStyle(Color.terminalAccent).accessibilityLabel("Connected")
                 }
-                ForEach(tree.workspaces) { workspace in
-                    DisclosureGroup {
-                        ForEach(workspace.tabs) { tab in
-                            DisclosureGroup(tab.title) {
-                                ForEach(tab.panes) { pane in
-                                    Button {
-                                        model.open(.pane(pane, server: server))
-                                    } label: {
-                                        HStack {
-                                            Label(pane.title, systemImage: "rectangle.split.2x1")
-                                            Spacer()
-                                            if pane.state == "working" {
-                                                ProgressView().controlSize(.mini).accessibilityLabel("Working")
-                                            } else if let state = pane.state {
-                                                Text(state).font(.caption2).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(workspace.title, systemImage: "folder")
-                    }
-                }
+                TreeChevron(collapsed: collapsed)
             }
+            .lineLimit(1).padding(.horizontal, 6)
+            .frame(minHeight: sidebarRowHeight + 4)
+            .background(Color.terminalAccent.opacity(0.08), in: .rect(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("server." + server.name)
+        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+        .contextMenu { Button("Edit Server", systemImage: "pencil") { model.panel = .server(server) } }
+        .swipeActions { Button("Edit") { model.panel = .server(server) }.tint(.terminalAccent) }
+        if let tree, !collapsed {
+            if tree.state != .connected { ServerStatus(tree: tree, fake: model.fake) }
+            ServerTree(model: model, server: server, tree: tree)
         }
     }
 }
@@ -193,8 +176,7 @@ private struct ServerStatus: View {
                     if let message = tree.lastError { Text(message).fixedSize(horizontal: false, vertical: true) }
                 }
             case .connected:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Connected")
+                EmptyView()
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 Text(message).fixedSize(horizontal: false, vertical: true)
@@ -233,30 +215,36 @@ struct SessionPicker: View {
                     Button(host.name, systemImage: "network") { model.open(.ssh(host)) }
                 }
                 ForEach(model.settings.value.servers) { server in
-                    if matches(server.name + " " + server.origin.absoluteString) {
-                        DisclosureGroup(server.name) {
-                            if let tree = model.workspaces[server.id] {
-                                ServerStatus(tree: tree, fake: model.fake)
-                            }
-                            ServerTree(model: model, server: server)
-                        }
-                    }
-                    if let tree = model.workspaces[server.id] {
+                    if query.isEmpty {
+                        ServerRows(model: model, server: server)
+                    } else if let tree = model.workspaces[server.id] {
                         ForEach(tree.workspaces) { ws in
                             ForEach(ws.tabs) { tab in
                                 ForEach(
                                     tab.panes.filter {
-                                        matches([server.name, ws.title, tab.title, $0.title].joined(separator: " "))
+                                        matches(
+                                            [
+                                                server.name, server.origin.host ?? "", ws.title, tab.title, $0.title,
+                                                $0.agentDescription, $0.agentID ?? "", $0.state ?? "",
+                                            ].joined(separator: " "))
                                     }
                                 ) { pane in
                                     Button {
-                                        model.open(.pane(pane, server: server))
+                                        model.showPane(pane, on: server)
                                     } label: {
-                                        VStack(alignment: .leading) {
-                                            Text(pane.title)
-                                            Text("\(server.name) / \(ws.title) / \(tab.title)").font(.caption)
-                                                .foregroundStyle(.secondary)
+                                        HStack {
+                                            AgentMark(brand: pane.brand)
+                                            VStack(alignment: .leading) {
+                                                Text(pane.sidebarTitle(tab: tab.title))
+                                                Text("\(server.name) / \(ws.title) / \(tab.title)").font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Spacer()
+                                            if tree.state == .connected && pane.brand != .shell {
+                                                ActivityMark(activity: .classify(pane.state))
+                                            }
                                         }
+                                        .lineLimit(1)
                                     }
                                 }
                             }
