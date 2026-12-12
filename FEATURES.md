@@ -340,7 +340,7 @@ that another fetch could change.
   Recognition falls back from cloud to local, a personal dictionary fixes
   names and terms, and the finished dictation is tidied by a language model
   (**Configuration > Behavior > Voice cleanup**).
-- **Host microphone**: press **Ctrl+M** (every platform) in an agent pane on
+- Select **Host microphone** or press **Ctrl+M** in a pane on
   the Thyra host to speak into the agent's own voice input from another
   computer. Thyra streams this browser's microphone to a virtual PipeWire
   source that is the host's default mic only while you talk, and holds the
@@ -358,8 +358,8 @@ that another fetch could change.
   a shell) dictate with Claude Code instead: a hidden Claude Code on the host
   transcribes, and **Ctrl+M** again pastes the text into the pane without
   sending it. It needs `claude` on the host (`THYRA_TRANSCRIBER=off` turns
-  it off; `THYRA_TRANSCRIBER_CLAUDE` names another binary); the first use
-  starts it (a few seconds), and it exits after 30 idle minutes. Panes on
+  it off and `THYRA_TRANSCRIBER_CLAUDE` names another binary). The active pane
+  can start it before you press the button. It exits after 30 idle minutes. Panes on
   another computer dictate the same way, since their agent cannot hear the
   host microphone. Where the host cannot dictate, **Ctrl+M** starts Thyra's
   own voice typing instead.

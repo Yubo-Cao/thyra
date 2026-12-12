@@ -92,6 +92,7 @@ import {
   useTerminalVoiceTyping,
 } from "./TerminalVoiceTyping";
 import {
+  TerminalRemoteMicButton,
   TerminalRemoteMicIndicator,
   useTerminalRemoteMic,
 } from "./TerminalRemoteMic";
@@ -825,6 +826,7 @@ export function TerminalView({
   const remoteMic = useTerminalRemoteMic({
     enabled:
       isActivePane &&
+      !!pane?.terminal_id &&
       !control.access.viewOnly &&
       s.status === "connected" &&
       !s.connectionPaused,
@@ -843,7 +845,7 @@ export function TerminalView({
       );
     },
     // Claude Code listens itself; other panes get Claude Code's transcript.
-    dictate: () => agentKind(pane?.agent) !== "claude",
+    dictate: agentKind(pane?.agent) !== "claude",
     insertText: (text) => insertDictation(text, false),
     fallback: () => voiceTyping.toggle(),
     onError: (message) =>
@@ -986,6 +988,14 @@ export function TerminalView({
           paneName={paneName}
           isActivePane={isActivePane}
           control={control}
+          remoteMicButton={
+            !voiceTyping.active && !voiceTypingDisabledReason ? (
+              <TerminalRemoteMicButton
+                mic={remoteMic}
+                className="terminal-pane-action"
+              />
+            ) : null
+          }
           voiceTyping={voiceTyping}
           voiceTypingDisabledReason={voiceTypingDisabledReason}
           paneZoomed={paneZoomed}
@@ -1158,6 +1168,9 @@ export function TerminalView({
                   : { bottom: floatingActionsBottom }
               }
             >
+              {!voiceTyping.active && !voiceTypingDisabledReason ? (
+                <TerminalRemoteMicButton mic={remoteMic} iconSize={20} />
+              ) : null}
               <TerminalVoiceButton
                 voice={voiceTyping}
                 iconSize={20}

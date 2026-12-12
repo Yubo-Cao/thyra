@@ -189,6 +189,7 @@ function capture(
   node.connect(mute).connect(context.destination);
 
   let released = false;
+  let nextLevelAt = 0;
   let flushed: (() => void) | null = null;
   /** Waiting for the host's transcript. */
   let answer: {
@@ -247,7 +248,12 @@ function capture(
       socket.bufferedAmount < REMOTE_MIC_MAX_FRAME_BYTES
     )
       socket.send(message.pcm);
-    callbacks.onLevel(Math.min(1, message.rms * 4));
+    // Keep the terminal render rate independent of PCM packet frequency.
+    const now = performance.now();
+    if (now >= nextLevelAt) {
+      callbacks.onLevel(Math.min(1, message.rms * 4));
+      nextLevelAt = now + 30;
+    }
   };
   socket.onclose = (event) => {
     if (released) return;

@@ -231,6 +231,7 @@ export function TerminalPaneHeader({
   paneName,
   isActivePane,
   control,
+  remoteMicButton,
   voiceTyping,
   voiceTypingDisabledReason,
   paneZoomed,
@@ -250,6 +251,7 @@ export function TerminalPaneHeader({
   isActivePane: boolean;
   /** Terminal input and size control; the agent view has neither. */
   control?: ReturnType<typeof usePaneControl>;
+  remoteMicButton?: ReactNode;
   voiceTyping?: TerminalVoiceTyping;
   voiceTypingDisabledReason?: string | null;
   paneZoomed: boolean;
@@ -439,6 +441,7 @@ export function TerminalPaneHeader({
               icon={<TextCursorInput size={14} />}
             />
           ) : null}
+          {remoteMicButton}
           {voiceTyping ? (
             <TerminalVoiceButton
               voice={voiceTyping}

@@ -1,4 +1,4 @@
-import { LoaderCircle, Mic, Square } from "lucide-react";
+import { LoaderCircle, Mic, MicVocal, Square } from "lucide-react";
 import {
   type CSSProperties,
   useCallback,
@@ -63,7 +63,7 @@ export function useTerminalRemoteMic({
   terminalId: () => string | null;
   pressVoiceKey: (terminalId: string) => Promise<void>;
   /** The pane's agent has no voice input of its own: dictate and paste. */
-  dictate: () => boolean;
+  dictate: boolean;
   insertText: (text: string) => Promise<void>;
   /** Used where the host microphone cannot serve the pane. */
   fallback: () => void;
@@ -71,6 +71,7 @@ export function useTerminalRemoteMic({
 }) {
   const [phase, setPhase] = useState<RemoteMicPhase>("idle");
   const [level, setLevel] = useState(0);
+  const [offered, setOffered] = useState(false);
   const [retry, setRetry] = useState(0);
   const phaseRef = useRef<RemoteMicPhase>("idle");
   const sessionRef = useRef<RemoteMicSession | null>(null);
@@ -112,20 +113,16 @@ export function useTerminalRemoteMic({
       if (!current) return;
       statusRef.current = status;
       const terminal = latest.current.terminalId();
-      const dictating =
-        !status.connections.includes(connectionId) || latest.current.dictate();
-      if (
-        status.prepare &&
-        status.available &&
-        terminal &&
-        (!dictating || status.dictation)
-      )
+      const dictating = !status.connections.includes(connectionId) || dictate;
+      const canStream = status.available && (!dictating || !!status.dictation);
+      setOffered(canStream);
+      if (status.prepare && canStream && terminal)
         await prepareRemoteMic(connectionId, terminal, dictating);
     })().catch(() => undefined);
     return () => {
       current = false;
     };
-  }, [connectionId, enabled, phase, retry]);
+  }, [connectionId, dictate, enabled, phase, retry]);
 
   const set = (next: RemoteMicPhase) => {
     phaseRef.current = next;
@@ -155,8 +152,15 @@ export function useTerminalRemoteMic({
     let timer = 0;
     const press = async () => {
       if (!held) return;
+      const sentAt = performance.now();
       if (await pressKey(terminal)) {
-        if (held) timer = window.setTimeout(press, REMOTE_MIC_REPEAT_MS);
+        // Count the RPC round trip toward the repeat interval. Adding it
+        // to every interval can release hold mode on a slower connection.
+        if (held)
+          timer = window.setTimeout(
+            press,
+            Math.max(0, REMOTE_MIC_REPEAT_MS - (performance.now() - sentAt)),
+          );
       } else if (held) {
         held = false;
         onFail();
@@ -232,7 +236,7 @@ export function useTerminalRemoteMic({
     const local = status
       ? status.connections.includes(connectionId)
       : connectionId === "local";
-    const dictating = !local || latest.current.dictate();
+    const dictating = !local || latest.current.dictate;
     if (status && (!status.available || (dictating && !status.dictation))) {
       setRetry((n) => n + 1);
       latest.current.fallback();
@@ -347,7 +351,58 @@ export function useTerminalRemoteMic({
     [cancelStart, finish],
   );
 
-  return { phase, level, toggle, dictating: dictatingRef.current };
+  return {
+    phase,
+    level,
+    toggle,
+    cancel: cancelStart,
+    offered: enabled && offered,
+    dictating: dictatingRef.current,
+  };
+}
+
+/** The host control is separate from Thyra's own voice typing button. */
+export function TerminalRemoteMicButton({
+  mic,
+  iconSize = 14,
+  className,
+}: {
+  mic: TerminalRemoteMic;
+  iconSize?: number;
+  className?: string;
+}) {
+  const pressed = useRef<number | null>(null);
+  if (!mic.offered) return null;
+  return (
+    <IconButton
+      className={className}
+      label={shortcutTitle(t("Host microphone"), "terminal.remoteMic")}
+      aria-pressed={mic.phase !== "idle"}
+      disabled={mic.phase === "stopping"}
+      icon={<MicVocal size={iconSize} />}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.preventDefault();
+        if (mic.phase === "idle") {
+          pressed.current = event.pointerId;
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }
+        mic.toggle();
+      }}
+      onPointerUp={() => {
+        pressed.current = null;
+      }}
+      onPointerCancel={(event) => {
+        if (pressed.current !== event.pointerId) return;
+        pressed.current = null;
+        mic.cancel();
+      }}
+      onClick={(event) => {
+        // Keyboard and assistive technology activate without pointer down.
+        if (event.detail === 0) mic.toggle();
+      }}
+    />
+  );
 }
 
 /** A small badge over the pane while the host microphone is live. */

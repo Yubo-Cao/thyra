@@ -118,11 +118,17 @@ export class PcmPacer {
   /** Silence that keeps the lead, or null when the queue is full enough. */
   tick(now: number): Uint8Array | null {
     const missing = this.due(now) - this.written;
-    if (missing <= 0) return null;
+    // Spend one tick of the lead on jitter before inserting silence
+    // between speech frames. The remaining lead covers two ticks.
+    const jitter = Math.floor(
+      (this.rate * Math.min(PACE_INTERVAL_MS, this.leadMs / 3)) / 1000,
+    );
+    if (missing <= jitter) return null;
     this.written += missing;
     // After suspend the player has already run dry. Do not replay
     // minutes of silence or allocate a buffer the size of the pause.
-    return new Uint8Array(Math.min(missing, this.rate) * 2);
+    const lead = Math.ceil((this.rate * this.leadMs) / 1000);
+    return new Uint8Array(Math.min(missing, lead) * 2);
   }
 }
 

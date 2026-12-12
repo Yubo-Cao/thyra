@@ -54,6 +54,25 @@ test("the pacer keeps a lead of silence and bounds latency", () => {
   expect(pacer.push(new Uint8Array(4000 * 2), 60)).not.toBeNull();
 });
 
+test("one late packet consumes the jitter reserve without splitting speech", () => {
+  const pacer = new PcmPacer();
+  pacer.start(0);
+  const frame = new Uint8Array(320);
+  expect(pacer.tick(10)).toBeNull();
+  expect(pacer.push(frame, 12)).toBe(frame);
+  expect(pacer.tick(20)).toBeNull();
+  expect(pacer.tick(30)?.byteLength).toBe(640);
+});
+
+test("a delayed pacer tick restores just the lead after an event loop stall", () => {
+  const pacer = new PcmPacer();
+  const initial = pacer.start(0);
+  expect(pacer.tick(500)?.byteLength).toBe(initial.byteLength);
+  expect(pacer.tick(500)).toBeNull();
+  expect(pacer.push(new Uint8Array(320), 500)).not.toBeNull();
+  expect(pacer.tick(510)).toBeNull();
+});
+
 type Harness = ReturnType<typeof harness>;
 
 function harness(options: { configured?: string | null } = {}) {
