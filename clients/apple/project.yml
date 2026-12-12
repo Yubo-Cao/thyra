@@ -48,6 +48,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         NSLocalNetworkUsageDescription: Connect to SSH hosts and Thyra servers on your network.
         NSFaceIDUsageDescription: Unlock saved SSH keys and passwords.
+        NSMicrophoneUsageDescription: Stream your voice to the selected Thyra host or transcribe it into the active pane.
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: fun.yubo.thyra

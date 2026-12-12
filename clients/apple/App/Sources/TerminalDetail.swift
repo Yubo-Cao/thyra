@@ -1,6 +1,7 @@
 import SessionKit
 import SwiftUI
 import TerminalKit
+import ThyraKit
 
 struct TerminalDetail: View {
     let model: AppEnvironment
@@ -47,6 +48,9 @@ struct TerminalDetail: View {
                         .lineLimit(1)
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
+                        if current.session.backend is ThyraSession {
+                            VoiceButton(tab: current).frame(width: 36, height: 40).id(current.id)
+                        }
                         Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                         Menu {
                             Button("New Session", systemImage: "plus") { model.panel = .picker }
@@ -142,6 +146,9 @@ private struct TerminalPage: View {
             }
             if visible {
                 PersistentSurface(tab: tab, model: model).accessibilityIdentifier("terminal.surface")
+                    .overlay(alignment: .top) {
+                        if tab.session.backend is ThyraSession { VoiceIndicator(tab: tab) }
+                    }
             } else {
                 Color.terminalPaper
             }
@@ -149,6 +156,9 @@ private struct TerminalPage: View {
                 Divider()
                 ScrollView(.horizontal) {
                     HStack(spacing: 5) {
+                        if tab.session.backend is ThyraSession {
+                            VoiceButton(tab: tab).frame(width: 40, height: 36)
+                        }
                         ForEach(Array(model.settings.value.softKeys.enumerated()), id: \.offset) { _, key in
                             Button {
                                 press(key)
@@ -257,6 +267,11 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         let controller = tab.controller as? TerminalViewController
             ?? TerminalViewController(session: tab.session, appearance: appearance)
         surface.configure(controller)
+        if tab.session.backend is ThyraSession {
+            controller.toggleMicrophone = { [weak tab] in
+                if let tab, !tab.ended, tab.status == nil { tab.recorder.handle(.toggle, tab: tab) }
+            }
+        }
         return controller
     }
 }

@@ -46,6 +46,8 @@ final class OpenTerminal: Identifiable {
     var followingPane = true
     @ObservationIgnored private var presenter: UUID?
     @ObservationIgnored private var presentationRevision = 0
+    let recorder = PaneRecorder()
+    var voiceAgent: String?
     var agent: String?
     @ObservationIgnored var controller: UIViewController?
 
@@ -55,6 +57,7 @@ final class OpenTerminal: Identifiable {
         title = backend.descriptor.title
         if let pane = backend as? ThyraSession {
             Task { [weak self] in
+                await pane.setVoiceAgentHandler { [weak self] agent in self?.voiceAgent = agent }
                 await pane.setFollowHandler { [weak self] following in self?.followingPane = following }
             }
         }

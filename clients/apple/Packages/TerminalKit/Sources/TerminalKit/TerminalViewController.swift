@@ -17,6 +17,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var isFollowingPane = true {
         didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
     }
+    public var toggleMicrophone: (() -> Void)?
     public var hapticBell = false
     public var accessoryKeys = AccessoryKey.defaults { didSet { if oldValue != accessoryKeys { installAccessory() } } }
 
@@ -271,6 +272,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             ("\t", "Tab", "Tab", [], []), ("\t", "Tab", "Tab", .shift, .shift),
             (" ", " ", "Space", .control, .control),
         ]
+        if toggleMicrophone != nil { bindings.append(("m", "m", "KeyM", .control, .control)) }
         for ch in "acvxzbiu" {
             let name = String(ch)
             bindings.append((name, name, "Key" + name.uppercased(), .command, .command))
@@ -290,6 +292,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     @objc private func systemBinding(_ command: UIKeyCommand) {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }
+        if input == "m", command.modifierFlags == .control { toggleMicrophone?(); return }
         if command.modifierFlags == .command {
             if input == "v" { grid.paste(nil); return }
             if input == "c", grid.hasActiveSelection { grid.copy(nil); return }
