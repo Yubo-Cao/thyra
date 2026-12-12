@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SessionKit
 
 /// Only this trusted pair can exchange a code. A profile pasted from Files
 /// must never be able to choose where to send a tailnet credential.
@@ -16,6 +17,21 @@ public enum TailnetSignIn {
         let cookie: String
         let expires: Date
         var valid: Bool { expires.timeIntervalSinceNow > 30 }
+    }
+
+    static func credentials(
+        for profile: ThyraServerProfile, source: any ThyraServerSource, refresh: Bool,
+        renew: @Sendable () async throws -> Session
+    ) async throws -> (session: Session, cached: Bool) {
+        guard supports(profile.origin), !profile.usesAuthCookie else { throw Failure.signInRequired }
+        if !refresh, let cached = try await source.tailnetSession(for: profile), cached.valid {
+            return (cached, true)
+        }
+        if refresh { try await source.saveTailnetSession(nil, for: profile) }
+        let signedIn = try await renew()
+        try Task.checkCancellation()
+        try await source.saveTailnetSession(signedIn, for: profile)
+        return (signedIn, false)
     }
 
     enum Failure: Error {

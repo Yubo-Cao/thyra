@@ -3,6 +3,7 @@ import Foundation
 import SSHKit
 import SessionKit
 import Testing
+import ThyraKit
 
 @testable import Thyra
 
@@ -311,4 +312,25 @@ private actor ViewportRecorder: TerminalSession {
     #expect(await WorkspaceCache(server: server, directory: dir).load() == nil)
     cache.remove()
     #expect(await cache.load() == nil)
+}
+
+@MainActor @Test func publicSessionIsStoredOnlyInTheOriginScopedKeychain() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = SettingsStore(file: file)
+    let secrets = SecretStore(service: "fun.yubo.thyra.test." + UUID().uuidString)
+    let credentials = Credentials(settings: store, secrets: secrets)
+    let profile = ThyraServerProfile(name: "Public", origin: URL(string: "https://thyra.yubo.fun")!)
+    #expect(store.edit { $0.servers = [profile] })
+    let encoded = Data(#"{"cookie":"__Host-thyra_session=placeholder","expires":1234567890}"#.utf8)
+    let session = try JSONDecoder().decode(TailnetSignIn.Session.self, from: encoded)
+    defer { try? secrets.set(nil, for: SecretStore.tailnet(profile)) }
+    try await credentials.saveTailnetSession(session, for: profile)
+    #expect(try await credentials.tailnetSession(for: profile) != nil)
+    #expect(try !String(contentsOf: file, encoding: .utf8).contains("placeholder"))
+    var other = profile
+    other.origin = URL(string: "https://example.org")!
+    #expect(try await credentials.tailnetSession(for: other) == nil)
+    try await credentials.saveTailnetSession(nil, for: profile)
+    #expect(try await credentials.tailnetSession(for: profile) == nil)
 }

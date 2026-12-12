@@ -115,14 +115,10 @@ public actor ThyraConnection {
         endpoint = { refresh in
             guard let profile = await source.server(id: serverID) else { throw Failure.unknownConnection }
             if !profile.usesAuthCookie, TailnetSignIn.supports(profile.origin) {
-                if !refresh, let cached = try await source.tailnetSession(for: profile), cached.valid {
-                    return (profile.origin, cached.cookie, true)
+                let result = try await TailnetSignIn.credentials(for: profile, source: source, refresh: refresh) {
+                    try await TailnetSignIn.signIn { try await network.data(for: $0) }
                 }
-                if refresh { try await source.saveTailnetSession(nil, for: profile) }
-                let signedIn = try await TailnetSignIn.signIn { try await network.data(for: $0) }
-                try Task.checkCancellation()
-                try await source.saveTailnetSession(signedIn, for: profile)
-                return (profile.origin, signedIn.cookie, false)
+                return (profile.origin, result.session.cookie, result.cached)
             }
             let cookie = await source.authCookie(serverID: serverID)
             guard await source.server(id: serverID) == profile else { throw Failure.unknownConnection }
@@ -230,7 +226,8 @@ public actor ThyraConnection {
             let status = (socket.response as? HTTPURLResponse)?.statusCode
             // URLSession can report a rejected upgrade as badServerResponse
             // without exposing the HTTP status. Only retry a cached credential once.
-            if status == 401 || (status == nil && (error as? URLError)?.code == .badServerResponse) {
+            let code = (error as? URLError)?.code
+            if status == 401 || (status == nil && (code == .badServerResponse || code == .userAuthenticationRequired)) {
                 if renewable && !refresh { return try await open(token, refresh: true) }
                 if status == 401 { throw TailnetSignIn.Failure.signInRequired }
             }

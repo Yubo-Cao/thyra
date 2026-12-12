@@ -1,4 +1,5 @@
 import Foundation
+import SessionKit
 import Synchronization
 import Testing
 @testable import ThyraKit
@@ -55,5 +56,37 @@ struct TailnetTests {
                     httpVersion: nil, headerFields: ["Access-Control-Allow-Origin": "*"])!)
             }
         }
+    }
+}
+
+private actor SessionVault: ThyraServerSource {
+    var saved: TailnetSignIn.Session?
+    func server(id: UUID) async -> ThyraServerProfile? { nil }
+    func authCookie(serverID: UUID) async -> String? { nil }
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session? { saved }
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {
+        saved = session
+    }
+}
+
+extension TailnetTests {
+    @Test func refreshesExpiredOrRejectedSessionsAndReusesValidOnes() async throws {
+        let profile = ThyraServerProfile(name: "Public", origin: URL(string: TailnetSignIn.publicOrigin)!)
+        let vault = SessionVault()
+        try await vault.saveTailnetSession(.init(cookie: "expired", expires: .distantPast), for: profile)
+        let fresh = try await TailnetSignIn.credentials(for: profile, source: vault, refresh: false) {
+            .init(cookie: "first", expires: .distantFuture)
+        }
+        #expect(!fresh.cached)
+        let reused = try await TailnetSignIn.credentials(for: profile, source: vault, refresh: false) {
+            throw TailnetSignIn.Failure.invalidReply
+        }
+        #expect(reused.cached && reused.session.cookie == "first")
+        let replacement = try await TailnetSignIn.credentials(for: profile, source: vault, refresh: true) {
+            #expect(await vault.saved == nil)
+            return .init(cookie: "second", expires: .distantFuture)
+        }
+        #expect(!replacement.cached)
+        #expect(await vault.saved?.cookie == "second")
     }
 }
