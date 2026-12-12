@@ -80,9 +80,9 @@ public actor ThyraSession: TerminalSession {
         let task = Task {
             do {
                 // pane_id and terminal_id can differ, and a replacement terminal keeps its pane.
-                let list = try? await connection.call(.paneList, ThyraRPC.PaneListParams(), as: ThyraRPC.PaneListResult.self, in: next)
+                let record = try? await connection.resolve(terminal: terminal, pane: pane, in: next)
                 guard context == next, !closed else { throw CancellationError() }
-                if let record = list?.panes.first(where: { $0.pane_id == pane || $0.terminal_id == terminal || $0.pane_id == terminal }) {
+                if let record {
                     pane = record.pane_id
                     terminal = record.terminal_id
                     emit(record)

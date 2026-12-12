@@ -51,7 +51,7 @@ public struct ThyraSessionProvider: SessionProvider {
 /// Live herdr state for one server, for the sidebar.
 @MainActor @Observable
 public final class ThyraWorkspaceModel {
-    public struct Pane: Identifiable, Equatable, Sendable {
+    public struct Pane: Identifiable, Equatable, Sendable, Codable {
         public var id: String           // terminal id used as SessionDescriptor.target
         public var title: String
         public var paneID: String       // stable Herdr pane used for mutations
@@ -63,13 +63,13 @@ public final class ThyraWorkspaceModel {
             self.id = id; self.title = title; self.agent = agent; self.state = state; self.focused = focused
         }
     }
-    public struct Tab: Identifiable, Equatable, Sendable {
+    public struct Tab: Identifiable, Equatable, Sendable, Codable {
         public var id: String
         public var title: String
         public var panes: [Pane]
         public init(id: String, title: String, panes: [Pane]) { self.id = id; self.title = title; self.panes = panes }
     }
-    public struct Workspace: Identifiable, Equatable, Sendable {
+    public struct Workspace: Identifiable, Equatable, Sendable, Codable {
         public var id: String
         public var title: String
         public var tabs: [Tab]
@@ -80,6 +80,10 @@ public final class ThyraWorkspaceModel {
     public let serverID: UUID
     public private(set) var workspaces: [Workspace] = []
     public private(set) var state: ConnectionState = .idle
+    public private(set) var lastError: String?
+    @ObservationIgnored public var onSnapshot: (([Workspace]) -> Void)?
+    @ObservationIgnored private var enrichment: Task<Void, Never>?
+    @ObservationIgnored private var agents: [ThyraRPC.AgentInfo] = []
 
     @ObservationIgnored private let connection: ThyraConnection
     @ObservationIgnored private var subscription: UUID?
@@ -94,10 +98,19 @@ public final class ThyraWorkspaceModel {
         self.connection = Connections.get(serverID, source: source)
     }
 
-    deinit { listener?.cancel(); reconciliation?.cancel(); scheduled?.cancel(); refresh?.cancel() }
+    public func restoreSnapshot(_ tree: [Workspace]) {
+        guard state != .connected, workspaces.isEmpty else { return }
+        workspaces = tree
+    }
+
+    deinit { enrichment?.cancel(); listener?.cancel(); reconciliation?.cancel(); scheduled?.cancel(); refresh?.cancel() }
 
     public func connect() async {
-        guard subscription == nil else { return }
+        if let subscription {
+            guard case .failed = state else { return }
+            await load(subscription)
+            return
+        }
         let id = UUID()
         subscription = id
         state = .connecting
@@ -118,11 +131,13 @@ public final class ThyraWorkspaceModel {
                 case .ready(let scope, _):
                     if context != scope {
                         context = scope
-                        scheduleRefresh(immediate: true)
+                        if state != .connecting { scheduleRefresh(immediate: true) }
                     }
                 case .offline(let reason):
                     context = nil
                     cancelRefresh()
+                    agents = []
+                    lastError = reason
                     state = .failed(reason)
                 case .push(let push):
                     guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
@@ -134,6 +149,11 @@ public final class ThyraWorkspaceModel {
                 }
             }
         }
+        await load(id)
+    }
+
+    private func load(_ id: UUID) async {
+        state = .connecting
         do {
             try await connection.connect()
             let scope = try await connection.context()
@@ -141,8 +161,22 @@ public final class ThyraWorkspaceModel {
             context = scope
             try await reload(in: scope)
         } catch {
-            if subscription == id { state = .failed(error.localizedDescription) }
+            if subscription == id { failed(error) }
         }
+    }
+
+    private func failed(_ error: any Error) {
+        let reason = BridgeDiagnostics.report(error, operation: "workspace refresh")
+        lastError = reason
+        state = .failed(reason)
+    }
+
+    /// Drop only this generation. Another scene may already have replaced it.
+    public func invalidateConnection() {
+        disconnect()
+        guard Connections.entries[serverID]?.connection === connection else { return }
+        Connections.entries.removeValue(forKey: serverID)
+        Task { [connection] in await connection.close() }
     }
 
     public func disconnect() {
@@ -155,6 +189,8 @@ public final class ThyraWorkspaceModel {
         cancelRefresh()
         context = nil
         workspaces = []
+        lastError = nil
+        agents = []
         state = .idle
         if let id { Task { await connection.unsubscribe(id) } }
     }
@@ -162,6 +198,8 @@ public final class ThyraWorkspaceModel {
     public func resume() async { await connection.resume() }
 
     private func cancelRefresh() {
+        enrichment?.cancel()
+        enrichment = nil
         scheduled?.cancel()
         scheduled = nil
         refresh?.cancel()
@@ -181,7 +219,7 @@ public final class ThyraWorkspaceModel {
             guard !Task.isCancelled, context == scope else { return }
             scheduled = nil
             do { try await reload(in: scope) }
-            catch { if context == scope { state = .failed(error.localizedDescription) } }
+            catch { if context == scope { failed(error) } }
         }
     }
 
@@ -195,6 +233,8 @@ public final class ThyraWorkspaceModel {
             pane.state = change.agent_status
             pane.agent = change.display_agent ?? change.agent ?? pane.agent
             if let title = change.title { pane.title = title }
+            enrichment?.cancel()
+            agents.removeAll { $0.pane_id == pane.paneID }
             workspaces[ws].tabs[tab].panes[index] = pane
             return true
         }
@@ -203,17 +243,41 @@ public final class ThyraWorkspaceModel {
 
     private func reload(in scope: ThyraConnection.Context) async throws {
         if let refresh { return try await refresh.value }
-        let task = Task {
+        let task = Task { [self] in
             defer { if context == scope { refresh = nil } }
             async let ws = connection.call(.workspaceList, ThyraRPC.WorkspaceListParams(), as: ThyraRPC.WorkspaceListResult.self, in: scope)
             async let ts = connection.call(.tabList, ThyraRPC.TabListParams(), as: ThyraRPC.TabListResult.self, in: scope)
-            async let ps = connection.call(.paneList, ThyraRPC.PaneListParams(), as: ThyraRPC.PaneListResult.self, in: scope)
-            async let agents = connection.call(.agentList, ThyraRPC.AgentListParams(), as: ThyraRPC.AgentListResult.self, in: scope)
-            let tree = try await Self.tree(ws.workspaces, ts.tabs, ps.panes, agents.agents)
+            async let ps = connection.panes(in: scope)
+            // agent.list can do remote filesystem work. The panes already
+            // contain basic status, so don't hold navigation up for it.
+            enrichment?.cancel()
+            let metadata = Task { [connection] in
+                try await connection.call(.agentList, ThyraRPC.AgentListParams(), as: ThyraRPC.AgentListResult.self, in: scope)
+            }
+            let (workspaces, tabs, panes) = try await (ws.workspaces, ts.tabs, ps)
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
-            workspaces = tree
+            let tree = Self.tree(workspaces, tabs, panes, agents)
+            if self.workspaces != tree || state != .connected {
+                self.workspaces = tree
+                onSnapshot?(tree)
+            }
+            lastError = nil
             state = .connected
+            enrichment = Task { [weak self] in
+                do {
+                    let result = try await metadata.value
+                    guard !Task.isCancelled, let self, self.context == scope else { return }
+                    self.agents = result.agents
+                    let updated = Self.tree(workspaces, tabs, panes, result.agents)
+                    if updated != self.workspaces {
+                        self.workspaces = updated
+                        self.onSnapshot?(updated)
+                    }
+                } catch {
+                    if !Task.isCancelled { _ = BridgeDiagnostics.report(error, operation: "agent.list") }
+                }
+            }
         }
         refresh = task
         try await task.value

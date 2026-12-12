@@ -43,18 +43,37 @@ public actor ThyraConnection {
         var terminal: String?
         let continuation: AsyncStream<Update>.Continuation
     }
+    /// Decode only routing information on the socket actor. The waiting
+    /// caller decodes its own payload, without building and re-encoding a
+    /// dictionary for every row in a large workspace.
+    private struct Header: Decodable {
+        let id: String
+        let connection_id: String?
+        let connection_generation: Int?
+        let error: ThyraRPC.RpcError?
+    }
+    private struct Payload<T: Decodable>: Decodable {
+        let result: T
+    }
     struct Reply: Sendable {
-        let stream: AsyncThrowingStream<ThyraProtocol.Value, any Error>
+        let stream: AsyncThrowingStream<Data, any Error>
         func value<T: Decodable & Sendable>(_ type: T.Type) async throws -> T {
             var iterator = stream.makeAsyncIterator()
             guard let value = try await iterator.next() else { throw Failure.disconnected }
-            return try ListCompatibility.decode(type, from: value)
+            do { return try JSONDecoder().decode(Payload<T>.self, from: value).result }
+            catch let error as DecodingError {
+                guard T.self == ThyraRPC.WorkspaceListResult.self || T.self == ThyraRPC.TabListResult.self ||
+                      T.self == ThyraRPC.PaneListResult.self || T.self == ThyraRPC.AgentListResult.self
+                else { throw error }
+                let payload = try JSONDecoder().decode(Payload<ThyraProtocol.Value>.self, from: value)
+                return try ListCompatibility.decode(type, from: payload.result)
+            }
         }
     }
     private struct Pending {
         let context: Context?
         let deadline: Task<Void, Never>
-        let continuation: AsyncThrowingStream<ThyraProtocol.Value, any Error>.Continuation
+        let continuation: AsyncThrowingStream<Data, any Error>.Continuation
     }
     private struct Outgoing: Sendable {
         let id: String?
@@ -80,6 +99,8 @@ public actor ThyraConnection {
     private var subscribers: [UUID: Subscriber] = [:]
     private var pending: [String: Pending] = [:]
     private(set) var hello: ThyraRPC.BridgeHello?
+    private var paneRead: Task<[ThyraRPC.Pane], any Error>?
+    private var paneIndex: [String: ThyraRPC.Pane] = [:]
     private var generations: [String: Int] = [:]
     var attachments: [String: SharedAttachment] = [:]
     var inputs: [String: InputLane] = [:]
@@ -118,6 +139,7 @@ public actor ThyraConnection {
     }
 
     deinit {
+        if session.delegate is BridgeNetworkDelegate { session.invalidateAndCancel() }
         monitor?.cancel()
         socket?.cancel(with: .goingAway, reason: nil)
         writer?.finish()
@@ -140,7 +162,10 @@ public actor ThyraConnection {
         url.path = "/ws"
         url.queryItems = [.init(name: "client_session", value: nonce)]
         guard let address = url.url else { throw Failure.invalidOrigin }
+        // Go straight to the WebSocket upgrade. No HTTP discovery, DNS
+        // preflight or speculative QUIC connection on the tailnet path.
         var request = URLRequest(url: address)
+        request.assumesHTTP3Capable = false
         request.httpShouldHandleCookies = false
         request.setValue(originHeader, forHTTPHeaderField: "Origin")
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -322,6 +347,30 @@ public actor ThyraConnection {
         return Context(epoch: epoch, id: id, generation: generations[id])
     }
 
+    /// The workspace model and sessions share the same default runtime.
+    /// Never carry routing information across a socket generation.
+    func panes(in scope: Context) async throws -> [ThyraRPC.Pane] {
+        guard try context() == scope else { throw Failure.disconnected }
+        if let paneRead { return try await paneRead.value }
+        let task = Task {
+            defer { if epoch == scope.epoch { paneRead = nil } }
+            let result = try await call(.paneList, ThyraRPC.PaneListParams(), as: ThyraRPC.PaneListResult.self, in: scope)
+            guard try context() == scope else { throw Failure.disconnected }
+            paneIndex = Dictionary(result.panes.map { ($0.terminal_id, $0) }, uniquingKeysWith: { _, last in last })
+            return result.panes
+        }
+        paneRead = task
+        return try await task.value
+    }
+
+    func resolve(terminal: String, pane: String?, in scope: Context) async throws -> ThyraRPC.Pane? {
+        guard try context() == scope else { throw Failure.disconnected }
+        if let cached = paneIndex[terminal], pane == nil || cached.pane_id == pane { return cached }
+        // Restored windows, pane aliases, and runtime replacements need a fresh lookup.
+        let records = try await panes(in: scope)
+        return records.first { $0.pane_id == pane || $0.terminal_id == terminal || $0.pane_id == terminal }
+    }
+
     func call<P: Encodable & Sendable, R: Decodable & Sendable>(
         _ method: ThyraRPC.Method, _ params: P, as: R.Type, in context: Context? = nil
     ) async throws -> R {
@@ -336,7 +385,7 @@ public actor ThyraConnection {
         let request = try ThyraRPC.RpcRequest(id: id, method: method.rawValue, params: convert(params),
                                               connection_id: context?.id, connection_generation: context?.generation)
         let message = try Self.message(request)
-        let (stream, result) = AsyncThrowingStream<ThyraProtocol.Value, any Error>.makeStream()
+        let (stream, result) = AsyncThrowingStream<Data, any Error>.makeStream()
         let deadline = Task { [weak self, interval = timeout ?? options.timeout] in
             do { try await Task.sleep(for: interval) } catch { return }
             await self?.complete(id, .failure(Failure.timedOut))
@@ -367,17 +416,23 @@ public actor ThyraConnection {
     private func receive(_ data: Data, token: UUID) throws {
         guard epoch == token else { return }
         let decoder = JSONDecoder()
-        if let reply = try? decoder.decode(ThyraProtocol.Response.self, from: data) {
+        if let reply = try? decoder.decode(Header.self, from: data) {
             guard let entry = pending[reply.id] else { return }
             let scope = entry.context
             if reply.connection_id != scope?.id || (scope?.generation != nil && reply.connection_generation != scope?.generation) {
                 complete(reply.id, .failure(Failure.unexpectedResponse))
             } else if let error = reply.error {
                 complete(reply.id, .failure(error))
-            } else if let result = reply.result {
-                complete(reply.id, .success(result))
+            } else {
+                complete(reply.id, .success(data))
             }
-        } else if let push = try? decoder.decode(ThyraRPC.ServerPush.self, from: data) {
+        } else {
+            let push: ThyraRPC.ServerPush
+            do { push = try decoder.decode(ThyraRPC.ServerPush.self, from: data) }
+            catch {
+                _ = BridgeDiagnostics.report(error, operation: "server push")
+                return
+            }
             publish(.push(push))
             if let event = push.event, event.hasPrefix("connections.") || event.hasPrefix("connection.") ||
                 (event == "session.resync_required" && push.connection_id == hello?.default_connection_id) {
@@ -386,7 +441,7 @@ public actor ThyraConnection {
         }
     }
 
-    private func complete(_ id: String, _ result: Result<ThyraProtocol.Value, any Error>) {
+    private func complete(_ id: String, _ result: Result<Data, any Error>) {
         guard let entry = pending.removeValue(forKey: id) else { return }
         entry.deadline.cancel()
         switch result {
@@ -439,9 +494,13 @@ public actor ThyraConnection {
         attachments.removeAll()
         inputs.removeAll()
         generations.removeAll()
+        paneIndex.removeAll()
+        paneRead?.cancel()
+        paneRead = nil
         guard wanted else { return }
         let delay: Duration = immediate ? .zero : retry.next(initial: options.initialRetry)
-        publish(.offline("Reconnecting: \(error.localizedDescription)"))
+        let reason = BridgeDiagnostics.report(error, operation: "socket")
+        publish(.offline("Reconnecting. " + reason))
         retryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             _ = try? await self?.retryIfNeeded()

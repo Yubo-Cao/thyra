@@ -55,3 +55,80 @@ extension WorkspaceTests {
         }
     }
 }
+
+extension WorkspaceTests {
+    @Test @MainActor func retriesListWithoutReopeningSocketAndAttachesBeforeAgents() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1:\(port)")!))
+        let id = source.profile.id
+        let model = ThyraWorkspaceModel(serverID: id, source: source)
+        model.restoreSnapshot([.init(id: "cached", title: "Old", tabs: [])])
+        defer { model.disconnect() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let peer = try await server.accept()
+                defer { peer.close() }
+                try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
+                    default_connection_id: "local", capabilities: .init()))
+                for attempt in 0...1 {
+                    var requests: [ThyraRPC.RpcRequest] = []
+                    for _ in 0..<4 { requests.append(try await peer.receive(ThyraRPC.RpcRequest.self)) }
+                    for rpc in requests {
+                        switch ThyraRPC.Method(rawValue: rpc.method) {
+                        case .workspaceList:
+                            if attempt == 0 {
+                                try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: rpc.id,
+                                    error: .init(message: "private backend detail")))
+                            } else {
+                                try await peer.reply(rpc, result: ThyraRPC.WorkspaceListResult(workspaces: []))
+                            }
+                        case .tabList: try await peer.reply(rpc, result: ThyraRPC.TabListResult(tabs: []))
+                        case .paneList:
+                            try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                                .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab",
+                                      focused: true, agent_status: "working", revision: 1)
+                            ]))
+                        case .agentList: break // A slow agent file lookup cannot delay navigation.
+                        default: throw ThyraClient.Failure.unexpectedResponse
+                        }
+                    }
+                }
+                let attach = try await peer.receive(ThyraRPC.RpcRequest.self)
+                #expect(attach.method == "terminal.attach")
+                #expect(attach.params?["pane_id"] == .string("p"))
+                #expect(attach.params?["preserve_size"] == .bool(true))
+                #expect(attach.params?["encoding"] == nil)
+                try await peer.reply(attach, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+                let detach = try await peer.receive(ThyraRPC.RpcRequest.self)
+                #expect(detach.method == "terminal.detach")
+                try await peer.reply(detach, result: ThyraRPC.TerminalDetachResult(ok: true))
+            }
+            group.addTask { try await Self.exercise(model, source: source) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw LoopbackWebSocket.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+            try await group.next()
+        }
+    }
+
+    @MainActor private static func exercise(_ model: ThyraWorkspaceModel, source: TestServerSource) async throws {
+        let id = source.profile.id
+        await model.connect()
+        #expect(model.workspaces.first?.id == "cached")
+        let error = try #require(model.lastError)
+        #expect(!error.contains("private backend detail"))
+        await model.connect()
+        #expect(model.state == .connected)
+        #expect(model.lastError == nil && model.workspaces.isEmpty)
+        let session = try #require(try ThyraSessionProvider(source: source).makeSession(for:
+            .init(kind: .thyra, profileID: id, target: "t", title: "Viewer")) as? ThyraSession)
+        await session.setActive(false)
+        try await session.start(size: .default)
+        await session.close()
+    }
+}
