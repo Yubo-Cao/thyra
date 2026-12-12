@@ -79,14 +79,17 @@ actor WindowSession: TerminalSession {
     private var ready = false
     private var sticky: TerminalKey.Modifiers = []
     init(_ backend: any TerminalSession) { self.backend = backend }
+    /// A preserve-size viewer can receive its initial paint while UIKit
+    /// constructs the surface. The event stream buffers it until mounted.
+    func prepareViewer() {
+        guard startup == nil, !closed else { return }
+        startup = Task { try await backend.start(size: .default) }
+    }
+
     func start(size: TerminalSize) async throws {
         guard !closed else { throw CancellationError() }
-        if let startup {
-            try await startup.value
-            return
-        }
-        self.size = size
-        let starting = Task { try await backend.start(size: size) }
+        if self.size == nil { self.size = size }
+        let starting = startup ?? Task { try await backend.start(size: size) }
         startup = starting
         do {
             try await starting.value
@@ -227,6 +230,8 @@ final class AppEnvironment {
             if fake { for kind in SessionDescriptor.Kind.allCases { registry.register(FakeProvider(kind: kind)) } }
         #endif
         WindowDirectory.shared.windows.add(self)
+        // SwiftUI can construct transient windows. Start only for retained scenes.
+        if !fake { Task { [weak self] in self?.reconcileServers() } }
     }
 
     func workspace(_ server: ThyraServerProfile) -> ThyraWorkspaceModel {
@@ -253,9 +258,12 @@ final class AppEnvironment {
         }
         for server in settings.value.servers { _ = workspace(server) }
     }
-    func open(_ descriptor: SessionDescriptor, id: UUID = UUID()) {
+    func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true) {
         do {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id)
+            if prepare, tab.session.backend is ThyraSession {
+                Task { await tab.session.prepareViewer() }
+            }
             tabs.append(tab)
             select(tab.id)
             panel = nil
@@ -286,7 +294,7 @@ final class AppEnvironment {
                let primary = AppSettings.seededServers.first, settings.value.servers.contains(primary) {
                 descriptor.profileID = primary.id
             }
-            open(descriptor, id: entry.id)
+            open(descriptor, id: entry.id, prepare: false)
         }
         if let selected = archive.selected { select(selected) }
     }

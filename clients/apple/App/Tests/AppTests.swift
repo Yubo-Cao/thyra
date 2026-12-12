@@ -334,3 +334,17 @@ private actor ViewportRecorder: TerminalSession {
     try await credentials.saveTailnetSession(nil, for: profile)
     #expect(try await credentials.tailnetSession(for: profile) == nil)
 }
+
+@Test func viewerPreparationSharesStartupAndKeepsTheMountedViewport() async throws {
+    let backend = ViewportRecorder()
+    let window = WindowSession(backend)
+    await window.prepareViewer()
+    await window.prepareViewer()
+    let size = TerminalSize(columns: 120, rows: 45)
+    try await window.start(size: size)
+    await window.foreground()
+    await window.close()
+    await window.prepareViewer()
+    #expect(await backend.starts == 1)
+    #expect(await backend.sizes == [size])
+}
