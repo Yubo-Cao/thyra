@@ -53,6 +53,7 @@ final class OpenTerminal: Identifiable {
     }
 
     func receive(_ event: SessionEvent) {
+        Logger.receive(event, session: session.id)
         switch event {
         case .title(let text): if !text.isEmpty { title = text }
         case .status(let text): status = text
@@ -89,7 +90,7 @@ actor WindowSession: TerminalSession {
     func start(size: TerminalSize) async throws {
         guard !closed else { throw CancellationError() }
         if self.size == nil { self.size = size }
-        let starting = startup ?? Task { try await backend.start(size: size) }
+        let starting = startup ?? Task { try await Logger.start(backend, size: size) }
         startup = starting
         do {
             try await starting.value

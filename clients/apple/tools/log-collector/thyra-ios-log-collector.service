@@ -1,0 +1,12 @@
+[Unit]
+Description=Thyra iOS diagnostic log collector
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/lib/thyra-ios-log-collector/collector.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
