@@ -88,6 +88,24 @@ final class SmokeUITests: XCTestCase {
         return XCUIScreen.main.screenshot()
     }
 
+    func testPhoneTerminalFollowsWindowAppearance() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let device = XCUIDevice.shared
+        let old = device.appearance
+        defer { device.appearance = old }
+        device.appearance = .light
+        let app = XCUIApplication()
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"servers":[]}"#]
+        app.launch()
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 8))
+        _ = try await settledScreenshot(dark: false)
+        device.appearance = .dark
+        _ = try await settledScreenshot(dark: true)
+    }
+
     func testPhoneHasOneKeyboardAccessory() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let device = XCUIDevice.shared

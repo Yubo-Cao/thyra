@@ -6,6 +6,9 @@ struct TerminalDetail: View {
     let model: AppEnvironment
     let compact: Bool
     @Environment(\.openWindow) private var openWindow
+    // A paged TabView caches its own hosting environment. Read the window's
+    // appearance above it so retained terminal controllers follow changes.
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var height
     @State private var keyboardVisible = false
 
@@ -15,6 +18,7 @@ struct TerminalDetail: View {
     }
 
     var body: some View {
+        let windowScheme = scheme
         Group {
             if let current = model.current {
                 VStack(spacing: 0) {
@@ -22,12 +26,13 @@ struct TerminalDetail: View {
                     if compact {
                         TabView(selection: Binding(get: { model.selected ?? current.id }, set: { model.select($0) })) {
                             ForEach(model.tabs) { tab in
-                                TerminalPage(tab: tab, model: model, visible: tab.id == model.selected).tag(tab.id)
+                                TerminalPage(tab: tab, model: model, visible: tab.id == model.selected,
+                                             scheme: windowScheme).tag(tab.id)
                             }
                         }
                         .tabViewStyle(.page(indexDisplayMode: .never))
                     } else {
-                        TerminalPage(tab: current, model: model, visible: true).id(current.id)
+                        TerminalPage(tab: current, model: model, visible: true, scheme: windowScheme).id(current.id)
                     }
                 }
                 .background(Color.terminalPaper)
@@ -148,9 +153,10 @@ private struct TerminalPage: View {
     let tab: OpenTerminal
     let model: AppEnvironment
     let visible: Bool
+    let scheme: ColorScheme
     var body: some View {
         if visible {
-            PersistentSurface(tab: tab, model: model).accessibilityIdentifier("terminal.surface")
+            PersistentSurface(tab: tab, model: model, scheme: scheme).accessibilityIdentifier("terminal.surface")
         } else {
             Color.terminalPaper
         }
@@ -162,6 +168,7 @@ private struct TerminalPage: View {
 private struct PersistentSurface: UIViewControllerRepresentable {
     let tab: OpenTerminal
     let model: AppEnvironment
+    let scheme: ColorScheme
 
     func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
@@ -175,7 +182,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 let content = AnyView(
                     FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
                         tab?.receive(.status(nil))
-                    })
+                    }.environment(\.colorScheme, scheme))
                 let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
                 preview.rootView = content
                 host = preview
@@ -185,7 +192,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         #else
             host = realSurface(appearance)
         #endif
-        // Inherit appearance from the current window, including while this page is cached.
+        host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         tab.controller = host
         guard host.parent !== parent else { return }
         if host.parent != nil {

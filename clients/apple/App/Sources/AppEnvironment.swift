@@ -41,7 +41,7 @@ final class OpenTerminal: Identifiable {
     let id: UUID
     let session: WindowSession
     var title: String
-    var status: String? = "Connecting"
+    var status: String?
     var ended = false
     var followingPane = true
     @ObservationIgnored private var presenter: UUID?
@@ -53,6 +53,8 @@ final class OpenTerminal: Identifiable {
         self.id = id
         session = WindowSession(backend)
         title = backend.descriptor.title
+        // The local shell has no connection handshake or ready status event.
+        status = backend.descriptor.kind == .local ? nil : "Connecting"
         if let pane = backend as? ThyraSession {
             Task { [weak self] in
                 await pane.setFollowHandler { [weak self] following in self?.followingPane = following }
