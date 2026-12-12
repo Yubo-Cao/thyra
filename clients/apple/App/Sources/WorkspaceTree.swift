@@ -135,8 +135,9 @@ private struct PaneRow: View {
                     .frame(width: 12).opacity(pane.focused ? 1 : 0)
                 AgentMark(brand: brand)
                 if single && title != tabTitle {
-                    Text(tabTitle).fontWeight(.medium)
+                    Text(tabTitle).fontWeight(.medium).layoutPriority(1)
                     Text(title).font(.system(size: titleSize)).foregroundStyle(.primary.opacity(0.76))
+                        .frame(minWidth: 48, alignment: .leading)
                 } else {
                     Text(title).fontWeight(selected ? .semibold : .regular)
                 }
