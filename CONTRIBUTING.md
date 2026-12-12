@@ -68,6 +68,10 @@ Workspace types: `bun run --filter thyra-web typecheck` or
 Frontend changes also need `bun run build:web`; bundling needs `bun run build`.
 For load-time work, `bun scripts/measure-first-load.ts` (not in CI) loads the built app in Chromium and WebKit through a throttled link against a throwaway Herdr server and reports time to the agent list and to terminal output, cold and warm.
 It and `scripts/capture-screenshots.ts` load the pinned root `playwright-core` devDependency (set `PLAYWRIGHT_CORE_PATH=<dir>` to use another copy) and need its browsers in Playwright's cache: `bunx playwright-core install chromium webkit`.
+For host microphone changes on Linux, run `scripts/remote-mic/check.sh` after `bun run build:web`.
+It starts a private PipeWire session and throwaway Herdr and Thyra processes, then drives Chromium with synthetic audio.
+An offline Claude Code fixture records the default input with both `pw-record` and `arecord` when the pane or hidden transcriber presses F12.
+The script checks audio, latency, source uniqueness and default restoration across takes, expiry and a bridge restart.
 Releases must package/inspect every supported archive/checksum; see
 [builds](docs/DEPLOYMENT.md#build-a-standalone-executable) and
 [release policy](AGENTS.md#release-notes).
