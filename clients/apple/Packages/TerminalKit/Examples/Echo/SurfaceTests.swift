@@ -19,7 +19,7 @@ private final class SlashPress: UIPress {
 
 private actor ProbeSession: TerminalSession {
     nonisolated let id = UUID()
-    nonisolated let descriptor = SessionDescriptor(kind: .local, title: "Test")
+    nonisolated let descriptor: SessionDescriptor
     nonisolated let events: AsyncStream<SessionEvent>
     nonisolated let output: AsyncStream<SessionEvent>.Continuation
     nonisolated let prefersSemanticKeys: Bool
@@ -27,7 +27,8 @@ private actor ProbeSession: TerminalSession {
     private(set) var bytes = Data()
     private(set) var keys: [TerminalKey] = []
     private(set) var scrolls: [Int] = []
-    init(semantic: Bool) {
+    init(semantic: Bool, kind: SessionDescriptor.Kind = .local) {
+        descriptor = SessionDescriptor(kind: kind, title: "Test")
         prefersSemanticKeys = semantic
         (events, output) = AsyncStream.makeStream()
     }
@@ -47,6 +48,47 @@ final class SurfaceTests: XCTestCase {
             guard ContinuousClock.now < deadline else { XCTFail("Timed out", file: file, line: line); return }
             try await Task.sleep(for: .milliseconds(10))
         }
+    }
+
+    func testSharedPaneKeepsRightEdgeAndCursorAfterZoom() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let session = ProbeSession(semantic: true, kind: .thyra)
+        let host = TerminalViewController(session: session)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer { host.detach(); window.isHidden = true }
+        try await until { await !session.sizes.isEmpty }
+        let viewport = try XCTUnwrap(host.view.subviews.compactMap { $0 as? PaneViewport }.first)
+        let grid = try XCTUnwrap(viewport.subviews.flatMap(\.subviews).compactMap { $0 as? TerminalGridView }.first)
+        XCTAssertEqual(grid.font.fontName, TerminalFonts.maple)
+        XCTAssertEqual(grid.fallbackFonts.map(\.fontName), [TerminalFonts.symbols, "PingFangSC-Regular", "AppleColorEmoji"])
+        let csi = "\u{1b}["
+        let frame = "\(csi)0m\(csi)H\(csi)2J\(csi)?7lrow\(csi)51;1H\(csi)216Gedge\(csi)?7h\(csi)51;219H\(csi)?25h"
+        session.output.yield(.reset)
+        session.output.yield(.output(Data(frame.utf8)))
+        try await until { grid.accessibilityValue?.hasSuffix("edge") == true }
+        XCTAssertEqual(grid.terminalDimensions.cols, 219)
+        XCTAssertEqual(grid.terminalDimensions.rows, 51)
+        XCTAssertLessThanOrEqual(viewport.contentSize.width, viewport.bounds.width + 1)
+        host.appearance.fontSize = 20
+        window.layoutIfNeeded()
+        viewport.layoutIfNeeded()
+        XCTAssertEqual(grid.terminalDimensions.cols, 219)
+        XCTAssertEqual(grid.terminalDimensions.rows, 51)
+        XCTAssertTrue(grid.accessibilityValue?.hasSuffix("edge") == true)
+        host.appearance.fontSize = 48
+        viewport.layoutIfNeeded()
+        XCTAssertLessThanOrEqual(grid.bounds.width * grid.traitCollection.displayScale, 8192)
+        XCTAssertTrue(grid.accessibilityValue?.hasSuffix("edge") == true)
+        host.appearance.fontSize = 14
+        viewport.layoutIfNeeded()
+        XCTAssertTrue(grid.accessibilityValue?.hasSuffix("edge") == true)
+        let sizes = await session.sizes
+        XCTAssertEqual(sizes.count, 1)
+        session.output.yield(.output(Data("\(csi)0m\(csi)?7l\(csi)51;1H\(csi)0m\(csi)2Kdelta\(csi)?7h\(csi)51;5H".utf8)))
+        try await until { grid.accessibilityValue == "delta" }
     }
 
     func testTerminalStaysInteractiveDuringOutputFlood() async throws {

@@ -18,6 +18,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var accessoryKeys = AccessoryKey.defaults { didSet { if oldValue != accessoryKeys { installAccessory() } } }
 
     private var grid: TerminalGridView?
+    private var viewport: PaneViewport?
     private var gestures: TerminalGestures?
     private let badge = UIStackView()
     private let status = UILabel()
@@ -87,13 +88,15 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         grid.configureInput()
         grid.contentInsetAdjustmentBehavior = .never
         gestures = TerminalGestures(grid: grid)
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(grid, at: 0)
+        if session.descriptor.kind == .thyra { viewport = PaneViewport(grid: grid) }
+        let surface: UIView = viewport ?? grid
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(surface, at: 0)
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: safe.topAnchor), grid.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            grid.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            grid.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            surface.topAnchor.constraint(equalTo: safe.topAnchor), surface.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            surface.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            surface.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
         ])
         // The layer-backed Metal renderer coalesces damage and renders off main.
         // SwiftTerm retains its Core Graphics renderer when Metal is unavailable.
@@ -107,7 +110,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     open func appearanceChanged() {
         guard let grid else { return }
         let fonts = TerminalFontSet(appearance)
-        if grid.font != fonts.normal { fonts.apply(to: grid) }
+        if let viewport { viewport.apply(fonts) }
+        else if grid.font != fonts.normal { fonts.apply(to: grid) }
         grid.optionAsMetaKey = appearance.optionIsMeta
         grid.changeScrollback(boundedHistory)
         applyCursor()
@@ -161,6 +165,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     open override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        viewport?.layoutIfNeeded()
         guard let grid, grid.window != nil, grid.bounds.width > 0, grid.bounds.height > 0 else { return }
         grid.layoutIfNeeded()
         let dims = grid.terminalDimensions
@@ -170,12 +175,17 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
                                 pixelHeight: Int((grid.bounds.height * scale).rounded()))
         guard connection != nil else {
             lastSize = size
-            connection = SessionConnection(session: session, size: size, engine: grid.feedSender) { [weak self, weak grid] event in
+            var fit: (@MainActor @Sendable (PaneExtent) -> Void)?
+            if let viewport { fit = { [weak viewport] extent in viewport?.fit(extent) } }
+            connection = SessionConnection(session: session, size: size, engine: grid.feedSender, fitPane: fit) { [weak self, weak grid] event in
                 guard let self, let grid, self.grid === grid else { return }
                 self.receive(event)
             }
             return
         }
+        // The measured canvas is a local projection of the shared pane.
+        // Echoing it as terminal.resize would resize the source for everyone.
+        guard viewport == nil else { return }
         guard size != pendingSize else { return }
         resizeTask?.cancel()
         pendingSize = nil
@@ -221,6 +231,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         grid?.terminalDelegate = nil
         _ = grid?.updateUiClosed()
         grid?.removeFromSuperview()
+        viewport?.removeFromSuperview()
+        viewport = nil
         gestures = nil
         grid = nil
     }
@@ -336,10 +348,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         guard now - lastBell >= 0.1, let grid else { return }
         lastBell = now
         if hapticBell { UIImpactFeedbackGenerator(style: .soft, view: grid).impactOccurred(intensity: 0.45) }
-        let flash = UIView(frame: grid.frame)
+        let surface: UIView = viewport ?? grid
+        let flash = UIView(frame: surface.frame)
         flash.isUserInteractionEnabled = false
         flash.backgroundColor = grid.nativeForegroundColor.withAlphaComponent(0.12)
-        view.insertSubview(flash, aboveSubview: grid)
+        view.insertSubview(flash, aboveSubview: surface)
         UIView.animate(withDuration: 0.14, animations: { flash.alpha = 0 }, completion: { _ in flash.removeFromSuperview() })
     }
 

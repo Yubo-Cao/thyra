@@ -16,6 +16,7 @@ final class SessionConnection {
     private var stopped = false
 
     init(session: any TerminalSession, size: TerminalSize, engine: any TerminalEngine,
+         fitPane: (@MainActor @Sendable (PaneExtent) -> Void)? = nil,
          onEvent: @escaping @MainActor @Sendable (SessionEvent) -> Void) {
         self.session = session
         let clock = FrameClock()
@@ -27,11 +28,20 @@ final class SessionConnection {
 
         let stream = session.events
         reader = Task.detached(priority: .userInitiated) {
+            var extent = PaneExtent()
+            var reset = false
             for await event in stream {
                 guard !Task.isCancelled else { return }
                 switch event {
-                case .output(let data): await batch.append(data)
+                case .output(let data):
+                    if let fitPane, extent.update(data, reset: reset) {
+                        await batch.flush()
+                        await fitPane(extent)
+                    }
+                    reset = false
+                    await batch.append(data)
                 case .reset:
+                    reset = true
                     await batch.flush()
                     engine.resetScreen()
                     await onEvent(event)

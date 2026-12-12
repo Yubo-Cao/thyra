@@ -68,6 +68,11 @@ struct TerminalFontSet {
         normal = TerminalFonts.unligated(base) as UIFont
     }
 
+    init(resizing font: UIFont, to size: CGFloat) {
+        normal = font.withSize(size)
+        self.size = size
+    }
+
     func apply(to grid: TerminalView) {
         let maple = normal.fontName == TerminalFonts.maple
         func style(_ traits: UIFontDescriptor.SymbolicTraits, _ name: String) -> UIFont {
