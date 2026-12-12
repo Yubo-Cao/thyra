@@ -85,6 +85,7 @@ struct TerminalWindow: View {
             }
         }
         .tint(.terminalAccent)
+        .modifier(UpdateCheckBanner(model: model))
         .focusedSceneValue(\.terminalWindow, model)
         .sheet(item: $window.panel) { panel in
             NavigationStack { PanelContent(model: model, panel: panel) }
@@ -160,7 +161,7 @@ struct PanelContent: View {
     var body: some View {
         Group {
             switch panel {
-            case .settings: SettingsView(model: model)
+            case .settings: SettingsView(model: model).toolbar { DebugSettingsLink() }
             case .picker, .palette: SessionPicker(model: model, palette: panel == .palette)
             case .server(let value): ServerEditor(model: model, server: value)
             case .host(let value): HostEditor(model: model, host: value)

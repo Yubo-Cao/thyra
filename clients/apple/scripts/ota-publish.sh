@@ -10,6 +10,7 @@ read -r VERSION BUILD COMMIT BUILT < <(python3 -c 'import json,sys; d=json.load(
 OUT=$(mktemp -d)/$SLUG
 mkdir -p "$OUT"
 cp "$IPA" "$OUT/Thyra.ipa"
+cp "$INFO" "$OUT/build-info.json"
 cat > "$OUT/manifest.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -20,7 +21,7 @@ cat > "$OUT/manifest.plist" <<PLIST
   </dict></array>
   <key>metadata</key><dict>
     <key>bundle-identifier</key><string>fun.yubo.thyra</string>
-    <key>bundle-version</key><string>$VERSION</string>
+    <key>bundle-version</key><string>$BUILD</string>
     <key>kind</key><string>software</string>
     <key>title</key><string>Thyra</string>
   </dict>
