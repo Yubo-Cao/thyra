@@ -118,6 +118,22 @@ afterEach(() => {
 });
 
 describe("bridge socket swap", () => {
+  test("binary streaming waits for the adopted peer's first round trip", () => {
+    const { bridge } = connectedBridge();
+    const original = bridge.binaryChannel();
+    expect(original?.current()).toBe(true);
+    const peer = new FakeSocket().open();
+    bridge.adoptSocket(peer as unknown as WebSocket, "p2p");
+    peer.hello();
+    expect(original?.current()).toBe(false);
+    expect(bridge.binaryChannel()).toBeNull();
+    bridge.recentRoundTrips.push(15);
+    const channel = bridge.binaryChannel();
+    expect(channel?.current()).toBe(true);
+    bridge.disconnect();
+    expect(channel?.current()).toBe(false);
+  });
+
   test("moves to the adopted socket without leaving connected", async () => {
     const { bridge, ws, statuses, transports, hellos, swaps } =
       connectedBridge();

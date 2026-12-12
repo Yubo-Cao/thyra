@@ -531,6 +531,9 @@ export class Bridge {
       !ws ||
       !this.helloAcceptedForSocket ||
       this.swapHelloTimer ||
+      // RTC can deliver the hello before the return path is responsive.
+      // Leave time-sensitive streams on their fallback until a ping returns.
+      (this.transport === "p2p" && !this.recentRoundTrips.length) ||
       ws.readyState !== WebSocket.OPEN
     )
       return null;
