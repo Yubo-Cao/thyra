@@ -27,7 +27,7 @@ xcodegen generate >/dev/null
 rm -rf "$DIST/Thyra.xcarchive" "$DIST/export"
 xcodebuild -project Thyra.xcodeproj -scheme Thyra -configuration Release \
   -destination generic/platform=iOS -archivePath "$DIST/Thyra.xcarchive" \
-  -derivedDataPath build/ota -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
+  -derivedDataPath "${THYRA_OTA_DERIVED:-$HOME/Library/Caches/thyra-ota}" -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
   CURRENT_PROJECT_VERSION="$BUILD" archive | tail -5
 cat > "$DIST/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
