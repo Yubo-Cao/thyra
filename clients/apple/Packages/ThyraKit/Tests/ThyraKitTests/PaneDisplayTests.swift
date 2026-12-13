@@ -5,7 +5,7 @@ import Synchronization
 @testable import ThyraKit
 
 struct PaneDisplayTests {
-    enum Outcome: CaseIterable { case pinned, skippedFocus, skippedResize, lostDisplay, accepted, retake, handoff, sameGrid }
+    enum Outcome: CaseIterable { case pinned, skippedFocus, skippedResize, lostDisplay, accepted, retake, handoff, sameGrid, concurrentRelease }
 
     @Test(arguments: Outcome.allCases)
     func sizesOnlyWhilePermitted(_ outcome: Outcome) async throws {
@@ -78,6 +78,11 @@ struct PaneDisplayTests {
                 #expect(params.pane_id == "p")
                 #expect(params.automatic == true)
                 trace.append(params.action.rawValue)
+                if outcome == .concurrentRelease, params.action == .take {
+                    let event = ThyraRPC.CollaborationDisplayEvent(display_owners: [])
+                    await connection.observeDisplay(.herdrEventMsg(.init(connection_id: "local",
+                        event: "collaboration.display", data: try convert(event))))
+                }
                 try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: params.action == .take ? [owner] : outcome == .pinned ? [pin] : []))
             case .terminalFocus:
                 trace.append("focus")
@@ -105,7 +110,7 @@ struct PaneDisplayTests {
                     expected += ["take", "focus"]
                     if outcome != .skippedFocus && outcome != .sameGrid { expected.append("99x32") }
                     if outcome == .retake { expected += ["presence", "take", "focus"] }
-                    if [.accepted, .retake, .handoff, .sameGrid].contains(outcome) { expected.append("84x30") }
+                    if [.accepted, .retake, .handoff, .sameGrid, .concurrentRelease].contains(outcome) { expected.append("84x30") }
                     if outcome == .retake { expected.append("key") }
                 } else { expected.append("join") }
                 expected.append("release")
@@ -117,7 +122,7 @@ struct PaneDisplayTests {
                 case .skippedFocus: #expect(logged == ["focus skipped 99x32"])
                 case .skippedResize: #expect(logged == ["follow 99x32"])
                 case .lostDisplay: #expect(logged == ["applied 99x32"])
-                case .accepted, .retake, .handoff: #expect(logged == ["applied 99x32", "applied 84x30"])
+                case .accepted, .retake, .handoff, .concurrentRelease: #expect(logged == ["applied 99x32", "applied 84x30"])
                 }
                 return
             default: throw ThyraClient.Failure.unexpectedResponse

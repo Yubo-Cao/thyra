@@ -67,6 +67,9 @@ extension ThyraConnection {
                         handedBack(shared, terminal: terminal, in: scope)
                     }
                 } else {
+                    // A snapshot for a different pane can race our first
+                    // take. An absent owner cannot revoke a pending grant.
+                    if owner == nil, !display.registered, !display.tookDisplay, display.operation != nil { continue }
                     let participating = display.registered || display.tookDisplay
                     relinquish(display, in: scope)
                     // An expired presence lease can remove a live controller.

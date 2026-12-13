@@ -457,7 +457,6 @@ public actor ThyraSession: TerminalSession {
     private func finish(reason: String?, cause: StaticString, error: (any Error)? = nil) async {
         guard !closed else { return }
         closed = true
-        report(.init("session.exited", cause, error: error))
         attached = false
         attaching?.cancel()
         retryTask?.cancel()
@@ -465,6 +464,7 @@ public actor ThyraSession: TerminalSession {
         if let context { await connection.detach(viewer: id, terminal: terminal, context: context) }
         listener?.cancel()
         await connection.unsubscribe(id)
+        report(.init("session.exited", cause, error: error))
         output.yield(.exited(code: nil, reason: reason))
         output.finish()
     }
