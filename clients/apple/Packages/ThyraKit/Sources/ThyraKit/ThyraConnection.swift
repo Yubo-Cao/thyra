@@ -18,6 +18,7 @@ public actor ThyraConnection {
     enum Update: Sendable {
         case ready(Context, ThyraRPC.BridgeHello)
         case offline(String)
+        case display(Context, controls: Bool)
         case push(ThyraRPC.ServerPush)
     }
 
@@ -189,6 +190,10 @@ public actor ThyraConnection {
         }
         if let hello, let context = try? context() { continuation.yield(.ready(context, hello)) }
         return events
+    }
+
+    func displayChanged(_ viewer: UUID, controls: Bool, in scope: Context) {
+        subscribers[viewer]?.continuation.yield(.display(scope, controls: controls))
     }
 
     func report(_ diagnostic: ThyraDiagnostic, to viewer: UUID) {

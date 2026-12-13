@@ -120,8 +120,28 @@ extension LocalBridgeTests {
                 cols: 240, rows: 62, terminal_id: pane.id), as: ThyraRPC.TerminalResizeResult.self, in: scope)
             #expect(reply.skipped != true)
             try await Self.waitForFrame(frames, width: 240, following: false)
-            await session.setActive(true)
-            try await Self.waitForFrame(frames, width: 74, following: true)
+            // Run the desktop viewport through the same client state machine
+            // so it has to refit on handoff without a manual focus or resize.
+            let other = try ThyraSession(descriptor: session.descriptor, connection: desktop)
+            await other.setActive(true)
+            try await other.start(size: .init(columns: 240, rows: 62))
+            let snapshot = try await desktop.call(.collaborationList, ThyraRPC.CollaborationListParams(),
+                as: ThyraRPC.CollaborationListResult.self, in: scope)
+            let owner = try #require(snapshot.snapshot.display_owners?.first { $0.pane_id == pane.paneID })
+            await session.setActive(true, mode: .view)
+            await session.resize(.init(columns: 52, rows: 19))
+            await session.focus()
+            await session.send(Data(" ".utf8))
+            await session.send(key: .init(key: "c", modifiers: .control))
+            let presence = try await desktop.call(.collaborationList, ThyraRPC.CollaborationListParams(),
+                as: ThyraRPC.CollaborationListResult.self, in: scope)
+            #expect(presence.snapshot.display_owners?.first { $0.pane_id == pane.paneID }?.participant_id == owner.participant_id)
+            try await Self.waitForFrame(frames, width: 240, following: false)
+            await session.setActive(true, mode: .control)
+            try await Self.waitForFrame(frames, width: 52, following: true)
+            await session.setActive(true, mode: .view)
+            try await Self.waitForFrame(frames, width: 240, following: false)
+            await other.close()
             await session.close()
         } catch {
             await desktop.close()

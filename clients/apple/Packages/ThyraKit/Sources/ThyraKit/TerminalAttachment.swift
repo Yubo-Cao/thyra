@@ -34,7 +34,9 @@ extension ThyraConnection {
         let ready = Task {
             guard try await reply.value(ThyraRPC.TerminalAttachResult.self).ok else { throw Failure.unexpectedResponse }
         }
-        attachments[terminal] = SharedAttachment(viewer: viewer, attach: ready)
+        let shared = SharedAttachment(viewer: viewer, attach: ready)
+        shared.display.pane = pane
+        attachments[terminal] = shared
         try await ready.value
     }
 

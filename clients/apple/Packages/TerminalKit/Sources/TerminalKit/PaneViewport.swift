@@ -10,6 +10,15 @@ final class PaneViewport: UIScrollView {
     private let canvas = UIView()
     private let grid: TerminalGridView
     private var extent = PaneExtent()
+    var remoteSize: TerminalSize? {
+        didSet {
+            guard oldValue != remoteSize else { return }
+            revealCursor = true
+            if let requested { apply(requested) }
+        }
+    }
+    private var columns: CGFloat { CGFloat(max(2, remoteSize?.columns ?? extent.columns)) }
+    private var rows: CGFloat { CGFloat(max(2, remoteSize?.rows ?? extent.rows)) }
     private var requested: TerminalFontSet?
     private var localFont: UIFont?
     private var revealCursor = false
@@ -120,8 +129,8 @@ final class PaneViewport: UIScrollView {
         guard revealCursor, !isDragging, !isDecelerating else { return }
         revealCursor = false
         guard let cursor = extent.cursor else { return }
-        let width = content.width / CGFloat(max(2, extent.columns))
-        let height = content.height / CGFloat(max(2, extent.rows))
+        let width = content.width / columns
+        let height = content.height / rows
         let rect = CGRect(x: CGFloat(cursor.column - 1) * width, y: CGFloat(cursor.row - 1) * height,
                           width: width, height: height)
         if !bounds.contains(rect) { scrollRectToVisible(rect, animated: false) }
@@ -132,11 +141,9 @@ final class PaneViewport: UIScrollView {
         guard dims.cols > 0, dims.rows > 0 else { return .zero }
         let natural = grid.getOptimalFrameSize().size
         let cell = CGSize(width: natural.width / CGFloat(dims.cols), height: natural.height / CGFloat(dims.rows))
-        // Keep the unused portion of the grid small. A delta can grow it
-        // before parsing if the server previously trimmed trailing blanks.
-        return extent.rows == 0 ? bounds.size : CGSize(
-            width: max(2, CGFloat(extent.columns)) * cell.width,
-            height: max(2, CGFloat(extent.rows)) * cell.height)
+        // Fall back to painted bounds for engines without frame metadata.
+        if remoteSize == nil && extent.rows == 0 { return bounds.size }
+        return CGSize(width: columns * cell.width, height: rows * cell.height)
     }
 }
 #endif

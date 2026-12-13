@@ -134,6 +134,7 @@ public final class ThyraWorkspaceModel {
             for await update in updates {
                 guard let self, subscription == id else { return }
                 switch update {
+                case .display: break
                 case .ready(let scope, _):
                     if context != scope {
                         context = scope

@@ -79,7 +79,7 @@ public actor ThyraClient {
         case .offline:
             output?.finish(throwing: Failure.disconnected)
             await close()
-        case .ready: break
+        case .ready, .display: break
         case .push(let push):
             if push.event != nil { onEvent?(push) }
             guard let (terminal, context) = target, context.matches(push), let frame = push.terminal,

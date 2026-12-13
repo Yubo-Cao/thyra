@@ -3,7 +3,8 @@ import SessionKit
 
 extension ThyraConnection {
     /// The bridge sees one viewer per socket, even when two scenes show the same pane.
-    /// Only a focus transition may request a display. A skipped resize stays skipped.
+    /// Only visible CONTROL windows participate in the sizing order.
+    /// Passive viewers share the stream, never a place in this list.
     final class PaneDisplay {
         var windows: [UUID] = []
         var sizes: [UUID: TerminalSize] = [:]
@@ -11,9 +12,20 @@ extension ThyraConnection {
         var tookDisplay = false
         var sentInput = false
         var canResize = false
-        var receivedOwnFrame = false
+        var following: Bool?
+        var foreignOwner = false
+        var revision = 0
+        var announced: UUID?
         var lastSize: TerminalSize?
         var operation: Task<Void, Never>?
+    }
+
+    private func announce(_ display: PaneDisplay, in scope: Context) {
+        let leader = display.canResize ? display.windows.last : nil
+        guard display.announced != leader else { return }
+        if let old = display.announced { displayChanged(old, controls: false, in: scope) }
+        display.announced = leader
+        if let leader { displayChanged(leader, controls: true, in: scope) }
     }
 
     // Observe in wire order, before fan-out to individual scene consumers.
@@ -22,49 +34,78 @@ extension ThyraConnection {
         switch push {
         case .frameMessage(let message):
             let frame = message.terminal
-            guard let display = attachments[frame.terminal_id]?.display, display.lastSize != nil else { return }
-            if frame.follow != true { display.receivedOwnFrame = true }
-            else if display.receivedOwnFrame { display.canResize = false }
+            guard let shared = attachments[frame.terminal_id], !shared.display.windows.isEmpty else { return }
+            let display = shared.display
+            let previous = display.following
+            display.following = frame.follow == true
+            // Initial preserve-size frames are not grants. On older bridges
+            // the transition out of follow is the only handoff notification.
+            guard let previous, previous != display.following, display.operation == nil else { return }
+            if frame.follow == true {
+                relinquish(display, in: scope)
+            } else if !display.foreignOwner && !display.canResize {
+                handedBack(shared, terminal: frame.terminal_id, in: scope)
+            }
         case .herdrEventMsg(let event) where event.name == "collaboration.display":
             guard let owners = try? convert(event.data, to: ThyraRPC.CollaborationDisplayEvent.self) else { return }
-            for shared in attachments.values where !shared.display.windows.isEmpty {
+            for (terminal, shared) in attachments where !shared.display.windows.isEmpty {
                 let display = shared.display
-                if !owners.display_owners.contains(where: {
-                    $0.pane_id == display.pane && $0.participant_id == hello?.participant_id && !$0.pinned
-                }) {
-                    display.tookDisplay = false
-                    // An empty owner list may also be a delayed presence
-                    // snapshot. The sticky sizer can still resize unless the
-                    // bridge makes it follow or explicitly skips a request.
-                    if owners.display_owners.contains(where: { $0.pane_id == display.pane }) {
-                        display.canResize = false
+                let owner = owners.display_owners.first { $0.pane_id == display.pane }
+                let ours = owner != nil && owner?.participant_id == hello?.participant_id && owner?.pinned == false
+                display.foreignOwner = owner != nil && !ours
+                if ours {
+                    display.tookDisplay = true
+                    if !display.canResize && display.operation == nil {
+                        handedBack(shared, terminal: terminal, in: scope)
                     }
+                } else {
+                    relinquish(display, in: scope)
                 }
             }
         default: break
         }
     }
 
-    func present(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, in scope: Context) async {
+    private func relinquish(_ display: PaneDisplay, in scope: Context) {
+        display.revision += 1
+        display.tookDisplay = false
+        display.canResize = false
+        display.lastSize = nil
+        announce(display, in: scope)
+    }
+
+    private func handedBack(_ shared: SharedAttachment, terminal: String, in scope: Context) {
+        // The server already picked this socket. Size immediately without
+        // taking again, even when our last local measurement is unchanged.
+        shared.display.canResize = true
+        shared.display.lastSize = nil
+        announce(shared.display, in: scope)
+        Task { await resizeDisplay(shared, terminal: terminal, scope: scope) }
+    }
+
+    func present(viewer: UUID, terminal: String, pane: String?, size: TerminalSize,
+                 take: Bool = true, in scope: Context) async {
         guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
         let display = shared.display
         display.sizes[viewer] = size
-        if display.windows.last == viewer {
-            await resizeDisplay(shared, terminal: terminal, scope: scope)
+        display.windows.removeAll { $0 == viewer }
+        display.pane = pane
+        // A displaced foreground scene remains eligible for handoff after
+        // reconnect. Its transport recovery is not a new focus gesture.
+        guard take else {
+            display.windows.insert(viewer, at: 0)
             return
         }
-        display.windows.removeAll { $0 == viewer }
         display.windows.append(viewer)
-        display.pane = pane
-        if display.windows.count == 1 && display.operation == nil {
+        if !display.canResize && display.operation == nil {
             display.lastSize = nil
-            display.receivedOwnFrame = false
             display.operation = Task {
                 await acquire(shared, terminal: terminal, scope: scope)
                 display.operation = nil
             }
         }
         await display.operation?.value
+        announce(display, in: scope)
         await resizeDisplay(shared, terminal: terminal, scope: scope)
     }
 
@@ -78,7 +119,9 @@ extension ThyraConnection {
 
     private func acquire(_ shared: SharedAttachment, terminal: String, scope: Context) async {
         let display = shared.display
-        func current() -> Bool { attachments[terminal] === shared && !display.windows.isEmpty }
+        func current() -> Bool {
+            attachments[terminal] === shared && display.windows.last.map(shared.viewers.contains) == true
+        }
         guard current(), let viewer = display.windows.last else { return }
         do {
             if let pane = display.pane, let participant = hello?.participant_id {
@@ -91,8 +134,11 @@ extension ThyraConnection {
                     if current() { report(.init("session.resize", "pinned", size: display.sizes[viewer]), to: viewer) }
                     return
                 }
+                let revision = display.revision
                 let result = try await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .take, pane_id: pane),
                                             as: ThyraRPC.TerminalDisplayResult.self, in: scope)
+                guard revision == display.revision else { return }
+                display.foreignOwner = false
                 display.tookDisplay = result.display_owners.contains {
                     $0.pane_id == pane && $0.participant_id == participant && !$0.pinned
                 }
@@ -119,8 +165,9 @@ extension ThyraConnection {
     private func resizeDisplay(_ shared: SharedAttachment, terminal: String, scope: Context) async {
         let display = shared.display
         guard attachments[terminal] === shared, display.canResize, let viewer = display.windows.last,
-              let size = display.sizes[viewer], size != display.lastSize else { return }
+              shared.viewers.contains(viewer), let size = display.sizes[viewer], size != display.lastSize else { return }
         display.lastSize = size
+        defer { announce(display, in: scope) }
         do {
             let reply = try await call(.terminalResize,
                 ThyraRPC.TerminalResizeParams(cols: size.columns, rows: size.rows, terminal_id: terminal),
@@ -144,13 +191,15 @@ extension ThyraConnection {
 
     func withdraw(_ viewer: UUID, from shared: SharedAttachment, terminal: String, scope: Context) async {
         let display = shared.display
-        guard display.sizes.removeValue(forKey: viewer) != nil else { return }
+        display.sizes.removeValue(forKey: viewer)
         display.windows.removeAll { $0 == viewer }
+        announce(display, in: scope)
         if !display.windows.isEmpty {
             await resizeDisplay(shared, terminal: terminal, scope: scope)
             return
         }
         display.canResize = false
+        display.following = nil
         await display.operation?.value
         guard display.windows.isEmpty, let pane = display.pane else { return }
         if display.tookDisplay {
@@ -161,6 +210,7 @@ extension ThyraConnection {
         // Input can auto-claim an unclaimed pane. Leaving that claim in place
         // would prevent handOffSize from selecting the desktop at detach.
         if display.sentInput, display.windows.isEmpty {
+            display.sentInput = false
             _ = try? await call(.collaborationRelease, ThyraRPC.CollaborationReleaseParams(pane_id: pane),
                                 as: ThyraRPC.CollaborationReleaseResult.self, in: scope)
         }

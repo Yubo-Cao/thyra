@@ -17,6 +17,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onTerminalTap: () -> Void = {}
     public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var remotePaneSize: TerminalSize? {
+        didSet { viewport?.remoteSize = remotePaneSize }
+    }
     public var isFollowingPane = true {
         didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
     }
@@ -111,7 +114,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         grid.terminalDelegate = self
         grid.configureInput()
         grid.contentInsetAdjustmentBehavior = .never
-        if session.descriptor.kind == .thyra { viewport = PaneViewport(grid: grid) }
+        if session.descriptor.kind == .thyra {
+            viewport = PaneViewport(grid: grid)
+            viewport?.remoteSize = remotePaneSize
+        }
         gestures = TerminalGestures(grid: grid)
         let surface: UIView = viewport ?? grid
         surface.translatesAutoresizingMaskIntoConstraints = false
@@ -251,6 +257,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         guard session !== replacement else { return }
         let focused = grid?.isFirstResponder == true
         detach()
+        remotePaneSize = nil
         session = replacement
         surfaceAppearance = nil
         if isViewLoaded {
