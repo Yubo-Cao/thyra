@@ -41,9 +41,11 @@ struct TerminalDetail: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(fullScreenTyping ? .hidden : .automatic, for: .navigationBar)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    Logger.log("keyboard.show")
                     keyboardVisible = true
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    Logger.log("keyboard.hide")
                     keyboardVisible = false
                 }
                 .toolbar {
@@ -291,6 +293,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         // inside an offscreen hosting controller, closing its session.
         let controller = tab.controller as? TerminalViewController
             ?? TerminalViewController(session: tab.session, appearance: appearance)
+        controller.onFocusChange = { [id = tab.session.id] focused in
+            Logger.log(focused ? "responder.become" : "responder.resign", session: id)
+        }
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize

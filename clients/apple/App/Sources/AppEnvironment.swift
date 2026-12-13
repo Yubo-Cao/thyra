@@ -351,6 +351,7 @@ final class AppEnvironment {
     func select(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         if selected == id { current?.focusPane() }
+        else { Logger.log("tab.select", session: tabs.first { $0.id == id }?.session.id) }
         selected = id
         showTerminal = true
     }

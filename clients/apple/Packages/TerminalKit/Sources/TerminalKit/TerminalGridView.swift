@@ -102,13 +102,17 @@ final class TerminalGridView: TerminalView {
     }
 
     override func becomeFirstResponder() -> Bool {
+        let previous = isFirstResponder
         let focused = super.becomeFirstResponder()
+        if !previous && focused { host?.onFocusChange(true) }
         compositionLink?.isEnabled = focused
         return focused
     }
 
     override func resignFirstResponder() -> Bool {
+        let previous = isFirstResponder
         let resigned = super.resignFirstResponder()
+        if previous && resigned { host?.onFocusChange(false) }
         if resigned {
             cancelRepeat()
             accessory?.resetModifiers()

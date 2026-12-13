@@ -151,6 +151,7 @@ extension ThyraConnection {
                 let revision = display.revision
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && !pinned ? .take : .join
                 let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: true, pane_id: pane)
+                report(.init(action == .take ? "display.take" : "display.join", "automatic"), to: viewer)
                 let result = try await call(.terminalDisplay, params, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
                 display.registered = true
                 guard revision == display.revision else { return }
@@ -163,6 +164,7 @@ extension ThyraConnection {
                     return
                 }
             }
+            report(.init("display.focus", "acquire"), to: viewer)
             let focus = try await call(.terminalFocus, ThyraRPC.TerminalFocusParams(terminal_id: terminal),
                                        as: ThyraRPC.TerminalFocusResult.self, in: scope)
             let permitted = display.tookDisplay || hello?.participant_id == nil || display.pane == nil
@@ -221,6 +223,7 @@ extension ThyraConnection {
         if display.registered {
             display.registered = false
             display.tookDisplay = false
+            report(.init("display.release", "withdraw"), to: viewer)
             _ = try? await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .release, automatic: true, pane_id: pane),
                                 as: ThyraRPC.TerminalDisplayResult.self, in: scope)
         }

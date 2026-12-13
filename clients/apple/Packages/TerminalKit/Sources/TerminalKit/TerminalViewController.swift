@@ -15,6 +15,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public typealias PaneLink = (target: String, regions: [(row: Int, start: Int, end: Int)])
     public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
+    public var onFocusChange: (Bool) -> Void = { _ in }
     public var onTerminalTap: () -> Void = {}
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var remotePaneSize: TerminalSize? {
