@@ -160,3 +160,63 @@ extension VoiceTests {
         await connection.close()
     }
 }
+
+extension VoiceTests {
+    @Test(arguments: [true, false])
+    func releaseWhileHostStartsDrainsCapturedSpeech(readyBeforeTail: Bool) {
+        var hold = VoiceHold()
+        let start = ContinuousClock.now
+        #expect(hold.handle(.down, dictate: true, now: start) == .start)
+        hold.captureBegan()
+        #expect(hold.handle(.up, dictate: true, now: start + .milliseconds(310)) == .sendTail)
+        let first: VoiceHold.Event = readyBeforeTail ? .ready : .tailSent
+        let second: VoiceHold.Event = readyBeforeTail ? .tailSent : .ready
+        #expect(hold.handle(first, dictate: true) == nil)
+        #expect(hold.handle(second, dictate: true) == .transcribe)
+        #expect(hold.phase == .transcribing)
+        #expect(hold.handle(.reset, dictate: true) == .cancel)
+        #expect(hold.handle(.ready, dictate: true) == nil)
+    }
+
+    @Test func pacedAudioKeepsEarlyBlocksWithoutOverrunningHost() {
+        var pacer = VoicePacer()
+        let start = ContinuousClock.now
+        for _ in 0..<10 { #expect(pacer.admit(at: start) == nil) }
+        for frame in 1...200 {
+            #expect(pacer.admit(at: start) == start + .milliseconds(frame * 10))
+        }
+        #expect(pacer.playedThrough == start + .milliseconds(2100))
+        #expect(pacer.admit(at: start + .seconds(12)) == nil)
+        #expect(pacer.playedThrough == start + .milliseconds(12010))
+    }
+}
+
+extension VoiceTests {
+    @Test func delayedReadyPreservesBeginningAndDrainsBeforeStop() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let client = try voice("http://127.0.0.1:\(port)")
+        let (samples, sink) = ThyraVoice.Samples.makeStream()
+        let (drained, done) = AsyncStream<Void>.makeStream()
+        async let result = client.stream(.dictate, source: { samples }, drained: { done.yield() })
+        let peer = try await server.accept()
+        defer { peer.close() }
+        // A complete hold finishes before ready. Each frame is a distinct
+        // JSON-compatible integer pair followed by whitespace on the wire.
+        for n in 10..<23 {
+            sink.yield([Float(0x3030 + (n / 10) + (n % 10) * 256) / 32767] +
+                       Array(repeating: Float(0x2020) / 32767, count: 159))
+        }
+        sink.finish()
+        try await peer.send(["type": "ready", "source": "loopback"])
+        for n in 10..<23 { #expect(try await peer.receive(Int.self) == n) }
+        #expect(try await peer.receive([String: String].self) == ["type": "stop"])
+        done.finish()
+        var iterator = drained.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+        try await peer.send(["type": "transcript", "text": "complete"])
+        let text = try await result
+        #expect(text == "complete")
+    }
+}

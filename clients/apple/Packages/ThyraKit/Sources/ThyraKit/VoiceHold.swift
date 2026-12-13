@@ -11,7 +11,14 @@ public struct VoiceHold: Sendable {
     public private(set) var phase = Phase.idle
     private var down: ContinuousClock.Instant?
 
+    private var capturing = false
+    private var releasedEarly = false
+
     public init() {}
+
+    /// Permission dialogs must remain cancellable. Once input is flowing, a
+    /// completed hold should drain its audio even if the host is still starting.
+    public mutating func captureBegan() { capturing = phase == .starting }
 
     public mutating func handle(_ event: Event, dictate: Bool, now: ContinuousClock.Instant = .now) -> Action? {
         switch event {
@@ -23,9 +30,16 @@ public struct VoiceHold: Sendable {
         case .up:
             defer { down = nil }
             guard let down, now - down >= .milliseconds(300) else { return nil }
+            if phase == .starting && capturing {
+                releasedEarly = true
+                return .sendTail
+            }
             return handle(.stop, dictate: dictate)
         case .ready where phase == .starting:
-            phase = .recording
+            phase = releasedEarly ? .tail : .recording
+            if releasedEarly && !capturing { return handle(.tailSent, dictate: dictate) }
+        case .tailSent where phase == .starting && releasedEarly:
+            capturing = false
         case .stop where phase == .starting, .reset:
             self = Self()
             return .cancel

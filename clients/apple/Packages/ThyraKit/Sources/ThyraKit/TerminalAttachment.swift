@@ -132,10 +132,12 @@ extension ThyraConnection {
 }
 
 extension ThyraConnection {
-    func voiceKey(_ terminal: String, in scope: Context) async throws {
+    func voiceKey(_ terminal: String, in scope: Context, enqueued: @escaping @Sendable () -> Void) async throws {
         try await orderedInput(terminal, in: scope) { client in
             let params = ThyraRPC.TerminalKeyParams(keys: [.init(key: .f, fn: 12, mods: 0)], terminal_id: terminal)
-            let result = try await client.call(.terminalKey, params, as: ThyraRPC.TerminalKeyResult.self, in: scope)
+            let reply = try client.begin(.terminalKey, params, in: scope)
+            enqueued()
+            let result = try await reply.value(ThyraRPC.TerminalKeyResult.self)
             guard result.ok else { throw Failure.unexpectedResponse }
         }
     }

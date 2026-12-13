@@ -47,3 +47,16 @@ struct VoiceAudio {
         return data
     }
 }
+
+/// The bridge pads silence on underrun and drops bursts over one second.
+/// Keep a small lead when replaying the start of a take, rebasing after stalls.
+struct VoicePacer {
+    private(set) var playedThrough: ContinuousClock.Instant?
+
+    mutating func admit(at now: ContinuousClock.Instant) -> ContinuousClock.Instant? {
+        let next = max(playedThrough ?? now, now) + .milliseconds(10)
+        playedThrough = next
+        let deadline = next - .milliseconds(100)
+        return deadline > now ? deadline : nil
+    }
+}

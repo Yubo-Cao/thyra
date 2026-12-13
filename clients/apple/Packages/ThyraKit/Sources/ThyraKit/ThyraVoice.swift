@@ -139,17 +139,30 @@ public struct ThyraVoice: Sendable {
     }
 
     public func pressVoiceKey() async throws {
+        try await pressVoiceKey(enqueued: {})
+    }
+
+    public func pressVoiceKey(enqueued: @escaping @Sendable () -> Void) async throws {
         guard let (client, scope) = bridge else { throw ThyraClient.Failure.disconnected }
-        try await client.voiceKey(terminal, in: scope)
+        try await client.voiceKey(terminal, in: scope, enqueued: enqueued)
     }
 
     /// The caller has checked status and warmed this pane. For dictation, signal
     /// stop separately so audio still reaches the source until the reply.
     public func stream(_ mode: Mode, stop: AsyncStream<Void>? = nil, capture: @escaping Capture) async throws -> String? {
+        try await stream(mode, stop: stop, source: capture, drained: {})
+    }
+
+    /// A source can already be capturing before the channel grant. Drain its
+    /// buffered PCM before releasing the voice key or requesting transcription.
+    public func stream(_ mode: Mode, stop: AsyncStream<Void>? = nil,
+                       source: @escaping @MainActor @Sendable () async throws -> Samples,
+                       drained: @escaping @MainActor @Sendable () async throws -> Void) async throws -> String? {
         trace("mic.open")
         let channel: MicChannel
         if multiplex, let (client, scope) = bridge {
             channel = try await client.micChannel(terminal, dictate: mode == .dictate, in: scope)
+            trace("mic.grant.ack")
         } else {
             let socket = network.webSocketTask(with: try request("/ws/mic", dictate: mode == .dictate))
             channel = .standalone(socket)
@@ -170,14 +183,14 @@ public struct ThyraVoice: Sendable {
             _ = try await group.next()
             group.cancelAll()
             trace("mic.ready")
-            return try await pump(channel, mode: mode, stop: stop, capture: capture)
+            let samples = try await source()
+            return try await pump(channel, mode: mode, stop: stop, samples: samples, drained: drained)
         }
     }
 
     private func pump(_ channel: MicChannel, mode: Mode, stop: AsyncStream<Void>?,
-                             capture: Capture) async throws -> String? {
+                      samples: Samples, drained: @escaping @MainActor @Sendable () async throws -> Void) async throws -> String? {
         try Task.checkCancellation()
-        let samples = try await capture()
         return try await withThrowingTaskGroup(of: String?.self) { group in
             defer { group.cancelAll() }
             group.addTask {
@@ -196,16 +209,25 @@ public struct ThyraVoice: Sendable {
             group.addTask {
                 var audio = VoiceAudio()
                 var first = true
+                var pacer = VoicePacer()
                 for try await block in samples {
                     for frame in audio.push(block) {
                         try Task.checkCancellation()
+                        if let deadline = pacer.admit(at: .now) {
+                            try await ContinuousClock().sleep(until: deadline)
+                        }
                         try await channel.send(.audio, frame)
                         if first { trace("mic.packet"); first = false }
                     }
                 }
                 try Task.checkCancellation()
                 let tail = audio.flush()
-                if !tail.isEmpty { try await channel.send(.audio, tail) }
+                if !tail.isEmpty {
+                    try await channel.send(.audio, tail)
+                    if first { trace("mic.packet") }
+                }
+                if let deadline = pacer.playedThrough { try await ContinuousClock().sleep(until: deadline) }
+                try await drained()
                 if mode == .microphone { return nil }
                 return try await Self.requestTranscript(channel)
             }
