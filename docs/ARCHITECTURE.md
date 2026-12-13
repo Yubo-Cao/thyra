@@ -911,27 +911,21 @@ input locally while preserving history scrolling and any display pin.
 
 ### Display owner and input owner
 
-The first eligible viewer of a shared terminal sizes its stream. The bridge
-keeps this choice across input changes. Another viewer's `terminal.attach`
-joins at the stream's current size and `terminal.resize` is skipped with
-`reason: "follow"`. When the sizing viewer leaves, an eligible remaining
-viewer can inherit the stream and fit its viewport. A change of viewer at
-unchanged dimensions replays the new follow flag even on a quiet terminal.
+The bridge shares one render stream per terminal. Its display owner sizes the
+pane independently of the input claim. The browser stores a default display
+mode locally and per-pane choices in tab session storage. For older clients
+without display claims, the first eligible viewer sizes the stream until it
+leaves. A change of viewer at unchanged dimensions replays the new follow
+flag even on a quiet terminal.
 
-**Resize here** uses `terminal.display { pane_id, action }` to override that
-default. `pin` binds the display to the calling device across reloads. One
-page drives a pin at a time. Other tabs on that device mirror the active
-page until it closes or a tab explicitly moves the pin. `release` removes
-the device's pin. The protocol also supports `take` for page ownership until
-the participant leaves or its lease expires.
-Records are per connection runtime, live in bridge memory, and are announced at once as `collaboration.display` events and as `display_owners` on every presence snapshot, carrying pane, participant, pinned flag, and time, never device keys.
+The [wire contract](../shared/protocol/methods.ts) defines `terminal.display`. Register presence before taking a pane. In Control mode (default), use `take` with `automatic: true` on foreground open, explicit focus or typing. Use `join` on a passive reconnect to participate in handoff without displacing the current owner. Keyboard layout, microphone UI, frame arrival and resize events never request control.
+Use `release` on switching to View and `release` with `automatic: true` when hidden. A release withdraws even a non-owner from handoff. Detach, disconnect and lease expiry also withdraw the participant. The most recently active remaining controller inherits the display. If none remain, the grid stays unchanged.
 
-While a pane has a display owner, the bridge enforces it for every other device regardless of what the page asks:
+A `pin` ties the display to one device across sleep and reloads. Only its active participant sizes it. Automatic takes and background releases respect pins. An explicit **Take control** sends `take` without the flag and replaces any pin.
 
-- `terminal.resize` is skipped (`skipped: true`), and `terminal.focus` is skipped because focusing makes Thyra's shell Herdr's size owner.
-- `terminal.attach` behaves as `preserve_size`; a stream opened for such a follower starts at the display owner's last size, not the follower's.
-- Followers always receive the whole surface at the shared size; after the owner resizes, every follower's viewport moves with it.
-- Their input tells Herdr not to claim size ownership (below).
+Records live in connection runtime memory. A change broadcasts `collaboration.display` immediately. The event, display RPC results and presence snapshots carry `display_owners` (pane, participant, pin and timestamp). Resolve the participant through the snapshot's device list. Private device keys stay on the bridge.
+
+View clients attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller. Authorized viewers can still type without taking geometry.
 
 Mirrors receive live frames with `follow: true` and scale the shared grid to
 fit. Pinch zoom magnifies and pans the mirror locally. A sizing page refits
@@ -1161,7 +1155,7 @@ Web Push subscriptions record their account and receive only notifications for w
 Routine host-level calls a member's page makes (`terminal.host_theme`) get a fixed harmless answer instead of an error.
 
 **Single writer.** The bridge mirrors each connection's pane claims from every collaboration snapshot and from the results of the claim, release and leave calls it makes.
-`writer` entries (`terminal.input`, `terminal.key`, `pane.send_*`, `pane.paste`, `terminal.focus`, `terminal.resize`, `terminal.display`) are refused while another principal's participant holds the pane; input to an unclaimed pane first claims it for the caller with 15 seconds of protection.
+`writer` entries (`terminal.input`, `terminal.key`, `pane.send_*`, `pane.paste`, `terminal.focus`, `terminal.resize`, `terminal.display` except release) are refused while another principal's participant holds the pane; input to an unclaimed pane first claims it for the caller with 15 seconds of protection.
 `collaboration.claim` needs the editor role, protection is capped at 15 seconds, and a workspace owner's or admin's takeover first releases a protected claim.
 `terminal.scroll` from a caller who may not write stays in Herdr's history.
 The [display owner](#display-owner-and-input-owner) rules compose with these checks inside the terminal bridge: only a person who may control a pane can take or pin its display, and that person's own devices may split display and input between them.

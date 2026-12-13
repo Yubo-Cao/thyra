@@ -73,21 +73,36 @@ export function createClientRegistry(deps: {
     const collaboration = socketPresence.get(ws);
     socketPresence.delete(ws);
     const participantId = participantIds.get(ws);
-    if (
-      participantId &&
-      ![...clients].some((other) => participantIds.get(other) === participantId)
-    )
-      participantPrincipals.delete(participantId);
-    if (!collaboration || !participantId) return;
+    if (!participantId) return;
+    const connected = () =>
+      [...clients].some((other) => participantIds.get(other) === participantId);
+    if (!collaboration) {
+      if (!connected()) participantPrincipals.delete(participantId);
+      return;
+    }
     // A page that already reconnected keeps its id on the new socket.
     for (const other of socketPresence.keys()) {
       if (participantIds.get(other) === participantId) return;
     }
     deps.clientIdentity().forgetParticipant(participantId);
+    // Keep the departing writer identifiable while Herdr processes leave.
+    // Otherwise the new display owner's first resize can see its own
+    // person's input claim as a stranger's and lose the handoff.
+    const params = { participant_id: participantId };
     void collaboration
-      .call("collaboration.leave", { participant_id: participantId })
+      .call("collaboration.leave", params)
+      .then((result) => {
+        if (connected()) return;
+        deps.connectionManager().forEachCurrentRuntime((runtime) => {
+          if (runtime.collaboration === collaboration)
+            runtime.claims.observeResult("collaboration.leave", params, result);
+        });
+      })
       .catch(() => {
         // The runtime may be gone; its lease expires on its own.
+      })
+      .finally(() => {
+        if (!connected()) participantPrincipals.delete(participantId);
       });
   }
   const clientIds = new WeakMap<ServerWebSocket<unknown>, number>();
@@ -173,6 +188,9 @@ export function createClientRegistry(deps: {
     ServerWebSocket<unknown>,
     WebSocketCleanupSnapshot
   >((ws) => {
+    // Remove the socket before broadcasting a handoff. A late reply can
+    // trigger cleanup again after close while the first leave is pending.
+    const wasConnected = clients.delete(ws);
     const viewedTerminals: string[] = [];
     deps.connectionManager().forEachCurrentRuntime((runtime) => {
       viewedTerminals.push(...runtime.terminalBridge.viewedTerminals(ws));
@@ -184,8 +202,7 @@ export function createClientRegistry(deps: {
       viewedTerminals,
     };
     micChannels.disconnect(ws);
-    clients.delete(ws);
-    leaveSocketPresence(ws);
+    if (wasConnected) leaveSocketPresence(ws);
     deps.clientIdentity().detach(ws);
     return snapshot;
   });

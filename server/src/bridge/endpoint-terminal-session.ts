@@ -237,11 +237,12 @@ export class EndpointTerminalSession extends EventEmitter {
     rows: number,
     surfaceSize = { cols, rows },
     initialPaneIdHint?: string,
+    preserveSize = false,
   ): Promise<void> {
     this.paneSize = { cols, rows };
     // Browser layout supplies the initial full-tab viewport. Surface
     // feedback still corrects stale hints and clients without layout data.
-    this.fitAttempts = SURFACE_FIT_MAX_ATTEMPTS;
+    this.fitAttempts = preserveSize ? 0 : SURFACE_FIT_MAX_ATTEMPTS;
     this.lastRequest = { ...surfaceSize };
     this.clientSurfaceSize = { ...surfaceSize };
     this.awaitingInitialSurface = Boolean(initialPaneIdHint);
@@ -251,7 +252,7 @@ export class EndpointTerminalSession extends EventEmitter {
         ...(initialPaneIdHint
           ? {
               initialPaneId: initialPaneIdHint,
-              initialPaneSize: { cols, rows },
+              ...(!preserveSize ? { initialPaneSize: { cols, rows } } : {}),
             }
           : {}),
       });
@@ -274,7 +275,8 @@ export class EndpointTerminalSession extends EventEmitter {
       if (
         initialPaneIdHint !== paneId ||
         !this.client.supportsScopedTabGeometry ||
-        this.routing?.shouldFocusOnConnect?.(paneId) !== false
+        (!preserveSize &&
+          this.routing?.shouldFocusOnConnect?.(paneId) !== false)
       )
         await this.enqueueCommand(() =>
           this.client.callEndpoint("pane.focus", { pane_id: paneId }),

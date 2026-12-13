@@ -385,6 +385,10 @@ export async function authorize(
     };
   }
 
+  // A participant may withdraw even when another person has claimed input.
+  if (method === "terminal.display" && params.action === "release")
+    return { allowed: true, entry, params, ...(paneId ? { paneId } : {}) };
+
   if (entry.writer) {
     const other = heldByOther();
     if (other)

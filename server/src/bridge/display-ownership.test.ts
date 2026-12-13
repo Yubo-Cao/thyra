@@ -22,30 +22,26 @@ describe("display ownership", () => {
   test("panes without an owner stay unrestricted", () => {
     const { display } = ownership();
     expect(display.active()).toBe(false);
-    expect(display.authorize("p1", phone)).toBe(true);
-    expect(display.authorize(null, null)).toBe(true);
+    expect(display.permits("p1", phone)).toBe(true);
+    expect(display.permits(null, null)).toBe(true);
   });
 
   test("a pinned device alone sizes the pane, across reloads", () => {
     const { display, changes } = ownership();
     display.claim("p1", ipad, true);
     expect(display.active()).toBe(true);
-    expect(display.authorize("p1", phone)).toBe(false);
-    expect(display.authorize("p1", null)).toBe(false);
-    expect(display.authorize("p2", phone)).toBe(true);
-    expect(display.authorize("p1", ipad)).toBe(true);
+    expect(display.permits("p1", phone)).toBe(false);
+    expect(display.permits("p1", null)).toBe(false);
+    expect(display.permits("p2", phone)).toBe(true);
+    expect(display.permits("p1", ipad)).toBe(true);
     // A reloaded page of the same device keeps the pin and becomes its face.
+    expect(display.permits("p1", ipadReloaded)).toBe(false);
     expect(display.owner("p1")?.participant_id).toBe("web-ipad");
-    expect(display.authorize("p1", ipadReloaded)).toBe(true);
+    display.claim("p1", ipadReloaded, false, "automatic");
+    expect(display.permits("p1", ipadReloaded)).toBe(true);
+    expect(display.owner("p1")?.pinned).toBe(true);
     expect(display.owner("p1")?.participant_id).toBe("web-ipad-2");
     expect(changes).toHaveLength(2);
-  });
-
-  test("a temporary display belongs to its page, even on the same device", () => {
-    const { display } = ownership();
-    display.claim("p1", ipad, false);
-    expect(display.authorize("p1", ipadReloaded)).toBe(false);
-    expect(display.authorize("p1", ipad)).toBe(true);
   });
 
   test("a pin outlives its participant; an unpinned display does not", () => {
@@ -74,15 +70,16 @@ describe("display ownership", () => {
       pinned: false,
       since_unix_ms: 1_500,
     });
-    expect(display.authorize("p1", ipad)).toBe(false);
-    expect(display.authorize("p1", phone)).toBe(true);
+    expect(display.permits("p1", ipad)).toBe(false);
+    expect(display.permits("p1", phone)).toBe(true);
   });
 
   test("only the owning device may release", () => {
     const { display } = ownership();
     display.claim("p1", ipad, true);
     expect(display.release("p1", phone)).toBe(false);
-    expect(display.release("p1", ipadReloaded)).toBe(true);
+    expect(display.release("p1", ipadReloaded)).toBe(false);
+    expect(display.release("p1", ipad)).toBe(true);
     expect(display.active()).toBe(false);
     expect(display.release("p1", ipad)).toBe(false);
   });
@@ -116,6 +113,78 @@ describe("display ownership", () => {
     display.claim("p1", ipad, true);
     display.claim("p1", ipad, true);
     expect(changes).toHaveLength(1);
+  });
+
+  test("last active page wins within a device and release promotes in activity order", () => {
+    const { display } = ownership();
+    display.claim("p1", ipad, false);
+    display.claim("p1", phone, false);
+    display.claim("p1", ipad, false);
+    display.claim("p1", ipadReloaded, false);
+    expect(display.permits("p1", ipad)).toBe(false);
+    expect(display.release("p1", ipad)).toBe(false);
+    display.forgetParticipant(ipadReloaded.participantId);
+    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
+    display.release("p1", phone);
+    expect(display.owner("p1")).toBeNull();
+  });
+
+  test("pins survive background, reconnect and automatic takes until explicit override", () => {
+    const { display } = ownership();
+    display.claim("p1", ipad, true);
+    display.release("p1", ipad, true);
+    display.claim("p1", phone, false, "automatic");
+    expect(display.owner("p1")?.pinned).toBe(true);
+    display.claim("p1", ipadReloaded, false, "automatic");
+    expect(display.owner("p1")?.participant_id).toBe(
+      ipadReloaded.participantId,
+    );
+    display.claim("p1", phone, false);
+    display.claim("p1", ipadReloaded, false, "join");
+    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
+    display.release("p1", phone);
+    expect(display.owner("p1")?.participant_id).toBe(
+      ipadReloaded.participantId,
+    );
+  });
+
+  test("prune all expired candidates before handing off and ignore old sockets", () => {
+    const { display } = ownership();
+    const socket = {};
+    display.claim("p1", { ...phone, socket }, false);
+    display.claim("p1", { ...phone, socket: {} }, false, "join");
+    display.forgetSocket(socket);
+    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
+    display.claim("p1", ipad, false);
+    display.claim("p1", ipadReloaded, false);
+    display.observeParticipants({
+      participants: [{ participant_id: phone.participantId }],
+    });
+    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
+  });
+
+  test("passive joins never outrank explicit activity", () => {
+    const { display } = ownership();
+    display.claim("p1", ipad, false);
+    display.claim("p1", phone, false);
+    display.claim("p1", ipadReloaded, false, "join");
+    display.release("p1", phone);
+    expect(display.owner("p1")?.participant_id).toBe(ipad.participantId);
+    display.forgetPane("p1");
+    expect(display.list()).toEqual([]);
+  });
+
+  test("passive reconnect and handoff preserve split geometry order", () => {
+    const { display } = ownership();
+    display.claim("left", ipad, false);
+    const first = display.priority("left");
+    display.claim("right", phone, false);
+    display.claim("left", phone, false);
+    expect(display.priority("left")).toBeGreaterThan(display.priority("right"));
+    display.claim("left", ipad, false, "join");
+    display.release("left", phone);
+    expect(display.priority("left")).toBe(first);
+    expect(display.priority("right")).toBeGreaterThan(first);
   });
 
   test("validates pane ids", () => {

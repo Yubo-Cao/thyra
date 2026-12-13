@@ -6,6 +6,7 @@ import {
   assertEndpointCreationSource,
   createEmptyWorkspaceCreator,
 } from "../bridge/endpoint-creation";
+import type { PaneLayout } from "../../../shared/protocol/generated";
 import type { ServerWebSocket } from "bun";
 import { createAgentSessionHandlers } from "../agent/agent-sessions";
 import { createAgentSessionFileAccess } from "../agent/session-file-access";
@@ -217,7 +218,6 @@ export function createLegacyConnectionRuntime(args: {
   };
   const presentSnapshot = <T>(snapshot: T): T => {
     const visible = ownShellClients.filterSnapshot(snapshot);
-    displayOwnership.observeParticipants(visible);
     const filtered = presence.annotate(visible);
     return args.presentSnapshot
       ? args.presentSnapshot(filtered, presenceContext)
@@ -252,6 +252,7 @@ export function createLegacyConnectionRuntime(args: {
       ),
     onSnapshot: (snapshot) => {
       claims.observeSnapshot(snapshot);
+      displayOwnership.observeParticipants(snapshot);
       collaborationForward.push({
         event: "collaboration.updated",
         data: { type: "collaboration_updated", snapshot },
@@ -405,6 +406,19 @@ export function createLegacyConnectionRuntime(args: {
     markRpcError: args.markRpcError,
     displayOwnership,
     socketIdentity: args.socketIdentity,
+    readPaneSize: async (paneId) => {
+      const result = await herdr.call("pane.layout", { pane_id: paneId }, 5000);
+      const layout = result?.layout as PaneLayout | undefined;
+      const rect = layout?.panes.find((item) => item.pane_id === paneId)?.rect;
+      if (!layout || !rect || !layout.area.width || !layout.area.height)
+        throw new Error("pane layout unavailable");
+      // Start at the full surface size. The initial frame supplies inner dimensions.
+      return {
+        cols: rect.width,
+        rows: rect.height,
+        surface: { cols: layout.area.width, rows: layout.area.height },
+      };
+    },
     readPaneHistory: async (paneId, lines) => {
       // ANSI keeps Herdr on its passive snapshot path (see readPaneText).
       const result = await herdr.call(
@@ -515,9 +529,12 @@ export function createLegacyConnectionRuntime(args: {
     if (isStructuralEvent(name)) topology.invalidate();
     // Herdr names this event with an underscore; the local fallback uses a dot.
     if (name === "collaboration_updated" || name === "collaboration.updated") {
-      claims.observeSnapshot(
-        (event as { data?: { snapshot?: unknown } }).data?.snapshot,
-      );
+      // Observe leases before throttling. Replaying an old snapshot after
+      // a fresh take would discard the new controller.
+      const snapshot = (event as { data?: { snapshot?: unknown } }).data
+        ?.snapshot;
+      claims.observeSnapshot(snapshot);
+      displayOwnership.observeParticipants(snapshot);
       collaborationForward.push(event);
       return;
     }

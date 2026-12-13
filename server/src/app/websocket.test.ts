@@ -113,6 +113,28 @@ const settle = async () => {
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
 };
 
+test.each([false, true])(
+  "a departing writer stays identifiable during handoff (reconnect=%s)",
+  async (reconnect) => {
+    const { registry, open } = harness(async () => undefined);
+    const { ws } = open("writer");
+    const leave = Promise.withResolvers<unknown>();
+    registry.socketPresence.set(ws, { call: () => leave.promise });
+    ws.close();
+    // A reply dropped after the close handler runs cleanup a second time.
+    registry.webSocketCleanup.cleanup(ws);
+    expect(registry.participantPrincipals.get("web-writer")).toBe(
+      LOCAL_PRINCIPAL.key,
+    );
+    const replacement = reconnect ? open("writer") : null;
+    leave.resolve({ released: true });
+    await settle();
+    expect(registry.participantPrincipals.has("web-writer")).toBe(reconnect);
+    replacement?.ws.close();
+    expect(registry.participantPrincipals.has("web-writer")).toBe(false);
+  },
+);
+
 test("the hello names the terminal protocol capabilities", () => {
   const { open } = harness(async () => undefined);
   const { sent } = open("page");

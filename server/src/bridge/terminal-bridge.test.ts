@@ -73,6 +73,12 @@ test("a view-only join preserves the existing stream size and still receives a f
       pane_id: "p1",
       action: "take",
     });
+    // The follow flag is replayed immediately, before the new owner fits.
+    expect(await waitForTerminalFrame(ownerMessages)).toMatchObject({
+      width: 100,
+      follow: true,
+    });
+    ownerMessages.length = 0;
     await bridge.handleTerminalRpc(viewer, "control", "terminal.resize", {
       terminal_id: "t1",
       cols: 80,
@@ -163,7 +169,9 @@ describe("display owner enforcement", () => {
     });
     const ipad = {} as ServerWebSocket<unknown>;
     const phone = {} as ServerWebSocket<unknown>;
+    const desktop = {} as ServerWebSocket<unknown>;
     const messages = new Map<ServerWebSocket<unknown>, string[]>([
+      [desktop, []],
       [ipad, []],
       [phone, []],
     ]);
@@ -173,9 +181,11 @@ describe("display owner enforcement", () => {
       lookupPaneId: async () => "p1",
       displayOwnership: display,
       socketIdentity: (ws) =>
-        ws === ipad
-          ? { participantId: "web-ipad", deviceKey: "device:ipad" }
-          : { participantId: "web-phone", deviceKey: "device:phone" },
+        ws === desktop
+          ? { participantId: "web-desktop", deviceKey: "device:desktop" }
+          : ws === ipad
+            ? { participantId: "web-ipad", deviceKey: "device:ipad" }
+            : { participantId: "web-phone", deviceKey: "device:phone" },
       safeSend: (ws, payload) => {
         const inbox = messages.get(ws) ?? [];
         inbox.push(payload);
@@ -211,7 +221,18 @@ describe("display owner enforcement", () => {
         .get(ws)!
         .map((line) => JSON.parse(line).terminal)
         .filter(Boolean);
-    return { bridge, display, tracker, ipad, phone, call, frameWidth, frames };
+    return {
+      bridge,
+      display,
+      tracker,
+      ipad,
+      phone,
+      call,
+      frameWidth,
+      frames,
+      desktop,
+      messages,
+    };
   }
 
   test("concurrent viewers get the right geometry and follow flag from frame one", async () => {
@@ -368,7 +389,7 @@ describe("display owner enforcement", () => {
         expect(frames(ipad)).toHaveLength(2);
         expect(tracker.events).toEqual(["pane.focus"]);
         await call(phone, "terminal.detach", viewport);
-        expect(frames(ipad)).toHaveLength(2);
+        expect(frames(ipad)).toHaveLength(3);
         display.forgetParticipant("web-phone");
         expect(frames(ipad)).toHaveLength(3);
         expect(frames(ipad).at(-1)?.follow).toBeUndefined();
@@ -401,6 +422,41 @@ describe("display owner enforcement", () => {
       expect(await call(phone, "terminal.resize", viewport)).toEqual({
         ok: true,
       });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("a controller that lost edit access cannot inherit ahead of a writable viewer", async () => {
+    const { bridge, display, ipad, desktop, phone, call } = await setup();
+    const viewport = { terminal_id: "t1", preserve_size: true };
+    const take = { pane_id: "p1", action: "take" };
+    try {
+      await call(desktop, "terminal.attach", viewport);
+      await call(desktop, "terminal.display", take);
+      let writable = true;
+      await bridge.handleTerminalRpc(
+        phone,
+        "phone",
+        "terminal.attach",
+        viewport,
+        undefined,
+        undefined,
+        () => writable,
+      );
+      await call(phone, "terminal.display", take);
+      await call(ipad, "terminal.attach", viewport);
+      await call(ipad, "terminal.display", take);
+      writable = false;
+      bridge.cleanupWs(ipad);
+      expect(display.owner("p1")?.participant_id).toBe("web-desktop");
+      expect(
+        await call(desktop, "terminal.resize", {
+          ...viewport,
+          cols: 110,
+          rows: 40,
+        }),
+      ).toEqual({ ok: true });
     } finally {
       bridge.dispose();
     }
@@ -474,16 +530,7 @@ describe("display owner enforcement", () => {
         pane_id: "p1",
         action: "release",
       });
-      // Without a display owner or a claim, the iPad that sized the pane
-      // last keeps sizing it; the phone follows until the iPad leaves.
-      expect(
-        await call(phone, "terminal.resize", {
-          terminal_id: "t1",
-          cols: 45,
-          rows: 30,
-        }),
-      ).toEqual({ ok: true, skipped: true, reason: "follow" });
-      await call(ipad, "terminal.detach", { terminal_id: "t1" });
+      // Releasing the pin restores the phone even while the iPad stays attached.
       expect(
         await call(phone, "terminal.resize", {
           terminal_id: "t1",
@@ -491,6 +538,122 @@ describe("display owner enforcement", () => {
           rows: 30,
         }),
       ).toEqual({ ok: true });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("three viewers hand off on disconnect and release, then VIEW input leaves the grid alone", async () => {
+    const { bridge, display, tracker, ipad, phone, desktop, call, messages } =
+      await setup();
+    const target = { terminal_id: "t1" };
+    const take = { pane_id: "p1", action: "take" };
+    const release = { ...take, action: "release" };
+    try {
+      for (const viewer of [desktop, phone, ipad]) {
+        await call(viewer, "terminal.display", take);
+        await call(viewer, "terminal.attach", {
+          ...target,
+          cols: 100,
+          rows: 30,
+        });
+      }
+      await call(desktop, "terminal.display", take);
+      messages.get(ipad)!.length = 0;
+      bridge.cleanupWs(desktop);
+      expect(display.owner("p1")?.participant_id).toBe("web-ipad");
+      expect(
+        (await waitForTerminalFrame(messages.get(ipad)!)).follow,
+      ).toBeUndefined();
+      await call(ipad, "terminal.display", release);
+      expect(display.owner("p1")?.participant_id).toBe("web-phone");
+      expect(
+        await call(phone, "terminal.resize", { ...target, cols: 45, rows: 25 }),
+      ).toEqual({ ok: true });
+      await call(phone, "terminal.display", release);
+      expect(display.list()).toEqual([]);
+      tracker.events.length = 0;
+      expect(await call(ipad, "terminal.focus", target)).toMatchObject({
+        skipped: true,
+      });
+      expect(
+        await call(phone, "terminal.resize", { ...target, cols: 120 }),
+      ).toMatchObject({ skipped: true });
+      await call(ipad, "terminal.input", { ...target, data: "eA==" });
+      await call(phone, "terminal.key", {
+        ...target,
+        keys: [{ key: "Enter" }],
+      });
+      await call(ipad, "terminal.scroll", { ...target, source: "page-key" });
+      await call(ipad, "terminal.display", take);
+      await call(ipad, "terminal.input", { ...target, data: "eQ==" });
+      await call(ipad, "terminal.focus", target);
+      expect(tracker.events.filter((e) => e !== "resize")).toEqual([
+        "geometry:false",
+        "input",
+        "input",
+        "input",
+        "geometry:true",
+        "input",
+        "pane.focus",
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("detaching promotes the last active controller and skips a background viewer", async () => {
+    const { bridge, display, ipad, phone, desktop, call } = await setup();
+    const target = { terminal_id: "t1" };
+    const take = { pane_id: "p1", action: "take", automatic: true };
+    try {
+      for (const viewer of [desktop, phone, ipad]) {
+        await call(viewer, "terminal.attach", {
+          ...target,
+          preserve_size: true,
+        });
+        await call(viewer, "terminal.display", take);
+      }
+      await call(desktop, "terminal.display", take);
+      await call(ipad, "terminal.display", take);
+      await call(ipad, "terminal.detach", target);
+      expect(display.owner("p1")?.participant_id).toBe("web-desktop");
+      await call(phone, "terminal.display", { ...take, action: "release" });
+      await call(desktop, "terminal.detach", target);
+      expect(display.owner("p1")).toBeNull();
+      expect(
+        await call(phone, "terminal.resize", { ...target, cols: 55, rows: 20 }),
+      ).toMatchObject({ skipped: true });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("a cold View attachment ignores local grid and surface hints", async () => {
+    const { bridge, phone, call, messages } = await setup({
+      readPaneSize: async () => ({
+        cols: 116,
+        rows: 31,
+        surface: { cols: 116, rows: 31 },
+      }),
+    });
+    try {
+      await call(phone, "terminal.attach", {
+        terminal_id: "t1",
+        preserve_size: true,
+        cols: 40,
+        rows: 20,
+        surface_cols: 42,
+        surface_rows: 21,
+      });
+      expect(await waitForTerminalFrame(messages.get(phone)!)).toMatchObject({
+        width: 116,
+        height: 31,
+        follow: true,
+      });
+      expect(
+        await call(phone, "terminal.resize", { terminal_id: "t1", cols: 40 }),
+      ).toMatchObject({ skipped: true });
     } finally {
       bridge.dispose();
     }
@@ -1638,7 +1801,7 @@ describe("terminal size validation", () => {
         cols: 80.6,
         rows: 24.2,
       });
-      expect(harness.connects).toEqual([[80, 24, undefined]]);
+      expect(harness.connects).toEqual([[80, 24, undefined, undefined, false]]);
       await harness.call(browser, "terminal.resize", {
         terminal_id: "t1",
         cols: 1e9,

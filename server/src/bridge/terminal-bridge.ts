@@ -71,6 +71,8 @@ type SharedTerminalSession = {
    * viewer explicitly takes the display. Input claims do not move the size.
    */
   sizer?: ServerWebSocket<unknown> | null;
+  /** Promote the adopted surface on the first resize after a display transfer. */
+  displayTransferred?: boolean;
   /** Order of shell joins and viewport changes, never input or focus. */
   sizeOrder: number;
   /**
@@ -231,6 +233,12 @@ export function createTerminalBridge(args: {
     id: string | null | undefined,
     detail?: string,
   ) => void;
+  /** Current Herdr grid when the first viewer opens in View mode. */
+  readPaneSize?: (paneId: string) => Promise<{
+    cols: number;
+    rows: number;
+    surface: { cols: number; rows: number };
+  }>;
   /** Display owners: which device's viewport sizes each pane. */
   displayOwnership?: DisplayOwnership;
   /** The bridge-assigned participant and device of a browser socket. */
@@ -574,6 +582,7 @@ export function createTerminalBridge(args: {
 
   /** A pane closed: close its unviewed streams and forget their facts. */
   function forgetPane(paneId: string) {
+    args.displayOwnership?.forgetPane(paneId);
     for (const shared of Array.from(warmTerminals))
       if (paneOfTerminal(shared.terminalId) === paneId) closeShared(shared);
     for (const [terminalId, known] of knownPanes) {
@@ -652,18 +661,6 @@ export function createTerminalBridge(args: {
     return paneId;
   }
 
-  function displaysPane(
-    shared: SharedTerminalSession | undefined,
-    participant: string,
-  ) {
-    if (!shared) return false;
-    for (const viewer of shared.viewers) {
-      if (args.socketIdentity?.(viewer)?.participantId === participant)
-        return true;
-    }
-    return false;
-  }
-
   /** The display can be checked before the first stream exists. */
   async function mayAttachAtSize(
     ws: ServerWebSocket<unknown>,
@@ -672,16 +669,7 @@ export function createTerminalBridge(args: {
     const display = args.displayOwnership;
     if (!display?.active()) return true;
     const pane = await paneIdOf(terminalId);
-    const owner = pane && display.owner(pane);
-    const who = args.socketIdentity?.(ws) ?? null;
-    // A pin survives a reload, but a second tab must not silently seize
-    // the display from a tab that is still showing it.
-    if (
-      owner &&
-      displaysPane(sharedTerminals.get(terminalId), owner.participant_id)
-    )
-      return owner.participant_id === who?.participantId;
-    return display.authorize(pane, who);
+    return display.permits(pane, args.socketIdentity?.(ws) ?? null, ws);
   }
 
   /**
@@ -694,16 +682,13 @@ export function createTerminalBridge(args: {
     shared: SharedTerminalSession,
   ): boolean {
     const id = shared.terminalId;
-    if (!attachmentTokens.get(ws)?.get(id)?.canSize()) return false;
+    const token = attachmentTokens.get(ws)?.get(id);
+    if (!token?.canSize()) return false;
     const display = args.displayOwnership;
-    if (display?.active()) {
-      const pane = paneOfTerminal(id);
-      const owner = pane && display.owner(pane);
-      if (owner)
-        return (
-          owner.participant_id === args.socketIdentity?.(ws)?.participantId
-        );
-    }
+    const pane = paneOfTerminal(id);
+    if (pane && display?.owner(pane))
+      return display.permits(pane, args.socketIdentity?.(ws) ?? null, ws);
+    if (token.passive) return false;
     const sizer = shared.sizer;
     return (
       !sizer ||
@@ -815,8 +800,6 @@ export function createTerminalBridge(args: {
       });
     }
     shared.sizer = ws;
-    const attachment = attachmentTokens.get(ws)?.get(shared.terminalId);
-    if (attachment) attachment.passive = false;
     setViewport(ws, shared, false, resized);
     if (!resized && !transferred) return;
     rememberFact(displaySizes, shared.terminalId, { cols, rows, surface });
@@ -834,35 +817,22 @@ export function createTerminalBridge(args: {
   function handOffSize(shared: SharedTerminalSession) {
     shared.sizer = null;
     if (disposed) return;
-    const pane = paneOfTerminal(shared.terminalId);
-    const display = args.displayOwnership;
-    const owner = pane && display?.owner(pane);
-    const inheritPin =
-      owner && owner.pinned && !displaysPane(shared, owner.participant_id);
     const next = Array.from(shared.viewers)
       .reverse()
-      .find((viewer) => {
-        const token = attachmentTokens.get(viewer)?.get(shared.terminalId);
-        if (!token || token.passive) return false;
-        if (inheritPin && token.canSize())
-          return display?.authorize(
-            pane,
-            args.socketIdentity?.(viewer) ?? null,
-          );
-        return mayLead(viewer, shared);
-      });
-    if (!next) return;
-    shared.sizer = next;
-    setViewport(next, shared, false);
+      .find((viewer) => mayLead(viewer, shared));
+    shared.sizer = next ?? null;
+    for (const viewer of shared.viewers)
+      setViewport(viewer, shared, viewer !== next);
   }
 
-  // A display can outlive a socket: handing off at detach alone would leave
-  // every remaining viewer following forever after release or expiry.
-  const stopDisplayChanges = args.displayOwnership?.onChange(() => {
+  // A take, withdrawal or lease expiry can change both ends of a quiet
+  // stream. Replay the follow flags even when the grid itself did not change.
+  const stopDisplayChanges = args.displayOwnership?.subscribe((pane) => {
     for (const shared of sharedTerminals.values()) {
-      if (shared.sizer || !shared.viewers.size || shared.connecting) continue;
-      const pane = paneOfTerminal(shared.terminalId);
-      if (pane && !args.displayOwnership?.owner(pane)) handOffSize(shared);
+      if (paneOfTerminal(shared.terminalId) !== pane) continue;
+      const previous = shared.sizer;
+      handOffSize(shared);
+      if (shared.sizer !== previous) shared.displayTransferred = !!shared.sizer;
     }
   });
 
@@ -966,6 +936,10 @@ export function createTerminalBridge(args: {
         (expectedSession === undefined || shared === expectedSession)
       ) {
         shared.viewers.delete(ws);
+        const pane = paneOfTerminal(id);
+        const who = args.socketIdentity?.(ws);
+        if (pane && who && !disposed)
+          args.displayOwnership?.release(pane, { ...who, socket: ws }, true);
         if (shared.viewers.size === 0) {
           if (!parkWarm(shared)) {
             clearIdle(shared);
@@ -1010,6 +984,7 @@ export function createTerminalBridge(args: {
     isAttachCurrent: () => boolean,
     surfaceSize?: { cols: number; rows: number },
     initialPaneIdHint?: string,
+    preserveSize = false,
   ): Promise<SharedTerminalSession> {
     if (disposed) throw new Error("terminal bridge disposed");
     const creationRevision = lifecycleRevision;
@@ -1028,6 +1003,7 @@ export function createTerminalBridge(args: {
         isAttachCurrent,
         surfaceSize,
         initialPaneIdHint,
+        preserveSize,
       );
     const existing = sharedTerminals.get(terminalId);
     if (existing && !existing.thin.isClosed) return existing;
@@ -1100,6 +1076,14 @@ export function createTerminalBridge(args: {
       const observed = thin.lastObservedGeometry;
       if (observed) rememberFact(observedGeometries, terminalId, observed);
       if (!isCurrent(creationRevision)) return;
+      if (preserveSize && shared.frames === 0 && observed) {
+        // The surface is authoritative, including split borders and alternate
+        // screens where a scrollbar column may be absent.
+        shared.cols = observed.innerCols;
+        shared.rows = observed.innerRows;
+        for (const viewer of shared.viewers)
+          setViewport(viewer, shared, viewer !== shared.sizer);
+      }
       shared.frames += 1;
       shared.bytes += t.bytes.length;
       const now = Date.now();
@@ -1295,7 +1279,7 @@ export function createTerminalBridge(args: {
       }
     });
     const terminalReady = thin
-      .connect(cols, rows, surfaceSize, initialPaneIdHint)
+      .connect(cols, rows, surfaceSize, initialPaneIdHint, preserveSize)
       .then(() => {
         if (!isCurrent(creationRevision)) {
           thin.close();
@@ -1550,17 +1534,64 @@ export function createTerminalBridge(args: {
         const action = params.action;
         const attached = Array.from(sharedTerminals.values()).find(
           (shared) =>
-            shared.thin.currentPaneId === paneId && shared.sizer === ws,
+            shared.thin.currentPaneId === paneId && shared.viewers.has(ws),
         );
         const previous = attached && tabGeometrySource(attached);
-        if (action === "pin" || action === "take")
-          display.claim(paneId, who, action === "pin");
-        else if (action === "release") display.release(paneId, who);
-        else return fail("action must be pin, take, or release");
+        if (
+          params.automatic !== undefined &&
+          typeof params.automatic !== "boolean"
+        )
+          return fail("automatic must be a boolean");
+        const controller = { ...who, socket: ws };
+        if (action === "pin" || action === "take" || action === "join") {
+          // A controller must still be attached and allowed to size the
+          // pane when it inherits. The attachment can change on reconnect.
+          const canInherit = () => {
+            for (const [id, token] of attachmentTokens.get(ws) ?? [])
+              if (paneOfTerminal(id) === paneId && token.canSize()) return true;
+            return false;
+          };
+          display.claim(
+            paneId,
+            { ...controller, canInherit },
+            action === "pin",
+            action === "join"
+              ? "join"
+              : action === "take" && params.automatic
+                ? "automatic"
+                : "explicit",
+          );
+        } else if (action === "release") {
+          // A released page remains attached for viewing and typing only.
+          for (const [id, token] of attachmentTokens.get(ws) ?? [])
+            if (paneOfTerminal(id) === paneId) token.passive = true;
+          if (
+            !display.release(paneId, controller, params.automatic === true) &&
+            attached?.sizer === ws
+          )
+            handOffSize(attached);
+        } else return fail("action must be pin, take, join, or release");
         // An existing sizer already has the requested viewport and thus may
         // send no resize. Promote it now only if the split's controller moved.
-        if (attached && previous !== tabGeometrySource(attached))
-          await focusViewer(ws, attached, requestIsCurrent);
+        if (attached) {
+          const source = tabGeometrySource(attached);
+          if (source !== previous && source.sizer) {
+            // Release can move the tab to a sibling. Only its current
+            // sizing shell may promote the surface, never the released page.
+            if (action === "release") {
+              const next = source.sizer;
+              await source.thin.focus(
+                () =>
+                  requestIsCurrent() &&
+                  tabGeometrySource(attached) === source &&
+                  drivesGeometry(next, source),
+                paneId,
+              );
+            } else if (attached.sizer === ws) {
+              await focusViewer(ws, attached, requestIsCurrent);
+            }
+          }
+        }
         logger.debug("pane display owner", {
           connection: args.connectionId ?? "legacy-default",
           client: args.clientLabel(ws),
@@ -1648,10 +1679,22 @@ export function createTerminalBridge(args: {
         const preserveSize = params.preserve_size === true || !sizes;
         // A Thyra viewer must not resize a stream owned by another viewer
         // merely by joining it with a differently sized browser window.
-        const currentShared = sharedTerminals.get(terminalId);
-        const remembered = preserveSize
+        let remembered = preserveSize
           ? displaySizes.get(terminalId)
           : undefined;
+        if (
+          preserveSize &&
+          !remembered &&
+          !sharedTerminals.has(terminalId) &&
+          args.readPaneSize
+        ) {
+          const paneId = await paneIdOf(terminalId);
+          if (!paneId) return fail("unknown terminal pane");
+          remembered = await args.readPaneSize(paneId);
+          if (!requestIsCurrent())
+            return fail(CONNECTION_CHANGED_DURING_REQUEST);
+        }
+        const currentShared = sharedTerminals.get(terminalId);
         if (preserveSize && currentShared && !currentShared.thin.isClosed) {
           cols = currentShared.cols;
           rows = currentShared.rows;
@@ -1701,8 +1744,8 @@ export function createTerminalBridge(args: {
         }
         const rawPaneId = optionalString(params, "pane_id");
         const initialPaneIdHint =
-          (rawPaneId && validDisplayPaneId(rawPaneId) ? rawPaneId : null) ??
           knownPanes.get(terminalId) ??
+          (rawPaneId && validDisplayPaneId(rawPaneId) ? rawPaneId : null) ??
           undefined;
 
         const existingShared = sharedTerminals.get(terminalId);
@@ -1756,7 +1799,7 @@ export function createTerminalBridge(args: {
         const token = {
           canSize: canSizeTerminal,
           // A client may deliberately ask to watch even when allowed to size.
-          passive: params.preserve_size === true && sizes,
+          passive: params.preserve_size === true,
         };
         tokens.set(terminalId, token);
         attachmentTokens.set(ws, tokens);
@@ -1773,6 +1816,7 @@ export function createTerminalBridge(args: {
             attemptIsCurrent,
             surfaceSize,
             initialPaneIdHint,
+            preserveSize,
           );
           if (attemptIsCurrent()) {
             clearIdle(shared);
@@ -2055,10 +2099,11 @@ export function createTerminalBridge(args: {
         const pane = paneOfTerminal(requestedTerminalId);
         const previous = tabGeometrySource(shared);
         const takeDisplay =
-          shared.sizer !== ws &&
+          (shared.displayTransferred || shared.sizer !== ws) &&
           (shared.cols !== cols || shared.rows !== rows || thin.hasSiblings) &&
           pane &&
           args.displayOwnership?.owner(pane);
+        shared.displayTransferred = false;
         sizeShared(shared, ws, cols, rows);
         if (takeDisplay || previous !== tabGeometrySource(shared))
           await focusViewer(ws, shared, requestIsCurrent);
@@ -2149,6 +2194,7 @@ export function createTerminalBridge(args: {
     focusChains.delete(ws);
     hostThemes.delete(ws);
     detachTerminalViewer(ws);
+    args.displayOwnership?.forgetSocket(ws);
   }
 
   function viewedTerminals(ws: ServerWebSocket<unknown>): string[] {

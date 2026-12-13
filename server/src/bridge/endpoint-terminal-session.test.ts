@@ -1263,7 +1263,7 @@ test("split focus follows one sizing shell through pin, resize, release and zoom
     await call(phone, "terminal.input", { ...left, data: btoa("x") });
     await call(desktop, "terminal.focus", right);
     expect(focus).toEqual(["2:w1:p2"]);
-    // Phone already sizes its own shell, so pinning it sends no resize.
+    // Re-pinning at the same size must still promote the phone's shell.
     await call(phone, "terminal.display", { ...left, action: "pin" });
     await call(desktop, "terminal.focus", right);
     await call(desktop, "terminal.input", { ...right, data: btoa("y") });
@@ -1290,6 +1290,11 @@ test("split focus follows one sizing shell through pin, resize, release and zoom
     // selections through a different tab, even with a live pin.
     send[0]([panes[0]!]);
     await call(desktop, "terminal.focus", left);
+    // A released pane cannot focus again until taken.
+    expect(await call(desktop, "terminal.focus", right)).toMatchObject({
+      skipped: true,
+    });
+    await call(desktop, "terminal.display", { ...right, action: "take" });
     await call(desktop, "terminal.focus", right);
     expect(focus.at(-1)).toBe("2:w1:p2");
   } finally {
@@ -1452,6 +1457,36 @@ test("split tab reattach uses the full surface in every endpoint hello", async (
     expect(resizes).toEqual([]);
   } finally {
     bridge.dispose();
+  }
+});
+
+test("a scoped View opens at the existing surface without focus or fitting", async () => {
+  const requests: string[] = [];
+  const hellos: Array<Record<string, unknown>> = [];
+  const socketPath = await startSessionServer({
+    capabilities: () => ["health_check", "scoped_tab_geometry"],
+    surfaceForHello: () => splitSurface(26, 6),
+    onHello: (hello) => hellos.push(hello),
+    onRequest: (method) => requests.push(method),
+    onResize: () => requests.push("resize"),
+  });
+  const session = new EndpointTerminalSession(
+    socketPath,
+    "term_left",
+    async () => "w1:p1",
+  );
+  try {
+    await session.connect(13, 6, { cols: 26, rows: 6 }, "w1:p1", true);
+    expect(hellos[0]).toMatchObject({
+      initial_pane_id: "w1:p1",
+      surface_size: { cols: 26, rows: 6 },
+    });
+    expect(hellos[0]).not.toHaveProperty("initial_pane_size");
+    expect(session.lastObservedGeometry?.innerCols).toBeLessThan(13);
+    expect(requests).not.toContain("pane.focus");
+    expect(requests).not.toContain("resize");
+  } finally {
+    session.close();
   }
 });
 

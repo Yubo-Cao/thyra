@@ -448,6 +448,17 @@ describe("authorize", () => {
           expect(decision.message).toContain("take control");
       }
     }
+    for (const action of ["take", "join", "pin", "release"])
+      expect(
+        (
+          await request(
+            "editor",
+            "terminal.display",
+            { ...W1_PARAMS, action },
+            claimed,
+          )
+        ).allowed,
+      ).toBe(action === "release");
     // The holder, and the holder's other pages, may write.
     expect(
       (
