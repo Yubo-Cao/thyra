@@ -17,6 +17,9 @@ struct AppCommand: Identifiable, Hashable {
             settings,
             .init(id: "previous", title: "Previous Session", chord: "cmd+shift+["),
             .init(id: "next", title: "Next Session", chord: "cmd+shift+]"),
+            .init(id: "workspacePrevious", title: "Previous Workspace", chord: "cmd+ctrl+left"),
+            .init(id: "workspaceNext", title: "Next Workspace", chord: "cmd+ctrl+right"),
+            .init(id: "overview", title: "Workspace Overview", chord: "cmd+shift+o"),
             .init(id: "larger", title: "Increase Font Size", chord: "cmd++"),
             .init(id: "smaller", title: "Decrease Font Size", chord: "cmd+-"),
             .init(id: "reset", title: "Reset Font Size", chord: "cmd+0"),
@@ -35,7 +38,15 @@ struct Chord: Equatable {
             pieces.removeLast(2)
             pieces.append("+")
         }
-        guard let last = pieces.popLast(), last.count == 1, let key = last.first else { return nil }
+        guard let last = pieces.popLast() else { return nil }
+        let key: Character
+        switch last {
+        case "left": key = KeyEquivalent.leftArrow.character
+        case "right": key = KeyEquivalent.rightArrow.character
+        default:
+            guard last.count == 1, let character = last.first else { return nil }
+            key = character
+        }
         let expanded = pieces.flatMap { $0 == "prefix" ? prefix.lowercased().components(separatedBy: "+") : [$0] }
         guard let mods = Self.modifiers(expanded), !mods.isEmpty else { return nil }
         self.key = key
@@ -65,6 +76,8 @@ struct Chord: Equatable {
 
     func matches(_ event: TerminalKey) -> Bool {
         var text = event.key.lowercased()
+        if text == "arrowleft" { text = UIKeyCommand.inputLeftArrow }
+        if text == "arrowright" { text = UIKeyCommand.inputRightArrow }
         var flags = event.modifiers
         if flags.contains(.shift) {
             if text == "{" { text = "[" }

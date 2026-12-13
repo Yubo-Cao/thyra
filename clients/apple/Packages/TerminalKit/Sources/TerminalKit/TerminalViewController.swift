@@ -43,6 +43,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         }
     }
     public var toggleMicrophone: (() -> Void)?
+    /// Preserve the input context while a modal workspace picker covers the grid.
+    public var inputSuspended = false {
+        didSet { if inputSuspended && !oldValue { grid?.cancelRepeat() } }
+    }
     public var hapticBell = false
     public var accessoryLeadingButton: UIButton? {
         didSet { if oldValue !== accessoryLeadingButton { installAccessory() } }
@@ -377,7 +381,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func send(_ key: TerminalKey) {
-        guard !exited, let grid else { return }
+        guard !inputSuspended, !exited, let grid else { return }
         cancelScroll()
         if session.prefersSemanticKeys { connection?.send(.key(key)); return }
         let mode = grid.terminalInputStateSnapshot()
@@ -520,7 +524,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var pasteToPane: (@Sendable (String) async -> Void)?
 
     open func paste(_ text: String) {
-        guard !exited else { return }
+        guard !inputSuspended, !exited else { return }
         cancelScroll()
         if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
         else { grid?.pasteText(text) }
@@ -579,7 +583,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { view.setNeedsLayout() }
     public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard !exited else { return }
+        guard !inputSuspended, !exited else { return }
         if data.first != 0x1b { cancelScroll() }
         connection?.send(.bytes(Data(data)))
     }

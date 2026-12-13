@@ -40,6 +40,7 @@ struct WindowArchive: Codable, Equatable {
 @MainActor @Observable
 final class OpenTerminal: Identifiable {
     let id: UUID
+    @ObservationIgnored var lastSelected = ContinuousClock.now
     let session: WindowSession
     var title: String
     var status: String?
@@ -295,6 +296,7 @@ final class AppEnvironment {
     @ObservationIgnored var paneController: TerminalViewController?
     var tabs: [OpenTerminal] = []
     var selected: UUID?
+    var overview = false
     var showTerminal = false
     var panel: Panel?
     var error: String?
@@ -375,6 +377,7 @@ final class AppEnvironment {
         guard tabs.contains(where: { $0.id == id }) else { return }
         if selected == id { current?.focusPane() }
         else { Logger.log("tab.select", session: tabs.first { $0.id == id }?.session.id) }
+        tab.lastSelected = .now
         selected = id
         showTerminal = true
     }
@@ -403,7 +406,14 @@ final class AppEnvironment {
         if let selected = archive.selected { select(selected) }
     }
     func perform(_ command: String) {
+        if command == "overview" { overview.toggle(); return }
+        overview = false
         switch command {
+        case "workspacePrevious", "workspaceNext":
+            if let next = WorkspaceDestination.neighbor(in: destinations, of: current?.session.descriptor,
+                                                        forward: command == "workspaceNext") {
+                enter(next)
+            }
         case "new": panel = .picker
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()

@@ -63,8 +63,13 @@ struct TerminalDetail: View {
                         if current.session.backend is ThyraSession {
                             VoiceToolbarButton(tab: current).id(current.id)
                         }
-                        Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
+                        Button("Workspace Overview", systemImage: "square.grid.2x2") { model.perform("overview") }
+                            .accessibilityIdentifier("workspace.overview")
+                        if !compact {
+                            Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
+                        }
                         Menu {
+                            if compact { Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette } }
                             PaneModeActions(model: model, tab: current)
                             Button("New Session", systemImage: "plus") { model.panel = .picker }
                             Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
@@ -289,6 +294,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         controller.onFocusChange = { [id = tab.session.id] focused in
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
+        controller.inputSuspended = model.overview
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
@@ -359,10 +365,26 @@ private final class ShortcutHost: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        func swipe(_ direction: UISwipeGestureRecognizer.Direction, touches: Int, action: Selector) {
+            let gesture = UISwipeGestureRecognizer(target: self, action: action)
+            gesture.direction = direction
+            gesture.numberOfTouchesRequired = touches
+            gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            view.addGestureRecognizer(gesture)
+        }
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(switchTab(_:)))
-            swipe.direction = direction
-            view.addGestureRecognizer(swipe)
+            swipe(direction, touches: 1, action: #selector(switchTab(_:)))
+            swipe(direction, touches: 3, action: #selector(switchWorkspace(_:)))
+        }
+        swipe(.up, touches: 4, action: #selector(switchWorkspace(_:)))
+    }
+
+    @objc private func switchWorkspace(_ swipe: UISwipeGestureRecognizer) {
+        switch swipe.direction {
+        case .left: windowModel?.perform("workspacePrevious")
+        case .right: windowModel?.perform("workspaceNext")
+        case .up: windowModel?.perform("overview")
+        default: break
         }
     }
 
@@ -402,7 +424,18 @@ private final class ShortcutHost: UIViewController {
 
     override var keyCommands: [UIKeyCommand]? {
         guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
-        return AppCommand.all.compactMap { item in
+        if model.overview {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeOverview))
+            escape.wantsPriorityOverSystemBehavior = true
+            return [escape] + commands(model)
+        }
+        return commands(model)
+    }
+
+    @objc private func closeOverview() { windowModel?.overview = false }
+
+    private func commands(_ model: AppEnvironment) -> [UIKeyCommand] {
+        AppCommand.all.compactMap { item in
             guard
                 let chord = Chord(
                     model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)
@@ -415,6 +448,8 @@ private final class ShortcutHost: UIViewController {
             let command = UIKeyCommand(
                 title: item.title, action: #selector(handleShortcut(_:)), input: String(chord.key),
                 modifierFlags: flags, propertyList: item.id)
+            command.discoverabilityTitle = item.title
+            command.allowsAutomaticMirroring = false
             command.wantsPriorityOverSystemBehavior = true
             return command
         }

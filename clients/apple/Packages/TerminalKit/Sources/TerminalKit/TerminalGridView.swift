@@ -70,6 +70,8 @@ final class TerminalGridView: TerminalView {
         set { super.accessibilityValue = newValue }
     }
 
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     override var hasText: Bool { true }
 
     override func paste(_ sender: Any?) {

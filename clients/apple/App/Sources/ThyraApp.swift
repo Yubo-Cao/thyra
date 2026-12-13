@@ -87,6 +87,8 @@ struct TerminalWindow: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
+        .accessibilityHidden(model.overview)
+        .overlay { if model.overview { WorkspaceOverview(model: model) } }
         .tint(.terminalAccent)
         .modifier(UpdateCheckBanner(model: model))
         .focusedSceneValue(\.terminalWindow, model)
