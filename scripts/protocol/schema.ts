@@ -28,8 +28,9 @@ export const refName = (schema: Schema) => schema.$ref?.split("/").at(-1);
 
 export function contract() {
   const generated = createGenerator({
-    path: "shared/protocol/{models,methods,events}.ts",
-    tsconfig: "tsconfig.json",
+    // Pin input order independently of filesystem glob order. Within each
+    // file, declaration order determines fields and native initializer labels.
+    tsconfig: "scripts/protocol/tsconfig.json",
     type: "*",
     expose: "export",
     additionalProperties: true,

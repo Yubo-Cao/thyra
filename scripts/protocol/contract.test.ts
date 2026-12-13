@@ -124,3 +124,16 @@ test("attach supports retained rows and microphone preparation", () => {
   ).toBe(true);
   expect(attach({ terminal_id: "t", resume_seq: "42" })).toBe(false);
 });
+
+test("native layout and link responses accept fractional cells and a null OSC 8 target", () => {
+  expect(
+    componentValidator("Rect")({ x: 0, y: 1, width: 80.5, height: 23 }),
+  ).toBe(true);
+  expect(
+    componentValidator("TerminalLinkResolveResult")({
+      uri: null,
+      url: null,
+      regions: [],
+    }),
+  ).toBe(true);
+});

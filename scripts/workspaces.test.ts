@@ -62,6 +62,7 @@ test("CI keeps the complete non-browser validation gate", () => {
   };
   const requireRoot = createRequire(new URL("package.json", root));
   const { scripts } = requireRoot("./package.json");
+  expect(scripts.precommit.split(" && ")).toContain("bun run protocol:check");
   expect(scripts.test).toBe("bun test");
   expect(scripts["test:quick"]).toBe("bun test --parallel=4");
   expect(scripts["test:browser"]).toBeUndefined();
@@ -73,6 +74,7 @@ test("CI keeps the complete non-browser validation gate", () => {
     ),
   ).toEqual([
     "bun install --frozen-lockfile",
+    "bun run protocol:check",
     "bun run format:check",
     "bun run lint",
     "shellcheck -s sh scripts/install.sh",

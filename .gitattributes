@@ -1,0 +1,5 @@
+shared/protocol/*.ts text eol=lf
+scripts/protocol/*.ts text eol=lf
+protocol/thyra.openrpc.json text eol=lf
+clients/apple/Packages/ThyraKit/Sources/ThyraKit/Generated/ThyraRPC.swift text eol=lf
+clients/windows/src/Thyra.Core/Protocol/Generated/ThyraRpc.g.cs text eol=lf

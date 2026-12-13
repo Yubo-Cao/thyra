@@ -292,11 +292,12 @@ export interface Pane {
   revision: Integer;
 }
 
+/** Pane layout coordinates may include fractional cells. */
 export interface Rect {
-  x: Integer;
-  y: Integer;
-  width: Integer;
-  height: Integer;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface LayoutPane {

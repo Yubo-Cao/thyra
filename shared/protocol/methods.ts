@@ -373,7 +373,7 @@ export interface Methods {
   "terminal.link.resolve": {
     params: TerminalTarget & { frame: string; row: Integer; col: Integer };
     result: {
-      uri?: string;
+      uri?: string | null;
       url: string | null;
       regions: { row: Integer; start_col: Integer; end_col: Integer }[];
     };

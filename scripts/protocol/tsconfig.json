@@ -1,0 +1,9 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": [],
+  "files": [
+    "../../shared/protocol/models.ts",
+    "../../shared/protocol/methods.ts",
+    "../../shared/protocol/events.ts"
+  ]
+}
