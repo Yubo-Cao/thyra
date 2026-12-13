@@ -1,3 +1,4 @@
+import os
 #if canImport(UIKit)
 import SessionKit
 import UIKit
@@ -22,7 +23,11 @@ final class SessionConnection {
         self.session = session
         let clock = FrameClock()
         self.clock = clock
-        let batch = OutputBatch(feed: { engine.feed(byteArray: $0) }, requestFrame: { [weak clock] in
+        let batch = OutputBatch(feed: { bytes in
+            let interval = performance.beginInterval("SwiftTerm feed", id: performance.makeSignpostID())
+            engine.feed(byteArray: bytes)
+            performance.endInterval("SwiftTerm feed", interval)
+        }, requestFrame: { [weak clock] in
             Task { @MainActor in clock?.schedule() }
         }, nextFrame: { [weak clock] in await clock?.nextFrame() })
         clock.tick = { Task { await batch.displayFrame() } }
@@ -40,7 +45,9 @@ final class SessionConnection {
                         await fitPane(extent)
                     }
                     if reset {
+                        let interval = performance.beginInterval("SwiftTerm repaint", id: performance.makeSignpostID())
                         engine.resetScreen(repainting: data)
+                        performance.endInterval("SwiftTerm repaint", interval)
                         reset = false
                     } else {
                         await batch.append(data)
@@ -143,3 +150,5 @@ private final class FrameClock: NSObject {
     }
 }
 #endif
+
+private let performance = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)

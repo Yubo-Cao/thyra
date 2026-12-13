@@ -1,3 +1,4 @@
+import os
 import Foundation
 import SessionKit
 
@@ -23,6 +24,8 @@ struct TerminalStream {
     }
 
     mutating func apply(_ frame: ThyraRPC.WireFrame) -> Update {
+        let interval = performance.beginInterval("Apply frame", id: performance.makeSignpostID())
+        defer { performance.endInterval("Apply frame", interval) }
         let grid = TerminalSize(columns: frame.width, rows: frame.height)
         guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
         if let next = frame.frame_seq, let sequence, next <= sequence { return .ignored }
@@ -129,3 +132,5 @@ extension ThyraRPC.TerminalKey {
         }
     }
 }
+
+private let performance = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)

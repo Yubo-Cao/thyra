@@ -113,3 +113,14 @@ struct RemoteLogContext: Sendable {
         return try JSONEncoder().encode(record)
     }
 }
+
+/// Monotonic elapsed times are comparable across the UI, audio and transport tasks.
+/// The collector adds a wall timestamp for correlation with server events.
+struct MicTrace: Sendable {
+    let session: UUID
+    private let start = ContinuousClock.now
+
+    func mark(_ event: StaticString) {
+        Logger.log(event, session: session, duration: start.duration(to: .now))
+    }
+}

@@ -100,6 +100,7 @@ struct VoiceIndicator: View {
 
 @MainActor @Observable
 final class PaneRecorder {
+    private var trace: MicTrace?
     private var hold = VoiceHold()
     var phase: VoiceHold.Phase { hold.phase }
     var error: String?
@@ -127,7 +128,8 @@ final class PaneRecorder {
         guard let pane = tab.session.backend as? ThyraSession else { return }
         mode = nil
         let agent = tab.voiceAgent
-        guard let voice = try? await pane.voice(), let route = try? await voice.mode(agent: agent),
+        let warm = MicTrace(session: pane.id)
+        guard let voice = try? await pane.voice().tracing(warm.mark), let route = try? await voice.mode(agent: agent),
               !Task.isCancelled, phase == .idle else { return }
         mode = route.mode
         preparedAgent = agent
@@ -136,10 +138,11 @@ final class PaneRecorder {
 
     func handle(_ event: VoiceHold.Event, tab: OpenTerminal) {
         guard let pane = tab.session.backend as? ThyraSession else { return }
+        if event == .up { trace?.mark("mic.up") }
         switch hold.handle(event, dictate: mode == .dictate) {
         case .start: start(pane, tab: tab)
         case .cancel: cancel()
-        case .sendTail: schedule(.tailSent, after: VoiceHold.tail, tab: tab)
+        case .sendTail: trace?.mark("mic.release"); schedule(.tailSent, after: VoiceHold.tail, tab: tab)
         case .releaseKey:
             repeatKey?.cancel()
             schedule(.released, after: VoiceHold.releaseDelay, tab: tab)
@@ -157,10 +160,13 @@ final class PaneRecorder {
     }
 
     private func start(_ pane: ThyraSession, tab: OpenTerminal) {
+        let trace = MicTrace(session: pane.id)
+        self.trace = trace
+        trace.mark("mic.down")
         operation = Task { [self] in
             defer { if !Task.isCancelled { cancel() } }
             do {
-                let voice = try await pane.voice()
+                let voice = try await pane.voice().tracing(trace.mark)
                 let agent = await pane.voiceAgent
                 if mode == nil || agent != preparedAgent {
                     let route = try await voice.mode(agent: agent)
@@ -169,13 +175,15 @@ final class PaneRecorder {
                     if route.prepare { await voice.prepare(route.mode) }
                 }
                 try Task.checkCancellation()
+                trace.mark("mic.permission.check")
                 guard let mode, await AVAudioApplication.requestRecordPermission() else {
                     throw SettingsFailure.invalid("Allow microphone access in Settings to use the host microphone.")
                 }
                 try Task.checkCancellation()
+                trace.mark("mic.permission.granted")
                 let capture = UUID()
                 self.capture = capture
-                let samples = try await VoiceCapture.shared.start(id: capture) { [weak recorder = self] value in
+                let samples = try await VoiceCapture.shared.start(id: capture, trace: trace) { [weak recorder = self] value in
                     guard let recorder, recorder.capture == capture, ContinuousClock.now >= recorder.nextLevel else { return }
                     recorder.level = value
                     recorder.nextLevel = .now + .milliseconds(30)
@@ -204,9 +212,11 @@ final class PaneRecorder {
     private func holdKey(_ voice: ThyraVoice) {
         repeatKey = Task {
             do {
+                var first = true
                 while !Task.isCancelled {
                     let deadline = ContinuousClock.now + VoiceHold.repeatInterval
                     try await voice.pressVoiceKey()
+                    if first { trace?.mark("mic.key.ack"); first = false }
                     try await ContinuousClock().sleep(until: deadline)
                 }
             } catch {
@@ -224,6 +234,8 @@ final class PaneRecorder {
     }
 
     func cancel() {
+        trace?.mark("mic.end")
+        trace = nil
         operation?.cancel()
         operation = nil
         timer?.cancel()

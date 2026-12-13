@@ -20,6 +20,13 @@ public struct ThyraVoice: Sendable {
     typealias Status = ThyraRPC.MicStatus
     var bridge: (ThyraConnection, ThyraConnection.Context)?
     var multiplex = false
+    private(set) var trace: @Sendable (StaticString) -> Void = { _ in }
+
+    public func tracing(_ handler: @escaping @Sendable (StaticString) -> Void) -> Self {
+        var copy = self
+        copy.trace = handler
+        return copy
+    }
 
     enum Message: Decodable, Equatable {
         case ready, transcript(String), failure(String)
@@ -124,7 +131,11 @@ public struct ThyraVoice: Sendable {
 
     public func prepare(_ mode: Mode) async {
         guard let post = try? request("/api/remote-mic", dictate: mode == .dictate, prepare: true) else { return }
-        _ = try? await network.data(for: post)
+        trace("mic.prepare")
+        if let (_, response) = try? await network.data(for: post),
+           let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+            trace("mic.prepare.ack")
+        } else { trace("mic.prepare.failed") }
     }
 
     public func pressVoiceKey() async throws {
@@ -135,6 +146,7 @@ public struct ThyraVoice: Sendable {
     /// The caller has checked status and warmed this pane. For dictation, signal
     /// stop separately so audio still reaches the source until the reply.
     public func stream(_ mode: Mode, stop: AsyncStream<Void>? = nil, capture: @escaping Capture) async throws -> String? {
+        trace("mic.open")
         let channel: MicChannel
         if multiplex, let (client, scope) = bridge {
             channel = try await client.micChannel(terminal, dictate: mode == .dictate, in: scope)
@@ -142,8 +154,9 @@ public struct ThyraVoice: Sendable {
             let socket = network.webSocketTask(with: try request("/ws/mic", dictate: mode == .dictate))
             channel = .standalone(socket)
         }
-        defer { channel.close() }
+        defer { channel.close(); trace("mic.close") }
         try await channel.send(.start, Data())
+        trace(multiplex ? "mic.channel.start" : "mic.socket.start")
         return try await withThrowingTaskGroup(of: String?.self) { group in
             defer { group.cancelAll() }
             group.addTask {
@@ -156,18 +169,19 @@ public struct ThyraVoice: Sendable {
             }
             _ = try await group.next()
             group.cancelAll()
-            return try await Self.pump(channel, mode: mode, stop: stop, capture: capture)
+            trace("mic.ready")
+            return try await pump(channel, mode: mode, stop: stop, capture: capture)
         }
     }
 
-    private static func pump(_ channel: MicChannel, mode: Mode, stop: AsyncStream<Void>?,
+    private func pump(_ channel: MicChannel, mode: Mode, stop: AsyncStream<Void>?,
                              capture: Capture) async throws -> String? {
         try Task.checkCancellation()
         let samples = try await capture()
         return try await withThrowingTaskGroup(of: String?.self) { group in
             defer { group.cancelAll() }
             group.addTask {
-                let message = try await receive(channel)
+                let message = try await Self.receive(channel)
                 guard mode == .dictate, case .transcript(let text) = message else {
                     throw VoiceError("Unexpected host microphone response.")
                 }
@@ -176,22 +190,24 @@ public struct ThyraVoice: Sendable {
             if mode == .dictate, let stop {
                 group.addTask {
                     for await _ in stop { break }
-                    return try await requestTranscript(channel)
+                    return try await Self.requestTranscript(channel)
                 }
             }
             group.addTask {
                 var audio = VoiceAudio()
+                var first = true
                 for try await block in samples {
                     for frame in audio.push(block) {
                         try Task.checkCancellation()
                         try await channel.send(.audio, frame)
+                        if first { trace("mic.packet"); first = false }
                     }
                 }
                 try Task.checkCancellation()
                 let tail = audio.flush()
                 if !tail.isEmpty { try await channel.send(.audio, tail) }
                 if mode == .microphone { return nil }
-                return try await requestTranscript(channel)
+                return try await Self.requestTranscript(channel)
             }
             return try await group.next() ?? nil
         }

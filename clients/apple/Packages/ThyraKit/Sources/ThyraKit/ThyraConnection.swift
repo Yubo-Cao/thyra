@@ -1,3 +1,4 @@
+import os
 import Foundation
 import Network
 import SessionKit
@@ -456,6 +457,8 @@ public actor ThyraConnection {
 
     private func receive(_ data: Data, token: UUID) throws {
         guard epoch == token else { return }
+        let interval = performance.beginInterval("Decode message", id: performance.makeSignpostID())
+        defer { performance.endInterval("Decode message", interval) }
         let decoder = JSONDecoder()
         if let reply = try? decoder.decode(Header.self, from: data) {
             guard let entry = pending[reply.id] else { return }
@@ -609,3 +612,5 @@ public actor ThyraConnection {
         }
     }
 }
+
+private let performance = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)

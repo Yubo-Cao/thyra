@@ -1,3 +1,4 @@
+import os
 import AVFAudio
 import ThyraKit
 
@@ -9,7 +10,7 @@ actor VoiceCapture {
     private var engine: AVAudioEngine?
     private var output: ThyraVoice.Samples.Continuation?
 
-    func start(id: UUID, level: @escaping @MainActor @Sendable (Float) -> Void) throws -> ThyraVoice.Samples {
+    func start(id: UUID, trace: MicTrace, level: @escaping @MainActor @Sendable (Float) -> Void) throws -> ThyraVoice.Samples {
         try Task.checkCancellation()
         guard owner == nil else { throw SettingsFailure.invalid("Another window is recording.") }
         owner = id
@@ -21,6 +22,7 @@ actor VoiceCapture {
                 let (stream, sink) = ThyraVoice.Samples.makeStream(bufferingPolicy: .bufferingNewest(8))
                 output = sink
                 let producer = Task {
+                    trace.mark("mic.buffer")
                     while !Task.isCancelled {
                         sink.yield([Float](repeating: 0, count: 320))
                         await level(0)
@@ -33,11 +35,15 @@ actor VoiceCapture {
         #endif
         do {
             let session = AVAudioSession.sharedInstance()
+            trace.mark("mic.category")
             try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker])
             try session.setPreferredIOBufferDuration(0.01)
+            trace.mark("mic.activate")
             try session.setActive(true)
+            trace.mark("mic.active")
             try Task.checkCancellation()
             guard session.isInputAvailable else { throw SettingsFailure.invalid("No microphone input available.") }
+            trace.mark("mic.engine.prepare")
             let engine = AVAudioEngine()
             self.engine = engine
             let input = engine.inputNode
@@ -47,9 +53,11 @@ actor VoiceCapture {
                   let converter = AVAudioConverter(from: source, to: target)
             else { throw SettingsFailure.invalid("No microphone input available.") }
             let (samples, sink) = ThyraVoice.Samples.makeStream(bufferingPolicy: .bufferingNewest(8))
-            try Self.install(input, converter: converter, sink: sink, level: level)
+            try Self.install(input, trace: trace, converter: converter, sink: sink, level: level)
             output = sink
+            trace.mark("mic.engine.start")
             try engine.start()
+            trace.mark("mic.engine.running")
             return samples
         } catch {
             stop(id: id)
@@ -57,16 +65,22 @@ actor VoiceCapture {
         }
     }
 
-    nonisolated private static func install(_ input: AVAudioInputNode, converter: AVAudioConverter,
+    nonisolated private static func install(_ input: AVAudioInputNode, trace: MicTrace, converter: AVAudioConverter,
                                             sink: ThyraVoice.Samples.Continuation,
                                             level: @escaping @MainActor @Sendable (Float) -> Void) throws {
+        let first = OSAllocatedUnfairLock(initialState: true)
+        @Sendable func received() {
+            if first.withLock({ let value = $0; $0 = false; return value }) { trace.mark("mic.buffer") }
+        }
         let frames = AVAudioFrameCount(converter.inputFormat.sampleRate / 100)
         if #available(iOS 27, *) {
             try input.installAudioTap(onBus: 0, bufferSize: frames, format: nil) { buffer, _ in
+                received()
                 convert(AVAudioPCMBuffer(copying: buffer), with: converter, sink: sink, level: level)
             }
         } else {
             input.installTap(onBus: 0, bufferSize: frames, format: nil) { buffer, _ in
+                received()
                 convert(buffer, with: converter, sink: sink, level: level)
             }
         }
