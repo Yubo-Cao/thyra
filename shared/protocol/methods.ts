@@ -254,6 +254,7 @@ export interface Methods {
       rows?: Integer;
       surface_cols?: Integer;
       surface_rows?: Integer;
+      /** Follow the shared grid without claiming geometry until this page takes the display. */
       preserve_size?: boolean;
       follow?: boolean;
       host_theme?: HostTheme;
@@ -317,11 +318,15 @@ export interface Methods {
   };
   /** Acknowledge frame_seq in seq or request a complete repaint with resync. May omit id when terminal_frame_ack_notify is true. */
   "terminal.frame_ack": { params: FrameAck; result: Ok };
-  /** Pin or take display ownership, or release it. Requires a pane and a recognized device.
+  /** Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release on View or background, even as a follower. The last remaining active controller inherits the grid. Pin keeps the display on a device across disconnects.
    * @throws The device, pane or action is unavailable.
    */
   "terminal.display": {
-    params: PaneId & { action: "pin" | "take" | "release" };
+    params: PaneId & {
+      action: "pin" | "take" | "join" | "release";
+      /** Automatic take (open/focus/type) and release (background) respect device pins. Omit for a deliberate override. */
+      automatic?: boolean;
+    };
     result: DisplayOwners;
   };
   /** Focus an attached terminal unless another device owns its display.

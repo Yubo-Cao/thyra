@@ -76,3 +76,11 @@ test("native preview frames validate and ANSI fixtures reproduce the row stream"
     text(fixtures.ansiDelta.terminal.bytes),
   );
 });
+
+test("display actions include passive reconnect and pin-safe activation", () => {
+  const valid = componentValidator("TerminalDisplayParams");
+  for (const action of ["pin", "take", "join", "release"])
+    expect(valid({ pane_id: "p1", action, automatic: true })).toBe(true);
+  expect(valid({ pane_id: "p1", action: "resize" })).toBe(false);
+  expect(valid({ pane_id: "p1", action: "take", automatic: 1 })).toBe(false);
+});

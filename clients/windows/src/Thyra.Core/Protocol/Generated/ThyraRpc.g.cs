@@ -2904,6 +2904,10 @@ public sealed record TerminalDisplayParams
     [JsonPropertyName("action")]
     public required string Action { get; init; }
 
+    [JsonPropertyName("automatic")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Automatic { get; init; }
+
     [JsonPropertyName("pane_id")]
     public required string PaneId { get; init; }
 }

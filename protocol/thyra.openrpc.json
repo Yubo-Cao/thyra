@@ -1098,7 +1098,8 @@
         {
           "name": "preserve_size",
           "schema": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Follow the shared grid without claiming geometry until this page takes the display."
           },
           "required": false
         },
@@ -1487,14 +1488,14 @@
     },
     {
       "name": "terminal.display",
-      "description": "Pin or take display ownership, or release it. Requires a pane and a recognized device.",
+      "description": "Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release on View or background, even as a follower. The last remaining active controller inherits the grid. Pin keeps the display on a device across disconnects.",
       "paramStructure": "by-name",
       "params": [
         {
           "name": "action",
           "schema": {
             "type": "string",
-            "enum": ["pin", "take", "release"]
+            "enum": ["pin", "take", "join", "release"]
           },
           "required": true
         },
@@ -1504,6 +1505,14 @@
             "type": "string"
           },
           "required": true
+        },
+        {
+          "name": "automatic",
+          "schema": {
+            "type": "boolean",
+            "description": "Automatic take (open/focus/type) and release (background) respect device pins. Omit for a deliberate override."
+          },
+          "required": false
         }
       ],
       "result": {
@@ -5437,7 +5446,8 @@
             "$ref": "#/components/schemas/Integer"
           },
           "preserve_size": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Follow the shared grid without claiming geometry until this page takes the display."
           },
           "follow": {
             "type": "boolean"
@@ -5662,7 +5672,11 @@
         "properties": {
           "action": {
             "type": "string",
-            "enum": ["pin", "take", "release"]
+            "enum": ["pin", "take", "join", "release"]
+          },
+          "automatic": {
+            "type": "boolean",
+            "description": "Automatic take (open/focus/type) and release (background) respect device pins. Omit for a deliberate override."
           },
           "pane_id": {
             "type": "string"

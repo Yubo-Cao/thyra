@@ -2527,14 +2527,17 @@ public enum ThyraRPC {
         public init(rawValue: String) { self.rawValue = rawValue }
         public static let `pin` = Self(rawValue: "pin")
         public static let `take` = Self(rawValue: "take")
+        public static let `join` = Self(rawValue: "join")
         public static let `release` = Self(rawValue: "release")
     }
 
     public struct TerminalDisplayParams: Codable, Sendable {
         public let `action`: TerminalDisplayParamsAction
+        public let `automatic`: Bool?
         public let `pane_id`: String
-        public init(`action`: TerminalDisplayParamsAction, `pane_id`: String) {
+        public init(`action`: TerminalDisplayParamsAction, `automatic`: Bool? = nil, `pane_id`: String) {
             self.`action` = `action`
+            self.`automatic` = `automatic`
             self.`pane_id` = `pane_id`
         }
     }
