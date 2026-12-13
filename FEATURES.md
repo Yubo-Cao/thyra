@@ -43,8 +43,8 @@ holding the opening modifiers (and Shift when cycling backwards).
 
 ### Pane Search
 
-`Alt+K` opens the same switcher in search mode over **every** live pane, not
-just recent ones, so a pane never visited stays reachable. Filter on workspace,
+Press `Alt+K` or choose **Search panes** in the wide desktop title bar to search
+**every** live pane, including panes you have never visited. Filter on workspace,
 tab, cwd, or agent name/status; terms match in any order, all must match, and
 results keep their recent-first order. Up/Down or Tab/Shift+Tab move, Enter
 switches, `Alt+K` or Esc closes. Search never commits on a modifier release, so
@@ -73,6 +73,8 @@ Where the bridge runs agent sessions, a switch under the agent buttons chooses h
 - Server-rendered terminals support normal input, modified Enter, macOS editing
   keys, multiline paste, IME, and CJK punctuation.
 - Scroll by wheel, trackpad, touch (one finger or two, with momentum after a quick release), or explicit half-page history shortcuts.
+  The terminal follows pixel movement between rows when browsing scrollback.
+  You can swipe the visible terminal even while the composer is open.
   Full page keys route to terminal apps or Herdr history; unavailable endpoint history controls explain missing support.
   Full-screen apps without mouse support, such as `less` and `man`, scroll too: with a Herdr that supports alternate scroll, each step becomes Up/Down arrow keys, as in a desktop terminal (Herdr's `[terminal] alternate_scroll = false` turns this off).
 - Viewers and share-link guests browse a read-only copy of the last 1000 lines instead, so their scrolling never moves anyone else's view; scrolling back to the bottom, Escape, or **Back to live** returns to live output.
@@ -394,11 +396,12 @@ that another fetch could change.
   (**Upload picture**, **Remove picture**): signed-in people change their
   account's picture, and direct local use keeps one on the server.
 - **Watch on one device, type on another.**
-  The monitor button in a pane header (**Display on this device**) pins the pane's size to that device's screen, for example a tablet watching an agent; it stays pinned when the tablet sleeps or reloads.
-  On another device, **Type here** takes input control and keeps the size on the pinned device; **Resize here** takes control and sizes the pane for this device instead.
-  A device that types without displaying the pane opens the composer with voice input and the shortcut keys, and previews the pane scaled to fit at one frame per second.
-  The lines button switches that preview to the pane's last lines as text, which uses no terminal frames at all.
-  Every device that does not size the pane mirrors the displaying device's size, scaled down to fit.
+  The first eligible window sets the pane size. Other windows show a scaled live view.
+  Choose **Input** to send keyboard, mouse or voice input while keeping the current size.
+  On a phone this opens the keyboard. Start the microphone separately when you want to speak.
+  Choose **Resize here** to keep the pane sized for this device, even across a reload.
+  Use both controls to type at this device's size. Press either again to turn it off independently.
+  When typing from a second device, the lines button switches the live view to a text preview that uses no terminal frames.
 - Choose light/dark/system appearance, accents, built-in terminal themes,
   and UI text size (80%–150%). Preferences stay in this browser.
 - The interface is available in English and Simplified Chinese. **Language**
@@ -416,7 +419,7 @@ that another fetch could change.
 **Direct local use of a loopback listener skips login.**
 Proxied and non-loopback access logs in with a passkey, except tailnet users recognized by Tailscale behind a local proxy, who get admin accounts.
 Configured [sign-in providers](docs/DEPLOYMENT.md#sign-in-providers) add **Continue with Google**, **Microsoft**, **GitHub**, your organization's OpenID Connect single sign-on, and emailed codes to the login page.
-Workspace owners share a workspace from its context menu (**Share workspace…**) as viewer, editor, or owner; viewers watch and browse history, and one writer at a time types into a pane (**Take control**).
+Workspace owners share a workspace from its context menu (**Share workspace…**) as viewer, editor, or owner; viewers watch and browse history, and one writer at a time types into a pane (**Input**).
 The same dialog's **Links** create anonymous read-only links to the workspace or one pane (copied once, 1 hour to 7 days, optional use limit, revocable); guests see a **Read-only** badge with **Leave shared view** and never type.
 Someone already signed in who opens a link keeps their own account unless they choose **Open as guest**.
 Instance admins run accounts on the [admin page](docs/DEPLOYMENT.md#sign-in-providers), `/admin`: roles, invitations, sign-up, and each account's sign-in methods, where they bind several verified email addresses at once or a Tailscale login and remove any method.

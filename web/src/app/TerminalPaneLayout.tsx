@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -25,7 +26,10 @@ import type {
   MobileTerminalSideShortcuts,
 } from "../mobileTerminalShortcuts";
 import { paneDropPreviewRect } from "../paneDrop";
-import { paneLayoutNeedsSwitcher } from "../paneLayoutSizing";
+import {
+  browserSplitLayout,
+  paneLayoutNeedsSwitcher,
+} from "../paneLayoutSizing";
 import { useWorkspaceCan } from "../capabilities";
 import { type State, store, useStoreSelector } from "../store";
 import { selectPanesWithoutActivity } from "../agentOrder";
@@ -194,24 +198,6 @@ function bestPaneNearSplit(
   return candidates[0]?.pane ?? null;
 }
 
-function splitBoundaryFromPaneRects(
-  panes: PaneLayoutPaneSnapshot[],
-  split: PaneLayoutSplitSnapshot,
-) {
-  const horizontal = split.direction === "right";
-  const middle = horizontal
-    ? split.rect.y + split.rect.height / 2
-    : split.rect.x + split.rect.width / 2;
-  const before = bestPaneNearSplit(panes, split, "before", middle);
-  const after = bestPaneNearSplit(panes, split, "after", middle);
-  if (!before || !after) return ratioBoundary(split);
-  const beforeEdge = horizontal
-    ? before.rect.x + before.rect.width
-    : before.rect.y + before.rect.height;
-  const afterEdge = horizontal ? after.rect.x : after.rect.y;
-  return (beforeEdge + afterEdge) / 2;
-}
-
 function resizeTargetForSplit(
   layout: PaneLayoutSnapshot,
   split: PaneLayoutSplitSnapshot,
@@ -277,7 +263,10 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
     null,
   );
   const [responsivePaneSwitcher, setResponsivePaneSwitcher] = useState(false);
-  const layout = s.layout;
+  const layout = useMemo(
+    () => s.layout && browserSplitLayout(s.layout),
+    [s.layout],
+  );
   // Dragging a divider resizes the pane for everyone: editors and up.
   const canResize = useWorkspaceCan(layout?.workspace_id, "edit");
   const visiblePanes =
@@ -526,7 +515,7 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
       ) : null}
       {(canResize ? layout.splits : []).map((split) => {
         const horizontal = split.direction === "right";
-        const boundary = splitBoundaryFromPaneRects(layout.panes, split);
+        const boundary = ratioBoundary(split);
         return (
           <div
             key={split.id}

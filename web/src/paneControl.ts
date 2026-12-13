@@ -5,7 +5,7 @@ import { type CollaborationSnapshot, collaborationNow } from "./collaboration";
 /** The device that sizes the pane, as this page sees it. */
 export type PaneDisplayOwner = {
   participantId: string;
-  /** This page, or another page (tab, reload) of this device. */
+  /** This page currently drives the display, including an inherited pin. */
   mine: boolean;
   pinned: boolean;
   /** "Person (device)", or null when the owner has no live page. */
@@ -15,22 +15,20 @@ export type PaneDisplayOwner = {
 };
 
 export type PaneControlState = {
-  /** No input or resizing: chosen here, a viewer, or another person controls it. */
+  /** Input is off locally, this is a viewer, or a different person holds the claim. */
   viewOnly: boolean;
   /** The caller is a viewer of this workspace and cannot take control. */
   readOnly: boolean;
-  ownsLayout: boolean;
+  ownsInput: boolean;
+  /** Permission to move the display, independent of locally muted input. */
+  canSetDisplay: boolean;
+  /** The bridge may additionally tell an unpinned page to follow the stream. */
   canResize: boolean;
   ownerName: string | null;
   /** On this browser's clock; 0 when taking control is not held off. */
   protectedUntil: number;
   /** Set while the pane has a display owner; only it sizes the pane. */
   display: PaneDisplayOwner | null;
-  /**
-   * This page holds the pane's control claim (it types) while another device
-   * displays it: show the composer and a light preview, never resize.
-   */
-  inputOnly: boolean;
 };
 
 function participantLabel(
@@ -63,17 +61,9 @@ function displayOwnerState(
   const ownerParticipant = participants.find(
     (item) => item.participant_id === owner.participant_id,
   );
-  const self = participants.find(
-    (item) => item.participant_id === participantId,
-  );
-  const mine =
-    owner.participant_id === participantId ||
-    (owner.pinned &&
-      !!self?.device_id &&
-      self.device_id === ownerParticipant?.device_id);
   return {
     participantId: owner.participant_id,
-    mine,
+    mine: participantId === owner.participant_id,
     pinned: owner.pinned,
     name: participantLabel(snapshot, owner.participant_id),
     active: ownerParticipant?.activity === "active",
@@ -99,7 +89,7 @@ export function paneControlState(
   const claim = snapshot?.pane_claims.find(
     (item) => item.pane_id === paneId && item.expires_at_unix_ms > serverNow,
   );
-  const ownsLayout = claim?.participant_id === participantId;
+  const ownsInput = claim?.participant_id === participantId;
   const display = displayOwnerState(snapshot, paneId, participantId);
   const owner = claim
     ? snapshot?.participants.find(
@@ -109,22 +99,22 @@ export function paneControlState(
   // One writer per pane: the claim holder, or this person's other pages.
   const samePerson =
     !!options.personId && owner?.person_id === options.personId;
-  const heldByOther = !!claim && !ownsLayout && !samePerson;
+  const heldByOther = !!claim && !ownsInput && !samePerson;
   const readOnly = options.readOnly === true;
-  const blocked = viewOnly || readOnly || heldByOther;
+  const canSetDisplay = !readOnly && !heldByOther;
   return {
-    viewOnly: blocked,
+    viewOnly: viewOnly || !canSetDisplay,
     readOnly,
-    ownsLayout,
-    // A display owner alone sizes the pane; otherwise the claim holder does.
-    canResize: !blocked && (display ? display.mine : !claim || ownsLayout),
+    ownsInput,
+    canSetDisplay,
+    canResize: canSetDisplay && (!display || display.mine),
     ownerName: claim
       ? (participantLabel(snapshot, claim.participant_id) ??
         t("Another collaborator"))
       : null,
     protectedUntil:
       // Protection guards against other people, not this person's windows.
-      claim && !ownsLayout && !samePerson && !options.overridesProtection
+      claim && !ownsInput && !samePerson && !options.overridesProtection
         ? Math.max(
             0,
             (claim.protected_until_unix_ms ?? 0) -
@@ -132,24 +122,25 @@ export function paneControlState(
           )
         : 0,
     display,
-    inputOnly: !blocked && ownsLayout && !!display && !display.mine,
   };
 }
 
-/**
- * How input typed here takes control from this person's other window (tab,
- * device) that holds the pane, so the window in use shows "In control" and
- * sizes the pane: `type` keeps another device's display, `resize` sizes it
- * here. Null when this page already controls the pane, nobody does (input
- * claims it), or it may not type at all.
- */
-export function inputTakeoverMode(
-  access: PaneControlState,
-): "type" | "resize" | null {
-  if (access.viewOnly || access.readOnly || access.ownsLayout) return null;
-  // Not view only, so a live claim here is this person's other window's.
-  if (access.ownerName === null) return null;
-  return access.display && !access.display.mine ? "type" : "resize";
+/** Methods that actually write to the pane, including mouse reports. */
+const paneInput = new Set([
+  "terminal.input",
+  "terminal.key",
+  "terminal.remote_mic",
+  "shell.submit",
+  "pane.send_input",
+  "pane.send_text",
+  "pane.paste",
+  "pane.send_key",
+  "pane.send_keys",
+]);
+
+export function assertPaneInputAllowed(access: PaneControlState) {
+  if (access.viewOnly)
+    throw new Error(t("This pane is view only. Enable input to type here."));
 }
 
 // A viewing preference for this Thyra pane, not an authentication boundary.
@@ -165,6 +156,7 @@ export function paneControlClient(
    */
   localScroll: () => ((params: Record<string, unknown>) => void) | null = () =>
     null,
+  claimInput?: () => void,
 ): ConnectionClient {
   return {
     connectionId: client.connectionId,
@@ -178,27 +170,22 @@ export function paneControlClient(
     notify: (method, params) => client.notify?.(method, params) === true,
     async call(method, params, timeout) {
       const access = read();
+      const input = paneInput.has(method);
       if (
-        access.viewOnly &&
-        (method === "terminal.input" ||
-          method === "terminal.key" ||
-          method === "shell.submit" ||
-          method === "shell.complete" ||
-          method === "shell.history" ||
-          (method === "shell.subscribe" && params?.enabled !== false) ||
-          method === "pane.send_input" ||
-          method === "pane.send_text" ||
-          method === "pane.paste" ||
-          method === "pane.send_key")
+        input ||
+        method === "shell.complete" ||
+        method === "shell.history" ||
+        (method === "shell.subscribe" && params?.enabled !== false)
       ) {
-        throw new Error(
-          t("This pane is view only. Take control to send input."),
-        );
+        assertPaneInputAllowed(access);
+        // The bridge claims an idle pane on the first write. When our other
+        // window holds it, move only the input claim on actual user input.
+        if (input && !access.ownsInput && access.ownerName !== null)
+          claimInput?.();
       }
       if (
         (!access.canResize && method === "terminal.resize") ||
-        ((access.viewOnly || (access.display && !access.display.mine)) &&
-          method === "terminal.focus")
+        ((access.viewOnly || !access.canResize) && method === "terminal.focus")
       ) {
         return { ok: true, skipped: true };
       }

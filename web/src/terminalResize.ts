@@ -110,12 +110,18 @@ export class TerminalResizeSync {
     private retryDelaysMs = TERMINAL_RESIZE_RETRY_DELAYS_MS,
   ) {}
 
-  /** Records the size an attach RPC already carried to the server. */
-  markAttached(size: TerminalSize) {
+  /** A different device controls the grid. Cancel even delayed retries. */
+  reset() {
     this.cancelPending();
     this.retrySize = null;
     this.retries = 0;
-    this.synced = validSize(size) ? size : null;
+    this.synced = null;
+  }
+
+  /** Records the size an attach RPC already carried to the server. */
+  markAttached(size: TerminalSize) {
+    this.reset();
+    if (validSize(size)) this.synced = size;
   }
 
   /** Debounced sync; collapses bursts and drops no-op sizes. */

@@ -77,7 +77,7 @@ export type CollaborationPaneClaim = {
 export type CollaborationDisplayOwner = {
   pane_id: string;
   participant_id: string;
-  /** "Display on this device": sticky for the device, not just this page. */
+  /** "Resize here" persists for the device across page reloads. */
   pinned: boolean;
   since_unix_ms: number;
 };

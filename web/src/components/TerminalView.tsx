@@ -25,7 +25,6 @@ import {
 import { PanePlaceholder } from "./terminal/PanePlaceholder";
 import { TerminalPaneHeader } from "./terminal/TerminalPaneHeader";
 import {
-  INPUT_ONLY_FRAME_INTERVAL_MS,
   loadTerminalPreviewMode,
   saveTerminalPreviewMode,
   TerminalTextPreview,
@@ -108,8 +107,7 @@ import { usePaneSwipe } from "./terminal/paneSwipe";
 import { setTerminalZoom } from "../touchGestures";
 import {
   focusTerminalEndpoint,
-  setTerminalStdinDisabled,
-  terminalFollows,
+  syncTerminalDisplay,
   type TerminalTouchLinkState,
   type TerminalViewSetters,
   type TerminalWorkspaceFileRequest,
@@ -146,15 +144,6 @@ const Dialog = terminalMessageDialog.Component;
 
 // Between a typed single-line draft and its Enter; see submitTerminalComposer.
 const TYPED_ENTER_DELAY_MS = 200;
-/** Keys that type nothing alone, so pressing them takes no control. */
-const MODIFIER_KEYS = new Set([
-  "Shift",
-  "Control",
-  "Alt",
-  "Meta",
-  "AltGraph",
-  "CapsLock",
-]);
 // Height of the floating touch controls at the pane's bottom, with margins.
 const FLOATING_ACTIONS_CLEARANCE = 60;
 
@@ -315,9 +304,11 @@ export function TerminalView({
   // and without an instance change in the deps the attach effect would not
   // fire again, leaving the recreated terminal detached and blank.
   const [termInstance, setTermInstance] = useState<TerminalEngine | null>(null);
+  const [following, setFollowing] = useState(false);
   const ui = useMemo<TerminalViewSetters>(
     () => ({
       setTermInstance,
+      setFollowing,
       setFileLinkMenu,
       setTouchLink,
       setTouchHandles,
@@ -356,6 +347,7 @@ export function TerminalView({
     : t("Terminal");
   const paneZoomed =
     s.layout?.zoomed === true && s.layout.focused_pane_id === pane?.pane_id;
+  const composerInput = useRef<HTMLTextAreaElement | null>(null);
   const [composerOpen, setComposerOpen] = useOpenState(
     controlledComposerOpen,
     onComposerOpenChange,
@@ -483,106 +475,54 @@ export function TerminalView({
     refs.viewOnly.current = control.access.viewOnly;
     if (!termInstance) return;
     if (control.access.viewOnly) {
-      setTerminalStdinDisabled(termInstance, true);
-      termInstance.blur();
-    } else {
+      closeTerminalInput();
+    } else if (!refs.inputActive.current) {
       closeTerminalInput(false);
     }
   }, [closeTerminalInput, control.access.viewOnly, refs, termInstance]);
-  // A device that may not size the pane mirrors the displaying device's size,
-  // scaled to fit; so does one that joined a pane another viewer sizes.
-  // Gaining the right to size it (taking control, typing, pinning the
-  // display here) sizes the pane for this viewport at once.
-  const { canResize, inputOnly, ownsLayout } = control.access;
+  // A refused claim leaves viewOnly unchanged, including after a tap
+  // opened the software keyboard while waiting for the server.
   useLayoutEffect(() => {
-    const wasFollowing = refs.followShared.current;
+    if (control.error && control.access.viewOnly && refs.inputActive.current)
+      closeTerminalInput();
+  }, [closeTerminalInput, control.access.viewOnly, control.error, refs]);
+  const { canResize, display } = control.access;
+  const ownsDisplay = display?.mine === true;
+  useLayoutEffect(() => {
     refs.mayResize.current = canResize;
-    refs.ownsLayout.current = ownsLayout;
-    refs.followShared.current = terminalFollows(refs);
-    const gained = wasFollowing && !refs.followShared.current;
-    if (!termInstance) return;
+    refs.ownsDisplay.current = ownsDisplay;
+    syncTerminalDisplay(sessionBindings);
     if (
-      !canResize &&
+      termInstance &&
+      refs.followShared.current &&
       refs.desiredTerminal.current &&
       !refs.attachedTerminal.current &&
       !refs.attachingTerminal.current
-    ) {
+    )
       ui.retryAttach();
-    }
-    const size = sessionBindings.fitVisibleTerminal();
-    if (!gained || !size || !pane?.terminal_id) return;
-    void connectionClient
-      .call("terminal.resize", {
-        terminal_id: pane.terminal_id,
-        cols: size.cols,
-        rows: size.rows,
-      })
-      .catch(() => {});
-  }, [
-    canResize,
-    ownsLayout,
-    connectionClient,
-    termInstance,
-    pane?.terminal_id,
-    refs,
-    sessionBindings,
-    ui,
-  ]);
-  // Typing here while this person's other window controls the pane moves
-  // control here. Only the person's own keys, IME and paste count: the
-  // terminal's automatic replies to the application do not.
-  const takeOverOnInput = control.takeOverOnInput;
-  useEffect(() => {
-    if (!container) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!MODIFIER_KEYS.has(event.key)) takeOverOnInput();
-    };
-    const options = { capture: true };
-    container.addEventListener("keydown", onKey, options);
-    container.addEventListener("compositionstart", takeOverOnInput, options);
-    container.addEventListener("paste", takeOverOnInput, options);
-    return () => {
-      container.removeEventListener("keydown", onKey, options);
-      container.removeEventListener(
-        "compositionstart",
-        takeOverOnInput,
-        options,
-      );
-      container.removeEventListener("paste", takeOverOnInput, options);
-    };
-  }, [container, takeOverOnInput]);
-  // Input-only devices preview at a reduced frame rate, or take no frames
-  // while showing the text preview. Other devices' streams are unaffected.
+  }, [canResize, ownsDisplay, refs, sessionBindings, termInstance, ui]);
+
+  // A live mirror needs every frame for scrolling and input feedback.
+  // Only an explicit text preview pauses the stream.
+  const inputOnly =
+    following && control.access.ownsInput && !control.access.viewOnly;
   const [previewMode, setPreviewMode] = useState<TerminalPreviewMode>(
     loadTerminalPreviewMode,
   );
   const [inputEpoch, setInputEpoch] = useState(0);
-  const frameInterval = inputOnly ? INPUT_ONLY_FRAME_INTERVAL_MS : 0;
   const framesPaused = inputOnly && previewMode === "text";
   useEffect(() => {
-    const changed =
-      refs.frameInterval.current !== frameInterval ||
-      refs.framesPaused.current !== framesPaused;
-    refs.frameInterval.current = frameInterval;
+    if (refs.framesPaused.current === framesPaused) return;
     refs.framesPaused.current = framesPaused;
     const terminalId = refs.attachedTerminal.current;
-    if (!changed || !terminalId) return;
+    if (!terminalId) return;
     void connectionClient
       .call("terminal.stream", {
         terminal_id: terminalId,
-        min_frame_interval_ms: frameInterval,
         paused: framesPaused,
       })
       .catch(() => {});
-  }, [connectionClient, frameInterval, framesPaused, refs]);
-  const wasInputOnly = useRef(inputOnly);
-  useEffect(() => {
-    // Typing here while another device displays the pane: the composer (with
-    // voice and modifier keys) is the input surface.
-    if (inputOnly && !wasInputOnly.current && isActivePane)
-      setComposerOpen(true);
-    wasInputOnly.current = inputOnly;
-  }, [inputOnly, isActivePane, setComposerOpen]);
+  }, [connectionClient, framesPaused, refs]);
   const changePreviewMode = useCallback((mode: TerminalPreviewMode) => {
     saveTerminalPreviewMode(mode);
     setPreviewMode(mode);
@@ -716,18 +656,24 @@ export function TerminalView({
     s.layout,
   ]);
   const focusEndpoint = useCallback(() => {
-    focusTerminalEndpoint(connectionClient, refs.paneTerminalId.current);
+    if (!refs.followShared.current && refs.attachedTerminal.current)
+      focusTerminalEndpoint(connectionClient, refs.attachedTerminal.current);
   }, [connectionClient, refs]);
   useEffect(() => {
     if (isActivePane) focusEndpoint();
   }, [focusEndpoint, isActivePane, pane?.terminal_id]);
   useEffect(() => {
-    if (!container) return;
-    // Clicking the already-selected pane must also reclaim its cursor after
-    // another client has changed the shared same-tab focus.
-    container.addEventListener("pointerdown", focusEndpoint);
-    return () => container.removeEventListener("pointerdown", focusEndpoint);
-  }, [container, focusEndpoint]);
+    if (!container || !isActivePane) return;
+    // Observe the active pane *before* React's split selection capture.
+    // That capture can commit a new active pane and install its listener
+    // during the very same event. Only reassert an already-active cursor.
+    const refocus = (event: PointerEvent) => {
+      if (event.target instanceof Node && container.contains(event.target))
+        focusEndpoint();
+    };
+    window.addEventListener("pointerdown", refocus, true);
+    return () => window.removeEventListener("pointerdown", refocus, true);
+  }, [container, focusEndpoint, isActivePane]);
   useEffect(() => {
     if (isActivePane) focusTerminalSoon();
   }, [focusTerminalSoon, isActivePane]);
@@ -784,7 +730,6 @@ export function TerminalView({
   });
 
   const submitTerminalComposer = async (text: string, submit: boolean) => {
-    takeOverOnInput();
     const targetPaneId = refs.paneId.current;
     if (!targetPaneId) throw new Error(t("No active pane"));
     const send = terminalComposerSend(targetPaneId, text, submit);
@@ -831,12 +776,12 @@ export function TerminalView({
       s.status === "connected" &&
       !s.connectionPaused,
     container,
-    connectionId: terminalIdentity.connectionId,
+    client: connectionClient,
+    assertInputAllowed,
     terminalId: () =>
       refs.desiredTerminal.current ?? refs.paneTerminalId.current ?? null,
     pressVoiceKey: async (terminalId) => {
       assertInputAllowed();
-      takeOverOnInput();
       await queueTerminalCall(connectionClient, terminalId, () =>
         connectionClient.call("terminal.key", {
           terminal_id: terminalId,
@@ -860,6 +805,26 @@ export function TerminalView({
     : s.status !== "connected" || s.connectionPaused || terminalAttachError
       ? t("The terminal is not connected")
       : null;
+
+  // iOS requires focus inside the tap. Open the keyboard synchronously
+  // even when re-enabling a muted pane. The client still blocks writes
+  // until the claim is granted, and a refusal closes the keyboard above.
+  const openDeviceKeyboard = () => {
+    if (composerInput.current) {
+      composerInput.current.focus({ preventScroll: true });
+      return;
+    }
+    const term = refs.term.current;
+    if (
+      !term ||
+      !connectionClient.isCurrent() ||
+      control.access.readOnly ||
+      desiredTerminal.current !== pane?.terminal_id
+    )
+      return;
+    openTerminalInput(term, false);
+    term.focus();
+  };
 
   const uploadErrorDialog = (
     <Latched open={!!uploadError}>
@@ -988,6 +953,7 @@ export function TerminalView({
           paneName={paneName}
           isActivePane={isActivePane}
           control={control}
+          onEnableInput={mobile ? openDeviceKeyboard : focusTerminalSoon}
           remoteMicButton={
             !voiceTyping.active && !voiceTypingDisabledReason ? (
               <TerminalRemoteMicButton
@@ -1003,7 +969,7 @@ export function TerminalView({
           endpointAvailable={!!s.endpointAvailability[pane.terminal_id]}
           onClosePane={() => setClosePaneRequested(true)}
           previewMode={previewMode}
-          onPreviewModeChange={changePreviewMode}
+          onPreviewModeChange={inputOnly ? changePreviewMode : undefined}
           agentView={agentView}
           promptEditor={
             promptEditorAvailable
@@ -1189,17 +1155,7 @@ export function TerminalView({
                     control.access.viewOnly
                   }
                   onMouseDown={keepFocus}
-                  onClick={() => {
-                    const term = refs.term.current;
-                    if (
-                      !term ||
-                      !connectionClient.isCurrent() ||
-                      desiredTerminal.current !== pane.terminal_id
-                    )
-                      return;
-                    openTerminalInput(term, false);
-                    term.focus();
-                  }}
+                  onClick={openDeviceKeyboard}
                 />
               ) : null}
             </div>
@@ -1248,6 +1204,7 @@ export function TerminalView({
         {composerOpen ? (
           <LazyBoundary fallback={<LazyPendingStatus />}>
             <TerminalComposer
+              textareaRef={composerInput}
               draftKey={composerDraftKey}
               shortcutRows={mobileShortcuts}
               onRunShortcut={shortcuts.run}

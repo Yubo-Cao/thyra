@@ -73,6 +73,15 @@ const history = (top: number, total: number, rows = 4, revision = 1) => ({
 const live = (lines: string[]) => snapshotRenderState(renderState(lines, 8));
 
 describe("live RenderState capture", () => {
+  test("history uses the rendered subgrid and the canvas stride", () => {
+    const state = renderState(["abc!", "def!", "   !", "pad!"], 4);
+    const cropped = snapshotRenderState(state, [], { cols: 3, rows: 3 });
+    expect(keys(cropped.rows)).toEqual(["abc", "def", ""]);
+    expect(cropped.hashes).toEqual(
+      snapshotRenderState(renderState(["abc", "def", "   "], 3)).hashes,
+    );
+    expect([...cropped.nonBlank]).toEqual([1, 1, 0]);
+  });
   test("copies text, wide cells, styles and packed colours", () => {
     const state = renderState(["a界b"], 6, (_, col) =>
       col === 0 ? STYLE_BOLD | STYLE_ITALIC : STYLE_INVERSE,
@@ -288,7 +297,12 @@ function fakeLayer(canvas?: { width: number; height: number }) {
     return element;
   };
   const host = { ownerDocument: { createElement }, append() {} };
-  const screen = { style: {}, offsetLeft: 3, offsetTop: 5, ...canvas };
+  const screen = {
+    style: {} as Record<string, string>,
+    offsetLeft: 3,
+    offsetTop: 5,
+    ...canvas,
+  };
   const layer = new WebScrollOverscanLayer(
     host as unknown as HTMLElement,
     screen as unknown as HTMLElement,
@@ -308,6 +322,31 @@ function fakeLayer(canvas?: { width: number; height: number }) {
 
 const exited = (rows: CachedRow[]) =>
   rows.map((row) => ({ row, pixels: null }));
+
+test("a fast fling never replaces the screen with uncached history", () => {
+  const { layer, screen } = fakeLayer();
+  const cache = new WebScrollbackCache();
+  const viewport = history(10, 40);
+  const view = {
+    cache,
+    history: viewport,
+    rows: 4,
+    cols: 8,
+    cellW: 10,
+    cellH: 20,
+    dpr: 1,
+    fontFamily: "monospace",
+    fontSize: 16,
+    theme: { background: "#000000", foreground: "#ffffff" },
+  };
+  layer.apply(140, view);
+  expect(screen.style.transform).toBe("translate3d(0px, 20px, 0px)");
+  layer.apply(-140, view);
+  expect(screen.style.transform).toBe("translate3d(0px, -20px, 0px)");
+  cache.captureViewport(history(6, 40), live(["a", "b", "c", "d"]).rows);
+  layer.apply(75, view);
+  expect(screen.style.transform).toBe("translate3d(0px, 75px, 0px)");
+});
 
 describe("WebScrollOverscanLayer.renderTuiRegion", () => {
   // 12 rows: a 9-row band over a 3-row pinned prompt; 20px cells at dpr 1.

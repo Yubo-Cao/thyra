@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { SwipeTracker } from "./paneSwipeMotion";
+import { terminalTouchScroll } from "./terminalGestures";
+import type { TerminalSession } from "./terminalSession";
 import {
   type Frames,
+  installHistoryTouchScroll,
   TOUCH_SCROLL_LINE_PX,
   touchPoint,
   TouchScroll,
@@ -88,6 +91,98 @@ function dragTwo(two: TwoFingerTouch, y0: number, y1: number, steps = 10) {
 }
 
 describe("touch scroll driver", () => {
+  test("a drag above the composer reaches the app and arms its glide", () => {
+    const calls: unknown[] = [];
+    const wheels: number[] = [];
+    const presentation = { mouseReporting: true, selectionDrag: false };
+    const session = {
+      refs: {
+        desiredTerminal: { current: "t" },
+        composerOpen: { current: true },
+      },
+      client: {
+        async call(method: string, params: unknown) {
+          calls.push([method, params]);
+        },
+      },
+      ui: { setFileLinkMenu() {} },
+      signal: new AbortController().signal,
+      term: { rows: 30, hasSelection: () => false },
+      invalidateLinks() {},
+      presentation,
+      smoothScroll: {
+        enabled: false,
+        wheel: () => null,
+        noteTuiWheel: (lines: number) => wheels.push(lines),
+      },
+    } as unknown as TerminalSession;
+    const scroll = terminalTouchScroll(session);
+    dragOne(scroll, 200, 200 + LINE * 3, 1);
+    expect(calls).toEqual([
+      [
+        "terminal.scroll",
+        {
+          terminal_id: "t",
+          source: "wheel",
+          direction: "up",
+          lines: 3,
+        },
+      ],
+    ]);
+    expect(wheels).toEqual([-3]);
+    presentation.selectionDrag = true;
+    dragOne(scroll, 200, 300);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("smooth drags and inertia use every pixel, without a second line accumulator", () => {
+    const clock = manualFrames();
+    const calls: number[] = [];
+    const pixels: number[] = [];
+    let carried = 0;
+    const scroll = new TouchScroll(
+      (lines) => calls.push(lines),
+      clock.frames,
+      (px) => {
+        pixels.push(px);
+        carried += px;
+        const due = Math.trunc(carried / 16);
+        carried -= due * 16;
+        return due;
+      },
+    );
+    scroll.release(dragOne(scroll, 500, 428, 9));
+    expect(calls).toEqual([1, 1, 1, 1]);
+    expect(pixels).toHaveLength(9);
+    clock.runFrom(144);
+    expect(pixels.length).toBeGreaterThan(9);
+    expect(calls.reduce((a, b) => a + b, 0)).toEqual(
+      Math.floor(pixels.reduce((a, b) => a + b, 0) / 16),
+    );
+  });
+
+  test("the local history canvas accepts touch drags until disposal", () => {
+    const element = new EventTarget() as HTMLElement;
+    const steps: number[] = [];
+    const stop = installHistoryTouchScroll(element, (lines) =>
+      steps.push(lines),
+    );
+    const send = (type: string, y: number) =>
+      element.dispatchEvent(
+        Object.assign(new Event(type, { cancelable: true }), {
+          touches: [at(0, 10, y)],
+        }),
+      );
+    send("touchstart", 100);
+    expect(send("touchmove", 100 + LINE * 3)).toBe(false);
+    send("touchcancel", 100);
+    send("touchmove", 0);
+    stop();
+    send("touchstart", 100);
+    send("touchmove", 0);
+    expect(steps).toEqual([-3]);
+  });
+
   test("one finger scrolls a line per 24px, down as it moves up", () => {
     const { scroll, calls, total } = recorder();
     dragOne(scroll, 400, 400 - LINE * 5);

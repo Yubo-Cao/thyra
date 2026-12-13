@@ -137,6 +137,40 @@ describe("frame-rate independence", () => {
 });
 
 describe("server reconciliation", () => {
+  test("a reversal at the live bottom can overtake its upward drag", () => {
+    let time = 0;
+    const engine = new WebSmoothScrollEngine(() => time);
+    expect(engine.onWheelLines(3, true, CELL, 100, 0)).toBe(3);
+    expect(engine.onWheelLines(-3, true, CELL, 100, 0)).toBe(-3);
+    expect(engine.unreconciledServerLines).toBe(0);
+    expect(engine.visualOffsetPx).toBe(0);
+    // If the bridge emits both frames, neither should move the visible text.
+    expect(engine.tryReconcileServerShift(3, CELL)).toBe(true);
+    expect(engine.visualOffsetPx).toBe(-3 * CELL);
+    expect(engine.tryReconcileServerShift(-3, CELL)).toBe(true);
+    expect(engine.visualOffsetPx).toBe(0);
+    // A cancelled pair that never came must not absorb unrelated output.
+    expect(engine.onWheelLines(-2, true, CELL, 0, 100)).toBe(-2);
+    expect(engine.onWheelLines(2, true, CELL, 0, 100)).toBe(2);
+    time += RECONCILE_TIMEOUT_MS + 1;
+    expect(engine.tryReconcileServerShift(-2, CELL)).toBe(false);
+  });
+
+  test("a coalesced reversal absorbs only the net motion", () => {
+    const engine = new WebSmoothScrollEngine(() => 0);
+    expect(engine.onWheelLines(4, true, CELL, 100, 0)).toBe(4);
+    expect(engine.onWheelLines(-2, true, CELL, 100, 0)).toBe(-2);
+    expect(engine.tryReconcileServerShift(2, CELL)).toBe(true);
+    expect(engine.visualOffsetPx).toBe(0);
+    expect(engine.tryReconcileServerShift(2, CELL)).toBe(false);
+    // Continue past the first request before the coalesced frame arrives.
+    engine.onWheelLines(2, true, CELL, 100, 0);
+    engine.onWheelLines(-1, true, CELL, 100, 0);
+    engine.onWheelLines(4, true, CELL, 100, 0);
+    expect(engine.tryReconcileServerShift(5, CELL)).toBe(true);
+    expect(engine.visualOffsetPx).toBe(0);
+  });
+
   test("absorbs the server's whole-line shift with zero visual jump", () => {
     const engine = new WebSmoothScrollEngine(() => 0);
     expect(engine.onWheelLines(1.5, false, CELL)).toBe(1);
@@ -1177,6 +1211,32 @@ describe("smooth scroll activation", () => {
     globalThis.cancelAnimationFrame = caf;
   });
 
+  test("a padded split uses smooth history while a cropped viewport does not", () => {
+    const pane = smoothPane();
+    pane.finishPreview();
+    const history = { revision: 1, top: 0, total: 100, cols: 7, rows: 3 };
+    pane.present(history);
+    pane.draw();
+    expect(pane.smooth.enabled).toBe(true);
+    expect(pane.smooth.wheel(10, 0)).toBe(0);
+    pane.present({ ...history, cols: 9 });
+    pane.draw();
+    expect(pane.smooth.enabled).toBe(false);
+  });
+
+  test("an exact 100px finger movement tracks immediately, never as a wheel notch", () => {
+    const pane = smoothPane({ rows: 12 });
+    pane.finishPreview();
+    pane.present();
+    pane.draw();
+    expect(pane.smooth.wheel(100, 0, true)).toBe(-5);
+    expect(pane.smooth.offsetPx).toBe(-100);
+    // Until the server fills the new rows, one row of feedback is visible.
+    expect(pane.term.screen.style).toMatchObject({
+      transform: "translate3d(0px, -20px, 0px)",
+    });
+  });
+
   test("an idle pane's only frame, drawn under the preview, enables it on the swap", () => {
     const pane = smoothPane();
     pane.present();
@@ -1386,6 +1446,24 @@ describe("full-screen app region glide", () => {
     expect(pane.smooth.tuiActive).toBe(false);
     expect(region.hidden).toBe(true);
     expect(pane.painted.text).toBe(0);
+  });
+
+  test("idle app redraws skip GPU copies until another wheel", async () => {
+    const { pane } = claudePane({ width: 64, height: ROWS * CELL });
+    await Promise.resolve();
+    const { images } = pane.painted;
+    images.length = 0;
+    for (let i = 0; i < 3; i++) {
+      pane.draw(screen(10 + i));
+      await Promise.resolve();
+    }
+    expect(images).toHaveLength(0);
+    const renders = pane.renders;
+    pane.smooth.noteTuiWheel(100);
+    expect(pane.renders).toBe(renders + 1);
+    pane.draw(screen(12));
+    await Promise.resolve();
+    expect(images).toHaveLength(1);
   });
 
   test("the first wheel into an unarmed full-screen app redraws to capture", () => {

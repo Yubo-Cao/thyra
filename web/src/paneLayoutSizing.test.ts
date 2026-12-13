@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { paneLayoutNeedsSwitcher } from "./paneLayoutSizing";
+import {
+  browserSplitLayout,
+  paneLayoutNeedsSwitcher,
+} from "./paneLayoutSizing";
 import type { PaneLayout } from "./types";
 
 function layout(
@@ -68,4 +71,45 @@ describe("responsive terminal pane layout", () => {
 
     expect(paneLayoutNeedsSwitcher(stacked, 900)).toBe(false);
   });
+});
+
+test("shared cell rounding never moves nested dividers or switches desktop modes", () => {
+  for (const width of [200, 201, 202, 199, 101]) {
+    const left = Math.round(width / 2);
+    const area = { x: 1, y: 2, width, height: 81 };
+    const rect = { ...area, width: left };
+    const snapshot = layout(
+      [
+        {
+          pane_id: "a",
+          focused: true,
+          rect: { ...rect, width: left - 1, height: 20 },
+        },
+        {
+          pane_id: "b",
+          focused: false,
+          rect: { ...rect, width: left - 1, y: 22, height: 61 },
+        },
+        {
+          pane_id: "c",
+          focused: false,
+          rect: { ...area, x: 1 + left, width: width - left },
+        },
+      ],
+      area,
+    );
+    snapshot.splits = [
+      { id: "ab-c", direction: "right", ratio: 0.5, rect: area },
+      { id: "a-b", direction: "down", ratio: 0.25, rect },
+    ];
+    const projected = browserSplitLayout(snapshot);
+    expect(projected.panes.map((pane) => pane.rect.width / width)).toEqual([
+      0.5, 0.5, 0.5,
+    ]);
+    expect(projected.panes[1].rect.y).toBe(22.25);
+    expect(projected.splits[1].rect.width).toBe(width / 2);
+    expect(snapshot.panes[0].rect.width).toBe(left - 1);
+    expect(paneLayoutNeedsSwitcher(projected, 1040)).toBe(false);
+    expect(paneLayoutNeedsSwitcher(projected, 1039)).toBe(true);
+  }
 });

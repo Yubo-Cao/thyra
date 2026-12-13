@@ -187,7 +187,7 @@ function addPerson(
  * Who is looking at and who controls a set of panes (one pane row, or every
  * pane of a tab). Viewers are grouped by person; this page itself and
  * hidden (away) pages are not viewers. The controller is the holder of the
- * pane's layout claim ("Take control"), shown even when it is this page.
+ * pane's input claim, shown even when it is this page.
  * Computed from the presence snapshot, so it costs no extra traffic.
  */
 export function panePresence(

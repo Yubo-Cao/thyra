@@ -4,6 +4,7 @@ import {
   REMOTE_MIC_MAX_FRAME_BYTES,
   type RemoteMicStatus,
 } from "../../../shared/remoteMic";
+import type { ConnectionClient } from "../api";
 import { t } from "../i18n";
 import {
   type RemoteMicCallbacks,
@@ -95,7 +96,7 @@ function connect(socket: MicSocket, timeoutMs: number): Promise<MicSocket> {
  */
 export async function startRemoteMic(
   options: {
-    connectionId: string;
+    client: ConnectionClient;
     terminalId: string;
     context: AudioContext;
     /** Transcribe on the host instead of the pane's agent listening. */
@@ -125,11 +126,7 @@ export async function startRemoteMic(
       );
     // The bridge checks pane permissions and locality. Request capture,
     // load the worklet and prepare the host concurrently on the first press.
-    socket = openMicSocket(
-      options.connectionId,
-      options.terminalId,
-      options.dictate,
-    );
+    socket = openMicSocket(options.client, options.terminalId, options.dictate);
     const [media, ready] = await Promise.all([
       navigator.mediaDevices
         .getUserMedia({

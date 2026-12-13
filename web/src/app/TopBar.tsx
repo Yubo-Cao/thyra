@@ -1,6 +1,7 @@
-import { Globe, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Globe, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import { openAgentBrowser, useAgentBrowserConnection } from "../agentBrowser";
 import { MessageBoard } from "../components/MessageBoard";
+import { Button } from "../components/ui/Button";
 import { IconButton } from "../components/ui/IconButton";
 import { t } from "../i18n";
 import { Suspense } from "react";
@@ -10,7 +11,7 @@ import { ConfigMenu } from "../components/ConfigMenu";
 import type { ConfigurationProps } from "../components/ConfigurationDialog";
 import { LazyConnectionSwitcher } from "../components/ConnectionSwitcherTrigger";
 import { lazyWithReload } from "../lazyWithReload";
-import { shortcutTitle } from "../shortcutPreferences";
+import { shortcutLabel, shortcutTitle } from "../shortcutPreferences";
 import { SIDEBAR_ID } from "./shellLayout";
 import type { WorkspaceInspector } from "./useWorkspaceInspector";
 
@@ -25,6 +26,7 @@ export function TopBar({
   mobile,
   sidebarHidden,
   onToggleSidebar,
+  onSearchPanes,
   resourceUiKey,
   startupReady,
   configuration,
@@ -36,6 +38,7 @@ export function TopBar({
   mobile: boolean;
   sidebarHidden: boolean;
   onToggleSidebar: () => void;
+  onSearchPanes?: () => void;
   /** Remounts the menus when the connection changes. */
   resourceUiKey: string;
   startupReady: boolean;
@@ -90,6 +93,19 @@ export function TopBar({
           </Suspense>
         ) : null}
       </div>
+      {!mobile && !zenMode ? (
+        <Button
+          className="topbar-search"
+          aria-label={t("Search panes")}
+          data-tooltip={shortcutTitle(t("Search panes"), "panes.search")}
+          onClick={onSearchPanes}
+          disabled={!onSearchPanes}
+        >
+          <Search size={14} aria-hidden="true" />
+          <span>{t("Search panes")}</span>
+          <kbd aria-hidden="true">{shortcutLabel("panes.search")}</kbd>
+        </Button>
+      ) : null}
       <div className="topbar-actions">
         <div className="topbar-command-group">
           {browserConnection ? (

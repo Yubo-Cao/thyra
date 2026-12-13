@@ -7,6 +7,7 @@ import {
   useState,
 } from "react";
 import type { RemoteMicStatus } from "../../../shared/remoteMic";
+import type { ConnectionClient } from "../api";
 import { t } from "../i18n";
 import { shortcutMatches, shortcutTitle } from "../shortcutPreferences";
 import {
@@ -48,7 +49,8 @@ const delay = (ms: number) =>
 export function useTerminalRemoteMic({
   enabled,
   container,
-  connectionId,
+  client,
+  assertInputAllowed,
   terminalId,
   pressVoiceKey,
   dictate,
@@ -59,7 +61,8 @@ export function useTerminalRemoteMic({
   /** The active pane, and the caller may type into it. */
   enabled: boolean;
   container: HTMLElement | null;
-  connectionId: string;
+  client: ConnectionClient;
+  assertInputAllowed: () => void;
   terminalId: () => string | null;
   pressVoiceKey: (terminalId: string) => Promise<void>;
   /** The pane's agent has no voice input of its own: dictate and paste. */
@@ -69,6 +72,7 @@ export function useTerminalRemoteMic({
   fallback: () => void;
   onError: (message: string) => void;
 }) {
+  const { connectionId } = client;
   const [phase, setPhase] = useState<RemoteMicPhase>("idle");
   const [level, setLevel] = useState(0);
   const [offered, setOffered] = useState(false);
@@ -84,7 +88,8 @@ export function useTerminalRemoteMic({
   /** The host's last answer, read synchronously inside the key press. */
   const statusRef = useRef<RemoteMicStatus | null>(null);
   const latest = useRef({
-    connectionId,
+    client,
+    assertInputAllowed,
     terminalId,
     pressVoiceKey,
     dictate,
@@ -93,7 +98,8 @@ export function useTerminalRemoteMic({
     onError,
   });
   latest.current = {
-    connectionId,
+    client,
+    assertInputAllowed,
     terminalId,
     pressVoiceKey,
     dictate,
@@ -230,7 +236,8 @@ export function useTerminalRemoteMic({
       return;
     }
     const status = statusRef.current;
-    const { connectionId } = latest.current;
+    const { client, assertInputAllowed } = latest.current;
+    const { connectionId } = client;
     // An agent on another computer cannot hear the host microphone, so the
     // host transcribes and pastes, whatever the agent is.
     const local = status
@@ -259,9 +266,11 @@ export function useTerminalRemoteMic({
     set("starting");
     // Loaded on first use, like voice typing.
     void import("../voice/remoteMic")
-      .then(({ startRemoteMic }) =>
-        startRemoteMic({
-          connectionId,
+      .then(({ startRemoteMic }) => {
+        controller.signal.throwIfAborted();
+        assertInputAllowed();
+        return startRemoteMic({
+          client,
           signal: controller.signal,
           terminalId: terminal,
           context,
@@ -277,8 +286,8 @@ export function useTerminalRemoteMic({
             sessionRef.current = null;
             set("idle");
           },
-        }),
-      )
+        });
+      })
       .then(
         async (session) => {
           if (runRef.current !== run) {

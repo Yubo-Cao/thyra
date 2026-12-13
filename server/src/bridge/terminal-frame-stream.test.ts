@@ -171,6 +171,25 @@ describe("TerminalFrameStream", () => {
     }
   });
 
+  test("discarding a resized viewport also drops a throttled frame", () => {
+    jest.useFakeTimers();
+    const { frames, sent } = stream();
+    try {
+      frames.configure({ minIntervalMs: 1000 });
+      frames.offer(parts(["a", "b", "c"]), meta);
+      frames.offer(parts(["x", "b", "c"]), meta);
+      frames.discardViewport();
+      jest.advanceTimersByTime(1000);
+      frames.resync();
+      expect(sent).toHaveLength(1);
+      frames.offer(parts(["X", "Y"]), { ...meta, height: 2 });
+      expect(sent[1]).toMatchObject({ rows: ["X", "Y"] });
+    } finally {
+      frames.dispose();
+      jest.useRealTimers();
+    }
+  });
+
   test("never holds back a full repaint", () => {
     jest.useFakeTimers();
     try {

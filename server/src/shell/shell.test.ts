@@ -527,7 +527,7 @@ describe("installer and protocol", () => {
       await readFile(join(shellPaths(env).scripts, "thyra.bash"), "utf8"),
     ).toContain("__thyra_prompt");
   });
-  test("RPCs are connection scoped and require input-writer permission", () => {
+  test("shell RPCs require writer permission and only submit claims input", () => {
     for (const method of [
       "shell.submit",
       "shell.complete",
@@ -537,7 +537,10 @@ describe("installer and protocol", () => {
       expect(isBridgeGlobalMethod(method)).toBe(false);
       expect(lookupRpc(method)).toMatchObject({
         allowed: true,
-        entry: { class: "write", writer: "input" },
+        entry: {
+          class: "write",
+          writer: method === "shell.submit" ? "input" : "control",
+        },
       });
     }
   });

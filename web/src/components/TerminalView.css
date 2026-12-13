@@ -45,9 +45,11 @@
   font-variant-numeric: tabular-nums;
   touch-action: manipulation;
 }
-/* The text preview replaces the (paused) terminal without unmounting it. */
+/* The preview owns swipes. Keep the engine's textarea focusable for the
+   software keyboard even while its canvas is covered and paused. */
 .terminal-view[data-preview="text"] {
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 .terminal-text-preview {
   position: absolute;
@@ -174,8 +176,7 @@
   padding-left: 4px;
   margin-left: 2px;
   border-left: 1px solid var(--border);
-  opacity: 0.55;
-  transition: opacity 120ms ease;
+  opacity: 0.75;
 }
 
 .terminal-shell:hover .terminal-pane-toolbar,
@@ -514,8 +515,24 @@
   background: var(--shell-panel);
   color: var(--muted);
 }
+/* The active marker stays inside the bar. Switching panes should not
+   change the grid's bounds or flash a full-width rule above its content. */
 .terminal-pane-head.is-active {
-  box-shadow: inset 0 2px 0 var(--accent);
+  background: color-mix(in srgb, var(--shell-panel) 96%, var(--accent));
+}
+.terminal-pane-head.is-active .terminal-pane-identity {
+  position: relative;
+}
+.terminal-pane-head.is-active .terminal-pane-identity::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  width: 3px;
+  height: var(--ui-token-height);
+  background: var(--accent);
+}
+.terminal-pane-head.is-active .terminal-pane-shell-icon {
+  color: var(--accent);
 }
 .terminal-pane-identity {
   min-width: 0;
@@ -552,17 +569,59 @@
   color: var(--text);
   outline: none;
 }
-@container workspace-stage (max-width: 720px) {
-  .pane-control .button > span {
+/* Each split has its own width budget. Keep the two controls in stable
+   positions when the input claim or display owner moves. */
+.terminal-shell {
+  container: terminal-pane / inline-size;
+}
+
+.terminal-pane-head .pane-control {
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.pane-control .button[aria-pressed="true"] {
+  color: var(--text-strong);
+  background: var(--accent-soft);
+  box-shadow: inset 0 -2px var(--accent);
+}
+
+.pane-control .button[aria-pressed="true"] svg {
+  color: var(--accent);
+}
+
+@container terminal-pane (max-width: 680px) {
+  .terminal-pane-id {
     display: none;
   }
-}
-@media (max-width: 768px) {
-  .terminal-pane-head {
-    padding: 0 2px 0 8px;
+  /* Agent panes also need room for the view switch and status. */
+  :where(html:not([data-layout="mobile"]))
+    .terminal-pane-head:not(:has(.terminal-pane-shell-icon))
+    .pane-control
+    .button {
+    width: var(--ui-control-height);
+    padding: 0;
+
+    & > span {
+      display: none;
+    }
   }
+}
+
+:where(html[data-layout="mobile"]) .terminal-pane-head {
+  --ui-control-height: 32px;
+  padding-right: 4px;
+  gap: 4px;
+}
+
+:where(html[data-layout="mobile"]) .pane-control .button {
+  min-width: 40px;
+  padding-inline: 7px;
+  gap: 4px;
+}
+
+@container terminal-pane (max-width: 360px) {
   .pane-control .button > span,
-  .terminal-pane-id {
+  .terminal-pane-status {
     display: none;
   }
 }

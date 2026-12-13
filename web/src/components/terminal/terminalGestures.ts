@@ -31,6 +31,13 @@ import {
 
 const TERMINAL_TOUCH_TAP_SLOP_PX = 8;
 
+/** Only application mouse input needs a hit test after moving the canvas. */
+function scrollCell(session: TerminalSession, point: { x: number; y: number }) {
+  return session.presentation.mouseReporting === false
+    ? {}
+    : terminalCellAtPoint(session.term, point.x, point.y);
+}
+
 /**
  * The terminal's touch scroll, shared by one-finger drags and two-finger
  * pans (terminalPinch): Herdr scrolls its scrollback, or forwards wheel input
@@ -39,33 +46,41 @@ const TERMINAL_TOUCH_TAP_SLOP_PX = 8;
  */
 export function terminalTouchScroll(session: TerminalSession): TouchScroll {
   const { client, refs, ui, term, presentation, signal } = session;
-  const scroll = new TouchScroll((lines, at) => {
-    session.invalidateLinks();
-    ui.setFileLinkMenu(null);
-    // A selection or the composer owns a mouse-reporting pane's drags.
-    if (
-      presentation.mouseReporting !== undefined &&
-      (term.hasSelection() ||
+  const { smoothScroll } = session;
+  const scroll = new TouchScroll(
+    (lines, at) => {
+      const terminalId = refs.desiredTerminal.current;
+      if (!terminalId) return;
+      if (!smoothScroll.enabled) smoothScroll.noteTuiWheel(lines);
+      client
+        .call("terminal.scroll", {
+          terminal_id: terminalId,
+          direction: lines < 0 ? "up" : "down",
+          lines: Math.min(term.rows, Math.abs(lines)),
+          source: "wheel",
+          ...scrollCell(session, at),
+        })
+        .catch(() => {});
+    },
+    undefined,
+    (deltaY) => {
+      // The composer owns its own touches. A drag on the visible terminal
+      // above it must still scroll, including on an input-only phone.
+      const terminalId = refs.desiredTerminal.current;
+      if (
+        !terminalId ||
         presentation.selectionDrag ||
-        refs.composerOpen.current)
-    )
-      return;
-    const terminalId = refs.desiredTerminal.current;
-    if (
-      !terminalId ||
-      store.terminalScrollReason(terminalId, presentation.mouseReporting)
-    )
-      return;
-    client
-      .call("terminal.scroll", {
-        terminal_id: terminalId,
-        direction: lines < 0 ? "up" : "down",
-        lines: Math.min(term.rows, Math.abs(lines)),
-        source: "wheel",
-        ...terminalCellAtPoint(term, at.x, at.y),
-      })
-      .catch(() => {});
-  });
+        term.hasSelection() ||
+        store.terminalScrollReason(terminalId, presentation.mouseReporting)
+      )
+        return 0;
+      session.invalidateLinks(true);
+      ui.setFileLinkMenu(null);
+      const lines = smoothScroll.wheel(deltaY, 0, true);
+      // The engine counts toward older history, TouchScroll toward newer.
+      return lines === null ? null : -lines;
+    },
+  );
   signal.addEventListener("abort", () => scroll.stop());
   return scroll;
 }
@@ -253,11 +268,11 @@ export function installTerminalGestures(
     (request) => {
       client.call("terminal.scroll", request).catch(() => {});
     },
-    (point) => terminalCellAtPoint(term, point.x, point.y),
+    (point) => scrollCell(session, point),
   );
   const onWheel = (e: WheelEvent) => {
     if (session.replayingWheel) return;
-    session.invalidateLinks();
+    session.invalidateLinks(true);
     ui.setFileLinkMenu(null);
     touch.cancelPending();
     if (touch.active) {
@@ -283,11 +298,7 @@ export function installTerminalGestures(
       return;
     }
     if (presentation.mouseReporting !== undefined) {
-      if (
-        term.hasSelection() ||
-        presentation.selectionDrag ||
-        refs.composerOpen.current
-      ) {
+      if (term.hasSelection() || presentation.selectionDrag) {
         cancelEvent(e);
         return;
       }
@@ -295,6 +306,8 @@ export function installTerminalGestures(
       // carries a trackpad's sub-cell travel over, one report per cell.
       if (
         presentation.mouseReporting &&
+        !refs.composerOpen.current &&
+        !refs.viewOnly.current &&
         term.modes.mouseTrackingMode !== "none"
       ) {
         if (session.acceptsInput()) {
@@ -395,14 +408,11 @@ export function installTerminalGestures(
     touchMoved = false;
     touchSelectionBeforeTouch = touch.active;
     wheelAccumulator.reset();
-    smoothScroll.snap(false);
     scroll.begin(at.y, at, performance.now());
     touch.start(at);
   };
   const onTouchMove = (e: TouchEvent) => {
     if (e.touches.length !== 1 || !touchScrolls) return;
-    session.invalidateLinks();
-    ui.setFileLinkMenu(null);
     const point = e.touches[0];
     const at = { x: point.clientX, y: point.clientY };
     touch.move(at);
@@ -415,7 +425,7 @@ export function installTerminalGestures(
       touchMoved = true;
       if (!touch.active) presentation.cancelSelection();
     }
-    scroll.move(at.y, at, performance.now());
+    if (touchMoved && !touch.active) scroll.move(at.y, at, performance.now());
     cancelEvent(e);
   };
   const onTouchEnd = (e: TouchEvent) => {

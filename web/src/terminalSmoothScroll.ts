@@ -197,6 +197,10 @@ export class WebSmoothScrollEngine {
   private targetOffset = 0;
   private pendingLines = 0;
   private unreconciledLines = 0;
+  // A reversal can cancel a request before its first frame arrives. The
+  // bridge may send both legs separately, or just their net movement.
+  private beforeReversal = 0;
+  private reversalDeadline = 0;
   private sinceLastWheelMs = 0;
   /**
    * How the visual offset follows its target: glued to it (a precision
@@ -229,6 +233,11 @@ export class WebSmoothScrollEngine {
     return this.animating;
   }
 
+  /** Precision input moves the screen directly, including during a fling. */
+  get tracking(): boolean {
+    return this.motion === "track";
+  }
+
   get pendingServerLines(): number {
     return this.pendingLines;
   }
@@ -257,6 +266,7 @@ export class WebSmoothScrollEngine {
     rows: number,
     linesAboveViewport = Number.MAX_SAFE_INTEGER,
     linesBelowViewport = Number.MAX_SAFE_INTEGER,
+    touch = false,
   ): number {
     const at = this.now();
     const { lines, precision } = wheelDeltaToLines(
@@ -264,7 +274,7 @@ export class WebSmoothScrollEngine {
       deltaMode,
       cellHeightPx,
       rows,
-      at - this.lastPrecisionAt <= PRECISION_STICKY_MS,
+      touch || at - this.lastPrecisionAt <= PRECISION_STICKY_MS,
     );
     if (precision) this.lastPrecisionAt = at;
     return this.onWheelLines(
@@ -314,22 +324,37 @@ export class WebSmoothScrollEngine {
     if (precision) this.trackPrecision();
     else this.noteWheelNotch(Math.sign(deltaLines), Math.abs(appliedPx));
 
-    let linesToSend = 0;
-    if (this.pendingLines >= 1 - LINE_STEP_EPSILON) {
-      linesToSend = Math.floor(this.pendingLines + LINE_STEP_EPSILON);
-      if (linesToSend > above) linesToSend = above;
-      this.pendingLines -= linesToSend;
-      if (Math.abs(this.pendingLines) < LINE_STEP_EPSILON)
-        this.pendingLines = 0;
-    } else if (this.pendingLines <= -(1 - LINE_STEP_EPSILON)) {
-      linesToSend = -Math.floor(-this.pendingLines + LINE_STEP_EPSILON);
-      if (-linesToSend > below) linesToSend = -below;
-      this.pendingLines -= linesToSend;
-      if (Math.abs(this.pendingLines) < LINE_STEP_EPSILON)
-        this.pendingLines = 0;
+    // Clamp against where the already dispatched requests will land. At
+    // the live bottom a quick reversal must be able to undo an upward drag
+    // before the bridge has shown the first line above it.
+    const pending = this.unreconciledLines;
+    const linesToSend = clamp(
+      Math.sign(this.pendingLines) *
+        Math.floor(Math.abs(this.pendingLines) + LINE_STEP_EPSILON),
+      -Math.max(0, below + pending),
+      Math.max(0, above - pending),
+    );
+    this.pendingLines -= linesToSend;
+    if (Math.abs(this.pendingLines) < LINE_STEP_EPSILON) this.pendingLines = 0;
+    if (pending * linesToSend < 0) {
+      const at = this.now();
+      if (
+        at >= this.reversalDeadline ||
+        this.beforeReversal * pending <= 0 ||
+        Math.abs(pending) > Math.abs(this.beforeReversal)
+      ) {
+        this.beforeReversal = pending;
+        this.reversalDeadline = at + RECONCILE_TIMEOUT_MS;
+      }
     }
 
     this.unreconciledLines += linesToSend;
+    // Further motion can catch up to and pass the pre-reversal target.
+    if (
+      this.beforeReversal * this.unreconciledLines > 0 &&
+      Math.abs(this.unreconciledLines) >= Math.abs(this.beforeReversal)
+    )
+      this.beforeReversal = 0;
     this.animating = this.needsAnimation(
       cellHeightPx,
       above === 0,
@@ -353,14 +378,16 @@ export class WebSmoothScrollEngine {
   tryReconcileServerShift(deltaRows: number, cellHeightPx: number): boolean {
     if (deltaRows === 0 || !Number.isFinite(cellHeightPx) || cellHeightPx <= 0)
       return false;
-    if (this.unreconciledLines === 0) return false;
-    if (Math.sign(deltaRows) !== Math.sign(this.unreconciledLines))
-      return false;
-    const maxExpected = Math.max(64, Math.abs(this.unreconciledLines) * 2);
+    const intermediate =
+      this.beforeReversal * deltaRows > 0 && this.now() < this.reversalDeadline;
+    const expected = intermediate
+      ? this.beforeReversal
+      : this.unreconciledLines;
+    if (deltaRows * expected <= 0) return false;
+    const maxExpected = Math.max(64, Math.abs(expected) * 2);
     if (Math.abs(deltaRows) > maxExpected) return false;
     const applied =
-      Math.sign(deltaRows) *
-      Math.min(Math.abs(deltaRows), Math.abs(this.unreconciledLines));
+      Math.sign(deltaRows) * Math.min(Math.abs(deltaRows), Math.abs(expected));
     this.applyServerShift(applied, cellHeightPx);
     return true;
   }
@@ -393,6 +420,7 @@ export class WebSmoothScrollEngine {
       this.targetOffset = 0;
       this.pendingLines = 0;
       this.unreconciledLines = 0;
+      this.beforeReversal = 0;
       this.easeTo(DECAY_TAU_MS);
     } else if (
       Math.abs(this.targetOffset) >= cellHeightPx - LINE_STEP_EPSILON &&
@@ -413,6 +441,7 @@ export class WebSmoothScrollEngine {
       this.targetOffset = remainderPx;
       this.pendingLines = remainderPx / cellHeightPx;
       this.unreconciledLines = 0;
+      this.beforeReversal = 0;
       this.easeTo(DECAY_TAU_MS);
     }
 
@@ -440,6 +469,7 @@ export class WebSmoothScrollEngine {
   }
 
   snapToZero(animate = true): void {
+    this.beforeReversal = 0;
     this.targetOffset = 0;
     this.pendingLines = 0;
     this.unreconciledLines = 0;
@@ -454,6 +484,7 @@ export class WebSmoothScrollEngine {
   }
 
   reset(): void {
+    this.beforeReversal = 0;
     this.visualOffset = 0;
     this.targetOffset = 0;
     this.pendingLines = 0;
@@ -562,6 +593,10 @@ export class WebSmoothScrollEngine {
     this.visualOffset -= shiftPx;
     this.targetOffset -= shiftPx;
     this.unreconciledLines -= deltaRows;
+    this.beforeReversal =
+      this.unreconciledLines && this.beforeReversal * deltaRows > 0
+        ? this.beforeReversal - deltaRows
+        : 0;
     this.sinceLastWheelMs = 0;
     if (
       Math.abs(this.targetOffset) < SNAP_EPSILON_PX &&

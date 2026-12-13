@@ -349,7 +349,8 @@ export function useTerminalAttach(
       refs.presentation.current?.screenChanged();
       renderedTerminal.current = terminalId;
     }
-    refs.resizeSync.current?.markAttached({ cols, rows });
+    if (refs.followShared.current) refs.resizeSync.current?.reset();
+    else refs.resizeSync.current?.markAttached({ cols, rows });
     store.setTerminalEndpoint(client, terminalId, null);
     const attachStartedAt = performance.now();
     client
@@ -360,9 +361,6 @@ export function useTerminalAttach(
         rows,
         // Receive endpoint frames as acknowledged row updates.
         frame_delta: true,
-        ...(refs.frameInterval.current > 0
-          ? { min_frame_interval_ms: refs.frameInterval.current }
-          : {}),
         ...(surfaceSize
           ? { surface_cols: surfaceSize.cols, surface_rows: surfaceSize.rows }
           : {}),
@@ -383,11 +381,12 @@ export function useTerminalAttach(
           // current state so a late response cannot revive an old selection.
           const current = store.get();
           const selectedPaneId = activePaneIdForSnapshot(current);
-          focusTerminalEndpoint(
-            client,
-            current.panes.find((p) => p.pane_id === selectedPaneId)
-              ?.terminal_id,
-          );
+          if (!refs.followShared.current)
+            focusTerminalEndpoint(
+              client,
+              current.panes.find((p) => p.pane_id === selectedPaneId)
+                ?.terminal_id,
+            );
           focusTerminalSoon();
           // Resizes observed while the attach was in flight are dropped by
           // the sync's send guard; push the settled size now (deduped).

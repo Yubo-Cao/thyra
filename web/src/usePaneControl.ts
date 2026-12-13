@@ -6,6 +6,7 @@ import {
   collaborationProfile,
   collaborationSelfIdentity,
   parseDisplayOwners,
+  parseSnapshot,
   publishCollaborationSnapshot,
   publishDisplayOwners,
   subscribeCollaborationSnapshot,
@@ -14,7 +15,7 @@ import {
 } from "./collaboration";
 import { workspaceCan } from "./capabilities";
 import {
-  inputTakeoverMode,
+  assertPaneInputAllowed,
   paneControlClient,
   paneControlState,
 } from "./paneControl";
@@ -86,125 +87,87 @@ export function usePaneControl(
   const localScroll = useRef<
     ((params: Record<string, unknown>) => void) | null
   >(null);
+  const assertInputAllowed = useCallback(() => {
+    assertPaneInputAllowed(accessRef.current);
+  }, []);
+  // Share the in-flight guard between the buttons and a burst of queued
+  // input. Keep the guarded client stable so claim updates never recreate
+  // the renderer or detach a live terminal.
+  const pending = useRef<string | null>(null);
+  const change = useCallback(
+    async (action: "claim" | "release" | "display") => {
+      const current = () =>
+        currentScope.current === scope && client.isCurrent();
+      const access = accessRef.current;
+      if (!paneId || pending.current === scope || !current() || access.readOnly)
+        return;
+      if (action === "display" && !access.canSetDisplay) return;
+      if (action === "claim" && access.protectedUntil > Date.now()) return;
+      pending.current = scope;
+      setBusy(true);
+      setError("");
+      if (action === "release") {
+        // Stop queued input immediately. The device can still size the pane.
+        accessRef.current = { ...access, viewOnly: true };
+        setViewingScope(scope);
+      }
+      try {
+        if (action === "display") {
+          const result = await client.call("terminal.display", {
+            pane_id: paneId,
+            action:
+              access.display?.mine && access.display.pinned ? "release" : "pin",
+          });
+          if (!current()) return;
+          const owners = parseDisplayOwners(result?.display_owners);
+          if (owners && publishDisplayOwners(client, owners)) return;
+        } else {
+          await updateCollaborationPresence(client, store.get());
+          if (!current()) return;
+          const claiming = action === "claim";
+          const result = await client.call(
+            claiming ? "collaboration.claim" : "collaboration.release",
+            {
+              pane_id: paneId,
+              participant_id: participantId,
+              ...(claiming ? { takeover: true, protect_ms: 15_000 } : {}),
+            },
+          );
+          if (!current()) return;
+          if (claiming && result?.granted !== true)
+            throw new Error(
+              t(
+                "Another collaborator controls this pane. Try again when its protection ends.",
+              ),
+            );
+          if (claiming) setViewingScope(null);
+        }
+        const latest = parseSnapshot(await client.call("collaboration.list"));
+        if (current() && latest) publishCollaborationSnapshot(client, latest);
+      } catch (failure) {
+        if (current())
+          setError(
+            failure instanceof Error ? failure.message : String(failure),
+          );
+      } finally {
+        if (pending.current === scope) {
+          pending.current = null;
+          if (currentScope.current === scope) setBusy(false);
+        }
+      }
+    },
+    [client, paneId, participantId, scope],
+  );
   const guardedClient = useMemo(
     () =>
       paneControlClient(
         client,
         () => accessRef.current,
         () => localScroll.current,
+        () => void change("claim"),
       ),
-    [client],
+    [client, change],
   );
-  const assertInputAllowed = useCallback(() => {
-    if (accessRef.current.viewOnly)
-      throw new Error(t("This pane is view only. Take control to send input."));
-  }, []);
-  /**
-   * `view`: stop typing and resizing. `type`: take the control claim and
-   * type here while the displaying device keeps the size. `resize`: take the
-   * claim and the display, so this device's viewport sizes the pane.
-   */
-  const change = useCallback(
-    async (mode: "view" | "type" | "resize") => {
-      const viewOnly = mode === "view";
-      if (!paneId || busy || !client.isCurrent()) return;
-      if (!viewOnly && accessRef.current.readOnly) return;
-      const expectedScope = scope;
-      setBusy(true);
-      setError("");
-      // Disable local input immediately, before awaiting release.
-      if (viewOnly) {
-        accessRef.current = {
-          ...accessRef.current,
-          viewOnly: true,
-          canResize: false,
-        };
-        setViewingScope(scope);
-      }
-      try {
-        await updateCollaborationPresence(client, store.get());
-        if (currentScope.current !== expectedScope || !client.isCurrent())
-          return;
-        const result = await client.call(
-          viewOnly ? "collaboration.release" : "collaboration.claim",
-          {
-            pane_id: paneId,
-            participant_id: participantId,
-            ...(viewOnly ? {} : { takeover: true, protect_ms: 15_000 }),
-          },
-        );
-        if (currentScope.current !== expectedScope || !client.isCurrent())
-          return;
-        if (!viewOnly && result?.granted !== true)
-          throw new Error(
-            t(
-              "Another collaborator controls this pane. Try again when its protection ends.",
-            ),
-          );
-        if (!viewOnly) setViewingScope(null);
-        if (mode === "resize" && accessRef.current.display) {
-          const taken = await client.call("terminal.display", {
-            pane_id: paneId,
-            action: "take",
-          });
-          const owners = parseDisplayOwners(taken?.display_owners);
-          if (owners && currentScope.current === expectedScope)
-            publishDisplayOwners(client, owners);
-        }
-        const latest = await client.call("collaboration.list");
-        if (
-          currentScope.current === expectedScope &&
-          client.isCurrent() &&
-          latest?.snapshot
-        )
-          publishCollaborationSnapshot(client, latest.snapshot);
-      } catch (failure) {
-        if (currentScope.current === expectedScope)
-          setError(
-            failure instanceof Error ? failure.message : String(failure),
-          );
-      } finally {
-        if (currentScope.current === expectedScope) setBusy(false);
-      }
-    },
-    [client, paneId, participantId, scope, busy],
-  );
-  const takingOver = useRef(false);
-  /**
-   * The person typed here while their other window controls the pane: move
-   * control (and the size, unless another device displays it) here.
-   */
-  const takeOverOnInput = useCallback(() => {
-    const mode = inputTakeoverMode(accessRef.current);
-    if (!mode || takingOver.current) return;
-    takingOver.current = true;
-    void change(mode).finally(() => {
-      takingOver.current = false;
-    });
-  }, [change]);
-  /** Pin the pane's size to this device's screen, or give the pin back. */
-  const toggleDisplayPin = useCallback(async () => {
-    if (!paneId || busy || !client.isCurrent()) return;
-    const expectedScope = scope;
-    const display = accessRef.current.display;
-    const pinned = display?.mine === true && display.pinned;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await client.call("terminal.display", {
-        pane_id: paneId,
-        action: pinned ? "release" : "pin",
-      });
-      const owners = parseDisplayOwners(result?.display_owners);
-      if (owners && currentScope.current === expectedScope)
-        publishDisplayOwners(client, owners);
-    } catch (failure) {
-      if (currentScope.current === expectedScope)
-        setError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      if (currentScope.current === expectedScope) setBusy(false);
-    }
-  }, [client, paneId, scope, busy]);
   return {
     access,
     client: guardedClient,
@@ -212,12 +175,8 @@ export function usePaneControl(
     assertInputAllowed,
     busy,
     error,
-    /** Take control and size the pane for this device. */
-    takeControl: () => change("resize"),
-    /** Type here; the displaying device keeps the size. */
-    typeHere: () => change("type"),
-    watch: () => change("view"),
-    takeOverOnInput,
-    toggleDisplayPin,
+    toggleInput: () =>
+      change(access.ownsInput && !access.viewOnly ? "release" : "claim"),
+    toggleDisplay: () => change("display"),
   };
 }

@@ -54,25 +54,23 @@ export default {
   "Pane control": "窗格控制",
   Viewing: "只读",
   Layout: "布局",
-  "Take control": "接管控制",
-  Typing: "输入中",
-  "You type here; {device} keeps the pane size":
-    "你在此输入；{device} 保持窗格尺寸",
-  "Type here": "在此输入",
-  "Type here, keep size on {device}": "在此输入，保持 {device} 的尺寸",
+  Input: "输入",
   "Resize here": "按此设备调整",
-  "Take control and resize here": "接管控制并按此设备调整尺寸",
-  "another device": "另一台设备",
+  "Stop sending input from this window": "停止从此窗口发送输入",
+  "Move input from {owner} to this window and keep the pane size":
+    "将输入从 {owner} 切换到此窗口，保持窗格尺寸",
+  "Send keyboard, mouse and microphone input without resizing":
+    "发送键盘、鼠标和麦克风输入，保持窗格尺寸",
+  "Enable input before resizing another collaborator's pane":
+    "此窗格由其他协作者控制，请先启用输入再调整尺寸",
+  "Move sizing from {device} to this device and keep the current input":
+    "从 {device} 切换为按此设备调整，保留当前输入设备",
+  "Keep this pane sized for this device without changing input":
+    "让窗格尺寸跟随此设备，保留当前输入设备",
   "Show the screen preview": "显示屏幕预览",
   "Show the last lines as text": "以文本显示最后几行",
   "Stop keeping this pane sized for this device": "不再按此设备保持窗格尺寸",
-  "Display on this device: keep this pane sized for it":
-    "在此设备显示：按此设备保持窗格尺寸",
   "Last lines of the pane": "窗格的最后几行",
-  "Stop viewing and take control": "退出只读并接管控制",
-  "View only: stop sending input and resizing this pane":
-    "只读：停止向此窗格发送输入和调整其大小",
-  "Stop viewing": "退出只读",
   "View only": "只读",
   "Pane actions": "窗格操作",
   "Split pane right": "向右拆分窗格",
@@ -318,14 +316,7 @@ export default {
   "Restore defaults": "恢复默认",
   "Save shortcuts": "保存快捷键",
   // Single-writer pane control
-  "You control this pane. Others watch until they take control.":
-    "你正在控制此窗格。其他人在接管前只能查看。",
-  "In control": "控制中",
   "Another collaborator has protected control": "另一位协作者已锁定控制",
-  "{owner} controls this pane. Take control; it stays yours for at least 15 seconds":
-    "{owner} 正在控制此窗格。接管后至少保持 15 秒",
-  "Take control of this pane; it stays yours for at least 15 seconds":
-    "接管此窗格的控制，至少保持 15 秒",
   "Another collaborator controls this pane. Try again when its protection ends.":
     "另一位协作者正在控制此窗格。请在其保护期结束后重试。",
   "Reset terminal zoom, currently {zoom}%": "重置终端缩放，当前为 {zoom}%",

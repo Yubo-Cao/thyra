@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { BinReader, BinWriter, encodeFrame } from "./bincode";
 import {
   ALTERNATE_SCROLL_MAX_LINES,
+  type CallPaneView,
   EndpointTerminalSession,
   cropFrame,
   frameHyperlinkAt,
@@ -19,6 +20,7 @@ import { frameToAnsi, frameToAnsiParts } from "./frame-to-ansi";
 import type { CellData, FrameData } from "./frame-codec";
 import type { ServerWebSocket } from "bun";
 import { createTerminalBridge } from "./terminal-bridge";
+import { createDisplayOwnership } from "./display-ownership";
 import { silentLogger } from "../utils/logger";
 import { EndpointCreationDeadline } from "./endpoint-creation";
 import {
@@ -198,6 +200,7 @@ async function startSessionServer(handlers: {
   onRequest?: (method: string, params: any, connection: number) => unknown;
   methods?: string[] | ((connection: number) => string[]);
   capabilities?: (connection: number) => string[];
+  onGeometry?: (connection: number, claims: boolean) => void;
   onPaneInput?: (paneId: string, reader: BinReader) => void;
   panes?: TestPane[];
   onConnection?: (
@@ -376,6 +379,14 @@ async function startSessionServer(handlers: {
         } else if (variant === 13) {
           const paneId = reader.string();
           handlers.onPaneInput?.(paneId, reader);
+        } else if (
+          variant === 20 &&
+          reader.string() === "endpoint.input-geometry.v1"
+        ) {
+          handlers.onGeometry?.(
+            connection,
+            JSON.parse(reader.string()).claims_geometry,
+          );
         }
       }
     });
@@ -1187,6 +1198,105 @@ test("accepted presses retain clamped drag and release ownership outside the pan
   }
 });
 
+test("split focus follows one sizing shell through pin, resize, release and zoom", async () => {
+  const phone = {} as ServerWebSocket<unknown>;
+  const desktop = {} as ServerWebSocket<unknown>;
+  const focus: string[] = [];
+  const geometry: string[] = [];
+  const inputs: string[] = [];
+  const sizes: number[] = [];
+  const send: Array<(panes: TestPane[]) => void> = [];
+  const panes = [
+    { paneId: "w1:p1", x: 0, mouseReporting: false },
+    { paneId: "w1:p2", x: 10, mouseReporting: false },
+  ];
+  const socketPath = await startSessionServer({
+    panes,
+    capabilities: () => ["scoped_tab_geometry", "input_geometry"],
+    onConnection: (push) => send.push(push),
+    onGeometry: (id, claims) => geometry.push(`${id}:${claims}`),
+    onPaneInput: (id) => inputs.push(id),
+    onResize: (cols) => sizes.push(cols),
+    onRequest: (method, params, id) => {
+      if (method === "pane.focus") focus.push(`${id}:${params.pane_id}`);
+    },
+  });
+  const replies: any[] = [];
+  const bridge = createTerminalBridge({
+    clientSocketPath: socketPath,
+    lookupPaneId: async (id) => (id === "left" ? "w1:p1" : "w1:p2"),
+    displayOwnership: createDisplayOwnership(),
+    socketIdentity: (ws) => ({
+      participantId: ws === phone ? "phone" : "desktop",
+      deviceKey: ws === phone ? "phone" : "desktop",
+    }),
+    safeSend: (_ws, payload) => {
+      replies.push(JSON.parse(payload));
+      return true;
+    },
+    clientLabel: () => "test",
+    markRpcError: () => {},
+  });
+  const call = async (
+    ws: ServerWebSocket<unknown>,
+    method: string,
+    params: Record<string, unknown>,
+  ) => {
+    const id = crypto.randomUUID();
+    await bridge.handleTerminalRpc(ws, id, method, params);
+    const response = replies.find((r) => r.id === id);
+    expect(response?.result).toBeDefined();
+    return response.result;
+  };
+  const left = { terminal_id: "left", pane_id: "w1:p1", cols: 8, rows: 3 };
+  const right = { terminal_id: "right", pane_id: "w1:p2", cols: 8, rows: 3 };
+  try {
+    await call(phone, "terminal.attach", left);
+    await call(desktop, "terminal.attach", { ...left, cols: 11 });
+    await call(phone, "terminal.display", { ...left, action: "pin" });
+    await call(desktop, "terminal.attach", right);
+    // A scoped join to another pane doesn't even briefly undo an existing pin.
+    expect(focus).toEqual(["1:w1:p1"]);
+    await call(phone, "terminal.display", { ...left, action: "release" });
+    expect(focus.at(-1)).toBe("2:w1:p1");
+    focus.length = 0;
+    await call(phone, "terminal.input", { ...left, data: btoa("x") });
+    await call(desktop, "terminal.focus", right);
+    expect(focus).toEqual(["2:w1:p2"]);
+    // Phone already sizes its own shell, so pinning it sends no resize.
+    await call(phone, "terminal.display", { ...left, action: "pin" });
+    await call(desktop, "terminal.focus", right);
+    await call(desktop, "terminal.input", { ...right, data: btoa("y") });
+    await call(desktop, "terminal.resize", { ...right, cols: 9 });
+    await call(desktop, "terminal.focus", right);
+    expect(focus).toEqual(["2:w1:p2", "1:w1:p1", "1:w1:p2", "1:w1:p2"]);
+    await settleUntil(() => inputs.length === 2 && sizes.length === 1);
+    expect(inputs).toEqual(["w1:p1", "w1:p2"]);
+    expect(geometry).toEqual(["1:false", "2:false"]);
+    expect(sizes).toEqual([22]);
+    // Releasing restores the latest viewport.
+    await call(phone, "terminal.display", { ...left, action: "release" });
+    expect(focus.at(-1)).toBe("2:w1:p1");
+    await call(desktop, "terminal.display", { ...left, action: "pin" });
+    await call(desktop, "terminal.resize", { ...left, cols: 10 });
+    expect(focus.at(-1)).toBe("1:w1:p1");
+    await call(desktop, "terminal.focus", right);
+    expect(focus.at(-1)).toBe("1:w1:p2");
+    await call(desktop, "terminal.display", { ...right, action: "take" });
+    expect(focus.at(-1)).toBe("2:w1:p2");
+    await call(desktop, "terminal.display", { ...right, action: "release" });
+    expect(focus.at(-1)).toBe("1:w1:p2");
+    // Once Herdr stops showing the sibling, a prior split cannot route
+    // selections through a different tab, even with a live pin.
+    send[0]([panes[0]!]);
+    await call(desktop, "terminal.focus", left);
+    await call(desktop, "terminal.focus", right);
+    expect(focus.at(-1)).toBe("2:w1:p2");
+  } finally {
+    bridge.dispose();
+  }
+});
+
 test("terminal bridge carries endpoint mouse state and targets each attached terminal explicitly", async () => {
   const inputs: string[] = [];
   const scrollRequests: unknown[] = [];
@@ -1401,61 +1511,71 @@ test("scoped_tab_geometry accepts server-solved initial surface without extra re
   }
 });
 
-test("focus syncs an adopted sibling split surface so pane focus does not bounce the tab", async () => {
-  let sendSurface!: (panes: TestPane[], frame?: FrameData) => void;
-  const events: string[] = [];
-  const makeSurface = (cols: number, rows: number, innerCols: number) => ({
-    frame: {
-      width: cols,
-      height: rows,
-      cells: Array.from({ length: cols * rows }, () => cell(" ")),
-      cursor: null,
-      hyperlinks: [],
-    } satisfies FrameData,
-    panes: [
-      {
-        paneId: "w1:p1",
-        x: 0,
-        mouseReporting: false,
-        rect: { x: 0, y: 0, width: Math.floor(cols / 2), height: rows },
-        innerRect: { x: 1, y: 1, width: innerCols, height: rows - 2 },
+test.each(["focus", "input", "keys"] as const)(
+  "%s syncs an adopted sibling split surface before promoting the tab",
+  async (first) => {
+    let sendSurface!: (panes: TestPane[], frame?: FrameData) => void;
+    const events: string[] = [];
+    const makeSurface = (cols: number, rows: number, innerCols: number) => ({
+      frame: {
+        width: cols,
+        height: rows,
+        cells: Array.from({ length: cols * rows }, () => cell(" ")),
+        cursor: null,
+        hyperlinks: [],
+      } satisfies FrameData,
+      panes: [
+        {
+          paneId: "w1:p1",
+          x: 0,
+          mouseReporting: false,
+          rect: { x: 0, y: 0, width: Math.floor(cols / 2), height: rows },
+          innerRect: { x: 1, y: 1, width: innerCols, height: rows - 2 },
+        },
+      ],
+    });
+    const initial = makeSurface(262, 57, 128);
+    const siblingSettled = makeSurface(260, 57, 127);
+    const socketPath = await startSessionServer({
+      initialSurface: initial,
+      onConnection: (send) => {
+        sendSurface = send;
       },
-    ],
-  });
-  const initial = makeSurface(262, 57, 128);
-  const siblingSettled = makeSurface(260, 57, 127);
-  const socketPath = await startSessionServer({
-    initialSurface: initial,
-    onConnection: (send) => {
-      sendSurface = send;
-    },
-    onResize: (cols, rows, send) => {
-      events.push(`resize:${cols}x${rows}`);
-      send(siblingSettled.frame, siblingSettled.panes);
-    },
-    onRequest: (method) => {
-      events.push(`rpc:${method}`);
-      return {};
-    },
-  });
-  const session = new EndpointTerminalSession(
-    socketPath,
-    "term_split",
-    async () => "w1:p1",
-  );
-  try {
-    await session.connect(128, 55, { cols: 262, rows: 57 });
-    // Sibling pane settles the tab to 260x57 (1-col harmless undershoot for p1).
-    sendSurface(siblingSettled.panes, siblingSettled.frame);
-    await Bun.sleep(30);
-    events.length = 0;
-    await session.focus(() => true);
-    // Socket size must sync to 260x57 BEFORE pane.focus so Herdr keeps 260x57.
-    expect(events).toEqual(["resize:260x57", "rpc:pane.focus"]);
-  } finally {
-    session.close();
-  }
-});
+      onResize: (cols, rows, send) => {
+        events.push(`resize:${cols}x${rows}`);
+        send(siblingSettled.frame, siblingSettled.panes);
+      },
+      onPaneInput: () => events.push("input"),
+      onRequest: (method) => {
+        events.push(`rpc:${method}`);
+        return {};
+      },
+    });
+    const session = new EndpointTerminalSession(
+      socketPath,
+      "term_split",
+      async () => "w1:p1",
+    );
+    try {
+      await session.connect(128, 55, { cols: 262, rows: 57 });
+      // Sibling pane settles the tab to 260x57 (1-col harmless undershoot for p1).
+      const settled = once(session, "terminal");
+      sendSurface(siblingSettled.panes, siblingSettled.frame);
+      await settled;
+      events.length = 0;
+      if (first === "input") session.input(Buffer.from("x"));
+      if (first === "keys") session.keys([{ key: "Enter", mods: 0 }]);
+      await session.focus(() => true);
+      expect(events).toEqual([
+        "resize:260x57",
+        ...(first === "focus" ? [] : ["input"]),
+        "rpc:pane.focus",
+      ]);
+    } finally {
+      session.close();
+    }
+  },
+);
 
 test("terminal bridge forwards pane_id and reuses observed exact surface size on revisit", async () => {
   const hellos: Array<Record<string, unknown>> = [];
@@ -1556,12 +1676,6 @@ test("endpoint frames are clipped per viewer and per terminal after resize", asy
   const bridge = createTerminalBridge({
     clientSocketPath: socketPath,
     lookupPaneId: async (id) => (id === "left" ? "w1:p1" : "w1:p2"),
-    // The large viewer holds the left pane, so its attach sizes the stream.
-    socketIdentity: (viewer) =>
-      viewer === large
-        ? { participantId: "web-large", deviceKey: "device:large" }
-        : { participantId: "web-small", deviceKey: "device:small" },
-    claimHolder: (paneId) => (paneId === "w1:p1" ? "web-large" : null),
     safeSend: (viewer, payload) => {
       const message = JSON.parse(payload);
       if (message.terminal) frames.push({ viewer, terminal: message.terminal });
@@ -1580,6 +1694,7 @@ test("endpoint frames are clipped per viewer and per terminal after resize", asy
         terminal_id: terminalId,
         cols,
         rows,
+        preserve_size: viewer === small && terminalId === "left",
         surface_cols: 26,
         surface_rows: 6,
       });
@@ -1775,7 +1890,8 @@ test.each([
           viewer,
           "invalidate",
           action,
-          params,
+          // A duplicate size preserves the held frame; exercise a real resize.
+          action === "terminal.resize" ? { ...params, cols: 9 } : params,
         );
       buffered = 0;
       flushCoalescedMessages(browser, { cleanup });
@@ -2406,6 +2522,7 @@ test("an attach waiting for settings cannot negotiate an obsolete codec preferen
 function creationBridge(
   socketPath: string,
   options: {
+    callPaneView?: CallPaneView;
     lookup?: (id: string) => Promise<string | null>;
     validate?: (source: typeof creationSource) => Promise<void>;
   } = {},
@@ -2413,6 +2530,7 @@ function creationBridge(
   const replies: any[] = [];
   const bridge = createTerminalBridge({
     clientSocketPath: socketPath,
+    callPaneView: options.callPaneView,
     lookupPaneId: options.lookup ?? (async () => "w1:p1"),
     validateCreationSource: options.validate ?? (async () => {}),
     warmBackgroundTtlMs: 0,
@@ -4852,16 +4970,21 @@ describe("read-only terminal links", () => {
   });
 });
 
-test("terminal.link.resolve requires this viewer's attachment and frame token", async () => {
+test("link lookup requires the viewer's attachment and frame, and neither hover nor scroll takes tab geometry", async () => {
   const requests: { method: string; params: any }[] = [];
+  const shellRequests: string[] = [];
   const socketPath = await startSessionServer({
-    methods: ["pane.focus", "pane.link.resolve"],
-    onRequest: (method, params) => {
+    methods: ["pane.focus", "pane.link.resolve", "pane.scroll"],
+    onRequest: (method) => {
+      shellRequests.push(method);
+    },
+  });
+  const { bridge, ws, replies, attach } = creationBridge(socketPath, {
+    callPaneView: async (method, params) => {
       requests.push({ method, params });
       return resolvedRegions([]);
     },
   });
-  const { bridge, ws, replies, attach } = creationBridge(socketPath);
   try {
     await attach();
     const frame = replies.find((reply) => reply.terminal?.link_frame)?.terminal
@@ -4892,6 +5015,13 @@ test("terminal.link.resolve requires this viewer's attachment and frame token", 
       ...params,
       frame: "prior-socket:1",
     });
+    await bridge.handleTerminalRpc(ws, "history", "terminal.scroll", {
+      terminal_id: "term1",
+      source: "history",
+      direction: "up",
+      lines: 7,
+    });
+    await settleUntil(() => requests.some((r) => r.method === "pane.scroll"));
     await bridge.handleTerminalRpc(ws, "detach", "terminal.detach", {
       terminal_id: "term1",
     });
@@ -4903,7 +5033,8 @@ test("terminal.link.resolve requires this viewer's attachment and frame token", 
     );
     for (const id of ["other-viewer", "bad-cell", "bad-frame", "detached"])
       expect(replies.find((reply) => reply.id === id)?.error).toBeDefined();
-    expect(requests.filter((r) => r.method === "pane.link.resolve")).toEqual([
+    expect(shellRequests).toEqual(["pane.focus"]);
+    expect(requests).toEqual([
       {
         method: "pane.link.resolve",
         params: {
@@ -4913,6 +5044,10 @@ test("terminal.link.resolve requires this viewer's attachment and frame token", 
           content_revision: 1,
           offset_from_bottom: 0,
         },
+      },
+      {
+        method: "pane.scroll",
+        params: { pane_id: "w1:p1", offset_from_bottom: 7 },
       },
     ]);
   } finally {

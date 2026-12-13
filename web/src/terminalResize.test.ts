@@ -1,5 +1,9 @@
 import { describe, expect, jest, test } from "bun:test";
 import {
+  syncTerminalDisplay,
+  type TerminalSessionBindings,
+} from "./components/terminal/terminalSession";
+import {
   TerminalAttachFrameWatchdog,
   TerminalResizeSync,
   terminalAttachWatchdogMs,
@@ -8,7 +12,87 @@ import {
 
 const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+test("a live mirror stays fixed across input changes and refits once on display handoff", () => {
+  const changes: boolean[] = [];
+  const sent: number[] = [];
+  const frozen: number[] = [];
+  const sync = new TerminalResizeSync(({ cols }) => {
+    sent.push(cols);
+    return true;
+  });
+  const term = {
+    cols: 100,
+    rows: 30,
+    resize(cols: number, rows: number) {
+      frozen.push(cols);
+      this.cols = cols;
+      this.rows = rows;
+    },
+  };
+  const bindings = {
+    refs: {
+      term: { current: term },
+      mayResize: { current: true },
+      ownsDisplay: { current: false },
+      bridgeFollow: { current: false },
+      followShared: { current: false },
+      resizeSync: { current: sync },
+    },
+    ui: { setFollowing: (value: boolean) => changes.push(value) },
+    fitVisibleTerminal: () => ({ cols: 100, rows: 30 }),
+  } as unknown as TerminalSessionBindings;
+  sync.markAttached({ cols: 100, rows: 30 });
+  const frame = { follow: true, width: 100, height: 30 };
+  syncTerminalDisplay(bindings, frame);
+  syncTerminalDisplay(bindings, frame);
+  expect(frozen).toEqual([100]);
+  syncTerminalDisplay(bindings, { ...frame, width: 120 });
+  // A writer gaining permission while mirroring cannot change the grid.
+  bindings.refs.mayResize.current = false;
+  syncTerminalDisplay(bindings);
+  bindings.refs.mayResize.current = true;
+  syncTerminalDisplay(bindings);
+  expect(changes).toEqual([true]);
+  expect(term.cols).toBe(120);
+  expect(sent).toEqual([]);
+  // A pin beats an older queued frame, and a later matching frame is quiet.
+  bindings.refs.ownsDisplay.current = true;
+  syncTerminalDisplay(bindings);
+  syncTerminalDisplay(bindings, frame);
+  syncTerminalDisplay(bindings, { ...frame, follow: false });
+  expect(changes).toEqual([true, false]);
+  expect(sent).toEqual([100]);
+  sync.dispose();
+});
+
 describe("TerminalResizeSync", () => {
+  test("a display handoff cancels pending sizes and retries, then refits exactly once", () => {
+    jest.useFakeTimers();
+    try {
+      const sent: number[] = [];
+      const sync = new TerminalResizeSync(({ cols }) => {
+        sent.push(cols);
+        return true;
+      });
+      const size = { cols: 80, rows: 24 };
+      sync.markAttached(size);
+      sync.schedule({ cols: 85, rows: 24 });
+      sync.reset();
+      jest.advanceTimersByTime(500);
+      expect(sent).toEqual([]);
+      sync.sendNow(size);
+      sync.markFailed(size);
+      sync.reset();
+      jest.advanceTimersByTime(5000);
+      expect(sent).toEqual([80]);
+      sync.sendNow(size);
+      sync.sendNow(size);
+      expect(sent).toEqual([80, 80]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("sends a changed size after the debounce window", async () => {
     const sent: Array<{ cols: number; rows: number }> = [];
     const sync = new TerminalResizeSync((size) => {

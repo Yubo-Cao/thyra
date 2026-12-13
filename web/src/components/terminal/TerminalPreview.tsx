@@ -5,14 +5,12 @@ import { t } from "../../i18n";
 
 /**
  * How a device that types into a pane another device displays previews it:
- * `screen` scales the live terminal down at a reduced frame rate, `text`
+ * `screen` scales the live terminal to fit, `text`
  * shows the last lines as plain text and receives no frames at all.
  */
 export type TerminalPreviewMode = "screen" | "text";
 
 const PREVIEW_MODE_KEY = "terminalPreviewMode";
-/** An input-only preview gets at most one frame per second. */
-export const INPUT_ONLY_FRAME_INTERVAL_MS = 1000;
 const TEXT_PREVIEW_LINES = 60;
 const TEXT_PREVIEW_POLL_MS = 1500;
 

@@ -266,15 +266,10 @@ function createTerminalRefs(initial: {
     // pan a pinch-zoomed view by this offset.
     followShared: box(false),
     followPan: box({ x: 0, y: 0 }),
-    // What decides `followShared`: whether pane control lets this page size
-    // the pane, whether it holds the pane's claim, and whether the bridge
-    // says another viewer sizes the stream (the latest frame's `follow`).
+    // Explicit display ownership takes precedence over an older frame.
     mayResize: box(true),
-    ownsLayout: box(false),
+    ownsDisplay: box(false),
     bridgeFollow: box(false),
-    // This viewer's frame stream: minimum interval, and paused for a text
-    // preview. Sent with each attach and on change.
-    frameInterval: box(0),
     framesPaused: box(false),
   };
 }
@@ -370,7 +365,7 @@ export function createTerminalSmoothScroll(options: {
 }) {
   const { term, client, refs } = options;
   const now = options.now ?? (() => performance.now());
-  const engine = new WebSmoothScrollEngine();
+  const engine = new WebSmoothScrollEngine(now);
   const cache = new WebScrollbackCache();
   const layer = new WebScrollOverscanLayer(
     term.element,
@@ -415,8 +410,10 @@ export function createTerminalSmoothScroll(options: {
     !!history &&
     !mouseReporting &&
     history.total > history.rows &&
-    history.cols === grid.cols &&
-    history.rows === grid.rows &&
+    history.cols > 0 &&
+    history.rows > 0 &&
+    history.cols <= grid.cols &&
+    history.rows <= grid.rows &&
     term.drawing &&
     term.buffer.active.type !== "alternate";
   const eligible = () =>
@@ -468,13 +465,14 @@ export function createTerminalSmoothScroll(options: {
       return false;
     }
     const history = committedHistory!;
+    const before = engine.visualOffsetPx;
     engine.step(
       dt,
       cellHeight(),
       history.top <= 0,
       history.top + history.rows >= history.total,
     );
-    apply();
+    if (before !== engine.visualOffsetPx) apply();
     return engine.isAnimating;
   });
 
@@ -520,7 +518,7 @@ export function createTerminalSmoothScroll(options: {
   // The engine calls onSyncRender before it draws: the frame is on the
   // canvas once its draw returns, and stays there until it composites.
   const captureDraw = (draw: number) => {
-    if (options.disposed() || draw !== tuiDraws) return;
+    if (options.disposed() || draw !== tuiDraws || !captureArmed) return;
     if (layer.captureScreen()) capturedDraw = draw;
     applyTui();
   };
@@ -536,15 +534,21 @@ export function createTerminalSmoothScroll(options: {
       return;
     }
     const draw = ++tuiDraws;
-    captureArmed ||= options.mouseReporting() === true;
-    const capture = captureArmed && layer.canCaptureScreen;
-    if (capture) queueMicrotask(() => captureDraw(draw));
     const at = now();
     const wheeling = at - lastTuiWheelAt <= TUI_WHEEL_WINDOW_MS;
     if (!wheeling && !tui.active) {
+      // Keep an idle app's initial frame ready for the first wheel. Once
+      // it starts repainting, copying every spinner or cursor blink back
+      // from the GPU would stall scrolling in the other split panes.
+      if (draw === 1 && options.mouseReporting() && layer.canCaptureScreen) {
+        captureArmed = true;
+        queueMicrotask(() => captureDraw(draw));
+      } else if (captureArmed) releaseCapture();
       tuiPrevious = null;
       return;
     }
+    const capture = captureArmed && layer.canCaptureScreen;
+    if (capture) queueMicrotask(() => captureDraw(draw));
     const previous = tuiPrevious;
     const snapshot = snapshotRenderState(state, previous?.rows);
     tuiPrevious = snapshot;
@@ -683,12 +687,11 @@ export function createTerminalSmoothScroll(options: {
       committedHashes = new Uint32Array(0);
       return;
     }
-    const snapshot = snapshotRenderState(state, committedRows);
+    const snapshot = snapshotRenderState(state, committedRows, history);
     const previous = committedHistory;
     if (
       previous &&
       committedRows.length === snapshot.rows.length &&
-      committedRows[0]?.cols === state.cols &&
       previous.cols === history.cols &&
       previous.rows === history.rows
     ) {
@@ -764,7 +767,7 @@ export function createTerminalSmoothScroll(options: {
      * Takes a wheel event while enabled; returns whole lines to send now
      * (positive = up into history), or null when the pane is not eligible.
      */
-    wheel(deltaY: number, deltaMode: number): number | null {
+    wheel(deltaY: number, deltaMode: number, touch = false): number | null {
       if (!eligible()) {
         snapScrollback(false);
         return null;
@@ -777,9 +780,12 @@ export function createTerminalSmoothScroll(options: {
         history.rows,
         Math.max(0, history.top),
         Math.max(0, history.total - history.rows - history.top),
+        touch,
       );
+      // Inertia already runs inside a display frame. Paint a precision
+      // movement in that frame even while a server reply is outstanding.
       if (engine.isAnimating) loop.start();
-      else apply();
+      if (!engine.isAnimating || engine.tracking) apply();
       if (engine.targetOffsetPx > 0) schedulePrefetch(true);
       return lines;
     },
@@ -908,6 +914,7 @@ export type TerminalTouchLinkState = TerminalTouchLink & {
 /** React state setters a session reports into (all stable). */
 export type TerminalViewSetters = {
   setTermInstance: (term: TerminalEngine | null) => void;
+  setFollowing: (following: boolean) => void;
   setFileLinkMenu: (menu: TerminalFileLinkMenuState | null) => void;
   setTouchLink: (link: TerminalTouchLinkState | null) => void;
   setTouchHandles: (handles: TerminalTouchSelection["handles"]) => void;
@@ -946,24 +953,49 @@ export type TerminalViewInputs = {
 /** One terminal and the state its input, stream and gesture handlers share. */
 export type TerminalSession = ReturnType<typeof openTerminalSession>;
 
-/** Creates the terminal and streams the pane's frames into it. */
 /**
- * Whether a page mirrors the stream's size instead of sending its own:
- * pane control forbids sizing (another person holds it, another device
- * displays it), or the bridge says another viewer sizes it and this page
- * has not taken the pane's claim (typing here takes it).
+ * Both presence events and frames can hand the display to a different
+ * device. Reconcile them in one place, before presenting the next frame.
+ * A claim to send input never changes the grid.
  */
-export function terminalFollows(refs: {
-  mayResize: { current: boolean };
-  ownsLayout: { current: boolean };
-  bridgeFollow: { current: boolean };
-}): boolean {
-  return (
+export function syncTerminalDisplay(
+  { refs, ui, fitVisibleTerminal }: TerminalSessionBindings,
+  frame?: { follow?: boolean; width: number; height: number },
+) {
+  if (frame) refs.bridgeFollow.current = frame.follow === true;
+  const follow =
     !refs.mayResize.current ||
-    (refs.bridgeFollow.current && !refs.ownsLayout.current)
-  );
+    (refs.bridgeFollow.current && !refs.ownsDisplay.current);
+  const changed = refs.followShared.current !== follow;
+  const term = refs.term.current;
+  if (changed) {
+    refs.followShared.current = follow;
+    ui.setFollowing(follow);
+    refs.resizeSync.current?.reset();
+    if (!follow) {
+      const size = fitVisibleTerminal();
+      if (size) refs.resizeSync.current?.sendNow(size);
+      return;
+    }
+  }
+  if (!follow || !term) return;
+  if (
+    frame &&
+    frame.width > 0 &&
+    frame.height > 0 &&
+    (changed || frame.width !== term.cols || frame.height !== term.rows)
+  ) {
+    term.resize(frame.width, frame.height);
+    fitVisibleTerminal();
+  } else if (changed || !frame) {
+    // Freeze this grid even when the first shared frame has identical
+    // dimensions. A late font load must not fit it to our own viewport.
+    term.resize(term.cols, term.rows);
+    fitVisibleTerminal();
+  }
 }
 
+/** Creates the terminal and streams the pane's frames into it. */
 export function openTerminalSession(bindings: TerminalSessionBindings) {
   // The session and its installers destructure in one shared order.
   const { client, refs, ui } = bindings;
@@ -1084,10 +1116,12 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     refs.touchLinkIntent.current++;
     ui.setTouchLink(null);
   };
-  const invalidateLinks = () => {
+  const invalidateLinks = (scrolling = false) => {
     retireTouchLink();
     refs.linkRevision.current++;
-    if (pointerHovers) term.refresh();
+    if (!pointerHovers) return;
+    if (scrolling) term.invalidateLinks();
+    else term.refresh();
   };
   const clipboardProvider = createTerminalClipboardProvider({
     canWrite: () => !session.disposed && client.isCurrent(),
@@ -1228,6 +1262,9 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   const touch = new TerminalTouchSelection(term, {
     begin: (activate) => {
       if (!acceptsEndpointInput() || !refs.isActivePane.current) return;
+      // A new finger can stop a fling without jumping back a partial line.
+      // Only selecting needs the display aligned to the unshifted grid.
+      smoothScroll.snap(false);
       closeTerminalInput();
       history.reset();
       if (presentation.beginSelection(activate)) activate();
@@ -1277,6 +1314,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     acceptsEndpointInput,
     acceptsInput: (): boolean =>
       acceptsEndpointInput() &&
+      !refs.viewOnly.current &&
       refs.isActivePane.current &&
       (!shouldAvoidVirtualKeyboard() || refs.inputActive.current),
     // Stops input and listeners, runs `disposeHandlers`, then frees the terminal.
@@ -1395,36 +1433,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       ui.setTerminalLoading(false);
       ui.setTerminalAttachError("");
     }
-    // The bridge hands this page the size when the viewer sizing the
-    // stream leaves; it takes it at once.
-    const bridgeFollow = frame.follow === true;
-    if (bridgeFollow !== refs.bridgeFollow.current) {
-      refs.bridgeFollow.current = bridgeFollow;
-      const follow = terminalFollows(refs);
-      if (follow !== refs.followShared.current) {
-        refs.followShared.current = follow;
-        // A changed grid resets the smooth scroll from term.onResize.
-        const size = follow ? null : fitVisibleTerminal();
-        if (size)
-          void client
-            .call("terminal.resize", {
-              terminal_id: frame.terminal_id,
-              cols: size.cols,
-              rows: size.rows,
-            })
-            .catch(() => {});
-      }
-    }
-    // Mirror the displaying device's size; the bridge sends the whole surface.
-    if (
-      refs.followShared.current &&
-      frame.width > 0 &&
-      frame.height > 0 &&
-      (frame.width !== term.cols || frame.height !== term.rows)
-    ) {
-      term.resize(frame.width, frame.height);
-      applyTerminalFollowScale(term, container, true, refs.followPan.current);
-    }
+    syncTerminalDisplay(bindings, frame);
     session.latestEndpointFrame = presentation.update(
       text,
       frame.mouse_reporting === true,
@@ -1518,7 +1527,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
 
   const resizeSync = new TerminalResizeSync((size) => {
     const terminalId = attachedTerminal.current;
-    if (!terminalId) return false;
+    if (!terminalId || refs.followShared.current) return false;
     client
       .call("terminal.resize", {
         terminal_id: terminalId,

@@ -14,6 +14,7 @@ import type { Logger } from "../utils/logger";
 import { silentLogger } from "../utils/logger";
 import {
   MOUSE_KIND,
+  type PaneInputEvent,
   paneKeyEvent,
   VtInputClassifier,
 } from "./vt-input-classifier";
@@ -64,6 +65,13 @@ type ScrollDispatch = {
   observed: boolean;
 };
 
+/** Frame-scoped operations which must never make a shell the tab's geometry controller. */
+export type CallPaneView = (
+  method: "pane.link.resolve" | "pane.scroll",
+  params: Record<string, unknown>,
+  timeoutMs?: number,
+) => Promise<unknown>;
+
 /** Last observed server-side geometry for a pane, for exact reattach hints. */
 export type ObservedPaneGeometry = {
   surfaceCols: number;
@@ -85,6 +93,7 @@ export type ObservedPaneGeometry = {
 export class EndpointTerminalSession extends EventEmitter {
   private graphics = new PaneGraphicsCache();
   private client: EndpointClient;
+  private readonly callPaneView: CallPaneView;
   private classifier = new VtInputClassifier();
   private pressedMouseButtons = new Set<number>();
   private escFlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -93,12 +102,28 @@ export class EndpointTerminalSession extends EventEmitter {
     return this.paneId;
   }
 
+  /** Tab membership comes only from Herdr's current, scoped surface. */
+  showsPane(paneId: string): boolean {
+    const surface = this.latestSurface();
+    return (
+      !this.closed &&
+      !!this.paneId &&
+      this.hasPane(surface, this.paneId) &&
+      this.hasPane(surface, paneId)
+    );
+  }
+
+  get hasSiblings(): boolean {
+    return (this.latestSurface()?.panes.length ?? 0) > 1;
+  }
+
   setHostTheme(theme: EndpointHostTheme | null) {
     this.client.setHostTheme(theme);
   }
 
   /** Blur and refocus the pane so apps that probe colors on focus re-read them. */
   nudgeFocus() {
+    this.syncAdoptedSurface();
     this.client.sendFocus(false);
     this.client.sendFocus(true);
   }
@@ -151,6 +176,10 @@ export class EndpointTerminalSession extends EventEmitter {
     private firstSurfaceWaitMs = FIRST_SURFACE_WAIT_MS,
     surfaceCodecsEnabled = true,
     ownShellClients?: OwnShellClients,
+    private routing?: {
+      callPaneView?: CallPaneView;
+      shouldFocusOnConnect?: (paneId: string) => boolean;
+    },
   ) {
     super();
     this.client = new EndpointClient(
@@ -161,6 +190,12 @@ export class EndpointTerminalSession extends EventEmitter {
       // Zero dimensions tell Herdr to suppress the graphics scene entirely.
       { width: 8, height: 16 },
     );
+    // Herdr treats even a link hover or history scroll over a shell endpoint
+    // as a request to resize every PTY in the tab to that shell's dimensions.
+    // Use the control socket when available, retaining this session's pane,
+    // negotiated methods and frame checks.
+    this.callPaneView =
+      routing?.callPaneView ?? ((...args) => this.client.callEndpoint(...args));
     this.client.on("surface", (s) => this.onSurface(s));
     this.client.on("clipboard", (clipboard) => {
       if (!this.closed && this.paneId) this.emit("clipboard", clipboard);
@@ -234,9 +269,16 @@ export class EndpointTerminalSession extends EventEmitter {
       // Focus scopes this shell's surface to the pane's tab; per-client
       // tab navigation leaves other clients on their own tabs. Same-tab
       // pane focus remains shared and determines which pane has a cursor.
-      await this.enqueueCommand(() =>
-        this.client.callEndpoint("pane.focus", { pane_id: paneId }),
-      );
+      // A scoped hello already selected the tab. A new observer of a
+      // pinned split must not steal the tab's physical PTY size on join.
+      if (
+        initialPaneIdHint !== paneId ||
+        !this.client.supportsScopedTabGeometry ||
+        this.routing?.shouldFocusOnConnect?.(paneId) !== false
+      )
+        await this.enqueueCommand(() =>
+          this.client.callEndpoint("pane.focus", { pane_id: paneId }),
+        );
       // A surface may have arrived before the lookup resolved; process it
       // now if it already contains the pane.
       const current = this.client.currentSurface;
@@ -287,21 +329,38 @@ export class EndpointTerminalSession extends EventEmitter {
     return task;
   }
 
+  /**
+   * A sibling may have settled this tab at a slightly different size.
+   * Mouse down, keys and wheel reports can promote this socket before the
+   * queued pane.focus, so sync the adopted size before any such promotion.
+   */
+  private syncAdoptedSurface() {
+    if (
+      this.lastRequest.cols > 0 &&
+      this.lastRequest.rows > 0 &&
+      (this.clientSurfaceSize.cols !== this.lastRequest.cols ||
+        this.clientSurfaceSize.rows !== this.lastRequest.rows)
+    ) {
+      this.clientSurfaceSize = { ...this.lastRequest };
+      this.client.resize(this.lastRequest.cols, this.lastRequest.rows);
+    }
+  }
+
   /** Select the cursor owner using this shell's scoped endpoint lane. */
-  focus(isCurrent: () => boolean): Promise<void> {
+  focus(isCurrent: () => boolean, targetPaneId?: string): Promise<void> {
     return this.enqueueCommand(async () => {
       if (!isCurrent()) return;
       if (!this.paneId) throw new Error("Endpoint terminal is not ready");
       if (
-        this.lastRequest.cols > 0 &&
-        this.lastRequest.rows > 0 &&
-        (this.clientSurfaceSize.cols !== this.lastRequest.cols ||
-          this.clientSurfaceSize.rows !== this.lastRequest.rows)
-      ) {
-        this.clientSurfaceSize = { ...this.lastRequest };
-        this.client.resize(this.lastRequest.cols, this.lastRequest.rows);
-      }
-      await this.client.callEndpoint("pane.focus", { pane_id: this.paneId });
+        targetPaneId &&
+        targetPaneId !== this.paneId &&
+        !this.showsPane(targetPaneId)
+      )
+        throw new Error("The focused pane left this tab");
+      this.syncAdoptedSurface();
+      await this.client.callEndpoint("pane.focus", {
+        pane_id: targetPaneId ?? this.paneId,
+      });
     });
   }
 
@@ -720,6 +779,12 @@ export class EndpointTerminalSession extends EventEmitter {
     this.client.resize(next.cols, next.rows);
   }
 
+  private sendInput(events: PaneInputEvent[], claimsGeometry: boolean) {
+    if (!this.paneId || !events.length) return;
+    if (claimsGeometry) this.syncAdoptedSurface();
+    this.client.sendPaneInput(this.paneId, events, claimsGeometry);
+  }
+
   /**
    * `claimsGeometry: false` marks input typed on a device that does not
    * display this pane, so Herdr keeps its size owner (where supported).
@@ -765,13 +830,13 @@ export class EndpointTerminalSession extends EventEmitter {
       }
       return inside;
     });
-    this.client.sendPaneInput(this.paneId, events, claimsGeometry);
+    this.sendInput(events, claimsGeometry);
     if (this.escFlushTimer) clearTimeout(this.escFlushTimer);
     this.escFlushTimer = setTimeout(() => {
       this.escFlushTimer = null;
       if (!this.paneId || this.closed) return;
       const flushed = this.classifier.flush();
-      this.client.sendPaneInput(this.paneId, flushed, claimsGeometry);
+      this.sendInput(flushed, claimsGeometry);
     }, ESC_FLUSH_MS);
   }
 
@@ -787,7 +852,7 @@ export class EndpointTerminalSession extends EventEmitter {
       this.escFlushTimer = null;
     }
     const events = [...this.classifier.flush(), ...keys.map(paneKeyEvent)];
-    this.client.sendPaneInput(this.paneId, events, claimsGeometry);
+    this.sendInput(events, claimsGeometry);
   }
 
   scroll(
@@ -835,8 +900,7 @@ export class EndpointTerminalSession extends EventEmitter {
         this.scrollDispatched = null;
         lines = Math.min(ALTERNATE_SCROLL_MAX_LINES, lines);
       }
-      this.client.sendPaneInput(
-        this.paneId,
+      this.sendInput(
         [
           {
             type: "mouse",
@@ -901,7 +965,7 @@ export class EndpointTerminalSession extends EventEmitter {
       };
       this.scrollDispatched = sent;
       const surfaceAtDispatch = this.latestSurface();
-      const result = await this.client.callEndpoint("pane.scroll", {
+      const result = await this.callPaneView("pane.scroll", {
         pane_id: this.paneId,
         offset_from_bottom: offset,
       });
@@ -1000,7 +1064,7 @@ export class EndpointTerminalSession extends EventEmitter {
         let result: unknown;
         try {
           // Optional hover reads must not block focus/scroll or close a healthy terminal.
-          result = await this.client.callEndpoint(
+          result = await this.callPaneView(
             "pane.link.resolve",
             {
               pane_id: this.paneId,

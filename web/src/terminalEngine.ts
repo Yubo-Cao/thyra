@@ -958,10 +958,7 @@ export class TerminalEngine {
     });
     runtime.events.subscribe((event) => {
       if (event.type !== "term-size") return;
-      if (event.cols === this.cols && event.rows === this.rows) return;
-      this.cols = event.cols;
-      this.rows = event.rows;
-      this.resizeEmitter.fire({ cols: this.cols, rows: this.rows });
+      this.setSize(event.cols, event.rows);
     });
     await runtime.lifecycle.init();
     if (this.disposed) return;
@@ -1431,7 +1428,21 @@ export class TerminalEngine {
    * shows it 1:1 instead of resampling (and blurring) every glyph.
    */
   private sizeScreen(cols: number, rows: number) {
-    this.runtime?.interaction.resize(cols, rows);
+    // restty sets both canvas dimensions even on an identical resize.
+    // That clears the backing store between a layout pass and the next
+    // draw. Compare the physical grid too, so a font or DPR change still
+    // gets a correctly sized canvas even with unchanged rows and columns.
+    const grid = this.host?.grid();
+    if (
+      !grid?.cellW ||
+      !grid.cellH ||
+      grid.cols !== cols ||
+      grid.rows !== rows ||
+      grid.dpr !== (window.devicePixelRatio || 1) ||
+      this.screen.width !== cols * grid.cellW ||
+      this.screen.height !== rows * grid.cellH
+    )
+      this.runtime?.interaction.resize(cols, rows);
     const cell = this.cellSize();
     this.screen.style.width = `${cols * cell.width}px`;
     this.screen.style.height = `${rows * cell.height}px`;
@@ -1466,9 +1477,9 @@ export class TerminalEngine {
   };
 
   private setSize(cols: number, rows: number) {
+    if (cols === this.cols && rows === this.rows) return;
     this.stateGeneration++;
     this.links?.refresh();
-    if (cols === this.cols && rows === this.rows) return;
     this.cols = cols;
     this.rows = rows;
     this.resizeEmitter.fire({ cols, rows });
@@ -1492,6 +1503,11 @@ export class TerminalEngine {
   refresh() {
     this.host?.requestRender();
     this.links.repaint();
+  }
+
+  /** Scroll gestures retire hover without forcing a full canvas redraw. */
+  invalidateLinks() {
+    this.links.refresh();
   }
 
   /** Like xterm's: sends text as a paste, bracketed when the app asked. */

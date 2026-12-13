@@ -83,9 +83,12 @@ function makeRow(
 }
 
 /** FNV-1a over a live row's cells; never 0. */
-export function renderStateRowHash(state: RenderState, row: number): number {
-  const { cols } = state;
-  const base = row * cols;
+export function renderStateRowHash(
+  state: RenderState,
+  row: number,
+  cols = state.cols,
+): number {
+  const base = row * state.cols;
   let hash = 0x811c9dc5;
   const mix = (value: number) => {
     hash = Math.imul(hash ^ (value >>> 0), 0x01000193);
@@ -114,9 +117,9 @@ export function captureRenderStateRow(
   state: RenderState,
   row: number,
   hash = renderStateRowHash(state, row),
+  cols = state.cols,
 ): CachedRow {
-  const { cols } = state;
-  const base = row * cols;
+  const base = row * state.cols;
   const chars = new Array<string>(cols);
   const wide = new Uint8Array(cols);
   const flags = new Uint16Array(cols);
@@ -158,10 +161,11 @@ export function captureRenderStateRow(
 export function renderStateRowNonBlank(
   state: RenderState,
   row: number,
+  cols = state.cols,
 ): boolean {
   const base = row * state.cols;
   const bg = state.bgBytes;
-  for (let col = 0; col < state.cols; col++) {
+  for (let col = 0; col < cols; col++) {
     const index = base + col;
     const code = state.codepoints?.[index] ?? 0;
     if (code !== 0 && code !== 32) return true;
@@ -178,18 +182,24 @@ export function renderStateRowNonBlank(
 export function snapshotRenderState(
   state: RenderState,
   previous: readonly CachedRow[] = [],
+  viewport: { cols: number; rows: number } = state,
 ): { rows: CachedRow[]; hashes: Uint32Array; nonBlank: Uint8Array } {
+  // A split can leave a blank column or row at the trailing edge. Skip
+  // that padding but keep the engine's physical row stride when reading.
+  const { cols, rows: height } = viewport;
   const reusable = new Map<number, CachedRow>();
   for (const row of previous)
-    if (row.hash && row.cols === state.cols) reusable.set(row.hash, row);
+    if (row.hash && row.cols === cols) reusable.set(row.hash, row);
   const rows: CachedRow[] = [];
-  const hashes = new Uint32Array(state.rows);
-  const nonBlank = new Uint8Array(state.rows);
-  for (let row = 0; row < state.rows; row++) {
-    const hash = renderStateRowHash(state, row);
+  const hashes = new Uint32Array(height);
+  const nonBlank = new Uint8Array(height);
+  for (let row = 0; row < height; row++) {
+    const hash = renderStateRowHash(state, row, cols);
     hashes[row] = hash;
-    nonBlank[row] = renderStateRowNonBlank(state, row) ? 1 : 0;
-    rows.push(reusable.get(hash) ?? captureRenderStateRow(state, row, hash));
+    nonBlank[row] = renderStateRowNonBlank(state, row, cols) ? 1 : 0;
+    rows.push(
+      reusable.get(hash) ?? captureRenderStateRow(state, row, hash, cols),
+    );
   }
   return { rows, hashes, nonBlank };
 }
@@ -233,7 +243,10 @@ const graphemes =
     ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
     : null;
 
-function splitGraphemes(text: string): string[] {
+function splitGraphemes(text: string): string | string[] {
+  // History prefetch can parse hundreds of lines during a fling. Plain
+  // ASCII needs neither Intl segmentation nor a temporary array per run.
+  if (/^[ -~]*$/.test(text)) return text;
   if (!graphemes) return Array.from(text);
   return Array.from(graphemes.segment(text), (part) => part.segment);
 }
@@ -663,14 +676,29 @@ export class WebScrollOverscanLayer {
 
   /** Shows the screen shifted by `offsetPx` CSS pixels (0 restores it). */
   apply(offsetPx: number, view: OverscanView | null): void {
-    const rounded = view
-      ? snapScrollOffsetToDevicePixel(offsetPx, view.dpr)
-      : 0;
+    let rounded = view ? snapScrollOffsetToDevicePixel(offsetPx, view.dpr) : 0;
     if (!view || rounded === 0 || view.rows <= 0 || view.cols <= 0) {
       this.hide();
       return;
     }
     const { dpr, cellW, cellH, rows, cols } = view;
+    const below = rounded < 0;
+    // A fast fling can get a screen ahead of the network, especially
+    // before the initial prefetch. Never replace it with a blank strip.
+    // Allow one missing edge row so the gesture still gives feedback.
+    const cell = cellH / dpr;
+    const wanted = Math.min(rows * 2, Math.ceil(Math.abs(rounded) / cell));
+    for (let i = 0; i < wanted - 1; i++) {
+      if (
+        view.cache.getRow(below ? rows + i : -1 - i, view.history, rows, cols)
+      )
+        continue;
+      rounded = Math.sign(rounded) * (i + 1) * cell;
+      break;
+    }
+    rounded = Math.sign(rounded) * Math.min(Math.abs(rounded), wanted * cell);
+    const left = this.screen.offsetLeft;
+    const top = this.screen.offsetTop;
     const gridHeight = (rows * cellH) / dpr;
     const gridWidth = (cols * cellW) / dpr;
     const visible = Math.min(Math.abs(rounded), gridHeight);
@@ -688,7 +716,6 @@ export class WebScrollOverscanLayer {
 
     // A strip of whole rows that rides the same offset: its edge meets the
     // screen's, so a glide within painted rows moves it and repaints none.
-    const below = rounded < 0;
     const needed = Math.min(
       rows * 2 + 2,
       Math.ceil((Math.abs(rounded) * dpr) / cellH),
@@ -698,15 +725,16 @@ export class WebScrollOverscanLayer {
     if (repaint || needed > this.stripRows) {
       this.stripRows = Math.min(rows * 2 + 2, needed + 2);
       this.stripBelow = below;
-      this.canvas.width = width;
-      this.canvas.height = this.stripRows * cellH;
+      if (this.canvas.width !== width) this.canvas.width = width;
+      if (this.canvas.height !== this.stripRows * cellH)
+        this.canvas.height = this.stripRows * cellH;
       repaint = true;
     }
     const strip = (this.stripRows * cellH) / dpr;
     const shift = Math.abs(rounded);
     const style = this.canvas.style;
-    style.left = `${this.screen.offsetLeft}px`;
-    style.top = `${this.screen.offsetTop}px`;
+    style.left = `${left}px`;
+    style.top = `${top}px`;
     style.width = `${gridWidth}px`;
     style.height = `${strip}px`;
     style.transform = `translate3d(0px, ${

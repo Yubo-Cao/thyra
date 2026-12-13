@@ -74,6 +74,13 @@ export class TerminalFrameStream {
     this.flush();
   }
 
+  /** An old viewport cannot be replayed, even by an outstanding ack or timer. */
+  discardViewport(): void {
+    this.latest = null;
+    this.dirty = false;
+    this.reset();
+  }
+
   /** The viewer's screen is unknown (attach, resize): repaint it fully. */
   reset(): void {
     this.inflight = [];

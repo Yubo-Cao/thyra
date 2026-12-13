@@ -1,5 +1,5 @@
 import { MIC_OP, micPacket } from "../../../shared/remoteMic";
-import { bridge } from "../api";
+import { bridge, type ConnectionClient } from "../api";
 import { remoteMicUrl } from "./remoteMicProtocol";
 
 export type MicSocket = {
@@ -14,10 +14,12 @@ export type MicSocket = {
 /** Use the existing ordered transport. A public socket still negotiating
  * a direct path can be retired at any time, so keep that take independent. */
 export function openMicSocket(
-  connectionId: string,
+  client: ConnectionClient,
   terminalId: string,
   dictate = false,
 ): MicSocket {
+  if (!client.isCurrent()) throw new DOMException("Cancelled", "AbortError");
+  const { connectionId } = client;
   const link = bridge.binaryChannel();
   const hello = bridge.hello;
   if (
@@ -90,7 +92,7 @@ export function openMicSocket(
       if (status !== "connected") finish(1006);
     }),
   );
-  void bridge
+  void client
     .call("terminal.remote_mic", {
       terminal_id: terminalId,
       mode: dictate ? "dictate" : "agent",

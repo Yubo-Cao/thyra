@@ -132,8 +132,8 @@ export default {
   "Thyra user": "Thyra 用户",
   "invalid collaboration snapshot": "协作状态快照无效",
   "Another collaborator": "另一位协作者",
-  "This pane is view only. Take control to send input.":
-    "此窗格为只读。请接管控制后再发送输入。",
+  "This pane is view only. Enable input to type here.":
+    "此窗格为只读。请先启用输入。",
 
   // Workspaces and tabs
   "Tab created, but naming failed": "标签页已创建，但命名失败",

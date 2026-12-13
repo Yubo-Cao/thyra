@@ -14,7 +14,13 @@ import {
   MicOff,
   X,
 } from "lucide-react";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type MobileTerminalShortcut,
   mobileTerminalShortcutOption,
@@ -65,7 +71,7 @@ const TERMINAL_COMPOSER_SHORTCUTS_OPEN_STORAGE_KEY =
  *
  * The configurable mobile shortcut keys live at the top of the dock so the
  * composer is the single mobile control surface. The textarea only receives
- * focus when the user taps it, so opening the composer does not unexpectedly
+ * focus when the user taps it or enables input, so opening the composer does not unexpectedly
  * summon the virtual keyboard or hide other mobile controls.
  *
  * Images arrive through clipboard paste or the file picker, upload once, and
@@ -73,6 +79,7 @@ const TERMINAL_COMPOSER_SHORTCUTS_OPEN_STORAGE_KEY =
  * through an explicit Insert or Send like any other text.
  */
 export function TerminalComposer({
+  textareaRef,
   draftKey,
   shortcutRows,
   onRunShortcut,
@@ -82,6 +89,7 @@ export function TerminalComposer({
   onUploadImage,
   onError,
 }: {
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
   draftKey: string;
   shortcutRows: (MobileTerminalShortcut | null)[][];
   onRunShortcut: (shortcut: MobileTerminalShortcut) => void;
@@ -102,7 +110,6 @@ export function TerminalComposer({
         TERMINAL_COMPOSER_SHORTCUTS_OPEN_STORAGE_KEY,
       ) !== "false",
   );
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
   const focusSelectionAfterInsertRef = useRef(false);
@@ -121,7 +128,7 @@ export function TerminalComposer({
     if (shrank) textarea.style.height = "0px";
     else if (textarea.scrollHeight <= textarea.clientHeight) return;
     textarea.style.height = `${textarea.scrollHeight}px`;
-  }, [text]);
+  }, [text, textareaRef]);
 
   // Restore the shared selection after a programmatic insertion. The shared
   // value belongs to the draft key, so an upload started by an older mount can
@@ -141,7 +148,7 @@ export function TerminalComposer({
     )
       return;
     textarea.setSelectionRange(selection.start, selection.end);
-  }, [draftKey, helpOpen, text]);
+  }, [draftKey, helpOpen, text, textareaRef]);
 
   // No visualViewport lift here: app/viewport.tsx owns keyboard geometry and exposes
   // the measured inset through shared CSS variables.

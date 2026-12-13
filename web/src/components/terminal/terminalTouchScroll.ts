@@ -60,6 +60,8 @@ export class TouchScroll {
   constructor(
     private readonly scroll: (lines: number, at: Point) => void,
     private readonly frames: Frames = animationFrames,
+    /** Pixel scrolling returns the whole lines due, or null for stepped input. */
+    private readonly pixels?: (deltaY: number) => number | null,
   ) {}
 
   /** A touch is driving the scroll. */
@@ -119,12 +121,61 @@ export class TouchScroll {
   }
 
   private travel(px: number) {
+    if (!px) return;
+    const linesDue = this.pixels?.(px);
+    if (linesDue != null) {
+      this.remainder = 0;
+      if (linesDue) this.scroll(linesDue, this.at);
+      return;
+    }
     this.remainder += px;
     const lines = Math.trunc(this.remainder / TOUCH_SCROLL_LINE_PX);
     if (!lines) return;
     this.remainder -= lines * TOUCH_SCROLL_LINE_PX;
     this.scroll(lines, this.at);
   }
+}
+
+/**
+ * The read-only history overlay has its own local terminal and never sends
+ * scroll requests. Its canvas has native scrolling and touch selection off.
+ */
+export function installHistoryTouchScroll(
+  element: HTMLElement,
+  scrollLines: (lines: number) => void,
+) {
+  const controller = new AbortController();
+  const scroll = new TouchScroll(scrollLines);
+  const options = { signal: controller.signal, passive: false };
+  element.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length !== 1) return scroll.stop();
+      const at = touchPoint(event.touches);
+      scroll.begin(at.y, at, performance.now());
+    },
+    options,
+  );
+  element.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!scroll.tracking || event.touches.length !== 1) return;
+      event.preventDefault();
+      const at = touchPoint(event.touches);
+      scroll.move(at.y, at, performance.now());
+    },
+    options,
+  );
+  element.addEventListener(
+    "touchend",
+    () => scroll.release(performance.now()),
+    options,
+  );
+  element.addEventListener("touchcancel", () => scroll.stop(), options);
+  return () => {
+    controller.abort();
+    scroll.stop();
+  };
 }
 
 /**

@@ -4,17 +4,12 @@ import {
   BellRing,
   Columns2,
   Eye,
-  EyeOff,
   Globe,
-  Keyboard,
   LogOut,
   Maximize2,
   MessageSquareText,
   Minimize2,
-  MonitorCheck,
-  MousePointer2,
   Rows2,
-  Scaling,
   SquareTerminal,
   TextCursorInput,
   X,
@@ -39,7 +34,8 @@ import {
   type TerminalVoiceTyping,
   TerminalVoiceButton,
 } from "../TerminalVoiceTyping";
-import { Button } from "../ui/Button";
+import { PaneControls } from "./PaneControls";
+import { keepFocus } from "../ui/keepFocus";
 import { IconButton } from "../ui/IconButton";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Token } from "../ui/Token";
@@ -72,165 +68,13 @@ async function copyPaneId(paneId: string) {
   }
 }
 
-/** Who types into and sizes the terminal: claim, display pin, view only. */
-function PaneControl({
-  control,
-  previewMode,
-  onPreviewModeChange,
-}: {
-  control: ReturnType<typeof usePaneControl>;
-  previewMode?: TerminalPreviewMode;
-  onPreviewModeChange?: (mode: TerminalPreviewMode) => void;
-}) {
-  const { access } = control;
-  // Another device sizes this pane: offer typing here without resizing it.
-  const foreignDisplay = !!access.display && !access.display.mine;
-  const displayName = access.display?.name ?? t("another device");
-  const pinnedHere = access.display?.mine === true && access.display.pinned;
-  return (
-    <div className="pane-control" aria-label={t("Pane control")}>
-      {access.viewOnly ? (
-        <Token tone="info" icon={<Eye size={11} />}>
-          {t("Viewing")}
-        </Token>
-      ) : access.inputOnly ? (
-        <Token
-          tone="accent"
-          icon={<Keyboard size={11} />}
-          title={t("You type here; {device} keeps the pane size", {
-            device: displayName,
-          })}
-        >
-          {t("Typing")}
-        </Token>
-      ) : access.ownsLayout ? (
-        <Token
-          tone="accent"
-          icon={<MousePointer2 size={11} />}
-          title={t(
-            "You control this pane. Others watch until they take control.",
-          )}
-        >
-          {t("In control")}
-        </Token>
-      ) : null}
-      {!access.readOnly &&
-      foreignDisplay &&
-      (!access.ownsLayout || access.viewOnly) ? (
-        <Button
-          variant={access.display?.active ? "primary" : "ghost"}
-          disabled={control.busy || access.protectedUntil > Date.now()}
-          onPointerDown={preventPaneActionFocus}
-          onClick={control.typeHere}
-          title={t("Type here, keep size on {device}", {
-            device: displayName,
-          })}
-          aria-label={t("Type here, keep size on {device}", {
-            device: displayName,
-          })}
-        >
-          <Keyboard size={13} />
-          <span>{t("Type here")}</span>
-        </Button>
-      ) : null}
-      {!access.readOnly &&
-      foreignDisplay &&
-      (!access.ownsLayout || access.viewOnly || access.inputOnly) ? (
-        <Button
-          variant={
-            access.display?.active || access.inputOnly ? "ghost" : "primary"
-          }
-          disabled={control.busy || access.protectedUntil > Date.now()}
-          onPointerDown={preventPaneActionFocus}
-          onClick={control.takeControl}
-          title={t("Take control and resize here")}
-          aria-label={t("Take control and resize here")}
-        >
-          <Scaling size={13} />
-          <span>{t("Resize here")}</span>
-        </Button>
-      ) : null}
-      {!access.readOnly &&
-      !foreignDisplay &&
-      (!access.ownsLayout || access.viewOnly) ? (
-        <Button
-          disabled={control.busy || access.protectedUntil > Date.now()}
-          onPointerDown={preventPaneActionFocus}
-          onClick={control.takeControl}
-          title={
-            access.protectedUntil > Date.now()
-              ? t("Another collaborator has protected control")
-              : access.ownerName
-                ? t(
-                    "{owner} controls this pane. Take control; it stays yours for at least 15 seconds",
-                    { owner: access.ownerName },
-                  )
-                : t(
-                    "Take control of this pane; it stays yours for at least 15 seconds",
-                  )
-          }
-        >
-          <MousePointer2 size={13} />
-          <span>{t("Take control")}</span>
-        </Button>
-      ) : null}
-      {/* Viewers (and share-link guests) only watch: no pane controls. */}
-      {access.readOnly ? null : (
-        <Button
-          icon
-          aria-pressed={access.viewOnly}
-          onPointerDown={preventPaneActionFocus}
-          onClick={access.viewOnly ? control.takeControl : control.watch}
-          disabled={control.busy}
-          title={
-            access.viewOnly
-              ? t("Stop viewing and take control")
-              : t("View only: stop sending input and resizing this pane")
-          }
-          aria-label={access.viewOnly ? t("Stop viewing") : t("View only")}
-        >
-          {access.viewOnly ? <EyeOff size={14} /> : <Eye size={14} />}
-        </Button>
-      )}
-      {access.inputOnly && onPreviewModeChange ? (
-        <IconButton
-          aria-pressed={previewMode === "text"}
-          onPointerDown={preventPaneActionFocus}
-          onClick={() =>
-            onPreviewModeChange(previewMode === "text" ? "screen" : "text")
-          }
-          label={
-            previewMode === "text"
-              ? t("Show the screen preview")
-              : t("Show the last lines as text")
-          }
-          icon={<AlignLeft size={14} />}
-        />
-      ) : null}
-      {access.readOnly ? null : (
-        <IconButton
-          aria-pressed={pinnedHere}
-          disabled={control.busy || access.viewOnly}
-          onPointerDown={preventPaneActionFocus}
-          onClick={() => void control.toggleDisplayPin()}
-          label={
-            pinnedHere
-              ? t("Stop keeping this pane sized for this device")
-              : t("Display on this device: keep this pane sized for it")
-          }
-          icon={<MonitorCheck size={14} />}
-        />
-      )}
-    </div>
-  );
-}
-
 /** The pane's identity, layout control, and split/zoom/close actions. */
 export function TerminalPaneHeader({
   pane,
   paneName,
   isActivePane,
   control,
+  onEnableInput,
   remoteMicButton,
   voiceTyping,
   voiceTypingDisabledReason,
@@ -251,6 +95,7 @@ export function TerminalPaneHeader({
   isActivePane: boolean;
   /** Terminal input and size control; the agent view has neither. */
   control?: ReturnType<typeof usePaneControl>;
+  onEnableInput?: () => void;
   remoteMicButton?: ReactNode;
   voiceTyping?: TerminalVoiceTyping;
   voiceTypingDisabledReason?: string | null;
@@ -356,16 +201,27 @@ export function TerminalPaneHeader({
             {t("No history")}
           </Token>
         ) : null}
-        {control ? (
-          <PaneControl
-            control={control}
-            previewMode={previewMode}
-            onPreviewModeChange={onPreviewModeChange}
-          />
-        ) : readOnly ? (
+        {access.readOnly ? (
           <Token tone="info" icon={<Eye size={11} />}>
             {t("Viewing")}
           </Token>
+        ) : control ? (
+          <PaneControls control={control} onEnableInput={onEnableInput} />
+        ) : null}
+        {onPreviewModeChange ? (
+          <IconButton
+            aria-pressed={previewMode === "text"}
+            onMouseDown={keepFocus}
+            onClick={() =>
+              onPreviewModeChange(previewMode === "text" ? "screen" : "text")
+            }
+            label={
+              previewMode === "text"
+                ? t("Show the screen preview")
+                : t("Show the last lines as text")
+            }
+            icon={<AlignLeft size={14} />}
+          />
         ) : null}
         {agentView ? (
           <SegmentedControl

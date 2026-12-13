@@ -135,3 +135,61 @@ test("UI scale changes the Retina grid in a fixed-size terminal viewport", async
     }
   }
 });
+
+test("repeated fits preserve canvas pixels and links until the physical grid changes", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const viewport = { devicePixelRatio: 2 };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: viewport,
+  });
+  try {
+    const grid = { cols: 80, rows: 24, dpr: 2, cellW: 16, cellH: 32 };
+    const screen = {
+      width: 1280,
+      height: 768,
+      style: { removeProperty() {}, width: "", height: "" },
+    };
+    let clears = 0;
+    let invalidations = 0;
+    const engine = Object.assign(Object.create(TerminalEngine.prototype), {
+      screen,
+      cols: 80,
+      rows: 24,
+      stateGeneration: 0,
+      host: { grid: () => grid },
+      proposeSize: () => ({ cols: 80, rows: 24 }),
+      links: { refresh: () => invalidations++ },
+      resizeEmitter: { fire: () => {} },
+      runtime: {
+        interaction: {
+          resize(cols: number, rows: number) {
+            clears++;
+            Object.assign(grid, { cols, rows, dpr: viewport.devicePixelRatio });
+            screen.width = cols * grid.cellW;
+            screen.height = rows * grid.cellH;
+          },
+        },
+      },
+    }) as TerminalEngine;
+    engine.fit();
+    engine.resize(80, 24);
+    engine.fit();
+    expect(screen.style.width).toBe("640px");
+    expect(clears).toBe(0);
+    expect(invalidations).toBe(0);
+    grid.cellW = 17;
+    engine.fit();
+    expect(clears).toBe(1);
+    viewport.devicePixelRatio = 1;
+    engine.resize(80, 24);
+    expect(clears).toBe(2);
+    engine.resize(90, 24);
+    engine.resize(90, 24);
+    expect(clears).toBe(3);
+    expect(invalidations).toBe(1);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "window", original);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});

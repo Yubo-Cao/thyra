@@ -3,10 +3,10 @@
  * types into it (the holder of the pane's collaboration claim).
  *
  * A display owner is recorded when a browser pins a pane to its screen
- * ("Display on this device") or takes control and resizes it here. While a
+ * ("Resize here") or takes the display here. While a
  * pane has one, the terminal bridge ignores resize, focus, and
  * attach sizes from every other device, and their input no longer claims
- * Herdr's size ownership. Panes without one keep the browser-side rules.
+ * Herdr's size ownership. Otherwise the stream chooses a sizing viewer.
  *
  * A pin belongs to the device: another tab or a reload of the same device
  * keeps it, and it survives the device going idle, until the device unpins or
@@ -34,6 +34,7 @@ type OwnerRecord = {
   deviceKey: string;
   pinned: boolean;
   since: number;
+  order: number;
 };
 
 const MAX_PANE_ID_LENGTH = 256;
@@ -56,6 +57,7 @@ export function createDisplayOwnership(
 ) {
   const now = () => options.now?.() ?? Date.now();
   const owners = new Map<string, OwnerRecord>();
+  let claimOrder = 0;
 
   const list = (): DisplayOwner[] =>
     Array.from(owners, ([paneId, owner]) => ({
@@ -65,12 +67,27 @@ export function createDisplayOwnership(
       since_unix_ms: owner.since,
     })).sort((a, b) => a.pane_id.localeCompare(b.pane_id));
 
-  const changed = () => options.onChange?.(list());
+  const listeners = new Set<() => void>();
+  const changed = () => {
+    options.onChange?.(list());
+    for (const listener of listeners) listener();
+  };
 
   return {
+    /** The bridge may need a new sizing viewer when a display expires. */
+    onChange(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
     /** Whether any pane has a display owner; enforcement is skipped otherwise. */
     active(): boolean {
       return owners.size > 0;
+    },
+
+    /** Within a split tab, its most recent explicit display request wins. */
+    priority(paneId: string): number {
+      return owners.get(paneId)?.order ?? 0;
     },
 
     owner(paneId: string): DisplayOwner | null {
@@ -87,18 +104,6 @@ export function createDisplayOwnership(
 
     list,
 
-    /** `authorize` without following a pinned device to a newer page. */
-    permits(paneId: string | null, who: SocketIdentity | null): boolean {
-      if (!paneId) return true;
-      const owner = owners.get(paneId);
-      if (!owner) return true;
-      return (
-        !!who &&
-        (owner.participantId === who.participantId ||
-          owner.deviceKey === who.deviceKey)
-      );
-    },
-
     /**
      * Whether `who` may size (resize, focus, attach at its viewport, claim
      * Herdr's size owner by typing) the pane. Panes without an owner, and
@@ -110,13 +115,11 @@ export function createDisplayOwnership(
       if (!owner) return true;
       if (!who) return false;
       if (owner.participantId === who.participantId) return true;
-      if (owner.deviceKey !== who.deviceKey) return false;
+      if (!owner.pinned || owner.deviceKey !== who.deviceKey) return false;
       // A reload or another tab of the pinned device: follow its newest page
       // so browsers see which participant now displays the pane.
-      if (owner.pinned) {
-        owner.participantId = who.participantId;
-        changed();
-      }
+      owner.participantId = who.participantId;
+      changed();
       return true;
     },
 
@@ -136,6 +139,7 @@ export function createDisplayOwnership(
         participantId: who.participantId,
         deviceKey: who.deviceKey,
         pinned,
+        order: ++claimOrder,
         since:
           previous && previous.deviceKey === who.deviceKey
             ? previous.since

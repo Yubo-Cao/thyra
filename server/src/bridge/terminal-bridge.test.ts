@@ -22,7 +22,7 @@ test("a view-only join preserves the existing stream size and still receives a f
   const viewer = {} as ServerWebSocket<unknown>;
   const ownerMessages: string[] = [];
   const viewerMessages: string[] = [];
-  let holder: string | null = null;
+  const display = createDisplayOwnership();
   const bridge = createTerminalBridge({
     clientSocketPath: socketPath,
     lookupPaneId: async () => "p1",
@@ -30,7 +30,7 @@ test("a view-only join preserves the existing stream size and still receives a f
       ws === owner
         ? { participantId: "web-owner", deviceKey: "device:owner" }
         : { participantId: "web-viewer", deviceKey: "device:viewer" },
-    claimHolder: () => holder,
+    displayOwnership: display,
     safeSend: (ws, payload) => {
       (ws === owner ? ownerMessages : viewerMessages).push(payload);
       return true;
@@ -56,8 +56,7 @@ test("a view-only join preserves the existing stream size and still receives a f
     const joined = await waitForTerminalFrame(viewerMessages);
     expect(joined.width).toBe(100);
     expect(joined.follow).toBe(true);
-    // The owner opened the unclaimed pane, so it sizes it; the viewer's
-    // window does not, until the viewer holds the pane's claim.
+    // Only an explicit display transfer moves the size.
     viewerMessages.length = 0;
     await bridge.handleTerminalRpc(viewer, "control", "terminal.resize", {
       terminal_id: "t1",
@@ -70,7 +69,10 @@ test("a view-only join preserves the existing stream size and still receives a f
         .find((m) => m.id === "control")?.result,
     ).toEqual({ ok: true, skipped: true, reason: "follow" });
     expect(ownerMessages).toHaveLength(0);
-    holder = "web-viewer";
+    await bridge.handleTerminalRpc(viewer, "display", "terminal.display", {
+      pane_id: "p1",
+      action: "take",
+    });
     await bridge.handleTerminalRpc(viewer, "control", "terminal.resize", {
       terminal_id: "t1",
       cols: 80,
@@ -98,7 +100,6 @@ test("joining an unclaimed pane follows its sizer until the sizer leaves", async
       ws === owner
         ? { participantId: "web-owner", deviceKey: "device:owner" }
         : { participantId: "web-joiner", deviceKey: "device:joiner" },
-    claimHolder: () => null,
     safeSend: (ws, payload) => {
       inbox.get(ws)!.push(payload);
       return true;
@@ -156,7 +157,10 @@ describe("display owner enforcement", () => {
     const tracker = {
       events: [] as string[],
     };
-    const socketPath = await startEndpointServer({ tracker });
+    const socketPath = await startEndpointServer({
+      tracker,
+      inputGeometry: true,
+    });
     const ipad = {} as ServerWebSocket<unknown>;
     const phone = {} as ServerWebSocket<unknown>;
     const messages = new Map<ServerWebSocket<unknown>, string[]>([
@@ -173,7 +177,9 @@ describe("display owner enforcement", () => {
           ? { participantId: "web-ipad", deviceKey: "device:ipad" }
           : { participantId: "web-phone", deviceKey: "device:phone" },
       safeSend: (ws, payload) => {
-        messages.get(ws)!.push(payload);
+        const inbox = messages.get(ws) ?? [];
+        inbox.push(payload);
+        messages.set(ws, inbox);
         return true;
       },
       clientLabel: () => "test",
@@ -200,11 +206,209 @@ describe("display owner enforcement", () => {
       inbox.length = 0;
       return (await waitForTerminalFrame(inbox)).width;
     };
-    return { bridge, display, tracker, ipad, phone, call, frameWidth };
+    const frames = (ws: ServerWebSocket<unknown>) =>
+      messages
+        .get(ws)!
+        .map((line) => JSON.parse(line).terminal)
+        .filter(Boolean);
+    return { bridge, display, tracker, ipad, phone, call, frameWidth, frames };
   }
 
+  test("concurrent viewers get the right geometry and follow flag from frame one", async () => {
+    const { bridge, ipad, phone, call, frames } = await setup();
+    try {
+      const terminal = { terminal_id: "t1", frame_delta: true };
+      await Promise.all([
+        call(ipad, "terminal.attach", { ...terminal, cols: 120, rows: 40 }),
+        call(phone, "terminal.attach", { ...terminal, cols: 45, rows: 30 }),
+      ]);
+      expect(frames(ipad)[0]).toMatchObject({ width: 120, height: 40 });
+      expect(frames(ipad)[0].follow).toBeUndefined();
+      expect(frames(phone)[0]).toMatchObject({
+        width: 120,
+        height: 40,
+        follow: true,
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("one live tab drives a device pin until it transfers or closes", async () => {
+    const identities = new Map<ServerWebSocket<unknown>, string>();
+    const { bridge, ipad, phone, display, call, frames } = await setup({
+      socketIdentity: (ws) => ({
+        participantId: identities.get(ws)!,
+        deviceKey: "same-device",
+      }),
+    });
+    identities.set(ipad, "web-first");
+    identities.set(phone, "web-second");
+    try {
+      const viewport = { terminal_id: "t1", cols: 100, rows: 30 };
+      const narrow = { ...viewport, cols: 45 };
+      const pin = { pane_id: "p1", action: "pin" };
+      await call(ipad, "terminal.attach", viewport);
+      await call(ipad, "terminal.display", pin);
+      await call(phone, "terminal.attach", narrow);
+      expect(display.owner("p1")?.participant_id).toBe("web-first");
+      expect(frames(phone).at(-1)).toMatchObject({ width: 100, follow: true });
+      expect(await call(phone, "terminal.resize", narrow)).toMatchObject({
+        skipped: true,
+      });
+      await call(phone, "terminal.display", pin);
+      await call(phone, "terminal.resize", viewport);
+      expect(frames(ipad).at(-1)?.follow).toBe(true);
+      expect(await call(ipad, "terminal.resize", narrow)).toMatchObject({
+        skipped: true,
+      });
+      await call(phone, "terminal.detach", viewport);
+      expect(display.owner("p1")?.participant_id).toBe("web-first");
+      expect(frames(ipad).at(-1)?.follow).toBeUndefined();
+      expect(await call(ipad, "terminal.resize", viewport)).toEqual({
+        ok: true,
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("a queued focus cannot restore the old display after a transfer", async () => {
+    const { bridge, display, ipad, phone, call, tracker } = await setup();
+    try {
+      const terminal = { terminal_id: "t1", cols: 80, rows: 24 };
+      await call(ipad, "terminal.attach", terminal);
+      await call(phone, "terminal.attach", terminal);
+      tracker.events.length = 0;
+      const pending = call(ipad, "terminal.focus", terminal);
+      display.claim(
+        "p1",
+        { participantId: "web-phone", deviceKey: "device:phone" },
+        true,
+      );
+      expect(await pending).toMatchObject({ skipped: true });
+      await call(phone, "terminal.resize", terminal);
+      await call(phone, "terminal.focus", terminal);
+      expect(tracker.events).toEqual(["pane.focus"]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test("an unpinned follower types without claiming geometry or focusing the tab", async () => {
+    const { bridge, tracker, ipad, phone, call } = await setup();
+    try {
+      const terminal = { terminal_id: "t1" };
+      await call(ipad, "terminal.attach", { ...terminal, cols: 120, rows: 40 });
+      await call(phone, "terminal.attach", { ...terminal, cols: 45, rows: 30 });
+      tracker.events.length = 0;
+      expect(await call(phone, "terminal.focus", terminal)).toMatchObject({
+        skipped: true,
+      });
+      await call(phone, "terminal.input", { ...terminal, data: btoa("x") });
+      await call(phone, "terminal.key", {
+        ...terminal,
+        keys: [{ key: "Enter" }],
+      });
+      await call(phone, "terminal.scroll", { ...terminal, source: "page-key" });
+      expect(
+        await call(phone, "terminal.resize", {
+          ...terminal,
+          cols: 45,
+          rows: 30,
+        }),
+      ).toMatchObject({ skipped: true });
+      await call(ipad, "terminal.key", {
+        ...terminal,
+        keys: [{ key: "Enter" }],
+      });
+      // An endpoint request is ordered after all the preceding input.
+      await call(ipad, "terminal.focus", terminal);
+      expect(tracker.events).toEqual([
+        "geometry:false",
+        "input",
+        "input",
+        "input",
+        "geometry:true",
+        "input",
+        "pane.focus",
+      ]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  test.each([false, true])(
+    "equal-sized transfers signal both quiet viewers without a resize (delta=%s)",
+    async (frame_delta) => {
+      const { bridge, tracker, display, ipad, phone, call, frames } =
+        await setup();
+      try {
+        const viewport = {
+          terminal_id: "t1",
+          cols: 100,
+          rows: 30,
+          frame_delta,
+        };
+        await call(ipad, "terminal.attach", viewport);
+        await call(phone, "terminal.attach", viewport);
+        expect(frames(phone).at(-1)?.follow).toBe(true);
+        tracker.events.length = 0;
+        await call(phone, "terminal.display", {
+          pane_id: "p1",
+          action: "take",
+        });
+        await call(phone, "terminal.resize", viewport);
+        expect(frames(phone)).toHaveLength(2);
+        expect(frames(phone).at(-1)?.follow).toBeUndefined();
+        expect(frames(ipad).at(-1)?.follow).toBe(true);
+        await call(phone, "terminal.resize", viewport);
+        await call(phone, "terminal.focus", viewport);
+        expect(frames(phone)).toHaveLength(2);
+        expect(frames(ipad)).toHaveLength(2);
+        expect(tracker.events).toEqual(["pane.focus"]);
+        await call(phone, "terminal.detach", viewport);
+        expect(frames(ipad)).toHaveLength(2);
+        display.forgetParticipant("web-phone");
+        expect(frames(ipad)).toHaveLength(3);
+        expect(frames(ipad).at(-1)?.follow).toBeUndefined();
+      } finally {
+        bridge.dispose();
+      }
+    },
+  );
+
+  test("handoff skips a blocked viewer even if it is the most recent attachment", async () => {
+    const { bridge, ipad, phone, call, frames } = await setup();
+    try {
+      const viewport = { terminal_id: "t1", cols: 100, rows: 30 };
+      const blocked = {} as ServerWebSocket<unknown>;
+      await call(ipad, "terminal.attach", viewport);
+      await call(phone, "terminal.attach", viewport);
+      let writable = true;
+      await bridge.handleTerminalRpc(
+        blocked,
+        "watch",
+        "terminal.attach",
+        viewport,
+        undefined,
+        undefined,
+        () => writable,
+      );
+      writable = false;
+      await call(ipad, "terminal.detach", viewport);
+      expect(frames(phone).at(-1)?.follow).toBeUndefined();
+      expect(await call(phone, "terminal.resize", viewport)).toEqual({
+        ok: true,
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
   test("only the display owner sizes a pane; other devices follow its size", async () => {
-    const { bridge, tracker, ipad, phone, call, frameWidth } = await setup();
+    const { bridge, tracker, ipad, phone, call, frameWidth, frames } =
+      await setup();
     try {
       await call(ipad, "terminal.attach", {
         terminal_id: "t1",
@@ -241,14 +445,15 @@ describe("display owner enforcement", () => {
       await Bun.sleep(20);
       expect(tracker.events).not.toContain("resize");
 
-      // "Take control and resize here" moves the display to the phone.
+      // "Resize here" moves the display to the phone.
       await call(phone, "terminal.display", { pane_id: "p1", action: "take" });
       await call(phone, "terminal.resize", {
         terminal_id: "t1",
         cols: 45,
         rows: 30,
       });
-      expect(await frameWidth(ipad)).toBe(45);
+      expect(tracker.events).toEqual(["resize", "pane.focus"]);
+      expect(frames(ipad).at(-1)).toMatchObject({ width: 45, follow: true });
       expect(
         await call(ipad, "terminal.resize", {
           terminal_id: "t1",
@@ -264,7 +469,7 @@ describe("display owner enforcement", () => {
         cols: 120,
         rows: 40,
       });
-      expect(await frameWidth(phone)).toBe(120);
+      expect(frames(phone).at(-1)).toMatchObject({ width: 120, follow: true });
       await call(ipad, "terminal.display", {
         pane_id: "p1",
         action: "release",
@@ -536,6 +741,7 @@ function clipboardFrame(data: string) {
 async function startEndpointServer(
   options: {
     tracker?: ServerTracker;
+    inputGeometry?: boolean;
     /** Sent back as an OSC 52 clipboard after pane input. */
     clipboardData?: string;
     /** Sent back as an OSC 52 clipboard after a resize. */
@@ -587,7 +793,7 @@ async function startEndpointServer(
               input_codec: "shell.input.semantic.v1",
               blob_codec: "shell.blob.v1",
               methods: ["pane.focus", "pane.scroll"],
-              capabilities: [],
+              capabilities: options.inputGeometry ? ["input_geometry"] : [],
             }),
           );
           socket.write(
@@ -600,6 +806,8 @@ async function startEndpointServer(
         } else if (variant === 15) {
           reader.string(); // boot_id
           const request = JSON.parse(reader.string());
+          if (options.inputGeometry)
+            options.tracker?.events.push(request.method);
           const w = new BinWriter();
           w.variant(18);
           w.string("boot-1");
@@ -626,6 +834,13 @@ async function startEndpointServer(
           );
         } else if (variant === 18) {
           options.tracker?.events.push(reader.bool() ? "focus" : "blur");
+        } else if (
+          variant === 20 &&
+          reader.string() === "endpoint.input-geometry.v1"
+        ) {
+          options.tracker?.events.push(
+            `geometry:${JSON.parse(reader.string()).claims_geometry}`,
+          );
         }
       }
     });
@@ -711,22 +926,15 @@ describe("terminal bridge sharing", () => {
         terminal_id: "t1",
         cols: 100,
         rows: 30,
-        preserve_size: true,
       });
       await Bun.sleep(50);
       expect(await events(0)).toEqual([]);
 
-      // Typing there hands the stream that device's colors, then back.
+      // Typing from a follower must not trigger a theme change and refocus.
       const input = { terminal_id: "t1", data: btoa("x") };
       await bridge.handleTerminalRpc(phone, "input", "terminal.input", input);
-      expect(await events(4)).toEqual(["theme:dark", "blur", "focus", "input"]);
       await bridge.handleTerminalRpc(desktop, "input", "terminal.input", input);
-      expect(await events(4)).toEqual([
-        "theme:light",
-        "blur",
-        "focus",
-        "input",
-      ]);
+      expect(await events(2)).toEqual(["input", "input"]);
 
       // The driving device's own switch applies; it leaving hands over.
       await bridge.handleTerminalRpc(
@@ -1316,12 +1524,10 @@ test("drops held frames for every viewer when an attach resizes the shared termi
       return true;
     },
     dropCoalesced: (ws, coalesceKey) => drops.push({ ws, coalesceKey }),
-    // The second viewer holds the pane's claim, so its attach sizes it.
     socketIdentity: (ws) =>
       ws === second
         ? { participantId: "web-second", deviceKey: "device:second" }
         : { participantId: "web-first", deviceKey: "device:first" },
-    claimHolder: () => "web-second",
     clientLabel: () => "test",
     markRpcError: () => undefined,
   });
@@ -1330,6 +1536,7 @@ test("drops held frames for every viewer when an attach resizes the shared termi
       terminal_id: "term_1",
       cols: 100,
       rows: 30,
+      preserve_size: true,
     });
     await waitForTerminalFrame(messages);
     drops.length = 0;
@@ -1481,11 +1688,14 @@ describe("terminal frame fanout", () => {
   });
 
   async function fanout() {
-    // One participant holding the claim in every window, so each attach
-    // sizes the stream and the small viewports are clipped, not followed.
+    // A single pinned device, so each attach may size the stream and the
+    // small viewports are clipped rather than followed.
+    const display = createDisplayOwnership();
+    const device = { participantId: "web-a", deviceKey: "d" };
+    display.claim("p1", device, true);
     const harness = offlineBridge({
-      socketIdentity: () => ({ participantId: "web-a", deviceKey: "d" }),
-      claimHolder: () => "web-a",
+      displayOwnership: display,
+      socketIdentity: () => device,
     });
     const full = {} as ServerWebSocket<unknown>;
     const fullDelta = {} as ServerWebSocket<unknown>;

@@ -26,7 +26,7 @@ import type { WorkspaceRole } from "../accounts/store";
  *   to the caller's workspaces.
  * - `writer` marks single-writer pane control: only the pane's claim holder
  *   may send input (`input`, which also claims an unclaimed pane) or change
- *   the pane's size and focus (`control`).
+ *   its size, focus and private shell subscriptions (`control`).
  */
 
 export type RpcClass = "read" | "write" | "admin" | "dangerous";
@@ -351,9 +351,11 @@ export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   "pane.focus_direction": herdr(write(r.pane)),
   "pane.send_input": herdr(write(r.pane, { writer: "input" })),
   "shell.submit": write(r.pane, { writer: "input" }),
-  "shell.history": write(r.pane, { writer: "input" }),
-  "shell.complete": write(r.pane, { writer: "input" }),
-  "shell.subscribe": write(r.pane, { writer: "input" }),
+  // Opening the shell editor subscribes and preloads history. Require the
+  // writer's access but do not claim the pane until the user sends input.
+  "shell.history": write(r.pane, { writer: "control" }),
+  "shell.complete": write(r.pane, { writer: "control" }),
+  "shell.subscribe": write(r.pane, { writer: "control" }),
   "pane.send_text": herdr(write(r.pane, { writer: "input" })),
   "pane.send_key": herdr(write(r.pane, { writer: "input" })),
   "pane.send_keys": herdr(write(r.pane, { writer: "input" })),

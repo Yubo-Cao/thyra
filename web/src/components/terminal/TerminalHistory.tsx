@@ -7,6 +7,7 @@ import { t } from "../../i18n";
 import { terminalHyperlinkUrl } from "../../terminalLinks";
 import { Button } from "../ui/Button";
 import { applyTerminalFollowScale } from "./terminalSession";
+import { installHistoryTouchScroll } from "./terminalTouchScroll";
 
 /** Herdr's pane.read returns at most this many lines. */
 const HISTORY_LINES = 1000;
@@ -114,9 +115,13 @@ export function TerminalHistory({
       move();
     };
     element.addEventListener("keydown", onKey);
+    const stopTouch = installHistoryTouchScroll(element, (lines) => {
+      if (ready) term.scrollLines(lines);
+    });
     return () => {
       disposed = true;
       element.removeEventListener("keydown", onKey);
+      stopTouch();
       scrolled.dispose();
       term.dispose();
     };

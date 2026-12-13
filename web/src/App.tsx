@@ -194,6 +194,7 @@ export default function App() {
         mobile={mobile}
         sidebarHidden={shell.sidebarHidden}
         onToggleSidebar={shell.toggleSidebar}
+        onSearchPanes={s.panes.length ? paneJump.openSearch : undefined}
         resourceUiKey={resourceUiKey}
         startupReady={startupReady}
         configuration={configuration}

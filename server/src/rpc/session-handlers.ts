@@ -99,6 +99,7 @@ function terminal(ctx: ConnectionRpcContext) {
     params ?? {},
     requestIsCurrent,
     roles ? (result) => filterDisplayOwners(result, roles, scope) : undefined,
+    ctx.authorization.canSizeTerminal,
   );
 }
 

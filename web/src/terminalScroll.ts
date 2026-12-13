@@ -229,10 +229,9 @@ export function terminalCellAtPoint(
 ) {
   const element = term.element;
   if (!element || term.cols <= 0 || term.rows <= 0) return {};
-  let { left, top, width, height } = element.getBoundingClientRect();
-  if (term.screenBounds) {
-    ({ left, top, width, height } = term.screenBounds());
-  } else {
+  let { left, top, width, height } =
+    term.screenBounds?.() ?? element.getBoundingClientRect();
+  if (!term.screenBounds) {
     const style = window.getComputedStyle(element);
     const px = (value: string) => Number.parseFloat(value) || 0;
     left += px(style.paddingLeft);

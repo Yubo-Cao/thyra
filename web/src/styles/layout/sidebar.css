@@ -23,6 +23,39 @@
   overflow: hidden;
 }
 
+/* Use a single navigation rhythm across workspaces and agent rows. */
+:where(html:not([data-layout="mobile"])) .sidebar {
+  --ui-row-height: 32px;
+  background: color-mix(in srgb, var(--shell-panel) 94%, var(--text) 6%);
+}
+
+:where(html:not([data-layout="mobile"])) .sidebar .panel-head h2 {
+  color: var(--text-strong);
+  font-size: var(--ui-font-size);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+:where(html:not([data-layout="mobile"]))
+  .sidebar
+  :is(.workspace-tree-content, .agents-list) {
+  margin-inline: 6px;
+}
+
+:where(html:not([data-layout="mobile"]))
+  .sidebar
+  :is(.tree-row.is-focused, .agent-row.is-selected) {
+  box-shadow: inset 3px 0 var(--accent);
+  background: var(--accent-soft);
+}
+
+:where(html:not([data-layout="mobile"]))
+  .sidebar
+  .tree-row.is-focused.has-active-agent {
+  background: transparent;
+  box-shadow: none;
+}
+
 /* Keep mobile styling in sync with the saved layout and URL override. */
 :where(html[data-layout="mobile"]) {
   .sidebar {

@@ -264,6 +264,10 @@ requests and invalidates clipboard ownership.
   Scrolling back to the bottom, Escape, End, or **Back to live** closes it; the live stream never stops.
 - Mouse cells are zero-based and pane-local. Only an in-pane press owns a drag;
   subsequent positions clamp to edges. Reporting changes/closure cancel ownership.
+- Smooth scrolling tracks pixel offsets from the wheel, touch drags and momentum
+  in the same animation loop. It accounts for the scale of a mirrored terminal,
+  translates the live canvas between row updates, and fills exposed edges from
+  cached history. A full-screen app can keep a stationary prompt below the moving rows.
 - History scrolling coalesces wheel intent while awaiting RPC and viewport
   feedback, without blocking other commands. No-op replies need no repaint.
   Completed movement is not rebased by history growth; external viewport changes
@@ -319,7 +323,10 @@ newest frame's content revision and scroll offset, and the answer stands for the
 named frame only if every row it depends on (the regions, plus the row beside an
 edge they touch) shows the same text and targets in both frames. Coordinates are
 zero-based **cropped-pane display cells**, never surface origins or CSS pixels.
-Hover probes are bounded and independently timed out; hover never activates.
+Hover probes are bounded and independently timed out. Hover never activates.
+The bridge sends `pane.link.resolve` and history `pane.scroll` through the
+Herdr control socket. Sending either through the pane's endpoint shell can
+make that shell the tab's geometry controller on a simple mouse move or swipe.
 
 Herdr 0.9.1's `pane.link.resolve` returns inclusive visible regions, not URLs.
 Thyra reconstructs complete HTTP(S) targets, including wrapped/wide cells,
@@ -345,7 +352,8 @@ reads never fall back to URL-looking labels.
 
 The connection-scoped `shell.submit`, `shell.history`, `shell.complete`, and
 `shell.subscribe` RPCs require the same pane write and input-writer authority as
-`pane.send_input`. Types live in `shared/shell.ts`. `shell.subscribe {pane_id,
+`pane.send_input`. Only `shell.submit` claims an idle pane. Opening the editor,
+reading history and requesting completions leave the claim alone. Types live in `shared/shell.ts`. `shell.subscribe {pane_id,
 enabled?: boolean}` returns a `ShellInputState` snapshot; subscribed sockets
 receive `{event: "shell.state", data: ShellInputState}` in the usual connection
 envelope. Delivery rechecks current grants and claims. No command or history
@@ -887,31 +895,35 @@ Presence reports include the active workspace, tab, and pane.
 Who a participant is (person and device) is decided by the bridge, not the page; see [collaborator identity](#collaborator-identity).
 
 Browsers group presence by person and list each person's devices ("Yubo · iphone, liveopt"); every tab or browser context of one device collapses into that device.
-Sidebar pane rows and the phone tab sheet show one avatar per person looking at the pane (this page excluded, hidden pages ignored, real Herdr TUI clients included) and mark the holder of the pane's layout claim with an accent ring and keyboard badge.
+Sidebar pane rows and the phone tab sheet show one avatar per person looking at the pane (this page excluded, hidden pages ignored, real Herdr TUI clients included) and mark the holder of the pane's input claim with an accent ring and keyboard badge.
 These are derived in the browser from the presence snapshot, which the bridge already forwards at most once per second, so they add no traffic.
 
 Focus changes skip that throttle: when a page's workspace, tab, pane, or visibility changes, the bridge sends a `collaboration.focus` event with only those ids at once, and browsers patch their latest snapshot.
 The bridge overlays the latest forwarded focus on every snapshot it sends, so a throttled snapshot never moves an avatar back.
 A closed socket leaves its participants at once instead of waiting for the 45-second lease, unless the page already reconnected on another socket.
 
-Pane claims are exclusive per pane, not per Herdr session. The bridge shares one
-render stream for a terminal among all watching browsers. One writer at a time:
-`Take control` claims the pane with a 15-second takeover protection, typing into
-an unclaimed pane claims it, and the bridge refuses input, resizing and focus
-from anyone else ([single writer](#trust-boundary)). Non-owners preserve an existing shared terminal's
-dimensions on attachment.
-The bridge enforces the size side itself, whatever the page asks: without a display owner (below), only the claim holder's page sizes a stream; on an unclaimed pane, its **sizer** does, the page that opened the stream or last sized it.
-Any other page's `terminal.attach` joins at the stream's size and its `terminal.resize` is skipped (`reason: "follow"`), so opening a pane someone else watches never resizes it, even before the page has the presence snapshot.
-Frames to such a page carry `follow: true`, and the page mirrors their size scaled to fit; taking the claim (typing, **Take control**) ends following and sizes the pane for that viewport.
-When the sizer detaches, the most recent remaining viewer that may size the stream becomes the sizer; its frames stop saying `follow`, and its page refits and resizes. Pane viewing mode blocks local keyboard, IME, paste,
-composer, focus, and resize commands while allowing explicit history scrolling;
-it is a browser-local preference, and it is on whenever another person holds the
-pane or the caller is a viewer of the workspace.
+Pane claims are exclusive per pane. **Input** claims the pane with a 15-second
+takeover protection. The first write to an unclaimed pane also claims it.
+The bridge applies [single writer](#trust-boundary) checks to input and
+control operations. A different person's claim blocks edits, resizing and
+focus. Releasing input mutes keyboard, mouse, paste, composer and microphone
+input locally while preserving history scrolling and any display pin.
 
 ### Display owner and input owner
 
-Who sizes a pane (its **display owner**) is separate from who types into it (the holder of its claim, the **input owner**).
-`terminal.display { pane_id, action }` records the display owner in the bridge: `pin` ("Display on this device") binds it to the calling device, so other tabs and reloads of that device keep it and it outlives the device going idle; `take` ("Resize here") binds it to the calling page until that participant leaves or its lease expires; `release` (owning device only) removes it.
+The first eligible viewer of a shared terminal sizes its stream. The bridge
+keeps this choice across input changes. Another viewer's `terminal.attach`
+joins at the stream's current size and `terminal.resize` is skipped with
+`reason: "follow"`. When the sizing viewer leaves, an eligible remaining
+viewer can inherit the stream and fit its viewport. A change of viewer at
+unchanged dimensions replays the new follow flag even on a quiet terminal.
+
+**Resize here** uses `terminal.display { pane_id, action }` to override that
+default. `pin` binds the display to the calling device across reloads. One
+page drives a pin at a time. Other tabs on that device mirror the active
+page until it closes or a tab explicitly moves the pin. `release` removes
+the device's pin. The protocol also supports `take` for page ownership until
+the participant leaves or its lease expires.
 Records are per connection runtime, live in bridge memory, and are announced at once as `collaboration.display` events and as `display_owners` on every presence snapshot, carrying pane, participant, pinned flag, and time, never device keys.
 
 While a pane has a display owner, the bridge enforces it for every other device regardless of what the page asks:
@@ -921,13 +933,19 @@ While a pane has a display owner, the bridge enforces it for every other device 
 - Followers always receive the whole surface at the shared size; after the owner resizes, every follower's viewport moves with it.
 - Their input tells Herdr not to claim size ownership (below).
 
-Panes without a display owner keep the claim-based browser rules above.
-In the browser, a device that may not size the pane mirrors the shared size and scales the terminal down to fit; its pinch zoom magnifies and pans that scaled view and never sends a resize, while a device that sizes the pane refits it once when the pinch ends.
-The claim holder of a pane another device displays is input-only: it opens the composer, previews at one frame per second (`min_frame_interval_ms: 1000`), or pauses frames and polls `terminal.preview_text` (last 60 lines, every 1.5 s while visible) for a text preview; the bridge reads it with Herdr `pane.read` in ANSI format and strips ANSI, so the page never picks read parameters that could replay input.
-"Type here, keep size on {device}" claims the pane without touching the display; "Take control and resize here" also takes it.
+Mirrors receive live frames with `follow: true` and scale the shared grid to
+fit. Pinch zoom magnifies and pans the mirror locally. A sizing page refits
+once at the end of a pinch. The input owner on a mirror can switch to a text
+preview that pauses frames and polls `terminal.preview_text` for the last 60
+lines every 1.5 seconds while visible. The bridge strips ANSI from Herdr's
+passive `pane.read` snapshot.
 
-Herdr decides which of its clients sizes a tab: pane input, focus, and navigation from a shell make it Herdr's foreground client and the tab's geometry controller.
-Thyra's bridge shares one endpoint shell per terminal among all browsers, so this matters only when a native Herdr TUI views the same tab.
+Herdr selects a geometry controller per tab. Thyra shares one endpoint
+shell per terminal among all browsers. Within a split tab, the most recent
+explicit display choice sets the physical size. Otherwise the latest live
+sizing viewport supplies it. After verifying that both panes share a tab,
+the bridge routes cursor focus through that shell. It synchronizes the
+shell's adopted surface before promotion and skips focus from followers.
 Herdr builds advertising the `input_geometry` endpoint capability accept `input_claims_geometry` in the hello and an `endpoint.input-geometry.v1` control (`{"claims_geometry": bool}`), ordered with pane input on the same socket.
 The bridge sends the control only when the value changes: `false` before input from a device that may not size the pane, `true` before the display owner's.
 Older Herdr ignores both, and such input moves Herdr's size owner to Thyra's shell as before.
@@ -936,7 +954,7 @@ The bridge first forwards `collaboration.*` calls to the Herdr control socket.
 Herdr versions without that API return an unknown-method response, which selects
 a bridge-local lease map with the same response shape. If a stock direct client
 or another bridge already controls the terminal, the browser falls back to
-observe mode and does not evict it until the user chooses **Take control**.
+observe mode and does not evict it until the user chooses **Input**.
 
 Herdr lists every client-socket shell as a `tui:<client id>` participant, including the bridge's own endpoint shells (terminal sessions).
 Herdr does not tell a shell its id, so the bridge brackets each of its handshakes with `collaboration.list` calls and records the new `tui:` id; a window claims ids only when there are no more of them than its concurrent bridge handshakes, so a real client attaching at the same moment stays visible.

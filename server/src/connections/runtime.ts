@@ -378,6 +378,8 @@ export function createLegacyConnectionRuntime(args: {
     formatError: sanitizeConnectionError,
     clientSocketPath,
     ownShellClients,
+    callPaneView: (method, params, timeoutMs) =>
+      herdr.call(method, params, timeoutMs),
     surfaceCodecsEnabled: async () =>
       terminalSurfaceCodecsEnabled(await readGuiSettings(), identity.id),
     createEmptyWorkspace: createEmptyWorkspaceCreator(
@@ -403,7 +405,6 @@ export function createLegacyConnectionRuntime(args: {
     markRpcError: args.markRpcError,
     displayOwnership,
     socketIdentity: args.socketIdentity,
-    claimHolder: (paneId) => claims.get(paneId)?.participantId ?? null,
     readPaneHistory: async (paneId, lines) => {
       // ANSI keeps Herdr on its passive snapshot path (see readPaneText).
       const result = await herdr.call(

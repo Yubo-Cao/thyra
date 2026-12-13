@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import {
-  inputTakeoverMode,
   paneControlClient,
   paneControlState,
   type PaneControlState,
@@ -37,7 +36,7 @@ test("control is pane-specific, exclusive, expires, and does not grant input in 
   // One writer: another person's claim blocks input and resizing here.
   expect(paneControlState(snapshot, "p1", "bob", false, 200)).toMatchObject({
     viewOnly: true,
-    ownsLayout: false,
+    ownsInput: false,
     canResize: false,
     ownerName: "Alice",
     protectedUntil: 250,
@@ -46,8 +45,8 @@ test("control is pane-specific, exclusive, expires, and does not grant input in 
     true,
   );
   expect(paneControlState(snapshot, "p1", "alice", true, 200)).toMatchObject({
-    ownsLayout: true,
-    canResize: false,
+    ownsInput: true,
+    canResize: true,
     viewOnly: true,
   });
   expect(paneControlState(snapshot, "p1", "bob", false, 501)).toMatchObject({
@@ -86,7 +85,7 @@ test("claims expire by the server's clock, not a browser clock that is off", () 
     true,
   );
 });
-test("the same person's other page may type but not resize; viewers never write", () => {
+test("the same person's other page may type and the bridge decides the unpinned size; viewers never write", () => {
   const annotated: CollaborationSnapshot = {
     ...snapshot,
     participants: [{ ...snapshot.participants[0], person_id: "person-a" }],
@@ -97,7 +96,8 @@ test("the same person's other page may type but not resize; viewers never write"
     }),
   ).toMatchObject({
     viewOnly: false,
-    canResize: false,
+    canSetDisplay: true,
+    canResize: true,
     readOnly: false,
     // Its protection is against other people: this window may take over.
     protectedUntil: 0,
@@ -140,16 +140,18 @@ test("one live gate blocks keys, IME, paste/composer and resizing while preservi
   let access: PaneControlState = {
     viewOnly: true,
     readOnly: false,
-    ownsLayout: false,
+    ownsInput: false,
     canResize: false,
     ownerName: "Alice",
     protectedUntil: 0,
+    canSetDisplay: false,
     display: null,
-    inputOnly: false,
   };
   const client = paneControlClient(base, () => access);
   for (const method of [
     "terminal.input",
+    "terminal.key",
+    "terminal.remote_mic",
     "shell.submit",
     "shell.complete",
     "shell.history",
@@ -175,7 +177,7 @@ test("one live gate blocks keys, IME, paste/composer and resizing while preservi
     rows: 24,
   });
   expect(calls[calls.length - 1]?.[1]?.preserve_size).toBe(true);
-  access = { ...access, viewOnly: false, canResize: true, ownsLayout: true };
+  access = { ...access, viewOnly: false, canResize: true, ownsInput: true };
   await client.call("terminal.input", { data: "eA==" });
   expect(calls[calls.length - 1]?.[0]).toBe("terminal.input");
   access = { ...access, viewOnly: true, canResize: false };
@@ -203,12 +205,12 @@ test("read-only viewers browse history locally instead of moving Herdr's shared 
     () => ({
       viewOnly: true,
       readOnly: true,
-      ownsLayout: false,
+      ownsInput: false,
       canResize: false,
       ownerName: null,
       protectedUntil: 0,
+      canSetDisplay: false,
       display: null,
-      inputOnly: false,
     }),
     () => (params) => local.push(params),
   );
@@ -259,12 +261,11 @@ const displayed = (
 });
 
 test("a device typing into a pane another device displays is input-only", () => {
-  // The iPad pinned the pane; the phone took input control ("Type here").
+  // The iPad pinned the pane and the phone took input control.
   const state = displayed("phone", { participant_id: "ipad", pinned: true });
   expect(paneControlState(state, "p1", "phone", false, 200)).toMatchObject({
-    ownsLayout: true,
+    ownsInput: true,
     canResize: false,
-    inputOnly: true,
     display: { mine: false, pinned: true, name: "ipad (iPad)", active: true },
   });
   // The iPad keeps sizing the pane without holding the claim, because the
@@ -272,37 +273,45 @@ test("a device typing into a pane another device displays is input-only", () => 
   const same = { personId: "person-a" };
   expect(paneControlState(state, "p1", "ipad", false, 200, same)).toMatchObject(
     {
-      ownsLayout: false,
+      ownsInput: false,
       canResize: true,
-      inputOnly: false,
       display: { mine: true },
     },
   );
-  // A reloaded iPad page is the same device, so the pin is still its own.
+  // Another tab on the same device follows until the bridge moves the pin.
   expect(
-    paneControlState(state, "p1", "ipad-reloaded", false, 200, same).canResize,
+    paneControlState(state, "p1", "ipad-reloaded", false, 200, same),
+  ).toMatchObject({
+    canResize: false,
+    canSetDisplay: true,
+    display: { mine: false },
+  });
+  const moved = displayed("phone", {
+    participant_id: "ipad-reloaded",
+    pinned: true,
+  });
+  expect(
+    paneControlState(moved, "p1", "ipad-reloaded", false, 200, same).canResize,
   ).toBe(true);
   // Another person's claim leaves a display owner nothing to size.
   expect(
     paneControlState(state, "p1", "ipad", false, 200, { personId: "person-b" })
       .canResize,
   ).toBe(false);
-  // Viewing only never sizes or types, even for the display owner.
-  expect(paneControlState(state, "p1", "ipad", true, 200)).toMatchObject({
-    canResize: false,
-    inputOnly: false,
+  // Turning input off locally does not surrender display ownership.
+  expect(paneControlState(state, "p1", "ipad", true, 200, same)).toMatchObject({
+    viewOnly: true,
+    canResize: true,
   });
 });
 
-test("taking control and resizing here moves the display to this device", () => {
+test("a page with both input and display can type and resize", () => {
   const taken = displayed("phone", { participant_id: "phone", pinned: false });
   expect(paneControlState(taken, "p1", "phone", false, 200)).toMatchObject({
     canResize: true,
-    inputOnly: false,
   });
   expect(paneControlState(taken, "p1", "ipad", false, 200)).toMatchObject({
     canResize: false,
-    inputOnly: false,
     display: { mine: false, pinned: false },
   });
   // An unpinned display is this page's alone, not its device's.
@@ -353,49 +362,91 @@ test("a device that does not display the pane never resizes or focuses it", asyn
   await client.call("pane.send_input", { text: "hi" });
   expect(calls).toEqual(["terminal.input", "pane.send_input"]);
 });
-test("typing in the person's other window takes control there", () => {
-  const annotated: CollaborationSnapshot = {
-    ...snapshot,
-    participants: [{ ...snapshot.participants[0], person_id: "person-a" }],
+test("all user input follows one claim path without moving the display", async () => {
+  const calls: string[] = [];
+  let claims = 0;
+  const base: ConnectionClient = {
+    connectionId: "local",
+    generation: 1,
+    serverRuntimeGeneration: 1,
+    isCurrent: () => true,
+    acceptsServerGeneration: () => true,
+    call: async (method) => {
+      calls.push(method);
+      return { ok: true };
+    },
   };
-  const other = paneControlState(annotated, "p1", "alice-phone", false, 200, {
-    personId: "person-a",
-  });
-  // Both windows show the truth: the holder "In control", this one not.
-  expect(other).toMatchObject({ ownsLayout: false, viewOnly: false });
-  expect(inputTakeoverMode(other)).toBe("resize");
-  // The holder, an unclaimed pane, and another person's pane take nothing.
-  expect(
-    inputTakeoverMode(paneControlState(annotated, "p1", "alice", false, 200)),
-  ).toBeNull();
-  expect(
-    inputTakeoverMode(paneControlState(annotated, "p2", "alice", false, 200)),
-  ).toBeNull();
-  expect(
-    inputTakeoverMode(paneControlState(snapshot, "p1", "bob", false, 200)),
-  ).toBeNull();
-  // Another device displays the pane: type here and keep its size.
-  const displayed: CollaborationSnapshot = {
-    ...annotated,
-    participants: [
-      ...annotated.participants,
-      {
-        ...annotated.participants[0],
-        participant_id: "tv",
-        device_id: "tv-device",
-      },
-    ],
-    display_owners: [
-      { pane_id: "p1", participant_id: "tv", pinned: true, since_unix_ms: 1 },
-    ],
+  const snapshot = displayed("ipad", { participant_id: "ipad", pinned: true });
+  const state = (id: string, pane = "p1") =>
+    paneControlState(snapshot, pane, id, false, 200, { personId: "person-a" });
+  let access = state("phone");
+  const client = paneControlClient(
+    base,
+    () => access,
+    undefined,
+    () => claims++,
+  );
+  for (const method of [
+    "terminal.focus",
+    "terminal.resize",
+    "terminal.attach",
+    "terminal.scroll",
+    "shell.subscribe",
+    "shell.history",
+  ]) {
+    await client.call(method);
+  }
+  expect(calls).toEqual([
+    "terminal.attach",
+    "terminal.scroll",
+    "shell.subscribe",
+    "shell.history",
+  ]);
+  expect(claims).toBe(0);
+  const input = [
+    "terminal.input",
+    "terminal.key",
+    "terminal.remote_mic",
+    "shell.submit",
+    "pane.paste",
+    "pane.send_text",
+  ];
+  for (const method of input) await client.call(method);
+  expect(claims).toBe(input.length);
+  expect(calls.slice(-input.length)).toEqual(input);
+  access = state("ipad");
+  await client.call("terminal.input");
+  access = state("phone", "idle");
+  await client.call("terminal.input");
+  expect(claims).toBe(input.length);
+  expect(calls).not.toContain("terminal.display");
+});
+
+test("muting input keeps the independent display pin live", async () => {
+  const calls: string[] = [];
+  const base: ConnectionClient = {
+    connectionId: "local",
+    generation: 1,
+    serverRuntimeGeneration: 1,
+    isCurrent: () => true,
+    acceptsServerGeneration: () => true,
+    call: async (method) => {
+      calls.push(method);
+      return { ok: true };
+    },
   };
-  expect(
-    inputTakeoverMode(
-      paneControlState(displayed, "p1", "alice-phone", false, 200, {
-        personId: "person-a",
-      }),
-    ),
-  ).toBe("type");
+  const access = paneControlState(
+    displayed("phone", { participant_id: "ipad", pinned: true }),
+    "p1",
+    "ipad",
+    true,
+    200,
+    { personId: "person-a" },
+  );
+  const client = paneControlClient(base, () => access);
+  await expect(client.call("terminal.key")).rejects.toThrow("view only");
+  await client.call("terminal.resize");
+  expect(calls).toEqual(["terminal.resize"]);
 });
 
 test("the gated client keeps the bridge's capabilities and one-way messages", () => {

@@ -132,6 +132,30 @@
   --button-fg: var(--accent);
 }
 
+/* Match the compact title-bar strip on the desktop client. */
+:where(html:not([data-layout="mobile"])) {
+  .tabbar {
+    padding: 4px 6px 0;
+    gap: 2px;
+    background: var(--shell-topbar);
+  }
+  .tabbar-tab {
+    border-right: 0;
+    padding-inline: 10px 6px;
+    margin-bottom: 0;
+  }
+  .tabbar-tab.is-active {
+    background: var(--shell-panel);
+    box-shadow: inset 0 -2px var(--accent);
+  }
+  .tabbar-tab.is-active .tabbar-name {
+    font-weight: 600;
+  }
+  .tabbar-utilities {
+    background: var(--shell-topbar);
+  }
+}
+
 /* Keep mobile styling in sync with the saved layout and URL override. */
 :where(html[data-layout="mobile"]) {
   .tabbar-tab {

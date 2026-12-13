@@ -35,11 +35,17 @@ describe("display ownership", () => {
     expect(display.authorize("p2", phone)).toBe(true);
     expect(display.authorize("p1", ipad)).toBe(true);
     // A reloaded page of the same device keeps the pin and becomes its face.
-    expect(display.permits("p1", ipadReloaded)).toBe(true);
     expect(display.owner("p1")?.participant_id).toBe("web-ipad");
     expect(display.authorize("p1", ipadReloaded)).toBe(true);
     expect(display.owner("p1")?.participant_id).toBe("web-ipad-2");
     expect(changes).toHaveLength(2);
+  });
+
+  test("a temporary display belongs to its page, even on the same device", () => {
+    const { display } = ownership();
+    display.claim("p1", ipad, false);
+    expect(display.authorize("p1", ipadReloaded)).toBe(false);
+    expect(display.authorize("p1", ipad)).toBe(true);
   });
 
   test("a pin outlives its participant; an unpinned display does not", () => {

@@ -381,6 +381,40 @@ describe("authorize", () => {
     ).toBe(true);
   });
 
+  test("an attachment only sizes for an eligible editor, even after claims or grants change", async () => {
+    const claims: Record<string, { participantId: string }> = {};
+    const deps = testDeps({
+      claims,
+      participants: {
+        phone: PRINCIPALS.editor.key,
+        other: PRINCIPALS.owner.key,
+      },
+    });
+    const attach = async (role: keyof typeof PRINCIPALS) => {
+      const result = await request(
+        role,
+        "terminal.attach",
+        { terminal_id: "t1" },
+        deps,
+      );
+      if (!result.allowed || !result.canSizeTerminal)
+        throw new Error("missing sizing check");
+      return result.canSizeTerminal;
+    };
+    for (const role of ["viewer", "guest", "guest-pane"] as const)
+      expect((await attach(role))()).toBe(false);
+    const editor = await attach("editor");
+    expect(editor()).toBe(true);
+    claims["w1:p1"] = { participantId: "phone" };
+    expect(editor()).toBe(true);
+    claims["w1:p1"] = { participantId: "other" };
+    expect(editor()).toBe(false);
+    delete claims["w1:p1"];
+    expect(editor()).toBe(true);
+    deps.roleOn = () => "viewer";
+    expect(editor()).toBe(false);
+  });
+
   test("single writer: input needs the claim or an unclaimed pane", async () => {
     const claimed = testDeps({
       claims: { "w1:p1": { participantId: "web-other" } },
@@ -445,6 +479,21 @@ describe("authorize", () => {
         autoClaim: false,
       },
     );
+    // Loading a shell editor on every mounted split leaves input free.
+    for (const method of [
+      "shell.subscribe",
+      "shell.history",
+      "shell.complete",
+      "shell.submit",
+    ]) {
+      expect(
+        await request("editor", method, { pane_id: "w1:p1" }),
+      ).toMatchObject({
+        allowed: true,
+        autoClaim: method === "shell.submit",
+        paneId: "w1:p1",
+      });
+    }
     // Viewers never write, claim or not.
     expect((await request("viewer", "terminal.input", W1_PARAMS)).allowed).toBe(
       false,

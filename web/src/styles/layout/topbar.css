@@ -16,6 +16,50 @@
   padding-left: 6px;
 }
 
+/* Desktop title bar. Keep the search target centered as presence changes,
+   and give the connection switcher the space on narrower windows. */
+.topbar-search {
+  display: none;
+}
+
+:where(html:not([data-layout="mobile"])) .topbar {
+  height: 42px;
+  flex: 0 0 42px;
+  padding-right: 8px;
+  --ui-control-height: 30px;
+}
+
+@media (min-width: 1120px) {
+  .topbar:has(.topbar-search) {
+    grid-template-columns: minmax(0, 1fr) min(25vw, 360px) minmax(0, 1fr);
+  }
+
+  .topbar .topbar-search {
+    display: flex;
+    gap: 8px;
+    padding-inline: 10px;
+    justify-content: flex-start;
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+    color: var(--muted);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar .topbar-search:is(:hover, :focus-visible) {
+    background: var(--field-bg-hover);
+    color: var(--text-strong);
+    border-bottom-color: var(--accent);
+  }
+
+  .topbar-search kbd {
+    margin-left: auto;
+    font: inherit;
+    font-size: var(--ui-font-size-xs);
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 .topbar-brand-group {
   min-width: 0;
   display: inline-flex;
@@ -47,7 +91,15 @@
 .topbar-command-group {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+}
+
+:where(html:not([data-layout="mobile"])) .topbar-brand-group::after {
+  content: "";
+  height: 16px;
+  width: 1px;
+  background: var(--shell-border);
+  margin-left: 6px;
 }
 
 .brand {

@@ -65,6 +65,8 @@ export type RpcAuthorization =
       paneId?: string;
       /** Claim the unclaimed pane for the caller before sending input. */
       autoClaim?: boolean;
+      /** Recheck a view attachment's right to size the pane at handoff. */
+      canSizeTerminal?: () => boolean;
       /**
        * Workspace owners and admins, and the holder's other pages, may take
        * control during protection.
@@ -252,7 +254,7 @@ export async function authorize(
   request: RpcRequestContext,
   deps: AuthzDeps,
 ): Promise<RpcAuthorization> {
-  const { principal, method, connectionId } = request;
+  const { principal, method, connectionId, participantId } = request;
   const lookup = lookupRpc(method);
   if (!lookup.allowed) return deny(lookup.message);
   const entry = lookup.entry;
@@ -316,7 +318,7 @@ export async function authorize(
   const heldByOther = (): PaneClaim | null => {
     if (!connectionId || !paneId) return null;
     const claim = deps.claimOf(connectionId, paneId);
-    if (!claim || claim.participantId === request.participantId) return null;
+    if (!claim || claim.participantId === participantId) return null;
     return deps.principalOfParticipant(claim.participantId) === principal.key
       ? null
       : claim;
@@ -328,10 +330,32 @@ export async function authorize(
     const claim = deps.claimOf(connectionId, paneId);
     return (
       !!claim &&
-      claim.participantId !== request.participantId &&
+      claim.participantId !== participantId &&
       deps.principalOfParticipant(claim.participantId) === principal.key
     );
   };
+
+  if (method === "terminal.attach") {
+    // Attaching is a read. Only an editor allowed to control this pane may
+    // also size it, even if an older client omitted preserve_size. Keep the
+    // check live: the browser may still be attached when the sizer leaves.
+    return {
+      allowed: true,
+      entry,
+      params,
+      ...(paneId ? { paneId } : {}),
+      canSizeTerminal: () =>
+        !!connectionId &&
+        (admin ||
+          resolved.workspaces.every((workspace) =>
+            workspaceRoleAtLeast(
+              deps.roleOn(principal, connectionId, workspace),
+              "editor",
+            ),
+          )) &&
+        !heldByOther(),
+    };
+  }
 
   if (method === "terminal.scroll") {
     // Only a writer may scroll into the application (page keys, wheel

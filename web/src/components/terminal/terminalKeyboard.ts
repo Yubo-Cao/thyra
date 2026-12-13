@@ -8,6 +8,7 @@ import { terminalSelectionContent } from "../../terminalRichCopy";
 import { terminalClipboardRoot } from "./terminalSession";
 import { uploadTerminalImage } from "../../terminalImageUpload";
 import { terminalShortcutKey } from "../../terminalKeys";
+import { isMouseWheelReport } from "../../terminalSmoothScroll";
 import type { TerminalKey } from "../../../../shared/terminalKey";
 import type { TerminalModifiedInput } from "../../terminalModifiers";
 import { installTerminalKeyEvents } from "./terminalKeyEvents";
@@ -75,7 +76,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   let pastePaneIdBeforeInput: string | null = null;
 
   const data = term.onData((data) => {
-    session.invalidateLinks();
+    if (!isMouseWheelReport(data)) session.invalidateLinks();
     if (session.replayingWheel && session.acceptsEndpointInput()) {
       queueTerminalInput(
         client,
