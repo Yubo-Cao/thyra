@@ -288,13 +288,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         if let binding = tab.binding {
             controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
             model.paneController = controller
-            if controller.session !== tab.session {
-                let start = ContinuousClock.now
-                controller.showPane(binding)
-                Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now))
-            } else {
-                controller.showPane(binding)
-            }
+            let start: ContinuousClock.Instant? = controller.session !== tab.session ? .now : nil
+            controller.showPane(binding)
+            if let start { Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now)) }
         } else {
             controller = tab.controller as? TerminalViewController
                 ?? TerminalViewController(session: tab.session, appearance: appearance)

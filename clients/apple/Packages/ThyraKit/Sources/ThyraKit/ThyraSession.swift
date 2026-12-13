@@ -420,6 +420,12 @@ public actor ThyraSession: TerminalSession {
     /// The window reused its renderer for another pane. A delta against
     /// this session's old grid can no longer establish its screen.
     public func requestRepaint() {
+        if let data = assembler.repaint {
+            output.yield(.reset)
+            output.yield(.output(data))
+            output.yield(.scrollPosition(scrollPosition))
+            return
+        }
         assembler = TerminalStream()
         scrollPosition = nil
         guard presentation == .active, attached, let context else { return }

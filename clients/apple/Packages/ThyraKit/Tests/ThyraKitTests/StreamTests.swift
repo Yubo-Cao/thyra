@@ -9,6 +9,22 @@ struct StreamTests {
                          bytes: Data(text.utf8).base64EncodedString(), frame_seq: seq, base_seq: base))
     }
 
+    @Test func sharedRendererCanReuseOnlyAnIndependentBase() {
+        var stream = TerminalStream()
+        #expect(stream.repaint == nil)
+        _ = stream.apply(.byteFrame(.init(terminal_id: "t", width: 4, height: 2, full: true, mouse_reporting: true,
+                                          bytes: Data("base".utf8).base64EncodedString(), frame_seq: 1)))
+        stream.restart()
+        #expect(stream.repaint == Data("base\u{1b}[?1006h\u{1b}[?1002h".utf8))
+        _ = stream.apply(bytes("base", seq: 1))
+        #expect(stream.repaint == Data("base".utf8))
+        _ = stream.apply(bytes("edit", seq: 2, base: 1))
+        #expect(stream.repaint == nil)
+        _ = stream.apply(bytes("full", seq: 3))
+        _ = stream.apply(bytes("gap", seq: 6, base: 5))
+        #expect(stream.repaint == nil)
+    }
+
     @Test func replayAdoptsNewSequenceWithoutClearingTheScreen() {
         var stream = TerminalStream()
         _ = stream.apply(bytes("base", seq: 40))
@@ -32,6 +48,7 @@ struct StreamTests {
         _ = stream.apply(.deltaFrame(.init(terminal_id: "t", width: 4, height: 1, full: false,
             frame_seq: 2, base_seq: 1, changed: [.init(0, "two")], tail: "b")))
         stream.restart()
+        #expect(stream.repaint == Data("\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7ltwob".utf8))
         #expect(stream.apply(frame("two", "b")) == .output(Data(), reset: false, sequence: 1))
         stream.restart()
         #expect(stream.apply(frame("two", "c")) == .output(Data("\u{1b}[0m\u{1b}[?7lc".utf8), reset: false, sequence: 1))
