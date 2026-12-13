@@ -1,0 +1,305 @@
+// After bun run build:web, run with bun scripts/check-pane-control.ts.
+// Requires Herdr on PATH and Playwright Chromium. Never target a running server.
+import assert from "node:assert/strict";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, type Browser, type Page } from "playwright-core";
+
+const home = mkdtempSync(join(tmpdir(), "thyra-pane-"));
+const config = join(home, "config/herdr");
+const env = {
+  HOME: home,
+  PATH: process.env.PATH,
+  SHELL: "/bin/bash",
+  LANG: "C.UTF-8",
+  XDG_CONFIG_HOME: join(home, "config"),
+  XDG_RUNTIME_DIR: join(home, "run"),
+  XDG_STATE_HOME: join(home, "state"),
+  XDG_CACHE_HOME: join(home, "cache"),
+  XDG_DATA_HOME: join(home, "data"),
+};
+const children: Bun.Subprocess[] = [];
+function start(args: string[], cwd = home) {
+  const child = Bun.spawn(args, {
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  children.push(child);
+  return child;
+}
+async function until(what: string, condition: () => boolean) {
+  const deadline = Date.now() + 15000;
+  while (!condition()) {
+    if (Date.now() >= deadline)
+      throw new Error("Timed out waiting for " + what);
+    await Bun.sleep(30);
+  }
+}
+
+let browser: Browser | undefined;
+const status = (page: Page) => page.locator(".pane-control-status");
+const controlled = (page: Page) =>
+  status(page).filter({ hasText: "Controlled here" }).waitFor();
+const following = (page: Page) =>
+  status(page)
+    .filter({ hasText: /^Viewing - sized by / })
+    .waitFor();
+const view = (page: Page) =>
+  page.getByRole("button", { name: "View mode", exact: true }).click();
+const take = (page: Page) =>
+  page.getByRole("button", { name: "Take control", exact: true }).click();
+
+async function open(
+  browser: Browser,
+  url: string,
+  width: number,
+  watch = false,
+  samePerson?: Page,
+) {
+  const context = await browser.newContext({
+    viewport: { width, height: 800 },
+    locale: "en-US",
+  });
+  // Share the test identity across isolated contexts, like two tabs of one user.
+  if (samePerson)
+    await context.addCookies(await samePerson.context().cookies());
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    localStorage.setItem("thyra:shellEditorMode", "off");
+    localStorage.setItem(
+      "thyra:collaborationProfile",
+      JSON.stringify({ displayName: "Pane tester", color: "#0969da" }),
+    );
+  });
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", console.error);
+  if (watch)
+    await page.addInitScript(() =>
+      localStorage.setItem("thyra:terminalViewByDefault", "true"),
+    );
+  const sent: string[] = [];
+  let grid = "";
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string" || !payload.startsWith("{")) return;
+      const rpc = JSON.parse(payload);
+      if (rpc.method)
+        sent.push(
+          rpc.method === "terminal.display" ? rpc.params.action : rpc.method,
+        );
+    });
+    socket.on("framereceived", ({ payload }) => {
+      if (typeof payload !== "string" || !payload.startsWith("{")) return;
+      const frame = JSON.parse(payload).terminal;
+      if (frame?.width) grid = frame.width + "x" + frame.height;
+    });
+  });
+  await page.goto(url);
+  try {
+    await until("first terminal frame", () => !!grid);
+  } catch (error) {
+    console.error(await page.locator("body").innerText(), sent);
+    throw error;
+  }
+  return { page, sent, grid: () => grid, close: () => context.close() };
+}
+
+try {
+  mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+  mkdirSync(config, { recursive: true });
+  writeFileSync(
+    join(config, "config.toml"),
+    'onboarding = false\n[terminal]\ndefault_shell = "/bin/bash"\n',
+  );
+  start(["herdr", "server"]);
+  const endpoint = join(config, "herdr-client.sock");
+  await until("isolated Herdr", () => existsSync(endpoint));
+  const workspace = Bun.spawnSync(
+    ["herdr", "workspace", "create", "--cwd", home, "--focus"],
+    { env, cwd: home },
+  );
+  assert.equal(workspace.exitCode, 0, workspace.stderr.toString());
+  const bridge = start(
+    [
+      process.execPath,
+      "server/src/index.ts",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "0",
+      "--socket-path",
+      join(config, "herdr.sock"),
+      "--client-socket-path",
+      endpoint,
+    ],
+    process.cwd(),
+  );
+  let log = "";
+  void (async () => {
+    for await (const chunk of bridge.stdout)
+      log += Buffer.from(chunk).toString();
+  })();
+  await until("isolated Thyra", () => log.includes("url=http://"));
+  const url = log.match(/url=(http:\/\/[^/ ]+:\d+)/)![1];
+  assert.match(url, /^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/);
+  assert(!["0", "8787", "8788"].includes(new URL(url).port));
+  browser = await chromium.launch({
+    channel: "chromium",
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+    executablePath: process.env.CHROMIUM_PATH || undefined,
+  });
+  const desktop = await open(browser, url, 1400);
+  await controlled(desktop.page);
+  await until("desktop grid", () => parseInt(desktop.grid(), 10) > 105);
+  const phone = await open(browser, url, 410, true, desktop.page);
+  await following(phone.page);
+  await until("shared desktop grid", () => desktop.grid() === phone.grid());
+  const wide = desktop.grid();
+  await phone.page.setViewportSize({ width: 410, height: 510 });
+  await phone.page.locator(".terminal-view").click();
+  await phone.page.keyboard.type("x");
+  await until("View input", () =>
+    phone.sent.some((m) =>
+      ["terminal.input", "terminal.key", "shell.submit"].includes(m),
+    ),
+  );
+  assert.equal(desktop.grid(), wide);
+  assert.deepEqual(
+    phone.sent.filter((m) =>
+      ["terminal.resize", "terminal.focus", "take", "pin", "join"].includes(m),
+    ),
+    [],
+  );
+  await take(phone.page);
+  await controlled(phone.page);
+  await following(desktop.page);
+  await until(
+    "phone grid",
+    () => phone.grid() !== wide && phone.grid() === desktop.grid(),
+  );
+  const narrow = phone.grid();
+  await view(phone.page);
+  await controlled(desktop.page);
+  await until("desktop handoff", () => desktop.grid() === wide);
+  await phone.close();
+  const other = await open(browser, url, 410, false, desktop.page);
+  await controlled(other.page);
+  await following(desktop.page);
+  await until(
+    "open takeover",
+    () => desktop.grid() !== wide && desktop.grid() === other.grid(),
+  );
+  await other.page.locator(".terminal-view").click();
+  const owned = other.grid();
+  desktop.sent.length = 0;
+  // Opening voice UI and moving the keyboard must not reclaim a followed pane.
+  await desktop.page
+    .getByRole("button", { name: "Voice typing", exact: true })
+    .first()
+    .click();
+  // The isolated bridge has no transcription provider. Wait for its
+  // response so voice UI cannot cover a later display-menu action.
+  const voiceNotice = desktop.page.locator(".ui-toast").filter({
+    hasText: "Voice input is not configured",
+  });
+  await voiceNotice
+    .getByRole("button", { name: "Dismiss notification" })
+    .click();
+  await voiceNotice.waitFor({ state: "hidden" });
+  await desktop.page.setViewportSize({ width: 1400, height: 610 });
+  await desktop.page.setViewportSize({ width: 1400, height: 800 });
+  await desktop.page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  assert.equal(other.grid(), owned);
+  assert(
+    !desktop.sent.includes("take") && !desktop.sent.includes("terminal.resize"),
+  );
+  await desktop.page.locator(".terminal-view").click();
+  await controlled(desktop.page);
+  await until("focus takeover", () => desktop.grid() === wide);
+  await other.page.keyboard.type("z");
+  await controlled(other.page);
+  await until("typing takeover", () => desktop.grid() === owned);
+  await other.close();
+  await controlled(desktop.page);
+  await until("disconnect handoff", () => desktop.grid() === wide);
+  // Exercise the shared display menu, including pinning and withdrawing
+  // while following. With both clients in View, the last grid stays put.
+  const displayOption = async (page: Page, name: string) => {
+    await page.getByRole("button", { name: "Display options" }).click();
+    const option = page.getByRole("menuitemcheckbox", { name });
+    await option.press("Enter");
+    await option.waitFor({ state: "hidden" });
+  };
+  await displayOption(desktop.page, "Resize here");
+  await until("pin", () => desktop.sent.includes("pin"));
+  const mirror = await open(browser, url, 410, true, desktop.page);
+  await following(mirror.page);
+  await take(mirror.page);
+  await controlled(mirror.page);
+  await following(desktop.page);
+  await until(
+    "explicit pin override",
+    () => mirror.grid() !== wide && mirror.grid() === desktop.grid(),
+  );
+  const fixed = mirror.grid();
+  desktop.sent.length = 0;
+  await displayOption(desktop.page, "View mode");
+  await until("withdraw follower", () => desktop.sent.includes("release"));
+  await view(mirror.page);
+  await status(desktop.page)
+    .filter({ hasText: "Viewing at the current size" })
+    .waitFor();
+  // Enable input independently and click inside the mirrored phone grid.
+  const input = desktop.page.getByRole("button", {
+    name: "Input",
+    exact: true,
+  });
+  if ((await input.getAttribute("aria-pressed")) !== "true")
+    await input.click();
+  await desktop.page
+    .locator('.pane-control button[aria-pressed="true"]')
+    .first()
+    .waitFor();
+  await desktop.page
+    .locator(".terminal-view")
+    .click({ position: { x: 90, y: 60 } });
+  await desktop.page
+    .locator(".terminal-engine-input:focus")
+    .waitFor({ state: "attached" });
+  await desktop.page.keyboard.type("v");
+  await until("unowned View input", () =>
+    desktop.sent.some((m) => m === "terminal.input" || m === "terminal.key"),
+  );
+  assert(
+    !desktop.sent.includes("take") && !desktop.sent.includes("terminal.resize"),
+  );
+  assert.equal(desktop.grid(), fixed);
+  await take(desktop.page);
+  await controlled(desktop.page);
+  await until("restore desktop", () => desktop.grid() === wide);
+  console.log("Pane control passed", { wide, narrow });
+} finally {
+  await browser?.close();
+  for (const child of children.reverse()) {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+  }
+  rmSync(home, { recursive: true, force: true });
+}
