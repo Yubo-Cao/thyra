@@ -22,19 +22,41 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["~/Documents"].exists)
     }
 
-    func testHeadsetMicrophoneOptIn() {
-        let app = launch(#"{"servers":[]}"#)
+    private var builtInMic: String {
+        UIDevice.current.userInterfaceIdiom == .phone ? "iPhone microphone" : "iPad microphone"
+    }
+
+    private func openMicrophoneSettings(_ app: XCUIApplication) {
         let settings = app.buttons["settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 8))
         settings.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
-        let toggle = app.switches["Use headset microphone"].firstMatch
-        if !toggle.exists || !toggle.isHittable { app.swipeUp() }
-        XCTAssertTrue(toggle.waitForExistence(timeout: 4))
-        XCTAssertEqual(toggle.value as? String, "0")
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: toggle)
-        wait(for: [enabled], timeout: 4)
+        let picker = app.buttons["settings.microphone"]
+        if !picker.exists || !picker.isHittable { app.swipeUp() }
+        XCTAssertTrue(picker.waitForExistence(timeout: 4))
+        picker.tap()
+        XCTAssertTrue(app.navigationBars["Microphone"].waitForExistence(timeout: 4))
+    }
+
+    func testMicrophoneSettings() {
+        let app = launch(#"{"servers":[]}"#)
+        openMicrophoneSettings(app)
+        XCTAssertTrue(app.buttons["Automatic"].isSelected)
+        app.buttons[builtInMic].tap()
+        XCTAssertTrue(app.buttons[builtInMic].isSelected)
+        app.navigationBars["Microphone"].buttons.firstMatch.tap()
+        app.buttons["settings.microphone"].tap()
+        XCTAssertTrue(app.buttons[builtInMic].isSelected)
+    }
+
+    func testMissingMicrophoneSettings() {
+        let app = launch(#"{"servers":[],"microphone":{"uid":"missing","name":"Studio USB"}}"#)
+        openMicrophoneSettings(app)
+        let saved = app.buttons["Studio USB (Unavailable)"]
+        XCTAssertTrue(saved.isSelected)
+        XCTAssertFalse(saved.isEnabled)
+        app.buttons["Automatic"].tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 3))
     }
 
     func testCustomSettingsAndSessionPicker() {
@@ -195,7 +217,7 @@ final class SmokeUITests: XCTestCase {
         app.typeText("\n")
     }
 
-    private func microphonePane() throws -> (XCUIApplication, XCUIElement) {
+    private func microphonePane(useKeyboard: Bool = true) throws -> (XCUIApplication, XCUIElement) {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_MIC_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback pane with a microphone sink and recording permission") }
         let app = XCUIApplication()
@@ -206,11 +228,27 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(pane.waitForExistence(timeout: 15))
         pane.tap()
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
-        if phone { showKeyboard(app) }
-        let mic = app.buttons[phone ? "terminal.accessoryMicrophone" : "Host Microphone"]
+        let accessory = useKeyboard && UIDevice.current.userInterfaceIdiom == .phone
+        if accessory { showKeyboard(app) }
+        let mic = accessory ? app.buttons["terminal.accessoryMicrophone"] : app.navigationBars.buttons["Host Microphone"]
         XCTAssertTrue(mic.waitForExistence(timeout: 6))
         return (app, mic)
+    }
+
+    func testMicrophoneButtonPicker() throws {
+        let (app, mic) = try microphonePane(useKeyboard: false)
+        let picker = app.buttons["Choose microphone"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.press(forDuration: 0.8)
+        XCTAssertTrue(app.navigationBars["Microphone"].waitForExistence(timeout: 5))
+        app.buttons[builtInMic].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Microphone"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(mic.value as? String, "Off")
+        picker.tap()
+        XCTAssertTrue(app.buttons[builtInMic].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[builtInMic].isSelected)
+        app.buttons["Done"].tap()
     }
 
     func testRepeatedMicrophoneHolds() throws {
