@@ -77,7 +77,7 @@ struct VoiceIndicator: View {
         }
         .task(id: Warmup(agent: tab.voiceAgent, online: scene == .active && tab.status == nil && !tab.ended,
                          idle: recorder.phase == .idle)) {
-            if tab.status != nil || tab.ended { recorder.cancel() }
+            if tab.status != nil || tab.ended { recorder.disconnect() }
             else if scene == .active && recorder.phase == .idle { await recorder.warm(tab) }
         }
         .onDisappear {
@@ -208,10 +208,22 @@ final class PaneRecorder {
             }
             try Task.checkCancellation()
             trace.mark("mic.permission.granted")
-            let samples = try await VoiceCapture.shared.start(id: capture, trace: trace) { [weak recorder = self] value in
-                guard let recorder, recorder.capture == capture, ContinuousClock.now >= recorder.nextLevel else { return }
-                recorder.level = value
-                recorder.nextLevel = .now + .milliseconds(50)
+            let samples: ThyraVoice.Samples
+            do {
+                samples = try await VoiceCapture.shared.start(id: capture, trace: trace) { [weak recorder = self] value in
+                    guard let recorder, recorder.capture == capture, ContinuousClock.now >= recorder.nextLevel else { return }
+                    recorder.level = value
+                    recorder.nextLevel = .now + .milliseconds(50)
+                }
+            } catch {
+                // A failed local start must also interrupt a pending host grant.
+                await MainActor.run {
+                    guard self.capture == capture else { return }
+                    trace.mark("mic.capture.failed")
+                    self.error = error.localizedDescription
+                    self.cancel()
+                }
+                throw error
             }
             try Task.checkCancellation()
             await MainActor.run {
@@ -300,6 +312,12 @@ final class PaneRecorder {
         guard let capture else { return }
         self.capture = nil
         Task { await VoiceCapture.shared.stop(id: capture) }
+    }
+
+    func disconnect() {
+        mode = nil
+        preparedAgent = nil
+        cancel()
     }
 
     func cancel() {

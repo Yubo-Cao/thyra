@@ -30,11 +30,10 @@ public struct VoiceHold: Sendable {
         case .up:
             defer { down = nil }
             guard let down, now - down >= .milliseconds(300) else { return nil }
-            if phase == .starting && capturing {
-                releasedEarly = true
-                return .sendTail
-            }
             return handle(.stop, dictate: dictate)
+        case .stop where phase == .starting && capturing && !releasedEarly:
+            releasedEarly = true
+            return .sendTail
         case .ready where phase == .starting:
             phase = releasedEarly ? .tail : .recording
             if releasedEarly && !capturing { return handle(.tailSent, dictate: dictate) }

@@ -178,6 +178,16 @@ extension VoiceTests {
         #expect(hold.handle(.ready, dictate: true) == nil)
     }
 
+    @Test func shortToggleStillDrainsSpeechWhileWaitingForTheGrant() {
+        var hold = VoiceHold()
+        #expect(hold.handle(.toggle, dictate: false) == .start)
+        hold.captureBegan()
+        #expect(hold.handle(.toggle, dictate: false) == .sendTail)
+        #expect(hold.handle(.tailSent, dictate: false) == nil)
+        #expect(hold.handle(.ready, dictate: false) == .releaseKey)
+        #expect(hold.handle(.released, dictate: false) == .close)
+    }
+
     @Test func pacedAudioKeepsEarlyBlocksWithoutOverrunningHost() {
         var pacer = VoicePacer()
         let start = ContinuousClock.now
