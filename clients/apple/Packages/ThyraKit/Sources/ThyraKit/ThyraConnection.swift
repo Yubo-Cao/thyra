@@ -55,10 +55,35 @@ public actor ThyraConnection {
         var terminal: String?
         let continuation: AsyncStream<Update>.Continuation
     }
-    /// Decode only routing information on the socket actor. The waiting
-    /// caller decodes its own payload, without building and re-encoding a
-    /// dictionary for every row in a large workspace.
-    private struct Header: Decodable {
+    // Decode the envelope and hot frame variants in one JSON pass. Trial
+    // decoding a reply, event, byte frame and row frame for each delta scans
+    // large repaints twice and constructs several missing-key errors.
+    enum Incoming: Decodable {
+        case reply(Header)
+        case push(ThyraRPC.ServerPush)
+
+        private enum Key: CodingKey { case id, terminal, connection_id, connection_generation, rows, changed }
+
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: Key.self)
+            if keys.contains(.id) {
+                self = .reply(try Header(from: decoder))
+            } else if keys.contains(.terminal) {
+                let body = try keys.superDecoder(forKey: .terminal)
+                let fields = try body.container(keyedBy: Key.self)
+                let frame: ThyraRPC.WireFrame
+                if fields.contains(.changed) { frame = .deltaFrame(try .init(from: body)) }
+                else if fields.contains(.rows) { frame = .rowFrame(try .init(from: body)) }
+                else { frame = .byteFrame(try .init(from: body)) }
+                self = .push(.frameMessage(.init(connection_id: try keys.decode(String.self, forKey: .connection_id),
+                    connection_generation: try keys.decodeIfPresent(Int.self, forKey: .connection_generation), terminal: frame)))
+            } else {
+                self = .push(try ThyraRPC.ServerPush(from: decoder))
+            }
+        }
+    }
+
+    struct Header: Decodable {
         let id: String
         let connection_id: String?
         let connection_generation: Int?
@@ -461,7 +486,14 @@ public actor ThyraConnection {
         let interval = performance.beginInterval("Decode message", id: performance.makeSignpostID())
         defer { performance.endInterval("Decode message", interval) }
         let decoder = JSONDecoder()
-        if let reply = try? decoder.decode(Header.self, from: data) {
+        let incoming: Incoming
+        do { incoming = try decoder.decode(Incoming.self, from: data) }
+        catch {
+            _ = BridgeDiagnostics.report(error, operation: "server message")
+            return
+        }
+        switch incoming {
+        case .reply(let reply):
             guard let entry = pending[reply.id] else { return }
             let scope = entry.context
             if reply.connection_id != scope?.id || (scope?.generation != nil && reply.connection_generation != scope?.generation) {
@@ -471,13 +503,7 @@ public actor ThyraConnection {
             } else {
                 complete(reply.id, .success(data))
             }
-        } else {
-            let push: ThyraRPC.ServerPush
-            do { push = try decoder.decode(ThyraRPC.ServerPush.self, from: data) }
-            catch {
-                _ = BridgeDiagnostics.report(error, operation: "server push")
-                return
-            }
+        case .push(let push):
             if case .controlMessage(let msg) = push, msg.control.type == "remote_mic" {
                 if let event = try? decoder.decode(ThyraRPC.MicEvent.self, from: data) {
                     micTake?.receive(event.control)

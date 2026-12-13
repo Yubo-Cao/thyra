@@ -34,8 +34,11 @@ struct StreamTests {
         stream.restart()
         #expect(stream.apply(frame("two", "b")) == .output(Data(), reset: false, sequence: 1))
         stream.restart()
-        guard case .output(_, reset: true, sequence: 1) = stream.apply(frame("two", "c"))
-        else { Issue.record("Changed cursor suppressed"); return }
+        #expect(stream.apply(frame("two", "c")) == .output(Data("\u{1b}[0m\u{1b}[?7lc".utf8), reset: false, sequence: 1))
+        stream.restart()
+        guard case .output(let patch, reset: false, sequence: 1) = stream.apply(frame("new", "c"))
+        else { Issue.record("Reattach should patch the retained grid"); return }
+        #expect(String(decoding: patch, as: UTF8.self).contains("new"))
     }
 
     @Test func sequencesANSIAndRecoversWithoutReplayingStaleBytes() {
@@ -122,5 +125,51 @@ extension StreamTests {
         #expect(params.pane_id == "p")
         #expect(params.keys == [])
         #expect(params.text == "a\rb\rc\rd")
+    }
+}
+
+extension StreamTests {
+    @Test func routesFramesWithoutLosingEnvelopeOrFallbackMessages() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        let frames: [ThyraRPC.WireFrame] = [
+            bytes("a", seq: 1),
+            .rowFrame(.init(rows: ["b"], tail: "", terminal_id: "t", width: 4, height: 1, full: true, frame_seq: 2)),
+            .deltaFrame(.init(terminal_id: "t", width: 4, height: 1, full: false, frame_seq: 3,
+                              base_seq: 2, changed: [.init(0, "c")]))
+        ]
+        for frame in frames {
+            let value = ThyraRPC.FrameMessage(connection_id: "c", connection_generation: 7, terminal: frame)
+            let bytes = try encoder.encode(value)
+            guard case .push(.frameMessage(let parsed)) = try decoder.decode(ThyraConnection.Incoming.self, from: bytes)
+            else { Issue.record("Expected frame"); return }
+            #expect(parsed.connection_id == "c" && parsed.connection_generation == 7)
+            #expect(parsed.terminal.frame_seq == frame.frame_seq)
+        }
+        #expect(throws: DecodingError.self) {
+            try decoder.decode(ThyraConnection.Incoming.self, from: Data(#"{"terminal":{"changed":{}}}"#.utf8))
+        }
+    }
+
+    @Test func historyShiftsReuseRowsAndRepairEdits() {
+        var stream = TerminalStream()
+        func history(_ top: Int) -> ThyraRPC.TerminalHistoryViewport {
+            .init(revision: 1, top: top, total: 7, cols: 4, rows: 3)
+        }
+        _ = stream.apply(.rowFrame(.init(rows: ["a", "b", "c"], tail: "end", terminal_id: "t", width: 4,
+                                           height: 3, full: true, history: history(1), frame_seq: 1)))
+        func move(_ seq: Int, top: Int, changes: [ThyraRPC.ChangedRow]) -> TerminalStream.Update {
+            stream.apply(.deltaFrame(.init(terminal_id: "t", width: 4, height: 3, full: false,
+                history: history(top), frame_seq: seq, base_seq: seq - 1, changed: changes)))
+        }
+        let prefix = "\u{1b}[0m\u{1b}[?7l"
+        let erase = "\u{1b}[0m\u{1b}[2K"
+        #expect(move(2, top: 2, changes: [.init(0, "b"), .init(1, "c"), .init(2, "d")]) ==
+                .output(Data((prefix + "\u{1b}[1S\u{1b}[3;1H" + erase + "dend").utf8), reset: false, sequence: 2))
+        #expect(move(3, top: 1, changes: [.init(0, "a"), .init(1, "b"), .init(2, "x")]) ==
+                .output(Data((prefix + "\u{1b}[1T\u{1b}[1;1H" + erase + "a\u{1b}[3;1H" + erase + "xend").utf8),
+                        reset: false, sequence: 3))
+        #expect(move(4, top: 1, changes: [.init(2, "stale"), .init(0, "a"), .init(2, "x")]) ==
+                .output(Data(), reset: false, sequence: 4))
     }
 }
