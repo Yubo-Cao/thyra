@@ -1,3 +1,13 @@
+import type {
+  RemoteMicClientMessage,
+  RemoteMicServerMessage,
+} from "./protocol/generated";
+export type {
+  RemoteMicClientMessage,
+  RemoteMicServerMessage,
+  RemoteMicStatus,
+} from "./protocol/generated";
+
 /**
  * The host-microphone stream (`terminal.remote_mic` or `/ws/mic`): a browser on another computer
  * speaks into a virtual PipeWire source on the Thyra host, which agents'
@@ -38,13 +48,6 @@ export const REMOTE_MIC_CLOSE = {
   shutdown: 4103,
 } as const;
 
-export type RemoteMicServerMessage =
-  | { type: "ready"; source: string }
-  | { type: "transcript"; text: string }
-  | { type: "error"; message: string };
-
-export type RemoteMicClientMessage = { type: "stop" };
-
 export function parseRemoteMicClientMessage(
   text: string,
 ): RemoteMicClientMessage | null {
@@ -55,18 +58,6 @@ export function parseRemoteMicClientMessage(
     return null;
   }
 }
-
-export type RemoteMicStatus = {
-  available: boolean;
-  /** Why the host cannot offer it (no PipeWire tools, not Linux, disabled). */
-  reason?: string;
-  /** Connections whose panes run on this host; others cannot hear it. */
-  connections: string[];
-  /** Panes without their own voice input can dictate through Claude Code. */
-  dictation?: boolean;
-  /** The authorized prepare endpoint can warm a future take. */
-  prepare?: boolean;
-};
 
 export function parseRemoteMicServerMessage(
   text: string,

@@ -804,9 +804,12 @@ describe("EndpointClient (endpoint generation 1)", () => {
       server.listen(socketPath, resolve);
     });
     const client = new EndpointClient(socketPath);
+    const errors: Error[] = [];
+    client.on("error", (error) => errors.push(error));
     await expect(client.connect(100, 30)).rejects.toThrow(
       "unsupported_generation",
     );
+    expect(errors[0]?.message).toContain("unsupported_generation");
   });
 });
 

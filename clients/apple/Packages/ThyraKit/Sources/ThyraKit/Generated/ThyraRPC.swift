@@ -463,12 +463,115 @@ public enum ThyraRPC {
         }
     }
 
-    public struct BridgeControlMsg: Codable, Sendable {
+    public struct RemoteMicControl: Codable, Sendable {
+        public let `type`: String
+        public let `channel`: Int
+        public let `message`: String?
+        public let `code`: Int?
+        public let `reason`: String?
+        public init(`type`: String, `channel`: Int, `message`: String? = nil, `code`: Int? = nil, `reason`: String? = nil) {
+            self.`type` = `type`
+            self.`channel` = `channel`
+            self.`message` = `message`
+            self.`code` = `code`
+            self.`reason` = `reason`
+        }
+    }
+
+    public struct PauseConnectionControl: Codable, Sendable {
         public let `type`: String
         public let `reason`: String?
         public init(`type`: String, `reason`: String? = nil) {
             self.`type` = `type`
             self.`reason` = `reason`
+        }
+    }
+
+    public enum BridgeControlMsg: Codable, Sendable {
+        case remoteMicControl(RemoteMicControl)
+        case pauseConnectionControl(PauseConnectionControl)
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let decoded = try? value.decode(RemoteMicControl.self), decoded.type == "remote_mic" { self = .remoteMicControl(decoded); return }
+            if let decoded = try? value.decode(PauseConnectionControl.self), decoded.type == "pause_connection" { self = .pauseConnectionControl(decoded); return }
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unrecognized BridgeControlMsg")
+        }
+        public func encode(to encoder: any Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .remoteMicControl(let item): try value.encode(item)
+            case .pauseConnectionControl(let item): try value.encode(item)
+            }
+        }
+    }
+
+    public struct MicReady: Codable, Sendable {
+        public let `type`: String
+        public let `source`: String
+        public init(`type`: String, `source`: String) {
+            self.`type` = `type`
+            self.`source` = `source`
+        }
+    }
+
+    public struct MicTranscript: Codable, Sendable {
+        public let `type`: String
+        public let `text`: String
+        public init(`type`: String, `text`: String) {
+            self.`type` = `type`
+            self.`text` = `text`
+        }
+    }
+
+    public struct MicError: Codable, Sendable {
+        public let `type`: String
+        public let `message`: String
+        public init(`type`: String, `message`: String) {
+            self.`type` = `type`
+            self.`message` = `message`
+        }
+    }
+
+    public enum RemoteMicServerMessage: Codable, Sendable {
+        case micReady(MicReady)
+        case micTranscript(MicTranscript)
+        case micError(MicError)
+        public init(from decoder: any Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let decoded = try? value.decode(MicReady.self), decoded.type == "ready" { self = .micReady(decoded); return }
+            if let decoded = try? value.decode(MicTranscript.self), decoded.type == "transcript" { self = .micTranscript(decoded); return }
+            if let decoded = try? value.decode(MicError.self), decoded.type == "error" { self = .micError(decoded); return }
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unrecognized RemoteMicServerMessage")
+        }
+        public func encode(to encoder: any Encoder) throws {
+            var value = encoder.singleValueContainer()
+            switch self {
+            case .micReady(let item): try value.encode(item)
+            case .micTranscript(let item): try value.encode(item)
+            case .micError(let item): try value.encode(item)
+            }
+        }
+    }
+
+    public struct RemoteMicClientMessage: Codable, Sendable {
+        public let `type`: String
+        public init(`type`: String) {
+            self.`type` = `type`
+        }
+    }
+
+    public struct RemoteMicStatus: Codable, Sendable {
+        public let `available`: Bool
+        public let `reason`: String?
+        public let `connections`: [String]?
+        public let `dictation`: Bool?
+        public let `prepare`: Bool?
+        public init(`available`: Bool, `reason`: String? = nil, `connections`: [String]? = nil, `dictation`: Bool? = nil, `prepare`: Bool? = nil) {
+            self.`available` = `available`
+            self.`reason` = `reason`
+            self.`connections` = `connections`
+            self.`dictation` = `dictation`
+            self.`prepare` = `prepare`
         }
     }
 

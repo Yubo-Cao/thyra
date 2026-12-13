@@ -14,7 +14,7 @@ export interface Emitter {
   object(name: string, fields: Field[]): string;
   strings(name: string, values: string[]): string;
   tuple(name: string, types: string[]): string;
-  union(name: string, types: string[]): string;
+  union(name: string, types: string[], tags: (string | undefined)[]): string;
 }
 
 // Name inline records by their containing property. References to a named
@@ -39,6 +39,13 @@ export function nativeTypes(schemas: Record<string, Schema>, emit: Emitter) {
       body = emit.union(
         name,
         s.anyOf.map((v, i) => resolve(v, name + "Variant" + i)),
+        // A "type" literal distinguishes otherwise overlapping records (e.g.
+        // a pause accepts just a reason, while a mic close adds a channel).
+        s.anyOf.map((v) => {
+          const variant = schemas[refName(v) ?? ""] ?? v;
+          const tag = variant.properties?.type?.const;
+          return typeof tag === "string" ? tag : undefined;
+        }),
       );
     } else if (s.enum) {
       body = emit.strings(name, s.enum);

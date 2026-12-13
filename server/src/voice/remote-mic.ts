@@ -1,3 +1,4 @@
+import type { RemoteMicStatus } from "../../../shared/protocol/generated";
 import {
   isRemoteMicFrame,
   REMOTE_MIC_CLOSE,
@@ -209,12 +210,10 @@ const deleteMetadataArgv = (key: string) => [
 ];
 const sourceValue = (name: string) => JSON.stringify({ name });
 
-export type RemoteMicAvailability = {
-  available: boolean;
-  reason?: string;
-  /** Whether panes without their own voice input can dictate. */
-  dictation?: boolean;
-};
+export type RemoteMicAvailability = Pick<
+  RemoteMicStatus,
+  "available" | "reason" | "dictation"
+>;
 
 type Session = {
   peer: RemoteMicPeer;

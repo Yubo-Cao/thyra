@@ -1,3 +1,7 @@
+import type {
+  RemoteMicControl,
+  TerminalRemoteMicResult,
+} from "../../../shared/protocol/generated";
 import { authorize } from "../authz/authorize";
 import { collaborationParams } from "../authz/collaboration-params";
 import {
@@ -302,10 +306,16 @@ async function remoteMicChannel(ctx: ConnectionRpcContext) {
   if (!requestIsCurrent())
     return sendError(ctx.method, new Error("connection changed"));
   const channel = micChannels.grant(ws, (channel) => {
-    const notify = (event: object) =>
+    const notify = (event: Omit<RemoteMicControl, "channel" | "type">) =>
       safeSend(
         ws,
-        JSON.stringify({ control: { type: "remote_mic", channel, ...event } }),
+        JSON.stringify({
+          control: {
+            type: "remote_mic",
+            channel,
+            ...event,
+          } satisfies RemoteMicControl,
+        }),
         "remote-mic",
       );
     if (!requestIsCurrent() || !local()) {
@@ -324,7 +334,10 @@ async function remoteMicChannel(ctx: ConnectionRpcContext) {
     );
   });
   if (
-    sendReply({ id, result: { channel } }, ctx.method) &&
+    sendReply(
+      { id, result: { channel } satisfies TerminalRemoteMicResult },
+      ctx.method,
+    ) &&
     params.start === true
   )
     micChannels.start(ws, channel);

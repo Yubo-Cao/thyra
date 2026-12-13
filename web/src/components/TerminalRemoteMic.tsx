@@ -119,7 +119,7 @@ export function useTerminalRemoteMic({
       if (!current) return;
       statusRef.current = status;
       const terminal = latest.current.terminalId();
-      const dictating = !status.connections.includes(connectionId) || dictate;
+      const dictating = !status.connections?.includes(connectionId) || dictate;
       const canStream = status.available && (!dictating || !!status.dictation);
       setOffered(canStream);
       if (status.prepare && canStream && terminal)
@@ -241,7 +241,7 @@ export function useTerminalRemoteMic({
     // An agent on another computer cannot hear the host microphone, so the
     // host transcribes and pastes, whatever the agent is.
     const local = status
-      ? status.connections.includes(connectionId)
+      ? status.connections?.includes(connectionId)
       : connectionId === "local";
     const dictating = !local || latest.current.dictate;
     if (status && (!status.available || (dictating && !status.dictation))) {

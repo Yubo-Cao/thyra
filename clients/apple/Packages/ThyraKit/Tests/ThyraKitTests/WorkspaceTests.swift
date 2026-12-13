@@ -1,0 +1,179 @@
+import Foundation
+import Observation
+import Testing
+@testable import ThyraKit
+
+struct WorkspaceTests {
+    @Test func understandsLegacyEventFamilyNames() {
+        for name in ["pane_agent_status_changed", "pane.agent_status_changed"] {
+            #expect(ThyraRPC.HerdrEventMsg(connection_id: "one", event: name, data: [:]).name == "pane.agent_status_changed")
+        }
+    }
+
+    @Test func preservesTabOrderAndJoinsAgentIdentityByPane() {
+        let ws = ThyraRPC.Workspace(workspace_id: "w", number: 1, label: "Work", focused: true, pane_count: 2, tab_count: 2,
+                                    agent_status: "idle")
+        let tabs = ["2", "1"].map { ThyraRPC.Tab(tab_id: $0, workspace_id: "w", number: 1, label: $0, focused: true,
+                                                 pane_count: 1, agent_status: "idle") }
+        let panes = ["1", "2"].map { ThyraRPC.Pane(pane_id: "p" + $0, terminal_id: "t" + $0, workspace_id: "w", tab_id: $0,
+                                                   focused: $0 == "2", agent_status: "idle", terminal_title_stripped: "Shell", revision: 1) }
+        let agent = ThyraRPC.AgentInfo(pane_id: "p2", terminal_id: "t2", workspace_id: "w", tab_id: "2", focused: true,
+                                       agent_status: "working", display_agent: "Codex", revision: 2)
+        let tree = ThyraWorkspaceModel.tree([ws], tabs, panes, [agent])
+        #expect(tree.first?.tabs.map(\.id) == ["2", "1"])
+        let first = tree.first?.tabs.first?.panes.first
+        #expect(first?.id == "t2" && first?.paneID == "p2")
+        #expect(first?.agent == "Codex" && first?.state == "working")
+        #expect(first?.focused == true && first?.title == "Shell")
+        #expect(tree.first?.tabs.last?.panes.first?.state == "idle")
+    }
+}
+
+extension WorkspaceTests {
+    @Test func acceptsFractionalFileTimesAndLegacyListMetadata() throws {
+        let raw = Data(#"""
+        {"agents":[{"pane_id":"p","terminal_id":"t","workspace_id":"w","tab_id":"tab",
+         "focused":true,"agent_status":"new-status","last_activity_at":1797037802773.0818,
+         "revision":1,"extension":true}]}
+        """#.utf8)
+        let value = try JSONDecoder().decode(ThyraProtocol.Value.self, from: raw)
+        let agents = try ListCompatibility.decode(ThyraRPC.AgentListResult.self, from: value)
+        #expect(agents.agents.first?.last_activity_at == 1797037802773)
+        #expect(agents.agents.first?.agent_status == "new-status")
+        let panes = try ListCompatibility.decode(ThyraRPC.PaneListResult.self, from: .object([
+            "panes": .array([.object(["pane_id": .number(3), "terminal_id": .string("t"),
+                "workspace_id": .string("w"), "tab_id": .number(7), "revision": .string("2")])])
+        ]))
+        #expect(panes.panes.first?.pane_id == "3")
+        #expect(panes.panes.first?.revision == 2)
+        let workspace = try ListCompatibility.decode(ThyraRPC.WorkspaceListResult.self, from: .object([
+            "workspaces": .array([.object(["workspace_id": .number(12), "access": .string("future")])])
+        ]))
+        #expect(workspace.workspaces.first?.label == "12")
+        #expect(workspace.workspaces.first?.access?.rawValue == "future")
+        #expect(throws: DecodingError.self) {
+            try ListCompatibility.decode(ThyraRPC.TabListResult.self, from: .object(["tabs": .array([.object([:])])]))
+        }
+    }
+}
+
+extension WorkspaceTests {
+    @Test @MainActor func retriesListWithoutReopeningSocketAndAttachesBeforeAgents() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1:\(port)")!))
+        let id = source.profile.id
+        let model = ThyraWorkspaceModel(serverID: id, source: source)
+        model.restoreSnapshot([.init(id: "cached", title: "Old", tabs: [])])
+        defer { model.disconnect() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let peer = try await server.accept()
+                defer { peer.close() }
+                try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
+                    default_connection_id: "local", capabilities: .init()))
+                for attempt in 0...1 {
+                    var requests: [ThyraRPC.RpcRequest] = []
+                    for _ in 0..<4 { requests.append(try await peer.receive(ThyraRPC.RpcRequest.self)) }
+                    for rpc in requests {
+                        switch ThyraRPC.Method(rawValue: rpc.method) {
+                        case .workspaceList:
+                            if attempt == 0 {
+                                try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: rpc.id,
+                                    error: .init(message: "private backend detail")))
+                            } else {
+                                try await peer.reply(rpc, result: ThyraRPC.WorkspaceListResult(workspaces: []))
+                            }
+                        case .tabList: try await peer.reply(rpc, result: ThyraRPC.TabListResult(tabs: []))
+                        case .paneList:
+                            try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                                .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab",
+                                      focused: true, agent_status: "working", revision: 1)
+                            ]))
+                        case .agentList: break // A slow agent file lookup cannot delay navigation.
+                        default: throw ThyraClient.Failure.unexpectedResponse
+                        }
+                    }
+                }
+                let attach = try await peer.receive(ThyraRPC.RpcRequest.self)
+                #expect(attach.method == "terminal.attach")
+                #expect(attach.params?["pane_id"] == .string("p"))
+                #expect(attach.params?["preserve_size"] == .bool(true))
+                #expect(attach.params?["encoding"] == nil)
+                try await peer.reply(attach, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+                let detach = try await peer.receive(ThyraRPC.RpcRequest.self)
+                #expect(detach.method == "terminal.detach")
+                try await peer.reply(detach, result: ThyraRPC.TerminalDetachResult(ok: true))
+            }
+            group.addTask { try await Self.exercise(model, source: source) }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw LoopbackWebSocket.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+            try await group.next()
+        }
+    }
+
+    @MainActor private static func exercise(_ model: ThyraWorkspaceModel, source: TestServerSource) async throws {
+        let id = source.profile.id
+        await model.connect()
+        #expect(model.workspaces.first?.id == "cached")
+        let error = try #require(model.lastError)
+        #expect(!error.contains("private backend detail"))
+        await model.connect()
+        #expect(model.state == .connected)
+        #expect(model.lastError == nil && model.workspaces.isEmpty)
+        let session = try #require(try ThyraSessionProvider(source: source).makeSession(for:
+            .init(kind: .thyra, profileID: id, target: "t", title: "Viewer")) as? ThyraSession)
+        await session.setActive(false)
+        try await session.start(size: .default)
+        await session.close()
+    }
+}
+
+extension WorkspaceTests {
+    @Test func preservesAgentIdentityAndLabelsAlongsideDisplayText() throws {
+        let ws = ThyraRPC.Workspace(workspace_id: "w", number: 1, label: "Work", focused: true, pane_count: 1,
+                                    tab_count: 1, agent_status: "working")
+        let tab = ThyraRPC.Tab(tab_id: "tab", workspace_id: "w", number: 1, label: "Fix", focused: true,
+                               pane_count: 1, agent_status: "working")
+        let pane = ThyraRPC.Pane(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab", focused: true,
+                                 agent: "codex", agent_status: "working", display_agent: "Reviewer", title: "Busy",
+                                 label: "Review PR", revision: 1)
+        let result = try #require(ThyraWorkspaceModel.tree([ws], [tab], [pane], []).first)
+        let item = try #require(result.tabs.first?.panes.first)
+        #expect(result.state == "working")
+        #expect(item.agentID == "codex" && item.agent == "Reviewer")
+        #expect(item.label == "Review PR" && item.title == item.label)
+        let old = Data(#"""
+        {"id":"w","title":"Work","tabs":[{"id":"tab","title":"Fix","panes":[
+        {"id":"t","paneID":"p","title":"Shell","focused":false}]}]}
+        """#.utf8)
+        let cached = try JSONDecoder().decode(ThyraWorkspaceModel.Workspace.self, from: old)
+        #expect(cached.state == nil && cached.tabs.first?.panes.first?.agentID == nil)
+    }
+}
+
+extension WorkspaceTests {
+    @Test @MainActor func statusOnlyInvalidatesItsWorkspace() throws {
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1")!))
+        let tree = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        tree.restoreSnapshot(["a", "b"].map { id in
+            .init(id: id, title: id, tabs: [.init(id: id, title: id, panes: [.init(id: id, title: id, state: "idle")])])
+        })
+        let first = tree.workspaceRows[0]
+        let event = ThyraRPC.HerdrEventMsg(connection_id: "local", event: "pane.agent_status_changed",
+            data: try convert(ThyraRPC.PaneAgentStatusChangedEvent(pane_id: "a", workspace_id: "a", agent_status: "working")))
+        withObservationTracking {
+            _ = tree.workspaceRows[1].value
+        } onChange: { Issue.record("Unrelated row or list changed") }
+        #expect(tree.applyAgentEvent(event))
+        #expect(tree.workspaceRows.first === first)
+        #expect(tree.workspaces.first?.tabs.first?.panes.first?.state == "working")
+        withObservationTracking { _ = first.value } onChange: { Issue.record("Duplicate status changed row") }
+        #expect(tree.applyAgentEvent(event))
+    }
+}

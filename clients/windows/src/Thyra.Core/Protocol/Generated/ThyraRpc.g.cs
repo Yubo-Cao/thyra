@@ -564,7 +564,28 @@ public sealed record TerminalClosed
     public string? ReplacementTerminalId { get; init; }
 }
 
-public sealed record BridgeControlMsg
+public sealed record RemoteMicControl
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("channel")]
+    public required long Channel { get; init; }
+
+    [JsonPropertyName("message")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Message { get; init; }
+
+    [JsonPropertyName("code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Code { get; init; }
+
+    [JsonPropertyName("reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+}
+
+public sealed record PauseConnectionControl
 {
     [JsonPropertyName("type")]
     public required string Type { get; init; }
@@ -572,6 +593,127 @@ public sealed record BridgeControlMsg
     [JsonPropertyName("reason")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }
+}
+
+[JsonConverter(typeof(BridgeControlMsgConverter))]
+public abstract record BridgeControlMsg
+{
+    public sealed record AsRemoteMicControl(RemoteMicControl Value) : BridgeControlMsg;
+    public sealed record AsPauseConnectionControl(PauseConnectionControl Value) : BridgeControlMsg;
+}
+
+internal sealed class BridgeControlMsgConverter : JsonConverter<BridgeControlMsg>
+{
+    public override BridgeControlMsg Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        var item = document.RootElement;
+        try { var decoded = item.Deserialize<RemoteMicControl>(options)!; if (decoded.Type == "remote_mic") return new BridgeControlMsg.AsRemoteMicControl(decoded); }
+        catch (JsonException) { }
+        try { var decoded = item.Deserialize<PauseConnectionControl>(options)!; if (decoded.Type == "pause_connection") return new BridgeControlMsg.AsPauseConnectionControl(decoded); }
+        catch (JsonException) { }
+        throw new JsonException("Unrecognized BridgeControlMsg.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, BridgeControlMsg value, JsonSerializerOptions options)
+    {
+        switch (value)
+        {
+            case BridgeControlMsg.AsRemoteMicControl entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
+            case BridgeControlMsg.AsPauseConnectionControl entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
+            default: throw new JsonException("Unrecognized BridgeControlMsg.");
+        }
+    }
+}
+
+public sealed record MicReady
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("source")]
+    public required string Source { get; init; }
+}
+
+public sealed record MicTranscript
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("text")]
+    public required string Text { get; init; }
+}
+
+public sealed record MicError
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("message")]
+    public required string Message { get; init; }
+}
+
+[JsonConverter(typeof(RemoteMicServerMessageConverter))]
+public abstract record RemoteMicServerMessage
+{
+    public sealed record AsMicReady(MicReady Value) : RemoteMicServerMessage;
+    public sealed record AsMicTranscript(MicTranscript Value) : RemoteMicServerMessage;
+    public sealed record AsMicError(MicError Value) : RemoteMicServerMessage;
+}
+
+internal sealed class RemoteMicServerMessageConverter : JsonConverter<RemoteMicServerMessage>
+{
+    public override RemoteMicServerMessage Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        using var document = JsonDocument.ParseValue(ref reader);
+        var item = document.RootElement;
+        try { var decoded = item.Deserialize<MicReady>(options)!; if (decoded.Type == "ready") return new RemoteMicServerMessage.AsMicReady(decoded); }
+        catch (JsonException) { }
+        try { var decoded = item.Deserialize<MicTranscript>(options)!; if (decoded.Type == "transcript") return new RemoteMicServerMessage.AsMicTranscript(decoded); }
+        catch (JsonException) { }
+        try { var decoded = item.Deserialize<MicError>(options)!; if (decoded.Type == "error") return new RemoteMicServerMessage.AsMicError(decoded); }
+        catch (JsonException) { }
+        throw new JsonException("Unrecognized RemoteMicServerMessage.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, RemoteMicServerMessage value, JsonSerializerOptions options)
+    {
+        switch (value)
+        {
+            case RemoteMicServerMessage.AsMicReady entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
+            case RemoteMicServerMessage.AsMicTranscript entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
+            case RemoteMicServerMessage.AsMicError entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
+            default: throw new JsonException("Unrecognized RemoteMicServerMessage.");
+        }
+    }
+}
+
+public sealed record RemoteMicClientMessage
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+}
+
+public sealed record RemoteMicStatus
+{
+    [JsonPropertyName("available")]
+    public required bool Available { get; init; }
+
+    [JsonPropertyName("reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reason { get; init; }
+
+    [JsonPropertyName("connections")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Connections { get; init; }
+
+    [JsonPropertyName("dictation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Dictation { get; init; }
+
+    [JsonPropertyName("prepare")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Prepare { get; init; }
 }
 
 public sealed record GitStatusSummary
@@ -1505,11 +1647,11 @@ internal sealed class WireFrameConverter : JsonConverter<WireFrame>
     {
         using var document = JsonDocument.ParseValue(ref reader);
         var item = document.RootElement;
-        try { return new WireFrame.AsByteFrame(item.Deserialize<ByteFrame>(options)!); }
+        try { var decoded = item.Deserialize<ByteFrame>(options)!; return new WireFrame.AsByteFrame(decoded); }
         catch (JsonException) { }
-        try { return new WireFrame.AsRowFrame(item.Deserialize<RowFrame>(options)!); }
+        try { var decoded = item.Deserialize<RowFrame>(options)!; return new WireFrame.AsRowFrame(decoded); }
         catch (JsonException) { }
-        try { return new WireFrame.AsDeltaFrame(item.Deserialize<DeltaFrame>(options)!); }
+        try { var decoded = item.Deserialize<DeltaFrame>(options)!; return new WireFrame.AsDeltaFrame(decoded); }
         catch (JsonException) { }
         throw new JsonException("Unrecognized WireFrame.");
     }
@@ -1597,17 +1739,17 @@ internal sealed class ServerPushConverter : JsonConverter<ServerPush>
     {
         using var document = JsonDocument.ParseValue(ref reader);
         var item = document.RootElement;
-        try { return new ServerPush.AsHerdrEventMsg(item.Deserialize<HerdrEventMsg>(options)!); }
+        try { var decoded = item.Deserialize<HerdrEventMsg>(options)!; return new ServerPush.AsHerdrEventMsg(decoded); }
         catch (JsonException) { }
-        try { return new ServerPush.AsFrameMessage(item.Deserialize<FrameMessage>(options)!); }
+        try { var decoded = item.Deserialize<FrameMessage>(options)!; return new ServerPush.AsFrameMessage(decoded); }
         catch (JsonException) { }
-        try { return new ServerPush.AsClipboardMessage(item.Deserialize<ClipboardMessage>(options)!); }
+        try { var decoded = item.Deserialize<ClipboardMessage>(options)!; return new ServerPush.AsClipboardMessage(decoded); }
         catch (JsonException) { }
-        try { return new ServerPush.AsClosedMessage(item.Deserialize<ClosedMessage>(options)!); }
+        try { var decoded = item.Deserialize<ClosedMessage>(options)!; return new ServerPush.AsClosedMessage(decoded); }
         catch (JsonException) { }
-        try { return new ServerPush.AsControlMessage(item.Deserialize<ControlMessage>(options)!); }
+        try { var decoded = item.Deserialize<ControlMessage>(options)!; return new ServerPush.AsControlMessage(decoded); }
         catch (JsonException) { }
-        try { return new ServerPush.AsMessageBoardPush(item.Deserialize<MessageBoardPush>(options)!); }
+        try { var decoded = item.Deserialize<MessageBoardPush>(options)!; return new ServerPush.AsMessageBoardPush(decoded); }
         catch (JsonException) { }
         throw new JsonException("Unrecognized ServerPush.");
     }

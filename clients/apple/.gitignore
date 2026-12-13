@@ -1,0 +1,5 @@
+/Thyra.xcodeproj/
+/build/
+/dist/
+/App/Info.plist
+*.ipa

@@ -1,0 +1,25 @@
+{
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "images": [
+    {
+      "filename": "grok-light.svg",
+      "idiom": "universal"
+    },
+    {
+      "filename": "grok-dark.svg",
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    }
+  ],
+  "properties": {
+    "preserves-vector-representation": true
+  }
+}

@@ -1,0 +1,409 @@
+import Foundation
+import Observation
+import SessionKit
+
+/// Where Thyra providers look up servers and the optional auth cookie (Keychain in the app).
+public protocol ThyraServerSource: Sendable {
+    func server(id: UUID) async -> ThyraServerProfile?
+    func authCookie(serverID: UUID) async -> String?
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session?
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws
+}
+
+public extension ThyraServerSource {
+    func tailnetSession(for server: ThyraServerProfile) async throws -> TailnetSignIn.Session? { nil }
+    func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {}
+}
+
+/// Server profile IDs are stable across windows and their independently constructed sidebar models.
+@MainActor private enum Connections {
+    final class Entry {
+        weak var connection: ThyraConnection?
+        init(_ connection: ThyraConnection) { self.connection = connection }
+    }
+    static var entries: [UUID: Entry] = [:]
+
+    static func get(_ id: UUID, source: any ThyraServerSource) -> ThyraConnection {
+        if let existing = entries[id]?.connection { return existing }
+        entries = entries.filter { $0.value.connection != nil }
+        let connection = ThyraConnection(serverID: id, source: source)
+        entries[id] = Entry(connection)
+        return connection
+    }
+}
+
+/// Builds native sessions for a terminal or pane in a server profile.
+public struct ThyraSessionProvider: SessionProvider {
+    public let kind = SessionDescriptor.Kind.thyra
+    public let source: any ThyraServerSource
+    public var onDiagnostic: (@Sendable (UUID, ThyraDiagnostic) -> Void)?
+    public init(source: any ThyraServerSource) { self.source = source }
+
+    @MainActor public func makeSession(for descriptor: SessionDescriptor) throws -> any TerminalSession {
+        guard descriptor.kind == .thyra, let id = descriptor.profileID else { throw ThyraClient.Failure.unknownConnection }
+        return try ThyraSession(descriptor: descriptor, connection: connection(for: id), onDiagnostic: onDiagnostic)
+    }
+
+    @MainActor public func connection(for serverID: UUID) -> ThyraConnection {
+        Connections.get(serverID, source: source)
+    }
+}
+
+/// Live herdr state for one server, for the sidebar.
+@MainActor @Observable
+public final class ThyraWorkspaceModel {
+    public struct Pane: Identifiable, Equatable, Sendable, Codable {
+        public var id: String           // terminal id used as SessionDescriptor.target
+        public var title: String
+        public var paneID: String       // stable Herdr pane used for mutations
+        public var agent: String?       // agent name when herdr knows it ("claude", "codex"...)
+        /// The stable agent identity can differ from the customized display name.
+        public var agentID: String?
+        public var label: String?
+        public var state: String?       // idle / working / blocked / done ...
+        public var focused: Bool
+        public init(id: String, title: String, agent: String? = nil, state: String? = nil, focused: Bool = false) {
+            self.paneID = id
+            self.id = id; self.title = title; self.agent = agent; self.state = state; self.focused = focused
+        }
+    }
+    public struct Tab: Identifiable, Equatable, Sendable, Codable {
+        public var id: String
+        public var title: String
+        public var panes: [Pane]
+        public init(id: String, title: String, panes: [Pane]) { self.id = id; self.title = title; self.panes = panes }
+    }
+    public struct Workspace: Identifiable, Equatable, Sendable, Codable {
+        public var id: String
+        public var title: String
+        public var tabs: [Tab]
+        /// Fallback for a workspace whose panes don't yet report agent states.
+        public var state: String?
+        public init(id: String, title: String, tabs: [Tab]) { self.id = id; self.title = title; self.tabs = tabs }
+    }
+    public enum ConnectionState: Equatable, Sendable { case idle, connecting, connected, failed(String) }
+
+    public let serverID: UUID
+    /// A status event invalidates its workspace summary and panes, not the
+    /// enclosing SwiftUI list. Keep the value snapshot API for search and cache.
+    @MainActor @Observable public final class WorkspaceRow: Identifiable {
+        public nonisolated let id: String
+        public fileprivate(set) var value: Workspace
+
+        fileprivate init(_ value: Workspace) {
+            id = value.id
+            self.value = value
+        }
+    }
+
+    public private(set) var workspaceRows: [WorkspaceRow] = []
+    public private(set) var workspaces: [Workspace] {
+        get { workspaceRows.map(\.value) }
+        set {
+            if workspaceRows.map(\.id) == newValue.map(\.id) {
+                for (row, value) in zip(workspaceRows, newValue) where row.value != value { row.value = value }
+            } else {
+                workspaceRows = newValue.map(WorkspaceRow.init)
+            }
+        }
+    }
+    public private(set) var state: ConnectionState = .idle
+    public private(set) var lastError: String?
+    @ObservationIgnored public var onSnapshot: (([Workspace]) -> Void)?
+    @ObservationIgnored private var enrichment: Task<Void, Never>?
+    @ObservationIgnored private var agents: [ThyraRPC.AgentInfo] = []
+
+    @ObservationIgnored private let connection: ThyraConnection
+    @ObservationIgnored private var subscription: UUID?
+    @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var reconciliation: Task<Void, Never>?
+    @ObservationIgnored private var context: ThyraConnection.Context?
+    @ObservationIgnored private var refresh: Task<Void, any Error>?
+    @ObservationIgnored private var scheduled: Task<Void, Never>?
+
+    public init(serverID: UUID, source: any ThyraServerSource) {
+        self.serverID = serverID
+        self.connection = Connections.get(serverID, source: source)
+    }
+
+    public func restoreSnapshot(_ tree: [Workspace]) {
+        guard state != .connected, workspaces.isEmpty else { return }
+        workspaces = tree
+    }
+
+    deinit { enrichment?.cancel(); listener?.cancel(); reconciliation?.cancel(); scheduled?.cancel(); refresh?.cancel() }
+
+    public func connect() async {
+        if let subscription {
+            guard case .failed = state else { return }
+            await load(subscription)
+            return
+        }
+        let id = UUID()
+        subscription = id
+        state = .connecting
+        let updates = await connection.subscribe(id, frames: false)
+        guard subscription == id else { await connection.unsubscribe(id); return }
+        // The bridge forwards a subset of Herdr events. In particular a pane label can
+        // change without a push. Match the Windows sidebar's reconciliation interval.
+        reconciliation = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                self?.scheduleRefresh(immediate: true)
+            }
+        }
+        listener = Task { [weak self] in
+            for await update in updates {
+                guard let self, subscription == id else { return }
+                switch update {
+                case .display: break
+                case .ready(let scope, _):
+                    if context != scope {
+                        context = scope
+                        if state != .connecting { scheduleRefresh(immediate: true) }
+                    }
+                case .offline(let reason):
+                    context = nil
+                    cancelRefresh()
+                    agents = []
+                    lastError = reason
+                    state = .failed(reason)
+                case .push(let push):
+                    guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
+                    let name = event.name
+                    if applyAgentEvent(event), refresh == nil { continue }
+                    if name == "session.resync_required" || ["pane.", "workspace.", "tab.", "agent.", "worktree.", "layout."].contains(where: name.hasPrefix) {
+                        scheduleRefresh(immediate: false)
+                    }
+                }
+            }
+        }
+        await load(id)
+    }
+
+    private func load(_ id: UUID) async {
+        state = .connecting
+        do {
+            try await connection.connect()
+            let scope = try await connection.context()
+            guard subscription == id else { return }
+            context = scope
+            try await reload(in: scope)
+        } catch {
+            if subscription == id { failed(error) }
+        }
+    }
+
+    private func failed(_ error: any Error) {
+        let reason = BridgeDiagnostics.report(error, operation: "workspace refresh")
+        lastError = reason
+        state = .failed(reason)
+    }
+
+    /// Drop only this generation. Another scene may already have replaced it.
+    public func invalidateConnection() {
+        disconnect()
+        guard Connections.entries[serverID]?.connection === connection else { return }
+        Connections.entries.removeValue(forKey: serverID)
+        Task { [connection] in await connection.close() }
+    }
+
+    public func disconnect() {
+        let id = subscription
+        subscription = nil
+        listener?.cancel()
+        listener = nil
+        reconciliation?.cancel()
+        reconciliation = nil
+        cancelRefresh()
+        context = nil
+        workspaces = []
+        lastError = nil
+        agents = []
+        state = .idle
+        if let id { Task { await connection.unsubscribe(id) } }
+    }
+
+    public func foreground() async { await connection.foreground() }
+
+    public func resume() async { await connection.resume() }
+
+    private func cancelRefresh() {
+        enrichment?.cancel()
+        enrichment = nil
+        scheduled?.cancel()
+        scheduled = nil
+        refresh?.cancel()
+        refresh = nil
+    }
+
+    /// Coalesce event bursts, including mutations arriving during an in-flight topology read.
+    private func scheduleRefresh(immediate: Bool) {
+        guard scheduled == nil, let scope = context else { return }
+        scheduled = Task { [weak self] in
+            if !immediate { try? await Task.sleep(for: .milliseconds(75)) }
+            guard !Task.isCancelled, let self else { return }
+            if let refresh {
+                _ = try? await refresh.value
+                if immediate && !Task.isCancelled { scheduled = nil; return }
+            }
+            guard !Task.isCancelled, context == scope else { return }
+            scheduled = nil
+            do { try await reload(in: scope) }
+            catch { if context == scope { failed(error) } }
+        }
+    }
+
+    func applyAgentEvent(_ event: ThyraRPC.HerdrEventMsg) -> Bool {
+        guard event.name == "pane.agent_status_changed",
+              let change = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
+              let row = workspaceRows.first(where: { $0.id == change.workspace_id }) else { return false }
+        for tab in row.value.tabs.indices {
+            guard let index = row.value.tabs[tab].panes.firstIndex(where: { $0.paneID == change.pane_id }) else { continue }
+            var pane = row.value.tabs[tab].panes[index]
+            pane.state = change.agent_status
+            if let identity = change.agent { pane.agentID = identity }
+            pane.agent = change.display_agent ?? change.agent ?? pane.agent
+            if pane.label == nil, let title = change.title, !title.isEmpty { pane.title = title }
+            guard pane != row.value.tabs[tab].panes[index] else { return true }
+            enrichment?.cancel()
+            agents.removeAll { $0.pane_id == pane.paneID }
+            row.value.tabs[tab].panes[index] = pane
+            return true
+        }
+        return false
+    }
+
+    private func reload(in scope: ThyraConnection.Context) async throws {
+        if let refresh { return try await refresh.value }
+        let task = Task { [self] in
+            defer { if context == scope { refresh = nil } }
+            async let ws = connection.call(.workspaceList, ThyraRPC.WorkspaceListParams(), as: ThyraRPC.WorkspaceListResult.self, in: scope)
+            async let ts = connection.call(.tabList, ThyraRPC.TabListParams(), as: ThyraRPC.TabListResult.self, in: scope)
+            async let ps = connection.panes(in: scope)
+            // agent.list can do remote filesystem work. The panes already
+            // contain basic status, so don't hold navigation up for it.
+            enrichment?.cancel()
+            let metadata = Task { [connection] in
+                try await connection.call(.agentList, ThyraRPC.AgentListParams(), as: ThyraRPC.AgentListResult.self, in: scope)
+            }
+            let (workspaces, tabs, panes) = try await (ws.workspaces, ts.tabs, ps)
+            try Task.checkCancellation()
+            guard context == scope else { throw ThyraClient.Failure.disconnected }
+            let tree = await Self.treeOffMain(workspaces, tabs, panes, agents)
+            guard !Task.isCancelled, context == scope else { throw CancellationError() }
+            if self.workspaces != tree || state != .connected {
+                self.workspaces = tree
+                onSnapshot?(tree)
+            }
+            lastError = nil
+            state = .connected
+            enrichment = Task { [weak self] in
+                do {
+                    let result = try await metadata.value
+                    guard !Task.isCancelled, let self, self.context == scope else { return }
+                    self.agents = result.agents
+                    let updated = await Self.treeOffMain(workspaces, tabs, panes, result.agents)
+                    guard !Task.isCancelled, self.context == scope else { return }
+                    if updated != self.workspaces {
+                        self.workspaces = updated
+                        self.onSnapshot?(updated)
+                    }
+                } catch {
+                    if !Task.isCancelled { _ = BridgeDiagnostics.report(error, operation: "agent.list") }
+                }
+            }
+        }
+        refresh = task
+        try await task.value
+    }
+
+    @concurrent private static func treeOffMain(_ workspaces: [ThyraRPC.Workspace], _ tabs: [ThyraRPC.Tab],
+                                                 _ panes: [ThyraRPC.Pane], _ agents: [ThyraRPC.AgentInfo]) async -> [Workspace] {
+        tree(workspaces, tabs, panes, agents)
+    }
+
+    nonisolated static func tree(_ workspaces: [ThyraRPC.Workspace], _ tabs: [ThyraRPC.Tab],
+                                 _ panes: [ThyraRPC.Pane], _ agents: [ThyraRPC.AgentInfo]) -> [Workspace] {
+        let byPane = Dictionary(agents.map { ($0.pane_id, $0) }, uniquingKeysWith: { _, last in last })
+        let byTab = Dictionary(grouping: panes, by: \.tab_id)
+        let byWorkspace = Dictionary(grouping: tabs, by: \.workspace_id)
+        return workspaces.map { ws in
+            var workspace = Workspace(id: ws.workspace_id, title: ws.label, tabs: (byWorkspace[ws.workspace_id] ?? []).map { tab in
+                Tab(id: tab.tab_id, title: tab.label, panes: (byTab[tab.tab_id] ?? []).map { p in
+                    let agent = byPane[p.pane_id]
+                    var pane = Pane(id: p.terminal_id,
+                                    title: p.label ?? p.terminal_title_stripped ?? p.title ?? p.pane_id,
+                                    agent: agent?.display_agent ?? agent?.name ?? p.display_agent ?? agent?.agent ?? p.agent,
+                                    state: agent?.agent_status ?? p.agent_status, focused: p.focused)
+                    pane.paneID = p.pane_id
+                    pane.label = p.label
+                    pane.agentID = agent?.agent ?? p.agent
+                    return pane
+                })
+            })
+            workspace.state = ws.agent_status
+            return workspace
+        }
+    }
+
+    private func mutate<P: Encodable & Sendable, R: Decodable & Sendable>(_ method: ThyraRPC.Method, _ params: P,
+                                                                          _ type: R.Type) async throws {
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        _ = try await connection.call(method, params, as: type, in: context)
+        if let refresh { _ = try? await refresh.value }
+        guard self.context == context else { throw ThyraClient.Failure.disconnected }
+        try await reload(in: context)
+    }
+
+    private func pane(_ id: String) -> Pane? {
+        for ws in workspaces {
+            for tab in ws.tabs {
+                if let match = tab.panes.first(where: { $0.id == id || $0.paneID == id }) { return match }
+            }
+        }
+        return nil
+    }
+
+    public func createWorkspace(title: String?) async throws {
+        try await mutate(.workspaceCreate, ThyraRPC.WorkspaceCreateParams(label: title, focus: true), ThyraRPC.WorkspaceCreateResult.self)
+    }
+
+    public func createTab(workspaceID: String) async throws {
+        try await mutate(.tabCreate, ThyraRPC.TabCreateParams(workspace_id: workspaceID, focus: true), ThyraRPC.TabCreateResult.self)
+    }
+
+    public func splitPane(_ paneID: String, vertical: Bool) async throws {
+        let params = ThyraRPC.PaneSplitParams(target_pane_id: pane(paneID)?.paneID ?? paneID, direction: vertical ? .right : .down, focus: true)
+        try await mutate(.paneSplit, params, ThyraRPC.PaneSplitResult.self)
+    }
+
+    public func closePane(_ paneID: String) async throws {
+        try await mutate(.paneClose, ThyraRPC.PaneCloseParams(pane_id: pane(paneID)?.paneID ?? paneID), ThyraRPC.PaneCloseResult.self)
+    }
+
+    public func renamePane(_ paneID: String, title: String?) async throws {
+        try await mutate(.paneRename, ThyraRPC.PaneRenameParams(label: title, pane_id: pane(paneID)?.paneID ?? paneID), ThyraRPC.PaneRenameResult.self)
+    }
+
+    public func zoomPane(_ paneID: String) async throws {
+        try await mutate(.paneZoom, ThyraRPC.PaneZoomParams(pane_id: pane(paneID)?.paneID ?? paneID, mode: .toggle), ThyraRPC.PaneZoomResult.self)
+    }
+
+    public func focusPane(_ paneID: String) async throws {
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        let target = pane(paneID)
+        try await connection.focus(terminal: target?.id ?? paneID, pane: target?.paneID, in: context)
+        if let refresh { _ = try? await refresh.value }
+        guard self.context == context else { throw ThyraClient.Failure.disconnected }
+        try await reload(in: context)
+    }
+
+    public func renameWorkspace(_ id: String, title: String) async throws {
+        try await mutate(.workspaceRename, ThyraRPC.WorkspaceRenameParams(workspace_id: id, label: title), ThyraRPC.WorkspaceRenameResult.self)
+    }
+
+    public func closeWorkspace(_ id: String, closeGroup: Bool = false) async throws {
+        try await mutate(.workspaceClose, ThyraRPC.WorkspaceCloseParams(workspace_id: id, close_group: closeGroup), ThyraRPC.WorkspaceCloseResult.self)
+    }
+}

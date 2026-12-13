@@ -145,7 +145,46 @@ export interface TerminalClosed {
   replacement_terminal_id?: string;
 }
 
-export interface BridgeControlMsg {
+export type BridgeControlMsg = RemoteMicControl | PauseConnectionControl;
+
+export interface RemoteMicControl {
+  type: "remote_mic";
+  channel: Integer;
+  message?: string;
+  code?: Integer;
+  reason?: string;
+}
+
+export type RemoteMicServerMessage = MicReady | MicTranscript | MicError;
+export interface MicReady {
+  type: "ready";
+  source: string;
+}
+export interface MicTranscript {
+  type: "transcript";
+  text: string;
+}
+export interface MicError {
+  type: "error";
+  message: string;
+}
+export interface RemoteMicClientMessage {
+  type: "stop";
+}
+
+export type RemoteMicStatus = {
+  available: boolean;
+  /** Why the host cannot offer it (no PipeWire tools, not Linux, disabled). */
+  reason?: string;
+  /** Connections whose panes run on this host; others cannot hear it. */
+  connections?: string[];
+  /** Panes without their own voice input can dictate through Claude Code. */
+  dictation?: boolean;
+  /** The authorized prepare endpoint can warm a future take. */
+  prepare?: boolean;
+};
+
+export interface PauseConnectionControl {
   type: "pause_connection";
   reason?: string;
 }

@@ -1,3 +1,7 @@
+import type {
+  ConnectionSummary,
+  ConnectionLifecycleState,
+} from "../../../shared/protocol/generated";
 export const LEGACY_DEFAULT_CONNECTION_ID = "legacy-default";
 
 export type ConnectionId = string;
@@ -14,25 +18,11 @@ export type LegacyConnectionIdentity = ConnectionIdentity & {
   source: "legacy-config";
 };
 
-export type ConnectionState =
-  | "disconnected"
-  | "connecting"
-  | "ready"
-  | "reconnecting"
-  | "stopping"
-  | "error";
-
-export type ConnectionStatus = {
-  id: ConnectionId;
-  label: string;
-  source: string;
-  is_default: boolean;
-  state: ConnectionState;
-  generation: number;
-  error?: {
-    message: string;
-  };
-};
+export type ConnectionState = ConnectionLifecycleState;
+export type ConnectionStatus = Pick<
+  ConnectionSummary,
+  "id" | "label" | "source" | "is_default" | "state" | "generation" | "error"
+>;
 
 export const LEGACY_DEFAULT_CONNECTION: LegacyConnectionIdentity = {
   id: LEGACY_DEFAULT_CONNECTION_ID,

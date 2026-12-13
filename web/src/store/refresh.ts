@@ -1,3 +1,4 @@
+import type { ProtocolClient } from "../api";
 // Metadata refresh: pull workspaces, tabs, panes and the active layout for the
 // active connection, publish only what changed, and resolve in-flight focus.
 import type { HerdrEventMsg } from "../api";
@@ -104,12 +105,13 @@ export async function refreshNow(lease = captureConnectionLease()) {
   const navigationAtEntry = state.browserNavigation;
   const endpointAvailabilityAtEntry = state.endpointAvailability;
   try {
+    const client: ProtocolClient = lease.client;
     const [wsRes, tabRes, paneRes, agentRes] = await Promise.all([
-      lease.client.call("workspace.list"),
-      lease.client.call("tab.list"),
-      lease.client.call("pane.list"),
+      client.call("workspace.list"),
+      client.call("tab.list"),
+      client.call("pane.list"),
       // Older servers may omit agent metadata; ordinary navigation still works.
-      lease.client.call("agent.list").catch(() => null),
+      client.call("agent.list").catch(() => null),
     ]);
     if (!leaseIsCurrent(lease)) return;
     const workspaces: Workspace[] = wsRes?.workspaces ?? [];
@@ -149,7 +151,7 @@ export async function refreshNow(lease = captureConnectionLease()) {
       panes.find((p) => p.tab_id === activeTabId);
     if (aPane) {
       try {
-        const lr = await lease.client.call("pane.layout", {
+        const lr = await client.call("pane.layout", {
           pane_id: aPane.pane_id,
         });
         if (!leaseIsCurrent(lease)) return;

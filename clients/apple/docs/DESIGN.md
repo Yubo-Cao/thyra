@@ -1,0 +1,76 @@
+# Thyra for iPad and iPhone: design
+
+A native terminal for iPad and iPhone. It is not a browser. Three kinds of sessions share one terminal:
+
+| Kind | Backend | Package |
+| --- | --- | --- |
+| `thyra` | herdr panes through a Thyra server (`/ws` JSON-RPC, same protocol as `clients/windows`) | `ThyraKit` |
+| `ssh` | SSH shells, exec, port forwards and SFTP (SwiftNIO SSH through Citadel) | `SSHKit` |
+| `local` | An in-process, BusyBox-style shell over the app's own files | `LocalShell` |
+
+## Layers
+
+```
+App (SwiftUI shell: sidebar, windows, settings, VS Code view)
+ ├─ TerminalKit   TerminalSurface: SwiftTerm engine + UIKit view, hardware keys, soft-key bar, selection, themes
+ ├─ ThyraKit      ThyraClient (WebSocket RPC), frame -> ANSI assembler, ThyraSession, workspace/agent model
+ ├─ SSHKit        SSHConnection, SSHShellSession, KeyStore (Keychain / Secure Enclave), KnownHosts, forwards, ssh_config import
+ ├─ LocalShell    parser (pipes, redirects, &&, ||, ;, globs, $VARS), Applet registry, LocalShellSession
+ └─ SessionKit    TerminalSession, SessionEvent, TerminalKey, KeyEncoder, SessionProvider/Registry, profiles
+```
+
+Packages depend only on `SessionKit` (and their third-party library). The app wires them together through
+`SessionRegistry`; nothing outside a provider switches on `SessionDescriptor.Kind`.
+
+## Contracts
+
+- Every backend is a `TerminalSession` that emits `SessionEvent.output(Data)` VT bytes. Thyra frames become
+  repaint sequences (port `clients/windows/src/Thyra.Core/Protocol/TerminalFrameAssembler.cs`).
+- Keys: the terminal view turns `UIPress`/`UIKey` into `TerminalKey`. Sessions with `prefersSemanticKeys`
+  (Thyra) receive keys through `terminal.key` so Ctrl+/ arrives as Ctrl+/; others get `KeyEncoder` bytes.
+- Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
+  enabled bracketed paste.
+- The view measures its local `TerminalSize` independently of the remote frame. A Thyra pane opens in
+  Control by default. The visible foreground tab can take the display on open, focus or typing. Only the
+  owner sends resizes. A server handoff reapplies the latest measured size without another take.
+- View keeps a preserve-size attachment and permits typing. Pan and pinch operate on the remote grid.
+  Set the default in Settings or change an open pane from Session Actions or its tab menu. Switching to
+  View, closing the tab or backgrounding the scene releases its display.
+- Drag vertically to pan a shared pane. At either edge, the same drag sends a wheel at the touched cell.
+  A two-finger vertical drag goes directly to history. Pinch adjusts the font. History motion is presented
+  in device pixels between whole-row repaints and reconciled with the position after each frame. Applications
+  that report mouse input draw their own scrolling regions. Trackpad events keep system momentum.
+- A direct tap first focuses an unfocused terminal, including mouse-tracking programs. With focus,
+  a tap can also send a mouse click. Recording and transcript delivery preserve the pane display.
+
+## Extension points
+
+- New session kind: implement `TerminalSession` + `SessionProvider`, register it in `AppEnvironment`.
+- New local command: conform to `Applet` and register it in `AppletRegistry` (one file per applet group).
+- New terminal engine: `TerminalKit.TerminalEngine` wraps SwiftTerm today; libghostty-vt can replace it.
+- Settings are data: `Documents/settings.json` (editable in Files), decoding tolerates missing fields.
+  Keybindings are command IDs mapped to chords, as in Prothyra's `Keymap`.
+
+## UI
+
+- iPad: `NavigationSplitView` (sidebar: Thyra servers -> workspaces -> tabs -> panes with agent state;
+  SSH hosts; Local), terminal in the detail column, multiple windows (one session per window scene is allowed),
+  Stage Manager, external keyboard first. Full keyboard capture while a terminal is focused, except a
+  configurable app prefix (default Ctrl+Opt+Cmd) and Cmd+T/Cmd+W/Cmd+number/Cmd+comma.
+- iPhone: `NavigationStack` with the same sidebar as the root list; the terminal is full screen with a
+  soft-key bar (Esc, Ctrl, Alt, Tab, arrows, |, ~, /, -) above the keyboard; pinch to change font size.
+- Native iOS 26 look (system Liquid Glass components), light and dark, icon-first, SF Symbols.
+- VS Code: per SSH host, "Open VS Code" runs `VSCodeLaunch.defaultCommand` (or the profile's command) over
+  SSH exec, forwards the port, and opens it in an in-app `WKWebView` window. Any forwarded port can be opened
+  the same way. Thyra's own web UI is not embedded.
+
+## Distribution for testing
+
+`scripts/ota-build.sh` archives a development-signed IPA on kitm; `scripts/ota-publish.sh` publishes it, a `manifest.plist` and an
+install page to the tailnet artifact server under a fixed slug (`https://art.yubo.fun/a/thyra-ios/`). Open it on
+the iPhone or iPad (Tailscale on) and tap Install. Devices must be in the development profile.
+
+## Not in v1
+
+mosh, SFTP file editor, X11 forwarding, agent forwarding to the local shell, a real BusyBox binary
+(iOS forbids fork/exec; applets run in-process instead), iCloud sync of profiles.

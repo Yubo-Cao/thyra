@@ -2,7 +2,7 @@
 
 Thyra's system contracts. See [Features](../FEATURES.md) for UI behavior,
 [Deployment](./DEPLOYMENT.md) for configuration, and [Security](../SECURITY.md)
-for the trust model.
+for the trust model. The [WebSocket protocol](./PROTOCOL.md) describes RPCs, push messages and terminal stream encodings.
 
 ## System overview
 

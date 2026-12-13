@@ -444,7 +444,7 @@ else
   size="$(stat -c %s "$target_real" 2>/dev/null || stat -f %z "$target_real" 2>/dev/null || printf 0)"
   content_type="application/octet-stream"
   printf 'META\\t%s\\t%s\\t%s\\t%s\\n' "$size" "$(printf '%s' "$rel" | base64 | tr -d '\\n')" "$(printf '%s' "$name" | base64 | tr -d '\\n')" "$(printf '%s' "$content_type" | base64 | tr -d '\\n')"
-  base64 "$target_real" | tr -d '\\n'
+  base64 < "$target_real" | tr -d '\\n'
 fi
 printf '\\n'
 `;

@@ -84,3 +84,43 @@ test("display actions include passive reconnect and pin-safe activation", () => 
   expect(valid({ pane_id: "p1", action: "resize" })).toBe(false);
   expect(valid({ pane_id: "p1", action: "take", automatic: 1 })).toBe(false);
 });
+
+test("the microphone grant, control pushes and status share one contract", () => {
+  const grant = componentValidator("TerminalRemoteMicParams");
+  expect(grant({ terminal_id: "t" })).toBe(true);
+  expect(grant({ terminal_id: "t", mode: "dictate", start: true })).toBe(true);
+  expect(grant({ terminal_id: "t", mode: "other" })).toBe(false);
+  const push = componentValidator("ServerPush");
+  expect(push({ control: { type: "pause_connection" } })).toBe(true);
+  expect(
+    push({ control: { type: "remote_mic", channel: 4, code: 4100 } }),
+  ).toBe(true);
+  expect(push({ control: { type: "remote_mic" } })).toBe(false);
+  expect(
+    componentValidator("RemoteMicServerMessage")({
+      type: "ready",
+      source: "host",
+    }),
+  ).toBe(true);
+  expect(
+    componentValidator("RemoteMicStatus")({
+      available: true,
+      connections: ["local"],
+      prepare: true,
+    }),
+  ).toBe(true);
+});
+
+test("attach supports retained rows and microphone preparation", () => {
+  const attach = componentValidator("TerminalAttachParams");
+  expect(
+    attach({
+      terminal_id: "t",
+      preserve_size: true,
+      frame_delta: true,
+      resume_seq: 42,
+      prepare_mic: true,
+    }),
+  ).toBe(true);
+  expect(attach({ terminal_id: "t", resume_seq: "42" })).toBe(false);
+});

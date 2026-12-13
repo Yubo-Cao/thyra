@@ -1,5 +1,13 @@
-import type { TerminalFrameParts } from "../../../shared/terminalFrame";
-import type { TerminalGraphics } from "../../../shared/terminalGraphics";
+import type {
+  FrameMetadata,
+  TerminalFrame,
+  StreamEncoding,
+} from "../../../shared/protocol/generated";
+import {
+  type TerminalFrameParts,
+  terminalFrameText,
+  terminalFrameRowUpdate,
+} from "../../../shared/terminalFrame";
 
 // A browser that attaches with `frame_delta` receives endpoint frames through
 // one of these streams instead of as base64 full repaints.
@@ -33,12 +41,13 @@ export function frameIntervalFromParams(value: unknown): number | null {
     : null;
 }
 
-export type TerminalFrameMeta = Record<string, unknown>;
+type TerminalFrameMeta = Omit<FrameMetadata, "terminal_id">;
+type ViewerFrame = Omit<TerminalFrame, "terminal_id">;
 
 export interface FrameBase {
   seq: number;
   parts: TerminalFrameParts;
-  width: unknown;
+  width: number;
 }
 
 interface SentFrame extends FrameBase {
@@ -64,16 +73,18 @@ export class TerminalFrameStream {
   private intervalTimer: ReturnType<typeof setTimeout> | null = null;
   private minIntervalMs = 0;
   private lastSentAt = 0;
+  private encoding: StreamEncoding = "rows";
   private paused = false;
   private disposed = false;
 
   constructor(
-    private readonly send: (terminal: Record<string, unknown>) => number | null,
+    private readonly send: (terminal: ViewerFrame) => number | null,
   ) {}
 
   // Keep the last confirmed screen even if a suspended socket missed newer
   // sends. Never retain graphics or serialized metadata across connections.
   bases(): FrameBase[] {
+    if (this.encoding !== "rows") return [];
     const bases = this.acknowledged ? [this.acknowledged] : [];
     if (this.sent && this.sent.seq !== this.acknowledged?.seq) {
       const { seq, parts, width } = this.sent;
@@ -98,14 +109,15 @@ export class TerminalFrameStream {
   }
 
   /** An old viewport cannot be replayed, even by an outstanding ack or timer. */
-  discardViewport(): void {
+  discardViewport(encoding = this.encoding): void {
     this.latest = null;
     this.dirty = false;
-    this.reset();
+    this.reset(encoding);
   }
 
   /** The viewer's screen is unknown (attach, resize): repaint it fully. */
-  reset(): void {
+  reset(encoding = this.encoding): void {
+    this.encoding = encoding;
     this.inflight = [];
     this.restartAckTimer();
     this.sent = null;
@@ -124,6 +136,7 @@ export class TerminalFrameStream {
     minIntervalMs?: number;
     paused?: boolean;
     resync?: boolean;
+    encoding?: StreamEncoding;
   }): void {
     if (this.disposed) return;
     if (options.minIntervalMs !== undefined) {
@@ -135,7 +148,11 @@ export class TerminalFrameStream {
       this.intervalTimer = null;
     }
     if (options.paused !== undefined) this.paused = options.paused;
-    if (options.resync) this.reset();
+    if (
+      options.resync ||
+      (options.encoding && options.encoding !== this.encoding)
+    )
+      this.reset(options.encoding);
     this.flush();
   }
 
@@ -200,31 +217,44 @@ export class TerminalFrameStream {
     this.dirty = false;
     const metaKey = JSON.stringify(meta);
     const previous = this.sent;
-    let terminal: Record<string, unknown>;
+    let terminal: ViewerFrame;
     const seq = nextFrameSeq++;
-    if (
+    const base =
       previous &&
       previous.width === meta.width &&
       previous.parts.rows.length === parts.rows.length
-    ) {
+        ? previous
+        : null;
+    if (this.encoding === "ansi") {
+      const repaint = base
+        ? terminalFrameRowUpdate(base.parts, parts)!
+        : terminalFrameText(parts);
+      if (base && !repaint && metaKey === base.metaKey) return;
+      terminal = {
+        ...meta,
+        frame_seq: seq,
+        ...(base ? { base_seq: base.seq } : {}),
+        bytes: Buffer.from(repaint, "utf8").toString("base64"),
+      };
+    } else if (base) {
       const changed: [number, string][] = [];
       for (let y = 0; y < parts.rows.length; y++) {
-        if (parts.rows[y] !== previous.parts.rows[y])
+        if (parts.rows[y] !== base.parts.rows[y])
           changed.push([y, parts.rows[y]]);
       }
       if (
         changed.length === 0 &&
-        parts.tail === previous.parts.tail &&
-        metaKey === previous.metaKey
+        parts.tail === base.parts.tail &&
+        metaKey === base.metaKey
       ) {
         return;
       }
       terminal = {
         ...meta,
         frame_seq: seq,
-        base_seq: previous.seq,
+        base_seq: base.seq,
         changed,
-        ...(parts.tail === previous.parts.tail ? {} : { tail: parts.tail }),
+        ...(parts.tail === base.parts.tail ? {} : { tail: parts.tail }),
       };
     } else {
       terminal = {
@@ -234,7 +264,7 @@ export class TerminalFrameStream {
         tail: parts.tail,
       };
     }
-    const graphics = meta.graphics as TerminalGraphics | undefined;
+    const graphics = meta.graphics;
     if (graphics && terminal.base_seq !== undefined) {
       terminal.graphics = {
         ...graphics,

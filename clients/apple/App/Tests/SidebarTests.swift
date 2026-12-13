@@ -1,0 +1,98 @@
+import Foundation
+import SessionKit
+import Testing
+import ThyraKit
+import UIKit
+
+@testable import Thyra
+
+struct SidebarTests {
+    @Test func normalizesBrandsAndPrefersKnownCanonicalID() {
+        #expect(PaneBrand.identify(" Claude__Code.EXE ") == .claude)
+        let decorated = ThyraWorkspaceModel.Pane(id: "1", title: "Task", agent: "\u{e901} Claude")
+        #expect(decorated.brand == .claude && decorated.agentDescription == "Claude")
+        #expect(PaneBrand.identify("ghcs") == .copilot)
+        #expect(PaneBrand.identify("Pi coding agent") == .pi)
+        #expect(PaneBrand.identify("open_code") == .opencode)
+        #expect(PaneBrand.identify("codex", display: "Reviewer") == .codex)
+        #expect(PaneBrand.identify("custom", display: "gemini-cli") == .gemini)
+        #expect(PaneBrand.identify("future") == .unknown)
+        #expect(PaneBrand.identify("fish") == .shell)
+        #expect(PaneBrand.identify(nil) == .shell)
+    }
+
+    @Test @MainActor func bundledMarksLoadInBothAppearances() {
+        for brand in PaneBrand.allCases where ![.shell, .omp, .hermes, .droid, .unknown].contains(brand) {
+            for style in [UIUserInterfaceStyle.dark, .light] {
+                let traits = UITraitCollection(userInterfaceStyle: style)
+                #expect(UIImage(named: "agent-" + brand.rawValue, in: .main, compatibleWith: traits) != nil)
+            }
+        }
+    }
+
+    @Test func statusPrecedenceAndWordBoundaries() {
+        #expect(PaneActivity.classify("working: needs_approval") == .blocked)
+        #expect(PaneActivity.classify("waiting") == .blocked)
+        #expect(PaneActivity.classify("build FAILED") == .error)
+        #expect(PaneActivity.classify("in-progress") == .working)
+        #expect(PaneActivity.classify("needs review") == .attention)
+        #expect(PaneActivity.classify("completed") == .done)
+        #expect(PaneActivity.classify("Sleeping") == .sleeping)
+        #expect(PaneActivity.classify("inactive") == .idle)
+        #expect(PaneActivity.classify("unblocked") == .unknown)
+        #expect(PaneActivity.classify(nil) == .unknown)
+    }
+
+    @Test func summarizesAllTabsWithoutCountingShells() {
+        var workspace = ThyraWorkspaceModel.Workspace(
+            id: "w", title: "Work",
+            tabs: [
+                .init(
+                    id: "1", title: "Build",
+                    panes: [
+                        .init(id: "1", title: "", agent: "codex", state: "busy"),
+                        .init(id: "2", title: "", agent: "bash", state: "idle"),
+                    ]),
+                .init(
+                    id: "2", title: "Test",
+                    panes: [
+                        .init(id: "3", title: "", agent: "claude", state: "waiting"),
+                        .init(id: "4", title: "", agent: "codex", state: "working"),
+                    ]),
+            ])
+        let result = PaneActivity.summary(workspace)
+        #expect(result.map(\.activity) == [.blocked, .working])
+        #expect(result.map(\.count) == [1, 2])
+        workspace.tabs = []
+        workspace.state = "done"
+        #expect(PaneActivity.summary(workspace).first?.activity == .done)
+        #expect(PaneActivity.summary(workspace).first?.count == nil)
+    }
+
+    @Test func keepsTaskTitlesButRemovesRedundantBrandAndControls() {
+        var pane = ThyraWorkspaceModel.Pane(id: "1", title: "Claude Code", agent: "claude")
+        #expect(pane.sidebarTitle(tab: "Build") == "Build")
+        pane.title = "Claude\u{202e} build\n\u{0} \u{4f60}\u{200d}\u{597d}"
+        #expect(pane.sidebarTitle(tab: "Build") == "Claude build \u{4f60}\u{200d}\u{597d}")
+    }
+
+    @Test @MainActor func reselectsLiveSessionsOnlyOnTheirOwnServer() throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "settings.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let model = AppEnvironment(settings: SettingsStore(file: file), fake: true)
+        let server = ThyraServerProfile(name: "test", origin: URL(string: "https://test.invalid")!)
+        var other = server
+        other.id = UUID()
+        var pane = ThyraWorkspaceModel.Pane(id: "1", title: "Build")
+        model.showPane(pane, on: server)
+        let first = try #require(model.current)
+        model.showPane(pane, on: other)
+        #expect(model.tabs.count == 2)
+        pane.title = "New"
+        model.panel = .picker
+        model.showPane(pane, on: server)
+        #expect(model.tabs.count == 2 && model.current === first && model.panel == nil)
+        first.receive(.exited(code: nil, reason: nil))
+        #expect(model.openSession(for: pane, on: server) == nil)
+    }
+}

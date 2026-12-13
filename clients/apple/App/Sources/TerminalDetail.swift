@@ -1,0 +1,430 @@
+import SessionKit
+import SwiftUI
+import TerminalKit
+import ThyraKit
+
+struct TerminalDetail: View {
+    let model: AppEnvironment
+    let compact: Bool
+    @Environment(\.openWindow) private var openWindow
+    // A paged TabView caches its own hosting environment. Read the window's
+    // appearance above it so retained terminal controllers follow changes.
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.verticalSizeClass) private var height
+    @State private var keyboardVisible = false
+
+    private var fullScreenTyping: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && height == .compact && keyboardVisible
+            && !model.settings.value.softKeys.isEmpty
+    }
+
+    var body: some View {
+        let windowScheme = scheme
+        Group {
+            if let current = model.current {
+                VStack(spacing: 0) {
+                    if !compact { strip }
+                    if compact {
+                        TabView(selection: Binding(get: { model.selected ?? current.id }, set: { if model.selected != $0 { model.select($0) } })) {
+                            ForEach(model.tabs) { tab in
+                                TerminalPage(tab: tab, model: model, visible: tab.id == model.selected,
+                                             scheme: windowScheme).tag(tab.id)
+                            }
+                        }
+                        .tabViewStyle(.page(indexDisplayMode: .never))
+                    } else {
+                        TerminalPage(tab: current, model: model, visible: true, scheme: windowScheme).id(current.id)
+                    }
+                }
+                .background(Color.terminalPaper)
+                .navigationTitle(compact ? current.title : "Terminal")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(fullScreenTyping ? .hidden : .automatic, for: .navigationBar)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    keyboardVisible = true
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    keyboardVisible = false
+                }
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 0) {
+                            if compact {
+                                Text(current.title).font(.subheadline.weight(.semibold))
+                            }
+                            HStack(spacing: 5) {
+                                Circle().fill(
+                                    current.ended
+                                        ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
+                                )
+                                .frame(width: 7, height: 7)
+                                Text(current.status ?? (current.controlsPane ? "Controlled here" : "Connected"))
+                                    .fontWeight(.medium).layoutPriority(1)
+                                if !compact || current.session.descriptor.kind != .thyra {
+                                    Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
+                                }
+                                if let activity = current.agent, activity != "unknown" { Text(activity) }
+                            }
+                            .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if current.session.backend is ThyraSession {
+                            VoiceToolbarButton(tab: current).id(current.id)
+                        }
+                        Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
+                        Menu {
+                            PaneModeActions(model: model, tab: current)
+                            Button("New Session", systemImage: "plus") { model.panel = .picker }
+                            Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
+                            Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
+                            if !compact {
+                                Button("Move to New Window", systemImage: "macwindow.badge.plus") {
+                                    openWindow(value: current.id)
+                                }
+                            }
+                            Button("Settings", systemImage: "gearshape") { model.panel = .settings }
+                            Button("Close Session", systemImage: "xmark", role: .destructive) {
+                                model.close(current.id)
+                            }
+                        } label: {
+                            Label("Session Actions", systemImage: "ellipsis")
+                        }
+                    }
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("Open a terminal", systemImage: "apple.terminal")
+                } description: {
+                    Text("Choose a pane, an SSH host, or a local shell.")
+                } actions: {
+                    Button("New Session", systemImage: "plus") { model.panel = .picker }.buttonStyle(.glassProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.terminalPaper)
+            }
+        }
+    }
+
+    private var strip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 3) {
+                    ForEach(Array(model.tabs.enumerated()), id: \.element.id) { i, tab in
+                        HStack(spacing: 0) {
+                            Button {
+                                model.select(tab.id)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "apple.terminal").foregroundStyle(.secondary)
+                                    Text(tab.title).lineLimit(1).frame(maxWidth: 200)
+                                }
+                                .padding(.leading, 8).frame(minHeight: 30).contentShape(Rectangle())
+                            }.accessibilityLabel("Session \(i + 1), \(tab.title)")
+                            Button {
+                                model.close(tab.id)
+                            } label: {
+                                Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
+                                    .frame(width: 30, height: 30).contentShape(Rectangle())
+                            }.accessibilityLabel("Close \(tab.title)")
+                        }
+                        .font(.subheadline.weight(model.selected == tab.id ? .semibold : .regular))
+                        .background(
+                            model.selected == tab.id ? Color.terminalAccent.opacity(0.15) : .clear,
+                            in: .rect(cornerRadius: 5)
+                        )
+                        .id(tab.id)
+                        .onDrag {
+                            let activity = NSUserActivity(activityType: TerminalWindow.transferType)
+                            activity.title = tab.title
+                            activity.userInfo = ["tab": tab.id.uuidString]
+                            activity.targetContentIdentifier = TerminalWindow.transferType + "/" + tab.id.uuidString
+                            return NSItemProvider(object: activity)
+                        }
+                        .contextMenu {
+                            PaneModeActions(model: model, tab: tab)
+                            Button("Move to New Window", systemImage: "macwindow.badge.plus") {
+                                openWindow(value: tab.id)
+                            }
+                            Button("Close Session", systemImage: "xmark", role: .destructive) { model.close(tab.id) }
+                        }
+                    }
+                    Button("New Session", systemImage: "plus") { model.panel = .picker }
+                        .labelStyle(.iconOnly).frame(width: 30, height: 30)
+                }.padding(.horizontal, 8).padding(.vertical, 2)
+            }
+            .buttonStyle(.plain).scrollIndicators(.hidden)
+            .background(.bar)
+            .onChange(of: model.selected) { if let id = model.selected { proxy.scrollTo(id) } }
+        }
+    }
+}
+
+struct PaneModeActions: View {
+    let model: AppEnvironment
+    let tab: OpenTerminal
+
+    var body: some View {
+        if tab.session.backend is ThyraSession && !tab.ended {
+            Section(tab.controlsPane ? "Controlled here" : "Viewing") {
+                if !tab.controlsPane {
+                    Button("Take control", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        tab.chooseMode(.control)
+                        if model.selected != tab.id || !model.showTerminal { model.select(tab.id) }
+                    }
+                }
+                Toggle("View Mode", isOn: Binding(
+                    get: { tab.paneMode == .view },
+                    set: { tab.chooseMode($0 ? .view : .control) }
+                ))
+            }
+        }
+    }
+}
+
+private struct TerminalPage: View {
+    let tab: OpenTerminal
+    let model: AppEnvironment
+    let visible: Bool
+    let scheme: ColorScheme
+    @State private var bannerHeight: CGFloat = 0
+
+    var body: some View {
+        if visible {
+            PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight)
+                .accessibilityIdentifier("terminal.surface")
+                .overlay(alignment: .top) {
+                    if tab.session.backend is ThyraSession {
+                        VStack(spacing: 4) {
+                            VoiceIndicator(tab: tab)
+                            if !tab.controlsPane && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
+                                HStack(spacing: 10) {
+                                    Text("Viewing")
+                                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                                    Button("Take control") { tab.chooseMode(.control) }
+                                        .font(.subheadline.weight(.semibold))
+                                        .accessibilityIdentifier("pane.takeControl")
+                                }
+                                .padding(.horizontal, 14).frame(minHeight: 44)
+                                .background(.regularMaterial, in: Capsule())
+                                .padding(.horizontal, 8)
+                            }
+                        }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                    }
+                }
+        } else {
+            Color.terminalPaper
+        }
+    }
+}
+
+// The host stays with the tab when NavigationStack pops or another tab becomes visible.
+// Reattaching the same controller preserves scrollback, selection and the backend event consumer.
+private struct PersistentSurface: UIViewControllerRepresentable {
+    let tab: OpenTerminal
+    let model: AppEnvironment
+    let scheme: ColorScheme
+    let bannerHeight: CGFloat
+
+    func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
+    func updateUIViewController(_ parent: ShortcutHost, context: Context) {
+        parent.windowModel = model
+        parent.configure(tab, eligible: model.active && model.selected == tab.id && model.panel == nil
+                         && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
+        let appearance = model.settings.value.appearance
+        let host: UIViewController
+        #if DEBUG
+            if let fake = tab.session.backend as? FakeSession {
+                let content = AnyView(
+                    FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
+                        tab?.receive(.status(nil))
+                    }.environment(\.colorScheme, scheme))
+                let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
+                preview.rootView = content
+                host = preview
+            } else {
+                host = realSurface(appearance)
+            }
+        #else
+            host = realSurface(appearance)
+        #endif
+        host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
+        tab.controller = host
+        guard host.parent !== parent else { return }
+        if host.parent != nil {
+            host.willMove(toParent: nil)
+            host.view.removeFromSuperview()
+            host.removeFromParent()
+        }
+        parent.addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        parent.view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.leadingAnchor.constraint(equalTo: parent.view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: parent.view.trailingAnchor),
+            host.view.topAnchor.constraint(equalTo: parent.view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: parent.view.bottomAnchor),
+        ])
+        host.didMove(toParent: parent)
+    }
+
+    static func dismantleUIViewController(_ parent: ShortcutHost, coordinator: ()) {
+        parent.configure(nil, eligible: false)
+    }
+
+    private func realSurface(_ appearance: TerminalAppearance) -> TerminalViewController {
+        var surface = TerminalSurface(
+            session: tab.session, appearance: appearance,
+            isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
+            onEvent: { [weak tab] event in tab?.receive(event) })
+        surface.accessoryKeys = model.settings.value.accessoryKeys
+        surface.onOpenURL = { [weak tab, weak model] url in
+            if let tab { model?.openTerminalLink(url, in: tab) }
+        }
+        surface.hapticBell = model.settings.value.hapticBell
+        surface.isFollowingPane = !tab.controlsPane
+        surface.onFontSizeChange = { [weak model] size in
+            model?.settings.edit { $0.appearance.fontSize = size }
+        }
+        // Retain the engine itself. SwiftUI may dismantle a representable
+        // inside an offscreen hosting controller, closing its session.
+        let controller = tab.controller as? TerminalViewController
+            ?? TerminalViewController(session: tab.session, appearance: appearance)
+        surface.configure(controller)
+        if let pane = tab.session.backend as? ThyraSession {
+            controller.remotePaneSize = tab.remotePaneSize
+            controller.paneOverlayHeight = tab.controlsPane ? 0 : bannerHeight
+            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
+            controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
+            let voice = VoiceButton(tab: tab)
+            if controller.accessoryLeadingButton == nil {
+                let button = voice.makeButton()
+                button.accessibilityIdentifier = "terminal.accessoryMicrophone"
+                controller.accessoryLeadingButton = button
+            }
+            if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
+            controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
+            controller.resolvePaneLink = { [weak pane] row, col in
+                guard let link = await pane?.resolveLink(row: row, column: col),
+                      let target = link.uri ?? link.url else { return nil }
+                return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
+            }
+            controller.toggleMicrophone = { [weak tab] in
+                if let tab, !tab.ended, tab.status == nil { tab.recorder.handle(.toggle, tab: tab) }
+            }
+        }
+        return controller
+    }
+}
+
+/// Sits in the focused UIKit terminal's responder chain, including on iPhone without a menu bar.
+private final class ShortcutHost: UIViewController {
+    weak var windowModel: AppEnvironment?
+    private weak var openTab: OpenTerminal?
+    private let presenter = UUID()
+    private var eligible = false
+    private var visible = false
+
+    func configure(_ openTab: OpenTerminal?, eligible: Bool) {
+        if self.openTab !== openTab { self.openTab?.present(false, from: presenter) }
+        self.openTab = openTab
+        self.eligible = eligible
+        updatePresentation()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        visible = true
+        for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(updatePresentation), name: name, object: view.window)
+        }
+        updatePresentation()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        visible = false
+        for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
+        updatePresentation()
+    }
+
+    @objc private func updatePresentation() {
+        let key = viewIfLoaded?.window?.isKeyWindow == true
+        // Do not park and reattach through an audio permission prompt.
+        // A hidden tab or background scene must still withdraw immediately.
+        if visible, eligible, !key, let openTab, openTab.recorder.phase == .starting { return }
+        openTab?.present(visible && eligible && key, from: presenter)
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
+        return AppCommand.all.compactMap { item in
+            guard
+                let chord = Chord(
+                    model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)
+            else { return nil }
+            var flags: UIKeyModifierFlags = []
+            if chord.mods.contains(.command) { flags.insert(.command) }
+            if chord.mods.contains(.option) { flags.insert(.alternate) }
+            if chord.mods.contains(.shift) { flags.insert(.shift) }
+            if chord.mods.contains(.control) { flags.insert(.control) }
+            let command = UIKeyCommand(
+                title: item.title, action: #selector(handleShortcut(_:)), input: String(chord.key),
+                modifierFlags: flags, propertyList: item.id)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func handleShortcut(_ command: UIKeyCommand) {
+        if let id = command.propertyList as? String { windowModel?.perform(id) }
+    }
+}
+
+#if DEBUG
+    private struct FakeConsole: View {
+        @Environment(\.colorScheme) private var scheme
+        @Bindable var session: FakeSession
+        @FocusState private var typing: Bool
+        let appearance: TerminalAppearance
+        var body: some View {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(session.history.enumerated()), id: \.offset) { _, line in
+                            if line.hasPrefix("$ ") {
+                                HStack(spacing: 8) {
+                                    Text("❯").foregroundStyle(Color.terminalAccent)
+                                    Text(String(line.dropFirst(2)))
+                                }.padding(.top, 8)
+                            } else {
+                                Text(line).foregroundStyle(.secondary)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            Text("❯").foregroundStyle(Color.terminalAccent)
+                            TextField("", text: $session.input).accessibilityLabel("Terminal input")
+                                .accessibilityIdentifier(scheme == .dark ? "terminal.dark" : "terminal.light")
+                                .focused($typing)
+                                .overlay(alignment: .leading) {
+                                    if !typing && session.input.isEmpty {
+                                        Rectangle().fill(Color.terminalAccent)
+                                            .frame(width: appearance.fontSize * 0.55, height: appearance.fontSize)
+                                            .allowsHitTesting(false).accessibilityHidden(true)
+                                    }
+                                }
+                                .textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit {
+                                    session.submit()
+                                }
+                        }.padding(.top, 8).id("input")
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                }.onChange(of: session.history) { proxy.scrollTo("input", anchor: .bottom) }
+            }
+            .font(.system(size: appearance.fontSize, design: .monospaced))
+            .background(Color.terminalPaper)
+        }
+    }
+#endif

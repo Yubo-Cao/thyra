@@ -768,14 +768,14 @@ describe("endpoint terminal link provider", () => {
     const ctrlClick = { preventDefault() {}, ctrlKey: true } as MouseEvent;
     async function withWindow(run: (opened: string[]) => Promise<void>) {
       const opened: string[] = [];
-      const previous = getShortcutSnapshot().preferences.active;
-      selectShortcutPreset("linux");
       const global = globalThis as { window?: unknown };
       const saved = global.window;
       global.window = {
         open: (target: string) => opened.push(target),
         addEventListener() {},
       };
+      const previous = getShortcutSnapshot().preferences.active;
+      selectShortcutPreset("linux");
       try {
         await run(opened);
       } finally {

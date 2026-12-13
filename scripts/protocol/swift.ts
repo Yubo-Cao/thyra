@@ -69,15 +69,15 @@ ${values.map((v) => `    public static let \`${camel(pascal(v))}\` = Self(rawVal
       "}",
     ].join("\n");
   },
-  union(name, types) {
+  union(name, types, tags) {
     return [
       `public enum ${name}: Codable, Sendable {`,
       ...types.map((t) => `    case ${camel(t)}(${t})`),
       "    public init(from decoder: any Decoder) throws {",
       "        let value = try decoder.singleValueContainer()",
       ...types.map(
-        (t) =>
-          `        if let decoded = try? value.decode(${t}.self) { self = .${camel(t)}(decoded); return }`,
+        (t, i) =>
+          `        if let decoded = try? value.decode(${t}.self)${tags[i] === undefined ? "" : `, decoded.type == ${JSON.stringify(tags[i])}`} { self = .${camel(t)}(decoded); return }`,
       ),
       `        throw DecodingError.dataCorruptedError(in: value, debugDescription: "Unrecognized ${name}")`,
       "    }",

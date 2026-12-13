@@ -1,3 +1,8 @@
+import {
+  TERMINAL_KEY_NAMES,
+  type TerminalKey as WireKey,
+  type TerminalKeyName,
+} from "./protocol/generated";
 /**
  * One key event as a terminal sees it, before any byte encoding. The browser
  * sends these over `terminal.key`; Herdr encodes them for each pane's
@@ -11,42 +16,10 @@ export const KEY_CTRL = 0x2;
 export const KEY_ALT = 0x4;
 export const KEY_SUPER = 0x8;
 
-export const TERMINAL_KEY_NAMES = [
-  "Backspace",
-  "Enter",
-  "Left",
-  "Right",
-  "Up",
-  "Down",
-  "Home",
-  "End",
-  "PageUp",
-  "PageDown",
-  "Tab",
-  "BackTab",
-  "Delete",
-  "Insert",
-  "Esc",
-  "Char",
-  "F",
-] as const;
-export type TerminalKeyName = (typeof TERMINAL_KEY_NAMES)[number];
-export type TerminalKeyKind = "press" | "repeat" | "release";
-
-export type TerminalKey = {
-  key: TerminalKeyName;
-  /** The unshifted character on the current layout, for `Char`. */
-  char?: string;
-  /** Function key number, for `F`. */
-  fn?: number;
-  /** The character with Shift held, when Shift is held. */
-  shifted?: string;
-  /** Text the key types (plain or Shift-only keys). */
-  text?: string;
-  mods: number;
-  kind?: TerminalKeyKind;
-};
-
+export { TERMINAL_KEY_NAMES } from "./protocol/generated";
+export type { TerminalKeyName, TerminalKeyKind } from "./protocol/generated";
+// After parsing, the omitted modifier mask has its wire default of zero.
+export type TerminalKey = WireKey & { mods: number };
 const MAX_KEYS = 256;
 const MAX_TEXT = 32;
 

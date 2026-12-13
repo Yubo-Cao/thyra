@@ -2776,6 +2776,38 @@
         "required": ["terminal_id"]
       },
       "BridgeControlMsg": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/RemoteMicControl"
+          },
+          {
+            "$ref": "#/components/schemas/PauseConnectionControl"
+          }
+        ]
+      },
+      "RemoteMicControl": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "remote_mic"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "channel"]
+      },
+      "PauseConnectionControl": {
         "type": "object",
         "properties": {
           "type": {
@@ -2787,6 +2819,96 @@
           }
         },
         "required": ["type"]
+      },
+      "RemoteMicServerMessage": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MicReady"
+          },
+          {
+            "$ref": "#/components/schemas/MicTranscript"
+          },
+          {
+            "$ref": "#/components/schemas/MicError"
+          }
+        ]
+      },
+      "MicReady": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "ready"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "source"]
+      },
+      "MicTranscript": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "transcript"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "text"]
+      },
+      "MicError": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "error"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "message"]
+      },
+      "RemoteMicClientMessage": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "stop"
+          }
+        },
+        "required": ["type"]
+      },
+      "RemoteMicStatus": {
+        "type": "object",
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the host cannot offer it (no PipeWire tools, not Linux, disabled)."
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Connections whose panes run on this host; others cannot hear it."
+          },
+          "dictation": {
+            "type": "boolean",
+            "description": "Panes without their own voice input can dictate through Claude Code."
+          },
+          "prepare": {
+            "type": "boolean",
+            "description": "The authorized prepare endpoint can warm a future take."
+          }
+        },
+        "required": ["available"]
       },
       "WorktreeInfo": {
         "type": "object",

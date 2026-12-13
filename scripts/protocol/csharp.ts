@@ -57,7 +57,7 @@ ${types.map((_, i) => `        JsonSerializer.Serialize(writer, value.Item${i}, 
     }
 }`;
   },
-  union(name, types) {
+  union(name, types, tags) {
     return `[JsonConverter(typeof(${name}Converter))]
 public abstract record ${name}
 {
@@ -74,7 +74,8 @@ ${types
   .map(
     (
       t,
-    ) => `        try { return new ${name}.As${t}(item.Deserialize<${t}>(options)!); }
+      i,
+    ) => `        try { var decoded = item.Deserialize<${t}>(options)!; ${tags[i] === undefined ? "" : `if (decoded.Type == ${JSON.stringify(tags[i])}) `}return new ${name}.As${t}(decoded); }
         catch (JsonException) { }`,
   )
   .join("\n")}

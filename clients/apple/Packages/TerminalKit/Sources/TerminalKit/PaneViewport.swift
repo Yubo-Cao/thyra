@@ -1,0 +1,188 @@
+#if canImport(UIKit)
+import SessionKit
+import UIKit
+
+/// A preserve-size attachment can be much larger than the detail column.
+/// Scale its canvas, leaving SwiftTerm in untransformed cell coordinates
+/// for hit testing, selection, IME placement and Metal's drawable size.
+@MainActor
+final class PaneViewport: UIScrollView {
+    private let canvas = UIView()
+    private let grid: TerminalGridView
+    private var extent = PaneExtent()
+    // Use scroll insets so the overlay can never affect localSize or
+    // the size we send when the server hands the pane back to us.
+    var overlayHeight: CGFloat = 0 {
+        didSet {
+            guard overlayHeight != oldValue else { return }
+            let atTop = contentOffset.y <= -oldValue + 0.5
+            contentInset.top = overlayHeight
+            if atTop || contentOffset.y < -overlayHeight { contentOffset.y = -overlayHeight }
+        }
+    }
+    var remoteSize: TerminalSize? {
+        didSet {
+            guard oldValue != remoteSize else { return }
+            revealCursor = true
+            if let requested { apply(requested) }
+        }
+    }
+    private var columns: CGFloat { CGFloat(max(2, remoteSize?.columns ?? extent.columns)) }
+    private var rows: CGFloat { CGFloat(max(2, remoteSize?.rows ?? extent.rows)) }
+    private var requested: TerminalFontSet?
+    private var localFont: UIFont?
+    private var revealCursor = false
+    private var lastBoundsSize = CGSize.zero
+
+    var localSize: TerminalSize {
+        let pixels = max(1, traitCollection.displayScale)
+        let font = localFont ?? grid.font
+        // Match SwiftTerm's pixel-snapped iOS metrics, including when the
+        // displayed font has a follower floor or a smaller backing texture.
+        let width = max(1, ("W".size(withAttributes: [.font: font]).width * pixels).rounded() / pixels)
+        let height = max(1, ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)))
+        return TerminalSize(columns: max(2, Int(bounds.width / width)), rows: max(2, Int(bounds.height / height)),
+                            pixelWidth: Int((bounds.width * pixels).rounded()), pixelHeight: Int((bounds.height * pixels).rounded()))
+    }
+
+    var rowHeight: CGFloat { max(1, contentSize.height / rows) }
+    var scrolling = false
+
+    /// The canvas can be scaled independently of SwiftTerm's backing texture.
+    /// A translation in viewport points keeps input coordinates, layout and
+    /// the negotiated terminal size stable between whole-row repaints.
+    func presentScroll(_ lines: Double) {
+        let pixels = max(1, traitCollection.displayScale)
+        let y = (lines * rowHeight * pixels).rounded() / pixels
+        if canvas.layer.position.y != y { canvas.layer.position.y = y }
+    }
+
+    /// One continuous drag can cross either end of an oversized shared pane.
+    /// Leave horizontal scrolling to UIKit and pass only vertical overflow on.
+    func panVertically(_ points: CGFloat) -> CGFloat {
+        let first = -contentInset.top
+        let last = max(first, contentSize.height - bounds.height)
+        guard last > first else { return points }
+        let old = contentOffset.y
+        let next = min(last, max(first, old - points))
+        if next != old { contentOffset.y = next }
+        return points + next - old
+    }
+
+    init(grid: TerminalGridView) {
+        self.grid = grid
+        super.init(frame: .zero)
+        contentInsetAdjustmentBehavior = .never
+        isDirectionalLockEnabled = true
+        panGestureRecognizer.maximumNumberOfTouches = 1
+        grid.panGestureRecognizer.require(toFail: panGestureRecognizer)
+        addSubview(canvas)
+        canvas.addSubview(grid)
+        canvas.layer.anchorPoint = .zero
+        canvas.layer.position = .zero
+        // A tap in the letterbox should still bring up the keyboard.
+        let tap = UITapGestureRecognizer(target: self, action: #selector(focus))
+        tap.cancelsTouchesInView = false
+        addGestureRecognizer(tap)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func focus(_ tap: UITapGestureRecognizer) {
+        if !grid.bounds.contains(tap.location(in: grid)) { grid.focusFromTap() }
+    }
+
+    func fit(_ extent: PaneExtent) {
+        let smaller = extent.rows < self.extent.rows || extent.columns < self.extent.columns
+        if self.extent.cursor != extent.cursor { revealCursor = true }
+        self.extent = extent
+        if smaller, let requested { apply(requested) }
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    func apply(_ appearance: TerminalAppearance, following: Bool) {
+        let local = TerminalFontSet(appearance)
+        localFont = local.normal
+        var displayed = appearance
+        displayed.fontSize = appearance.paneFontSize(following: following, phone: traitCollection.userInterfaceIdiom == .phone)
+        apply(displayed == appearance ? local : TerminalFontSet(displayed))
+    }
+
+    private func apply(_ fonts: TerminalFontSet) {
+        if requested?.normal != fonts.normal {
+            if scrolling { grid.host?.cancelScroll() }
+            revealCursor = true
+        }
+        requested = fonts
+        // SwiftTerm normally resizes the buffer synchronously against the
+        // old frame when setting a font. A larger font would temporarily
+        // shrink the grid and discard the right and bottom of the pane.
+        // Measure first, then install the new grid frame in one layout.
+        if grid.font != fonts.normal {
+            grid.frame = .zero
+            fonts.apply(to: grid)
+        }
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard let requested else { return }
+        var size = canvasSize()
+        // The composited layer can be small while its backing texture is
+        // enormous. Bound the drawable even at maximum pinch on a 3x phone.
+        let pixels = traitCollection.displayScale
+        while grid.font.pointSize > 1 && (max(size.width, size.height) * pixels > 8192
+            || size.width * size.height * pixels * pixels > 18_000_000) {
+            let smaller = TerminalFontSet(resizing: grid.font, to: max(1, floor(grid.font.pointSize * 0.75)))
+            grid.frame = .zero
+            smaller.apply(to: grid)
+            size = canvasSize()
+        }
+        guard size.width > 0, size.height > 0 else { return }
+        if canvas.bounds.size != size || grid.frame.size != size {
+            canvas.bounds.size = size
+            grid.frame = canvas.bounds
+            grid.layoutIfNeeded()
+        }
+        // Never fit the repaint to the screen. Recover the requested
+        // point size even if a huge drawable needed a smaller backing font.
+        let scale = requested.normal.pointSize / grid.font.pointSize
+        let transform = CGAffineTransform(scaleX: scale, y: scale)
+        if canvas.transform != transform { canvas.transform = transform }
+        let content = CGSize(width: size.width * scale, height: size.height * scale)
+        if contentSize != content { contentSize = content }
+        if lastBoundsSize != bounds.size {
+            if scrolling { grid.host?.cancelScroll() }
+            lastBoundsSize = bounds.size
+            revealCursor = true
+        }
+        // Manual panning must survive repaints with a stationary cursor.
+        if scrolling { revealCursor = false; return }
+        guard revealCursor, !isDragging, !isDecelerating else { return }
+        revealCursor = false
+        guard let cursor = extent.cursor else { return }
+        let width = content.width / columns
+        let height = content.height / rows
+        let rect = CGRect(x: CGFloat(cursor.column - 1) * width, y: CGFloat(cursor.row - 1) * height,
+                          width: width, height: height)
+        if rect.minY < bounds.minY + overlayHeight {
+            contentOffset.y = max(-overlayHeight, rect.minY - overlayHeight)
+        }
+        if !bounds.contains(rect) { scrollRectToVisible(rect, animated: false) }
+    }
+
+    private func canvasSize() -> CGSize {
+        let dims = grid.terminalDimensions
+        guard dims.cols > 0, dims.rows > 0 else { return .zero }
+        let natural = grid.getOptimalFrameSize().size
+        let cell = CGSize(width: natural.width / CGFloat(dims.cols), height: natural.height / CGFloat(dims.rows))
+        // Fall back to painted bounds for engines without frame metadata.
+        if remoteSize == nil && extent.rows == 0 { return bounds.size }
+        return CGSize(width: columns * cell.width, height: rows * cell.height)
+    }
+}
+#endif

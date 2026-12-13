@@ -1,3 +1,7 @@
+import type {
+  BridgePingResult,
+  BridgeStatusResult,
+} from "../../../shared/protocol/generated";
 import type { ServerWebSocket } from "bun";
 import { isInstanceAdmin } from "../auth/principal";
 import { filterBridgeStatus, filterConnections } from "../authz/filters";
@@ -38,7 +42,10 @@ export function handleMessageBoardRpc(ctx: RpcRequestContext) {
 }
 
 function ping({ id, sendReply }: RpcCallContext) {
-  sendReply({ id, result: { ok: true } }, "bridge-ping");
+  sendReply(
+    { id, result: { ok: true } satisfies BridgePingResult },
+    "bridge-ping",
+  );
 }
 
 async function rtcOffer(ctx: RpcCallContext) {
@@ -97,7 +104,7 @@ function status(ctx: RpcCallContext) {
         ?.terminalBridge.statusTerminals() ?? [],
     default_connection_id: connectionManager.defaultId(),
     connections: connectionProfiles.list(),
-  };
+  } satisfies BridgeStatusResult;
   const visible = accessControl.connectionsOf(principal);
   sendReply(
     {

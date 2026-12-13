@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -311,7 +312,7 @@ public sealed class TerminalLinkDetectorTests
         using var files = JsonDocument.Parse("""
             {"files":[{"candidate":"a","path":"src/a"},{"candidate":"b"},{"path":"c"},7]}
             """);
-        Assert.Equal([new ResolvedWorkspaceFileInfo("a", "src/a")],
+        Assert.Equal([new Wire.ResolvedWorkspaceFile { Candidate = "a", Path = "src/a" }],
             ProtocolJson.ReadResolvedWorkspaceFiles(files.RootElement));
         using var empty = JsonDocument.Parse("""{"workspace_id":"w1","files":[]}""");
         Assert.Empty(ProtocolJson.ReadResolvedWorkspaceFiles(empty.RootElement));

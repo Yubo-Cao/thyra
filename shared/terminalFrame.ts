@@ -1,3 +1,5 @@
+import type { TerminalFrameParts } from "./protocol/generated";
+export type { TerminalFrameParts } from "./protocol/generated";
 // Endpoint terminal frames are positioned cell grids that the bridge encodes as
 // full ANSI repaints. Both ends agree on this layout so the bridge can send only
 // the rows that changed and the browser can rebuild the same repaint text, or
@@ -8,13 +10,6 @@ export const TERMINAL_FRAME_HEAD = "\x1b[0m\x1b[H\x1b[2J\x1b[?7l";
 
 /** Every frame tail starts by re-enabling autowrap, then cursor controls. */
 export const TERMINAL_FRAME_TAIL_MARK = "\x1b[?7h";
-
-export interface TerminalFrameParts {
-  /** One self-contained styled line per screen row, without positioning. */
-  rows: string[];
-  /** Starts with TERMINAL_FRAME_TAIL_MARK. */
-  tail: string;
-}
 
 /** The complete repaint text for a frame. */
 export function terminalFrameText({ rows, tail }: TerminalFrameParts): string {

@@ -1,3 +1,5 @@
+import type { EndpointWelcome } from "../../../shared/protocol/generated";
+export type { EndpointWelcome } from "../../../shared/protocol/generated";
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
 import { BinReader, BinWriter, encodeFrame } from "./bincode";
@@ -104,13 +106,6 @@ export interface EndpointConnectOptions {
   initialPaneId?: string;
   /** Desired inner content size for `initialPaneId`. */
   initialPaneSize?: { cols: number; rows: number };
-}
-
-export interface EndpointWelcome {
-  generation: number;
-  serverVersion: string;
-  methods: string[];
-  capabilities: string[];
 }
 
 export interface EndpointSnapshot {

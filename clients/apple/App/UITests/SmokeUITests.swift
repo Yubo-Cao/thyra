@@ -1,0 +1,370 @@
+import XCTest
+
+@MainActor
+final class SmokeUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ settings: String = "{}") -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-sessions", "--settings-json", settings]
+        app.launch()
+        return app
+    }
+
+    func testSeededSidebarAndSettings() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["kitu"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["dev"].exists)
+        app.buttons["settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["~/Documents"].exists)
+    }
+
+    private var builtInMic: String {
+        UIDevice.current.userInterfaceIdiom == .phone ? "iPhone microphone" : "iPad microphone"
+    }
+
+    private func openMicrophoneSettings(_ app: XCUIApplication) {
+        let settings = app.buttons["settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
+        let picker = app.buttons["settings.microphone"]
+        if !picker.exists || !picker.isHittable { app.swipeUp() }
+        XCTAssertTrue(picker.waitForExistence(timeout: 4))
+        picker.tap()
+        XCTAssertTrue(app.navigationBars["Microphone"].waitForExistence(timeout: 4))
+    }
+
+    func testMicrophoneSettings() {
+        let app = launch(#"{"servers":[]}"#)
+        openMicrophoneSettings(app)
+        XCTAssertTrue(app.buttons["Automatic"].isSelected)
+        app.buttons[builtInMic].tap()
+        XCTAssertTrue(app.buttons[builtInMic].isSelected)
+        app.navigationBars["Microphone"].buttons.firstMatch.tap()
+        app.buttons["settings.microphone"].tap()
+        XCTAssertTrue(app.buttons[builtInMic].isSelected)
+    }
+
+    func testMissingMicrophoneSettings() {
+        let app = launch(#"{"servers":[],"microphone":{"uid":"missing","name":"Studio USB"}}"#)
+        openMicrophoneSettings(app)
+        let saved = app.buttons["Studio USB (Unavailable)"]
+        XCTAssertTrue(saved.isSelected)
+        XCTAssertFalse(saved.isEnabled)
+        app.buttons["Automatic"].tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 3))
+    }
+
+    func testCustomSettingsAndSessionPicker() {
+        let app = launch(#"{"servers":[],"hosts":[{"name":"Build Mac","user":"dev","host":"test.invalid"}]}"#)
+        XCTAssertTrue(
+            app.buttons.containing(.staticText, identifier: "Build Mac").firstMatch.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["kitu"].exists)
+        app.buttons.containing(.staticText, identifier: "Build Mac").firstMatch.tap()
+        let input = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "terminal.")).firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        input.typeKey("p", modifierFlags: [.command, .shift])
+        XCTAssertTrue(app.navigationBars["Command Palette"].waitForExistence(timeout: 5))
+    }
+
+    func testTerminalInBothAppearances() async throws {
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        let device = XCUIDevice.shared
+        let old = device.appearance
+        defer {
+            device.appearance = old
+            device.orientation = .portrait
+        }
+        device.appearance = .light
+        let app = launch()
+        device.orientation = pad ? .landscapeLeft : .portrait
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        XCTAssertTrue(
+            app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "terminal.")).firstMatch
+                .waitForExistence(timeout: 5))
+        for (name, style) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
+            device.appearance = style
+            XCTAssertTrue(app.textFields["terminal." + name].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Connected"].exists)
+            let image = try await settledScreenshot(dark: style == .dark)
+            let shot = XCTAttachment(screenshot: image)
+            shot.name = "\(pad ? "iPad" : "iPhone")-\(name)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    /// The appearance trait changes before the system crossfade finishes.
+    /// Sample the empty center of the terminal so attachments show its actual background.
+    private func settledScreenshot(dark: Bool) async throws -> XCUIScreenshot {
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let screenshot = XCUIScreen.main.screenshot()
+            let cg = try XCTUnwrap(screenshot.image.cgImage)
+            let center = CGRect(x: cg.width / 2, y: cg.height / 2, width: 1, height: 1)
+            let pixel = try XCTUnwrap(cg.cropping(to: center))
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                    bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let channels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            let brightness = (Int(channels[0]) + Int(channels[1]) + Int(channels[2])) / 3
+            if dark ? brightness < 45 : brightness > 225 { return screenshot }
+            try await Task.sleep(for: .milliseconds(150))
+        } while .now < deadline
+        XCTFail("Terminal background did not settle into the requested appearance")
+        return XCUIScreen.main.screenshot()
+    }
+
+    func testPhoneTerminalFollowsWindowAppearance() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let device = XCUIDevice.shared
+        let old = device.appearance
+        defer { device.appearance = old }
+        device.appearance = .light
+        let app = XCUIApplication()
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"servers":[]}"#]
+        app.launch()
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 8))
+        _ = try await settledScreenshot(dark: false)
+        device.appearance = .dark
+        _ = try await settledScreenshot(dark: true)
+    }
+
+    private func showKeyboard(_ app: XCUIApplication) {
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.16)).tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Ctrl"].waitForExistence(timeout: 5))
+    }
+
+    private func tapReturn(_ app: XCUIApplication) {
+        // iOS 27 exposes Return as a button with a localized label.
+        let button = app.keyboards.buttons["Return"]
+        if button.exists { button.tap() } else { app.keyboards.keys["return"].tap() }
+    }
+
+    private func waitForRow(_ text: String, in app: XCUIApplication) {
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'terminal.surface' AND value CONTAINS %@", text)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    func testPhoneLocalControlKeys() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = XCUIApplication()
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
+        app.launch()
+        XCTAssertTrue(app.buttons["open.local"].waitForExistence(timeout: 8))
+        app.buttons["open.local"].tap()
+        showKeyboard(app)
+        app.typeText("mkdir -p proof; cd proof")
+        tapReturn(app)
+        waitForRow("~/proof", in: app)
+        app.typeText("discard")
+        waitForRow("discard", in: app)
+        app.buttons["Ctrl"].tap()
+        app.keyboards.keys["c"].tap()
+        app.typeText("again")
+        waitForRow("again", in: app)
+        app.typeKey("c", modifierFlags: .control)
+        app.buttons["Ctrl"].tap()
+        app.keyboards.keys["d"].tap()
+        XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
+    }
+
+    // A disposable POSIX shell. Keep the cursor over the result so VoiceOver's
+    // current line exposes exactly what the remote PTY received, including CR.
+    func testPhoneMouseModeRawBytes() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        showKeyboard(app)
+        app.typeText(#"stty raw -echo; printf '\033[?25l\033[?1002h\033[?1006h\r\nRAW%s' READY; x=$(dd bs=1 count=6 2>/dev/null|od -An -tx1|tr -s ' '); stty sane; printf '\033[?1002l\033[?1006l\033[?25h\r\n%s' "$x"; read answer"# + "\n")
+        waitForRow("RAWREADY", in: app)
+        app.buttons["terminal.dismissKeyboard"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        showKeyboard(app)
+        app.typeText("ok")
+        tapReturn(app)
+        app.buttons["Ctrl"].tap()
+        app.keyboards.keys["c"].tap()
+        app.typeKey("d", modifierFlags: .control)
+        app.typeKey("c", modifierFlags: .control)
+        waitForRow("6f 6b 0d 03 04 03", in: app)
+        app.typeText("\n")
+    }
+
+    private func microphonePane(useKeyboard: Bool = true) throws -> (XCUIApplication, XCUIElement) {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_MIC_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback pane with a microphone sink and recording permission") }
+        let app = XCUIApplication()
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["--silent-test-mic", "-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        let accessory = useKeyboard && UIDevice.current.userInterfaceIdiom == .phone
+        if accessory { showKeyboard(app) }
+        let mic = accessory ? app.buttons["terminal.accessoryMicrophone"] : app.navigationBars.buttons["Host Microphone"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        return (app, mic)
+    }
+
+    func testMicrophoneButtonPicker() throws {
+        let (app, mic) = try microphonePane(useKeyboard: false)
+        let picker = app.buttons["Choose microphone"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.press(forDuration: 0.8)
+        XCTAssertTrue(app.navigationBars["Microphone"].waitForExistence(timeout: 5))
+        app.buttons[builtInMic].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Microphone"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(mic.value as? String, "Off")
+        picker.tap()
+        XCTAssertTrue(app.buttons[builtInMic].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[builtInMic].isSelected)
+        app.buttons["Done"].tap()
+    }
+
+    func testRepeatedMicrophoneHolds() throws {
+        let (app, mic) = try microphonePane()
+        let level = app.descendants(matching: .any)["Microphone level"]
+        for index in 0..<4 {
+            if index == 0 {
+                mic.tap()
+                XCTAssertTrue(level.waitForExistence(timeout: 8))
+                mic.tap()
+            } else {
+                mic.press(forDuration: 1)
+            }
+            let off = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Off'"), object: mic)
+            wait(for: [off], timeout: 6)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+    }
+
+    func testMicrophoneKeepsGridAndKeyboard() throws {
+        let (app, mic) = try microphonePane()
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        let size = terminal.frame.size
+        mic.tap()
+        let level = app.descendants(matching: .any)["Microphone level"]
+        XCTAssertTrue(level.waitForExistence(timeout: 10))
+        XCTAssertEqual(size, terminal.frame.size)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Recording"
+        shot.lifetime = .keepAlways
+        add(shot)
+        mic.tap()
+        XCTAssertTrue(level.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(mic.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(size, terminal.frame.size)
+        if phone { XCTAssertTrue(app.keyboards.firstMatch.exists) }
+    }
+
+    func testViewModeAndTakeControl() throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}],"defaultPaneMode":"view"}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        let take = app.buttons["pane.takeControl"]
+        XCTAssertTrue(take.waitForExistence(timeout: 8))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "View Mode"
+        shot.lifetime = .keepAlways
+        add(shot)
+        take.tap()
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        app.buttons["Session Actions"].tap()
+        app.descendants(matching: .any)["View Mode"].firstMatch.tap()
+        XCTAssertTrue(take.waitForExistence(timeout: 8))
+    }
+
+    func testPaneMicrophone() async throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        XCTAssertTrue(app.buttons["Host Microphone"].waitForExistence(timeout: 8))
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        if phone {
+            let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+            XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+            terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.15)).tap()
+            if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+            let mic = app.buttons["terminal.accessoryMicrophone"]
+            XCTAssertTrue(mic.waitForExistence(timeout: 5))
+            XCTAssertTrue(mic.isHittable)
+            XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
+            XCTAssertFalse(app.buttons["Escape"].exists)
+        }
+        try await Task.sleep(for: .seconds(1))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = phone ? "iPhone-pane" : "iPad-pane"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testPhoneHasOneKeyboardAccessory() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"servers":[]}"#]
+        app.launch()
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.15)).tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        let dismiss = app.buttons["terminal.dismissKeyboard"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
+        XCTAssertFalse(app.buttons["Escape"].exists)
+        XCTAssertFalse(app.buttons["terminal.accessoryMicrophone"].exists)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(dismiss.isHittable)
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 5))
+    }
+}
