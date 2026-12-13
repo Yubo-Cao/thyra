@@ -13,6 +13,24 @@ actor VoiceCapture {
         try Task.checkCancellation()
         guard owner == nil else { throw SettingsFailure.invalid("Another window is recording.") }
         owner = id
+        #if DEBUG && targetEnvironment(simulator)
+            // Simulator audio services can abort in AURemoteIO before
+            // AVAudioEngine returns an error. Exercise the real transport
+            // and UI with silence on headless test machines.
+            if ProcessInfo.processInfo.arguments.contains("--silent-test-mic") {
+                let (stream, sink) = ThyraVoice.Samples.makeStream(bufferingPolicy: .bufferingNewest(8))
+                output = sink
+                let producer = Task {
+                    while !Task.isCancelled {
+                        sink.yield([Float](repeating: 0, count: 320))
+                        await level(0)
+                        try await Task.sleep(for: .milliseconds(20))
+                    }
+                }
+                sink.onTermination = { _ in producer.cancel() }
+                return stream
+            }
+        #endif
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .defaultToSpeaker])
@@ -83,12 +101,15 @@ actor VoiceCapture {
     func stop(id: UUID) {
         guard owner == id else { return }
         owner = nil
-        if let output, let engine {
-            engine.stop()
-            engine.inputNode.removeTap(onBus: 0)
+        if let output {
+            engine?.stop()
+            engine?.inputNode.removeTap(onBus: 0)
             output.finish()
             self.output = nil
         }
+        #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--silent-test-mic") { return }
+        #endif
         engine = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }

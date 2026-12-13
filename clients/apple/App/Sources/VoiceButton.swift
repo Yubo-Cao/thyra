@@ -193,7 +193,7 @@ final class PaneRecorder {
                 if let transcript, phase == .transcribing, !tab.ended, tab.status == nil {
                     let text = transcript.components(separatedBy: .controlCharacters).joined(separator: " ")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty { (tab.controller as? TerminalViewController)?.paste(text) }
+                    if !text.isEmpty { await pane.pastePreservingDisplay(text) }
                 }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }

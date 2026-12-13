@@ -23,6 +23,16 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var isFollowingPane = true {
         didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
     }
+    // A permission sheet can temporarily hide the keyboard. Keep rendering
+    // the old pane until the recorder and keyboard have both settled.
+    public var holdPaneSize = false {
+        didSet {
+            guard holdPaneSize != oldValue else { return }
+            resizeTask?.cancel()
+            pendingSize = nil
+            if !holdPaneSize { viewIfLoaded?.setNeedsLayout() }
+        }
+    }
     public var toggleMicrophone: (() -> Void)?
     public var hapticBell = false
     public var accessoryLeadingButton: UIButton? {
@@ -194,7 +204,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         guard let grid else { return }
         grid.cancelRepeat()
         let hardwarePad = traitCollection.userInterfaceIdiom == .pad && GCKeyboard.coalesced != nil
-        grid.inputAccessoryView = hardwarePad ? nil : grid.accessory
+        let next = hardwarePad ? nil : grid.accessory
+        guard grid.inputAccessoryView !== next else { return }
+        grid.inputAccessoryView = next
         if grid.isFirstResponder { grid.reloadInputViews() }
     }
 
@@ -228,6 +240,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             }
             return
         }
+        guard viewport == nil || !holdPaneSize else { return }
         func matches(_ previous: TerminalSize?) -> Bool {
             if viewport == nil { return size == previous }
             return size.columns == previous?.columns && size.rows == previous?.rows

@@ -288,6 +288,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
+            controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
             let voice = VoiceButton(tab: tab)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
@@ -343,7 +344,11 @@ private final class ShortcutHost: UIViewController {
     }
 
     @objc private func updatePresentation() {
-        openTab?.present(visible && eligible && viewIfLoaded?.window?.isKeyWindow == true, from: presenter)
+        let key = viewIfLoaded?.window?.isKeyWindow == true
+        // Do not park and reattach through an audio permission prompt.
+        // A hidden tab or background scene must still withdraw immediately.
+        if visible, eligible, !key, let openTab, openTab.recorder.phase == .starting { return }
+        openTab?.present(visible && eligible && key, from: presenter)
     }
 
     override var keyCommands: [UIKeyCommand]? {

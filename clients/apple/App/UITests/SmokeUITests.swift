@@ -180,6 +180,38 @@ final class SmokeUITests: XCTestCase {
         app.typeText("\n")
     }
 
+    func testMicrophoneKeepsGridAndKeyboard() throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_MIC_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback pane with a microphone sink and recording permission") }
+        let app = XCUIApplication()
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["--silent-test-mic", "-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        if phone { showKeyboard(app) }
+        let mic = app.buttons[phone ? "terminal.accessoryMicrophone" : "Host Microphone"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        let size = terminal.frame.size
+        mic.tap()
+        let level = app.descendants(matching: .any)["Microphone level"]
+        XCTAssertTrue(level.waitForExistence(timeout: 10))
+        XCTAssertEqual(size, terminal.frame.size)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Recording"
+        shot.lifetime = .keepAlways
+        add(shot)
+        mic.tap()
+        XCTAssertTrue(level.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(mic.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertEqual(size, terminal.frame.size)
+        if phone { XCTAssertTrue(app.keyboards.firstMatch.exists) }
+    }
+
     func testViewModeAndTakeControl() throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }

@@ -115,7 +115,11 @@ struct TerminalWindow: View {
             if restored { saved = try? JSONEncoder().encode(model.archive) }
         }
         .onChange(of: model.showTerminal) { lastDetail = model.showTerminal }
-        .onChange(of: phase, initial: true) { model.foreground(phase == .active) }
+        .onChange(of: phase, initial: true) {
+            // System permission prompts briefly interrupt a visible scene.
+            // Only an actual background transition hands back its display.
+            if phase != .inactive { model.foreground(phase == .active) }
+        }
         .onChange(of: model.settings.value.servers) { model.reconcileServers() }
         .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
         .onChange(of: model.settings.value.keepAwake) { WindowDirectory.shared.refreshIdleTimer() }
