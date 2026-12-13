@@ -59,8 +59,10 @@ struct TerminalDetail: View {
                                 )
                                 .frame(width: 7, height: 7)
                                 Text(current.status ?? (current.controlsPane ? "Controlled here" : "Connected"))
-                                    .fontWeight(.medium)
-                                Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
+                                    .fontWeight(.medium).layoutPriority(1)
+                                if !compact || current.session.descriptor.kind != .thyra {
+                                    Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
+                                }
                                 if let activity = current.agent, activity != "unknown" { Text(activity) }
                             }
                             .font(.caption).foregroundStyle(.secondary)
@@ -164,7 +166,7 @@ struct PaneModeActions: View {
 
     var body: some View {
         if tab.session.backend is ThyraSession && !tab.ended {
-            Section(tab.controlsPane ? "Controlled here" : "Viewing - sized by another device") {
+            Section(tab.controlsPane ? "Controlled here" : "Viewing") {
                 if !tab.controlsPane {
                     Button("Take control", systemImage: "arrow.up.left.and.arrow.down.right") {
                         tab.chooseMode(.control)
@@ -197,7 +199,7 @@ private struct TerminalPage: View {
                             VoiceIndicator(tab: tab)
                             if !tab.controlsPane && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
                                 HStack(spacing: 10) {
-                                    Text("Viewing - sized by another device")
+                                    Text("Viewing")
                                         .font(.caption).fixedSize(horizontal: false, vertical: true)
                                     Button("Take control") { tab.chooseMode(.control) }
                                         .font(.subheadline.weight(.semibold))

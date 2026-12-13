@@ -108,11 +108,14 @@ extension ThyraConnection {
         guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
         let display = shared.display
         display.sizes[viewer] = size
-        display.windows.removeAll { $0 == viewer }
         display.pane = pane
-        // Rejoin after transport loss without displacing an active sibling.
-        if take { display.windows.append(viewer) }
-        else { display.windows.insert(viewer, at: 0) }
+        // A lease refresh must preserve the ordering of local windows.
+        if take {
+            display.windows.removeAll { $0 == viewer }
+            display.windows.append(viewer)
+        } else if !display.windows.contains(viewer) {
+            display.windows.insert(viewer, at: 0)
+        }
         if !display.canResize && display.operation == nil && (take || !display.registered) {
             display.operation = Task {
                 await acquire(shared, terminal: terminal, scope: scope, take: take)
