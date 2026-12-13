@@ -586,7 +586,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     /// <c>collaboration.focus</c>/<c>collaboration.display</c> applied to the previous snapshot.
     /// </summary>
     public event Action<string, CollaborationSnapshotInfo>? CollaborationSnapshotReceived;
-    public event Action<string, IReadOnlyList<CollaborationDisplayOwnerInfo>>? DisplayOwnersReceived;
+    public event Action<string, IReadOnlyList<Wire.CollaborationDisplayOwner>>? DisplayOwnersReceived;
 
     public async Task ConnectAsync(
         string serverUrl, string? authCookie = null, CancellationToken cancellationToken = default)
@@ -696,7 +696,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         ProtocolJson.ReadWorkspaces(await CallAsync(Wire.RpcMethod.WorkspaceList, null, connectionId, generation, cancellationToken)
             .ConfigureAwait(false));
 
-    public async Task<IReadOnlyList<TabInfo>> ListTabsAsync(
+    public async Task<IReadOnlyList<Wire.Tab>> ListTabsAsync(
         string connectionId, int generation, CancellationToken cancellationToken = default) =>
         ProtocolJson.ReadTabs(await CallAsync(Wire.RpcMethod.TabList, null, connectionId, generation, cancellationToken)
             .ConfigureAwait(false));
@@ -741,7 +741,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default) =>
         CallAsync(Wire.RpcMethod.PaneClose, new Wire.PaneCloseParams { PaneId = paneId }, connectionId, generation, cancellationToken);
 
-    public async Task<PaneLayoutInfo?> GetPaneLayoutAsync(
+    public async Task<Wire.PaneLayout?> GetPaneLayoutAsync(
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default)
     {
         var result = await CallAsync(Wire.RpcMethod.PaneLayout, new Wire.PaneLayoutParams { PaneId = paneId }, connectionId, generation, cancellationToken)
@@ -779,7 +779,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     /// The link under a cell of the frame named by <paramref name="linkFrame"/> (<see cref="TerminalFrameData.LinkFrame"/>).
     /// Null when that frame has moved on, the terminal cannot resolve links, or Thyra does not answer promptly.
     /// </summary>
-    public async Task<ResolvedTerminalLinkInfo?> ResolveTerminalLinkAsync(
+    public async Task<Wire.TerminalLinkResolveResult?> ResolveTerminalLinkAsync(
         string connectionId, int generation, string terminalId, string linkFrame, int row, int col,
         CancellationToken cancellationToken = default)
     {
@@ -981,7 +981,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         if (!result.Flag("granted"))
             return new PaneClaimResult(false, null, null);
 
-        IReadOnlyList<CollaborationDisplayOwnerInfo>? owners = null;
+        IReadOnlyList<Wire.CollaborationDisplayOwner>? owners = null;
         if (takeDisplay || pinDisplay)
             owners = await SetPaneDisplayOwnerAsync(connectionId, generation, paneId, pinDisplay, cancellationToken)
                 .ConfigureAwait(false);
@@ -1011,22 +1011,22 @@ public sealed class ThyraWsClient : IAsyncDisposable
     /// ("Display on this device"), otherwise it lasts until another device takes it. The bridge
     /// identifies the device by this socket.
     /// </summary>
-    public Task<IReadOnlyList<CollaborationDisplayOwnerInfo>> SetPaneDisplayOwnerAsync(
+    public Task<IReadOnlyList<Wire.CollaborationDisplayOwner>> SetPaneDisplayOwnerAsync(
         string connectionId, int generation, string paneId, bool pinned, CancellationToken cancellationToken = default) =>
         PaneDisplayAsync(connectionId, generation, paneId, pinned ? "pin" : "take", cancellationToken);
 
-    public Task<IReadOnlyList<CollaborationDisplayOwnerInfo>> ClearPaneDisplayOwnerAsync(
+    public Task<IReadOnlyList<Wire.CollaborationDisplayOwner>> ClearPaneDisplayOwnerAsync(
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default) =>
         PaneDisplayAsync(connectionId, generation, paneId, "release", cancellationToken);
 
     /// <summary>Foreground activity and background release respect device pins.</summary>
-    public Task<IReadOnlyList<CollaborationDisplayOwnerInfo>> UpdatePaneDisplayActivityAsync(
+    public Task<IReadOnlyList<Wire.CollaborationDisplayOwner>> UpdatePaneDisplayActivityAsync(
         string connectionId, int generation, string paneId, bool active, bool reconnect = false,
         CancellationToken cancellationToken = default) =>
         PaneDisplayAsync(connectionId, generation, paneId, !active ? "release" : reconnect ? "join" : "take",
             cancellationToken, automatic: true);
 
-    private async Task<IReadOnlyList<CollaborationDisplayOwnerInfo>> PaneDisplayAsync(
+    private async Task<IReadOnlyList<Wire.CollaborationDisplayOwner>> PaneDisplayAsync(
         string connectionId, int generation, string paneId, string action, CancellationToken cancellationToken,
         bool? automatic = null)
     {
@@ -1044,7 +1044,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     }
 
     /// <param name="path">Checkout-relative, or an absolute host path (<c>/…</c>, <c>C:\…</c>, <c>~/…</c>).</param>
-    public async Task<FileExplorerListInfo> ListWorkspaceFilesAsync(
+    public async Task<Wire.FileExplorerList> ListWorkspaceFilesAsync(
         string connectionId, int generation, string workspaceId, string? path = null, bool showHidden = false,
         CancellationToken cancellationToken = default)
     {
@@ -1059,7 +1059,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     }
 
     /// <summary>A file's preview (<c>file.read</c>): text up to <see cref="MaxFilePreviewBytes"/>, or binary metadata.</summary>
-    public async Task<FilePreviewInfo> ReadWorkspaceFileAsync(
+    public async Task<Wire.FilePreview> ReadWorkspaceFileAsync(
         string connectionId, int generation, string workspaceId, string path,
         CancellationToken cancellationToken = default)
     {
@@ -2202,7 +2202,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     }
 
     private void PublishDisplayOwners(
-        string connectionId, int? generation, IReadOnlyList<CollaborationDisplayOwnerInfo> owners)
+        string connectionId, int? generation, IReadOnlyList<Wire.CollaborationDisplayOwner> owners)
     {
         CollaborationSnapshotInfo? merged = null;
         lock (_collaborationGate)

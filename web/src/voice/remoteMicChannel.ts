@@ -1,5 +1,5 @@
 import { MIC_OP, micPacket } from "../../../shared/remoteMic";
-import { bridge, type ConnectionClient } from "../api";
+import { bridge, type ConnectionClient, type ProtocolClient } from "../api";
 import { remoteMicUrl } from "./remoteMicProtocol";
 
 export type MicSocket = {
@@ -93,7 +93,8 @@ export function openMicSocket(
       if (status !== "connected") finish(1006);
     }),
   );
-  void client
+  const rpc: ProtocolClient = client;
+  void rpc
     .call("terminal.remote_mic", {
       terminal_id: terminalId,
       mode: dictate ? "dictate" : "agent",

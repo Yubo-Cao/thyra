@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -91,7 +92,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
     private readonly TextBlock _noticeDetail;
     private readonly TextBlock _status;
 
-    private Func<string, string?, bool, CancellationToken, Task<FileExplorerListInfo?>>? _listFiles;
+    private Func<string, string?, bool, CancellationToken, Task<Wire.FileExplorerList?>>? _listFiles;
     private Func<string, string, CancellationToken, Task<string?>>? _readFileText;
     private Func<string, string, CancellationToken, Task<(byte[] Bytes, string? ContentType)>>? _downloadFile;
     private CancellationTokenSource? _listLoad;
@@ -101,8 +102,8 @@ public sealed partial class WorkspaceInspectorPanel : Grid
     private string? _checkoutPath;
     private string? _gitStatus;
     private string _path = "";
-    private FileExplorerListInfo? _listing;
-    private FileExplorerEntryInfo? _previewEntry;
+    private Wire.FileExplorerList? _listing;
+    private Wire.FileExplorerEntry? _previewEntry;
 
     private string? _serverUrl;
     private string? _authCookie;
@@ -399,7 +400,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
     /// <param name="listFiles">(workspaceId, path or null for the root, showHidden) → listing, or null when unavailable.</param>
     /// <param name="readFileText">(workspaceId, path) → text, or null for a binary file.</param>
     public void SetLoader(
-        Func<string, string?, bool, CancellationToken, Task<FileExplorerListInfo?>> listFiles,
+        Func<string, string?, bool, CancellationToken, Task<Wire.FileExplorerList?>> listFiles,
         Func<string, string, CancellationToken, Task<string?>> readFileText)
     {
         _listFiles = listFiles ?? throw new ArgumentNullException(nameof(listFiles));
@@ -496,8 +497,8 @@ public sealed partial class WorkspaceInspectorPanel : Grid
         if (path.Length == 0)
             return;
         var name = FileName(path);
-        var entry = _listing?.Entries.FirstOrDefault(candidate => !candidate.IsDirectory && candidate.Path == path)
-            ?? new FileExplorerEntryInfo(name, path, "file", -1, 0, name.StartsWith('.'), false);
+        var entry = _listing?.Entries.FirstOrDefault(candidate => !candidate.IsDirectory() && candidate.Path == path)
+            ?? new Wire.FileExplorerEntry { Name = name, Path = path, Type = "file", Size = -1, MtimeMs = 0, Hidden = name.StartsWith('.'), Ignored = false };
         var parent = ParentPath(path);
         if (_workspaceId is not null && !ThyraWsClient.IsFilesystemPath(path) && parent != _path)
             _ = LoadDirectoryAsync(parent);
@@ -559,7 +560,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
         }
     }
 
-    private void RenderRows(FileExplorerListInfo listing)
+    private void RenderRows(Wire.FileExplorerList listing)
     {
         _rows.Children.Clear();
         foreach (var entry in listing.Entries)
@@ -574,10 +575,10 @@ public sealed partial class WorkspaceInspectorPanel : Grid
             SetStatus(count == 1 ? "1 item" : $"{count.ToString("N0", CultureInfo.CurrentCulture)} items");
     }
 
-    private Button Row(FileExplorerEntryInfo entry)
+    private Button Row(Wire.FileExplorerEntry entry)
     {
-        var directory = entry.IsDirectory;
-        var dimmed = entry.Ignored || entry.Hidden;
+        var directory = entry.IsDirectory();
+        var dimmed = entry.Ignored == true || entry.Hidden;
         var icon = new FontIcon
         {
             Glyph = directory ? "\uE8B7" : entry.Type == "symlink" ? "\uE71B" : FileGlyph(entry.Name),
@@ -609,7 +610,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
             CornerRadius = new CornerRadius(4),
         };
         var modified = entry.MtimeMs > 0
-            ? DateTimeOffset.FromUnixTimeMilliseconds(entry.MtimeMs).LocalDateTime.ToString("g", CultureInfo.CurrentCulture)
+            ? DateTimeOffset.FromUnixTimeMilliseconds((long)entry.MtimeMs).LocalDateTime.ToString("g", CultureInfo.CurrentCulture)
             : null;
         ToolTipService.SetToolTip(row, modified is null ? entry.Path : $"{entry.Path}\nModified {modified}");
         AutomationProperties.SetName(row, directory ? $"Folder {entry.Name}" : entry.Name);
@@ -623,13 +624,13 @@ public sealed partial class WorkspaceInspectorPanel : Grid
         return row;
     }
 
-    private void OpenPreview(FileExplorerEntryInfo entry, int? line = null)
+    private void OpenPreview(Wire.FileExplorerEntry entry, int? line = null)
     {
         _previewEntry = entry;
         _previewKind = KindOf(entry.Path);
         _highlightLine = line is > 0 ? line : null;
         _sourceMode = _highlightLine is not null && _previewKind is PreviewKind.Html or PreviewKind.Markdown;
-        _previewVersion = entry.MtimeMs > 0 ? entry.MtimeMs : null;
+        _previewVersion = entry.MtimeMs > 0 ? (long)entry.MtimeMs : null;
         _previewText = null;
         _previewTextLoaded = false;
         _previewName.Text = entry.Name;
@@ -662,7 +663,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
         UpdateRichPreviewActive();
     }
 
-    private async Task LoadPreviewAsync(FileExplorerEntryInfo entry, bool refetch = true)
+    private async Task LoadPreviewAsync(Wire.FileExplorerEntry entry, bool refetch = true)
     {
         if (_workspaceId is not { } workspaceId || _readFileText is not { } readFileText)
             return;
@@ -1127,7 +1128,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
     private bool WebShowing() => _webHost.Visibility == Visibility.Visible && _webHost.Opacity > 0;
 
     private async Task<bool> TryLoadImagePreviewAsync(
-        string workspaceId, FileExplorerEntryInfo entry, CancellationToken cancellationToken, Func<bool> stale)
+        string workspaceId, Wire.FileExplorerEntry entry, CancellationToken cancellationToken, Func<bool> stale)
     {
         var ext = Extension(entry.Name)?.ToLowerInvariant();
         byte[]? bytes = null;
@@ -1462,7 +1463,7 @@ public sealed partial class WorkspaceInspectorPanel : Grid
     private string WebViewUnavailableDetail() =>
         "Previews need the Microsoft Edge WebView2 Runtime" + (_webViewError is { Length: > 0 } error ? $" ({error})." : ".");
 
-    private string MarkdownDocument(string markdown, FileExplorerEntryInfo entry)
+    private string MarkdownDocument(string markdown, Wire.FileExplorerEntry entry)
     {
         var body = MarkdownHtml.Render(markdown, source => MarkdownImageUrl(source, entry.Path));
         return string.Concat(MarkdownHead, "<title>", MarkdownHtml.Escape(entry.Name), "</title></head><body><article>",

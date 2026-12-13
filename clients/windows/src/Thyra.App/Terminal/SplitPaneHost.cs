@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -33,7 +34,7 @@ public sealed partial class SplitPaneHost : Grid
     private readonly List<SplitHandle> _splitters = [];
     private readonly List<string> _visiblePaneIds = [];
     private readonly DispatcherQueueTimer _previewTimer;
-    private PaneLayoutInfo? _layout;
+    private Wire.PaneLayout? _layout;
     private string? _activePaneId;
     private Func<string, Color>? _accentResolver;
     private Appearance? _appearance;
@@ -89,7 +90,7 @@ public sealed partial class SplitPaneHost : Grid
     public event Action<string, TerminalLinkTarget>? PaneLinkActivated;
 
     /// <summary>Resolves the Herdr link at (pane, row, col) of the given link frame.</summary>
-    public Func<string, int, int, string?, CancellationToken, Task<ResolvedTerminalLinkInfo?>>? ResolveUpstreamLinkAsync { get; set; }
+    public Func<string, int, int, string?, CancellationToken, Task<Wire.TerminalLinkResolveResult?>>? ResolveUpstreamLinkAsync { get; set; }
 
     /// <summary>Resolves a file path candidate against the pane's workspace, or returns null when it does not exist.</summary>
     public Func<string, string, CancellationToken, Task<string?>>? ResolveWorkspaceFileAsync { get; set; }
@@ -103,7 +104,7 @@ public sealed partial class SplitPaneHost : Grid
     public GpuTerminalControl? GetTerminal(string paneId) =>
         _cells.TryGetValue(paneId, out var cell) ? cell.Terminal : null;
 
-    public void SetLayout(PaneLayoutInfo? layout, string? activePaneId,
+    public void SetLayout(Wire.PaneLayout? layout, string? activePaneId,
         Func<string, Color>? activeAccentResolver = null)
     {
         _accentResolver = activeAccentResolver;
@@ -278,7 +279,7 @@ public sealed partial class SplitPaneHost : Grid
         terminal.ResolveUpstreamLinkAsync = (row, col, linkFrame, ct) =>
             IsLive(cell) && ResolveUpstreamLinkAsync is { } resolveLink
                 ? resolveLink(cell.PaneId, row, col, linkFrame, ct)
-                : Task.FromResult<ResolvedTerminalLinkInfo?>(null);
+                : Task.FromResult<Wire.TerminalLinkResolveResult?>(null);
         terminal.ResolveWorkspaceFileAsync = (path, ct) =>
             IsLive(cell) && ResolveWorkspaceFileAsync is { } resolveFile
                 ? resolveFile(cell.PaneId, path, ct)
@@ -423,7 +424,7 @@ public sealed partial class SplitPaneHost : Grid
 
     // Herdr leaves separator cells between panes; panes meet at the middle of each gap so one hairline divides them.
     private static (double Left, double Top, double Right, double Bottom) PaneEdges(
-        PaneLayoutInfo layout, LayoutPaneInfo pane)
+        Wire.PaneLayout layout, Wire.LayoutPane pane)
     {
         var r = pane.Rect;
         double left = r.X, top = r.Y, right = r.X + r.Width, bottom = r.Y + r.Height;
@@ -462,17 +463,17 @@ public sealed partial class SplitPaneHost : Grid
     private static double Overlap(double aStart, double aSize, double bStart, double bSize) =>
         Math.Max(0, Math.Min(aStart + aSize, bStart + bSize) - Math.Max(aStart, bStart));
 
-    private static double RatioBoundary(LayoutSplitInfo split) =>
+    private static double RatioBoundary(Wire.LayoutSplit split) =>
         split.Direction == "right"
             ? split.Rect.X + split.Rect.Width * split.Ratio
             : split.Rect.Y + split.Rect.Height * split.Ratio;
 
-    private static LayoutPaneInfo? BestPaneNearSplit(IReadOnlyList<LayoutPaneInfo> panes, LayoutSplitInfo split,
+    private static Wire.LayoutPane? BestPaneNearSplit(IReadOnlyList<Wire.LayoutPane> panes, Wire.LayoutSplit split,
         bool before, double pointerPerpendicular)
     {
         bool horizontal = split.Direction == "right";
         double boundary = RatioBoundary(split);
-        LayoutPaneInfo? best = null;
+        Wire.LayoutPane? best = null;
         double bestOverlap = 0;
         foreach (var pane in panes)
         {
@@ -495,7 +496,7 @@ public sealed partial class SplitPaneHost : Grid
         return best;
     }
 
-    private static double SplitBoundary(IReadOnlyList<LayoutPaneInfo> panes, LayoutSplitInfo split)
+    private static double SplitBoundary(IReadOnlyList<Wire.LayoutPane> panes, Wire.LayoutSplit split)
     {
         bool horizontal = split.Direction == "right";
         double middle = horizontal
@@ -510,8 +511,8 @@ public sealed partial class SplitPaneHost : Grid
         return (beforeEdge + afterEdge) / 2;
     }
 
-    private static (string PaneId, string Direction)? ResizeTargetForSplit(PaneLayoutInfo layout,
-        LayoutSplitInfo split, int dragSign, double pointerPerpendicular)
+    private static (string PaneId, string Direction)? ResizeTargetForSplit(Wire.PaneLayout layout,
+        Wire.LayoutSplit split, int dragSign, double pointerPerpendicular)
     {
         var pane = BestPaneNearSplit(layout.Panes, split, before: dragSign > 0, pointerPerpendicular);
         if (pane is null)
@@ -618,7 +619,7 @@ public sealed partial class SplitPaneHost : Grid
         SplitResizeRequested?.Invoke(resize.PaneId, resize.Direction, amount);
     }
 
-    private double PointerPerpendicular(PaneLayoutInfo layout, LayoutSplitInfo split, double x, double y) =>
+    private double PointerPerpendicular(Wire.PaneLayout layout, Wire.LayoutSplit split, double x, double y) =>
         split.Direction == "right"
             ? layout.Area.Y + y / Math.Max(1, ActualHeight) * Math.Max(1, layout.Area.Height)
             : layout.Area.X + x / Math.Max(1, ActualWidth) * Math.Max(1, layout.Area.Width);
@@ -640,7 +641,7 @@ public sealed partial class SplitPaneHost : Grid
                 splitter.ResetPreview();
     }
 
-    private static void PlaceSplitter(SplitHandle handle, PaneLayoutInfo layout, LayoutMap map)
+    private static void PlaceSplitter(SplitHandle handle, Wire.PaneLayout layout, LayoutMap map)
     {
         if (handle.Split is not { } split)
             return;
@@ -683,12 +684,12 @@ public sealed partial class SplitPaneHost : Grid
     /// <summary>Maps Herdr cell coordinates to host pixels, snapped to physical pixels.</summary>
     private readonly struct LayoutMap
     {
-        private readonly LayoutRect _area;
+        private readonly Wire.Rect _area;
         private readonly double _width;
         private readonly double _height;
         private readonly double _scale;
 
-        public LayoutMap(LayoutRect area, double width, double height, double scale)
+        public LayoutMap(Wire.Rect area, double width, double height, double scale)
         {
             _area = area;
             _width = width;
@@ -737,11 +738,11 @@ public sealed partial class SplitPaneHost : Grid
         public SplitterRoot Root { get; } = root;
         public Thumb Thumb { get; } = thumb;
         public Border Pill { get; } = pill;
-        public LayoutSplitInfo? Split { get; set; }
+        public Wire.LayoutSplit? Split { get; set; }
         public bool Horizontal { get; private set; }
         public bool Dragging { get; private set; }
-        public LayoutSplitInfo? DragSplit { get; private set; }
-        public PaneLayoutInfo? DragLayout { get; private set; }
+        public Wire.LayoutSplit? DragSplit { get; private set; }
+        public Wire.PaneLayout? DragLayout { get; private set; }
         public double DragOrigin { get; private set; }
         public double DragPerpendicular { get; private set; }
 
@@ -766,7 +767,7 @@ public sealed partial class SplitPaneHost : Grid
             UpdatePill();
         }
 
-        public void BeginDrag(LayoutSplitInfo split, PaneLayoutInfo layout, double axis, double perpendicular)
+        public void BeginDrag(Wire.LayoutSplit split, Wire.PaneLayout layout, double axis, double perpendicular)
         {
             Dragging = true;
             DragSplit = split;

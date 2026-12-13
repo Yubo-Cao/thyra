@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { GitStatusSummary } from "../../../shared/protocol/generated";
 import { sshCommandArgv } from "../bridge/ssh-command";
 import { workspaceRepoSettingsKey } from "../config/gui-settings";
 
@@ -6,19 +7,6 @@ type RunProcessWithCodeTimeout = (
   argv: string[],
   timeoutMs: number,
 ) => Promise<{ code: number; stdout: string; stderr: string }>;
-
-type GitStatusSummary = {
-  branch?: string;
-  upstream?: string;
-  ahead: number;
-  behind: number;
-  staged: number;
-  unstaged: number;
-  untracked: number;
-  conflicted: number;
-  dirty: boolean;
-  error?: string;
-};
 
 type CachedGitStatus = {
   loadedAt: number;

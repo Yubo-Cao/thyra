@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Text.Json;
 using Thyra.Core.Protocol;
 
@@ -62,7 +63,11 @@ public sealed class ProtocolModelsTests
 
         Assert.Equal(new WorkspaceInfo("w1", 1, "Thyra", true, 2, 1, "tab1", "idle", "/repo", "main"),
             Assert.Single(ProtocolJson.ReadWorkspaces(workspace)));
-        Assert.Equal(new TabInfo("tab1", "w1", 1, "Shell", true, 2, "idle"),
+        Assert.Equal(new Wire.Tab
+        {
+            TabId = "tab1", WorkspaceId = "w1", Number = 1, Label = "Shell",
+            Focused = true, PaneCount = 2, AgentStatus = "idle"
+        },
             Assert.Single(ProtocolJson.ReadTabs(tab)));
     }
 

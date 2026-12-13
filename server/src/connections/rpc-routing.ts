@@ -1,3 +1,4 @@
+import type { RpcRequest, Scope } from "../../../shared/protocol/generated";
 import {
   isBridgeGlobalMethod,
   type LegacyRoutingLogger,
@@ -5,13 +6,9 @@ import {
   resolveReadyConnection,
 } from "./protocol";
 
-export type ConnectionRpcRequest = {
-  id: string;
-  method: string;
-  params?: Record<string, unknown>;
-  connection_id?: unknown;
-  connection_generation?: unknown;
-};
+// Routing validates the two scope fields before dispatch.
+export type ConnectionRpcRequest = Omit<RpcRequest, keyof Scope> &
+  Partial<Record<keyof Scope, unknown>>;
 
 export function isConnectionRpcEnvelope(
   value: unknown,

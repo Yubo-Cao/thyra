@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -178,7 +179,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
     private float _prevSnappedScrollPx;
     private float _prevScrollOffsetPx;
     private float _prevScrollbarOpacity;
-    private TerminalHistoryMeta? _prevHistory;
+    private Wire.TerminalHistoryViewport? _prevHistory;
     private long _prevScrollCacheVersion;
     private float _prevTuiSnappedPx;
     private long _prevTuiVersion;
@@ -561,7 +562,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
         ThyraTermMeta meta, ReadOnlySpan<ThyraTermCell> cells, ReadOnlySpan<byte> utf8, ReadOnlySpan<ulong> rowHashes,
         TerminalThemePalette theme, TerminalFrameColors? colors, float opacity, TerminalSelection? selection, bool focused, bool cursorOn,
         bool enableClearType,
-        float scrollOffsetPx = 0f, ScrollbackRowCache? scrollCache = null, TerminalHistoryMeta? history = null, float scrollbarOpacity = 0f,
+        float scrollOffsetPx = 0f, ScrollbackRowCache? scrollCache = null, Wire.TerminalHistoryViewport? history = null, float scrollbarOpacity = 0f,
         TuiRegionSmoothState? tuiSmooth = null, IReadOnlyList<TerminalLinkRegion>? hoveredLinkRegions = null)
     {
         if (_context is not { } context || _target is null)
@@ -909,7 +910,7 @@ internal sealed class D2DTerminalRenderer : IDisposable
     }
 
     private void DrawOverlayScrollbar(
-        ID2D1DeviceContext context, TerminalHistoryMeta history, float scrollOffsetPx, float opacity, TerminalThemePalette theme)
+        ID2D1DeviceContext context, Wire.TerminalHistoryViewport history, float scrollOffsetPx, float opacity, TerminalThemePalette theme)
     {
         float panelWidth = _width / _scaleX;
         float panelHeight = _height / _scaleY;

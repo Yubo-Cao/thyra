@@ -1,19 +1,13 @@
+import type { Rect } from "../../shared/protocol/generated";
+
 export type TerminalSize = { cols: number; rows: number };
 
 export type TerminalViewportLayout = {
   zoomed?: boolean;
-  area: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
+  area: Rect;
   panes: Array<{
     pane_id: string;
-    rect: {
-      width: number;
-      height: number;
-    };
+    rect: Pick<Rect, "width" | "height">;
   }>;
 };
 

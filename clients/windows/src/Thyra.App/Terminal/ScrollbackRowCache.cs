@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Buffers;
 using System.Buffers.Text;
 using Thyra.Core.Protocol;
@@ -42,13 +43,13 @@ internal sealed class ScrollbackRowCache
     }
 
     public void CaptureViewport(
-        TerminalHistoryMeta history,
+        Wire.TerminalHistoryViewport history,
         ReadOnlySpan<ThyraTermCell> cells,
         ReadOnlySpan<byte> utf8,
         ReadOnlySpan<ulong> rowHashes = default)
     {
-        int cols = history.Cols;
-        int rows = history.Rows;
+        int cols = (int)history.Cols;
+        int rows = (int)history.Rows;
         if (cols <= 0 || rows <= 0 || cells.Length < cols * rows)
             return;
 
@@ -87,14 +88,14 @@ internal sealed class ScrollbackRowCache
             }
 
             _hasAbsolute = true;
-            _revision = history.Revision;
+            _revision = (int)history.Revision;
             _cols = cols;
-            _total = history.Total;
-            _anchorLine = history.Top + rows / 2;
+            _total = (int)history.Total;
+            _anchorLine = (int)history.Top + rows / 2;
 
             for (int r = 0; r < rows; r++)
             {
-                int absLine = history.Top + r;
+                int absLine = (int)history.Top + r;
                 if (absLine < 0)
                     continue;
 
@@ -192,7 +193,7 @@ internal sealed class ScrollbackRowCache
         }
     }
 
-    public bool TryGetRow(int relativeRow, TerminalHistoryMeta? history, int viewportRows, int cols, out CachedRow row)
+    public bool TryGetRow(int relativeRow, Wire.TerminalHistoryViewport? history, int viewportRows, int cols, out CachedRow row)
     {
         lock (_gate)
         {
@@ -202,7 +203,7 @@ internal sealed class ScrollbackRowCache
                 history.Cols == cols &&
                 _revision == history.Revision)
             {
-                int absLine = history.Top + relativeRow;
+                int absLine = (int)history.Top + relativeRow;
                 if (absLine >= 0 && absLine < history.Total && _absoluteRows.TryGetValue(absLine, out var entry))
                 {
                     row = entry.Row;
@@ -333,7 +334,7 @@ internal sealed class ScrollbackRowCache
             }
             else if (_topOverscan.Count == 0 && liveViewportRows > 0 && actualRows > liveViewportRows)
             {
-                // Fallback when no TerminalHistoryMeta is present: populate top overscan with lines above viewport.
+                // Fallback when no Wire.TerminalHistoryViewport is present: populate top overscan with lines above viewport.
                 _overscanCols = actualCols;
                 _overscanRows = liveViewportRows;
                 int aboveCount = Math.Min(MaxOverscanRows, actualRows - liveViewportRows);
@@ -399,16 +400,16 @@ internal sealed class ScrollbackRowCache
     }
 
     private bool VerifyAlignmentLocked(
-        TerminalHistoryMeta history,
+        Wire.TerminalHistoryViewport history,
         ReadOnlySpan<ThyraTermCell> cells,
         ReadOnlySpan<ulong> rowHashes)
     {
-        int cols = history.Cols;
-        int rows = history.Rows;
+        int cols = (int)history.Cols;
+        int rows = (int)history.Rows;
         int checkedCached = 0;
         for (int r = 0; r < rows; r++)
         {
-            int absLine = history.Top + r;
+            int absLine = (int)history.Top + r;
             if (!_absoluteRows.TryGetValue(absLine, out var existing) || existing.Row.RowHash == 0)
                 continue;
             if (!IsRowNonBlank(cells.Slice(r * cols, cols)))

@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using Thyra.Core.Protocol;
 using Thyra.Core.Terminal;
 using Xunit.Abstractions;
@@ -399,10 +400,10 @@ public sealed class SmoothScrollEngineTests
     [Fact]
     public void ScrollShiftDetector_UsesExactHistoryDeltaWhenRevisionAndGeometryMatch()
     {
-        var prev = new TerminalHistoryMeta(Revision: 7, Top: 120, Total: 200, Cols: 80, Rows: 24);
-        var scrolledUp = new TerminalHistoryMeta(Revision: 7, Top: 117, Total: 200, Cols: 80, Rows: 24);
-        var scrolledDown = new TerminalHistoryMeta(Revision: 7, Top: 125, Total: 200, Cols: 80, Rows: 24);
-        var resized = new TerminalHistoryMeta(Revision: 7, Top: 110, Total: 200, Cols: 100, Rows: 24);
+        var prev = new Wire.TerminalHistoryViewport { Revision = 7, Top = 120, Total = 200, Cols = 80, Rows = 24 };
+        var scrolledUp = new Wire.TerminalHistoryViewport { Revision = 7, Top = 117, Total = 200, Cols = 80, Rows = 24 };
+        var scrolledDown = new Wire.TerminalHistoryViewport { Revision = 7, Top = 125, Total = 200, Cols = 80, Rows = 24 };
+        var resized = new Wire.TerminalHistoryViewport { Revision = 7, Top = 110, Total = 200, Cols = 100, Rows = 24 };
 
         Assert.Equal(+3, ScrollShiftDetector.Detect(prev, scrolledUp, [], []));
         Assert.Equal(-5, ScrollShiftDetector.Detect(prev, scrolledDown, [], []));
@@ -436,8 +437,8 @@ public sealed class SmoothScrollEngineTests
         }
 
         // Different history revision falls back to hashes seamlessly.
-        var prevMeta = new TerminalHistoryMeta(Revision: 1, Top: 50, Total: 100, Cols: 80, Rows: rows);
-        var nextMeta = new TerminalHistoryMeta(Revision: 2, Top: 48, Total: 100, Cols: 80, Rows: rows);
+        var prevMeta = new Wire.TerminalHistoryViewport { Revision = 1, Top = 50, Total = 100, Cols = 80, Rows = rows };
+        var nextMeta = new Wire.TerminalHistoryViewport { Revision = 2, Top = 48, Total = 100, Cols = 80, Rows = rows };
         var shiftedUp2 = new ulong[rows];
         shiftedUp2[0] = 9001;
         shiftedUp2[1] = 9002;
@@ -529,8 +530,8 @@ public sealed class SmoothScrollEngineTests
         next[rows - 1] = 90002;
 
         // Both frames are at offset_from_bottom == 0 while live output pushed Revision & Total forward.
-        var prevMeta = new TerminalHistoryMeta(Revision: 10, Top: 1000, Total: 1000 + rows, Cols: 80, Rows: rows);
-        var nextMeta = new TerminalHistoryMeta(Revision: 11, Top: 1002, Total: 1002 + rows, Cols: 80, Rows: rows);
+        var prevMeta = new Wire.TerminalHistoryViewport { Revision = 10, Top = 1000, Total = 1000 + rows, Cols = 80, Rows = rows };
+        var nextMeta = new Wire.TerminalHistoryViewport { Revision = 11, Top = 1002, Total = 1002 + rows, Cols = 80, Rows = rows };
 
         Assert.Equal(0, ScrollShiftDetector.Detect(prevMeta, nextMeta, prev, next));
     }

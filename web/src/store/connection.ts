@@ -1,5 +1,6 @@
 // Connections: the bridge's connection catalog, per-connection session caches,
 // switching the active connection, polling, and pause/resume/reconnect.
+import type { ConnectionsListResult } from "../../../shared/protocol/generated";
 import {
   bridge,
   type ConnectionStatus,
@@ -367,10 +368,9 @@ export function applyConnectionCatalog(
     return;
   }
   appliedCatalogRequestSeq = requestSeq;
-  const catalog = result as {
-    default_connection_id?: unknown;
-    connections?: unknown;
-  };
+  const catalog = result as Partial<
+    Record<keyof ConnectionsListResult, unknown>
+  >;
   const defaultConnectionId =
     typeof catalog.default_connection_id === "string" &&
     catalog.default_connection_id.length > 0

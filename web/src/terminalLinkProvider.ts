@@ -1,3 +1,5 @@
+import type { TerminalLinkResolveResult as TerminalResolvedLink } from "../../shared/protocol/generated";
+export type { TerminalLinkResolveResult as TerminalResolvedLink } from "../../shared/protocol/generated";
 import type {
   TerminalBufferLine,
   TerminalEngine,
@@ -129,13 +131,6 @@ function overlaps(a: TextRange, b: TextRange) {
 export type TerminalTouchLink =
   | { kind: "url"; value: string }
   | { kind: "file"; value: string; line?: number };
-
-export type TerminalResolvedLink = {
-  /** Untrusted OSC8 target from the displayed cell, never its visible label. */
-  uri?: string | null;
-  url: string | null;
-  regions: { row: number; start_col: number; end_col: number }[];
-};
 
 export function registerTerminalLinkProvider(
   term: TerminalEngine,

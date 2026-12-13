@@ -1,3 +1,4 @@
+import { CONNECTION_LIFECYCLE_STATES } from "../../shared/protocol/generated";
 import type {
   RpcMethod,
   RpcParams,
@@ -39,14 +40,7 @@ export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 /** What carries the bridge: the WebSocket, or a peer-to-peer data channel. */
 export type BridgeTransport = "websocket" | "p2p";
 
-const CONNECTION_LIFECYCLE_STATES = new Set<ConnectionLifecycleState>([
-  "disconnected",
-  "connecting",
-  "ready",
-  "reconnecting",
-  "stopping",
-  "error",
-]);
+const connectionStates = new Set<string>(CONNECTION_LIFECYCLE_STATES);
 
 /** Parse the public catalog boundary without trusting arbitrary WebSocket JSON. */
 export function parseConnectionSummary(
@@ -61,7 +55,7 @@ export function parseConnectionSummary(
     typeof item.source !== "string" ||
     typeof item.is_default !== "boolean" ||
     typeof item.state !== "string" ||
-    !CONNECTION_LIFECYCLE_STATES.has(item.state as ConnectionLifecycleState) ||
+    !connectionStates.has(item.state) ||
     typeof item.generation !== "number" ||
     !Number.isSafeInteger(item.generation) ||
     item.generation < 0
@@ -283,7 +277,7 @@ function scopedPayload<T extends object>(
   connectionGeneration: unknown,
   payload: T,
   requireGeneration: boolean,
-): (T & { connection_id: string; connection_generation?: number }) | null {
+): (T & Scope) | null {
   if (typeof connectionId !== "string" || connectionId.length === 0) {
     return null;
   }

@@ -1,4 +1,4 @@
-import type { EndpointWelcome } from "../../../shared/protocol/generated";
+import type { Rect, EndpointWelcome } from "../../../shared/protocol/generated";
 export type { EndpointWelcome } from "../../../shared/protocol/generated";
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
@@ -118,9 +118,9 @@ export interface EndpointSnapshot {
 export interface PaneSurfacePaneMeta {
   contentRevision: number;
   paneId: string;
-  rect: { x: number; y: number; width: number; height: number };
+  rect: Rect;
   /** Content area inside decorations; crop targets this rect. */
-  innerRect: { x: number; y: number; width: number; height: number };
+  innerRect: Rect;
   scroll: {
     offsetFromBottom: number;
     maxOffsetFromBottom: number;

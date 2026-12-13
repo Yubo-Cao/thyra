@@ -1,3 +1,7 @@
+import type {
+  Rect,
+  TerminalLinkResolveResult,
+} from "../../../shared/protocol/generated";
 import { EventEmitter } from "node:events";
 import { PaneGraphicsCache } from "./endpoint-graphics";
 import {
@@ -1291,10 +1295,7 @@ export function sameFrameContent(a: FrameData, b: FrameData): boolean {
 }
 
 /** Crop one pane's content rect out of the tab surface. */
-export function cropFrame(
-  frame: FrameData,
-  rect: { x: number; y: number; width: number; height: number },
-): FrameData {
+export function cropFrame(frame: FrameData, rect: Rect): FrameData {
   const width = Math.max(0, Math.min(rect.width, frame.width - rect.x));
   const height = Math.max(0, Math.min(rect.height, frame.height - rect.y));
   const cells = new Array(width * height);
@@ -1339,10 +1340,7 @@ export function resolvedFrameLink(
   frame: FrameData,
   row: number,
   col: number,
-): {
-  regions: { row: number; start_col: number; end_col: number }[];
-  url: string | null;
-} {
+): TerminalLinkResolveResult {
   const empty = { regions: [], url: null };
   if (
     !result ||
@@ -1354,7 +1352,7 @@ export function resolvedFrameLink(
     result.regions.length > frame.height
   )
     return empty;
-  const regions: { row: number; start_col: number; end_col: number }[] = [];
+  const regions: TerminalLinkResolveResult["regions"] = [];
   for (const region of result.regions) {
     if (
       !region ||

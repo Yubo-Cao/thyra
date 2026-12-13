@@ -1,30 +1,12 @@
+import type {
+  CollaborationParticipant,
+  CollaborationPaneClaim as Claim,
+  CollaborationSnapshot,
+} from "../../../shared/protocol/generated";
 import { optionalNumber, optionalString } from "../utils/rpc-params";
 import type { PresenceFocus, PresenceFocusTracker } from "./presence-focus";
 
-type Participant = {
-  participant_id: string;
-  display_name: string;
-  color: string;
-  role: "owner" | "editor" | "viewer";
-  activity: "active" | "idle" | "away";
-  surface: string;
-  workspace_id?: string;
-  tab_id?: string;
-  pane_id?: string;
-  typing: boolean;
-  typing_expires_at_unix_ms?: number;
-  updated_at_unix_ms: number;
-  expires_at_unix_ms: number;
-};
-
-type Claim = {
-  pane_id: string;
-  participant_id: string;
-  acquired_at_unix_ms: number;
-  updated_at_unix_ms: number;
-  expires_at_unix_ms: number;
-  protected_until_unix_ms?: number;
-};
+type Participant = CollaborationParticipant & { typing: boolean };
 
 const LEASE_TTL_MS = 45_000;
 const TYPING_TTL_MS = 3_000;
@@ -73,11 +55,7 @@ export function filterCollaborationEvent(
 
 export function createCollaborationService(args: {
   herdrCall: (method: string, params?: Record<string, unknown>) => Promise<any>;
-  onSnapshot?: (snapshot: {
-    participants: Participant[];
-    pane_claims: Claim[];
-    lease_ttl_ms: number;
-  }) => void;
+  onSnapshot?: (snapshot: CollaborationSnapshot) => void;
   /** Applied to snapshots returned by the Herdr collaboration API. */
   filterSnapshot?: <T>(snapshot: T) => T;
   /** Bridge-side focus and activity of browser participants. */

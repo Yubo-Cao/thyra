@@ -1,4 +1,9 @@
 import { createHmac, randomBytes } from "node:crypto";
+import type {
+  CollaborationPerson as SnapshotPerson,
+  CollaborationDevice as SnapshotDevice,
+  CollaborationIdentityMatch as IdentityMatch,
+} from "../../../shared/protocol/generated";
 import {
   AVATAR_MAX_BYTES,
   type AvatarImage,
@@ -59,12 +64,6 @@ export type ClientContext = {
   };
 };
 
-export type IdentityMatch =
-  | "tailscale"
-  | "tailnet-address"
-  | "cookie"
-  | "device-hints";
-
 export type ResolvedIdentity = {
   personKey: string;
   deviceKey: string;
@@ -85,16 +84,11 @@ export type ResolvedIdentity = {
  * plus one `people` and one `devices` table, so a person's avatar and name
  * are sent once however many tabs, devices and panes they have.
  */
-export type SnapshotPerson = {
-  display_name: string;
-  color: string;
-  avatar_url?: string;
-};
-export type SnapshotDevice = {
-  name: string;
-  os?: string;
-  match?: IdentityMatch;
-};
+export type {
+  CollaborationPerson as SnapshotPerson,
+  CollaborationDevice as SnapshotDevice,
+  CollaborationIdentityMatch as IdentityMatch,
+} from "../../../shared/protocol/generated";
 
 /** Which host a connection's Herdr TUI clients run on, for their labels. */
 export type PresenceContext = { tuiDevice?: string };

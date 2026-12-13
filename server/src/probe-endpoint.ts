@@ -1,4 +1,7 @@
-import { EndpointClient } from "./bridge/endpoint-client";
+import {
+  EndpointClient,
+  type PaneSurfacePaneMeta,
+} from "./bridge/endpoint-client";
 
 // Live probe for the stable endpoint path (Herdr >= 0.9.0). Usage:
 //   bun run server/src/probe-endpoint.ts [client-socket-path]
@@ -22,7 +25,7 @@ c.on("surface", (s) => {
   if (surfaces > 3) return;
   console.log(
     `SURFACE #${surfaces} rev=${s.surfaceRevision} ${s.frame.width}x${s.frame.height} ` +
-      `panes=${s.panes.map((p: { paneId: string; rect: { x: number; y: number; width: number; height: number }; focused: boolean }) => `${p.paneId}@${p.rect.x},${p.rect.y} ${p.rect.width}x${p.rect.height}${p.focused ? "*" : ""}`).join("|")} ` +
+      `panes=${s.panes.map((p: PaneSurfacePaneMeta) => `${p.paneId}@${p.rect.x},${p.rect.y} ${p.rect.width}x${p.rect.height}${p.focused ? "*" : ""}`).join("|")} ` +
       `cursor=${s.frame.cursor ? `${s.frame.cursor.x},${s.frame.cursor.y}` : "none"}`,
   );
 });

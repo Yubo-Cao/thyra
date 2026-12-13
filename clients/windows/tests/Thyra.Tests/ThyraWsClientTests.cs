@@ -258,7 +258,7 @@ public sealed class ThyraWsClientTests
              "history":{"revision":4,"top":120,"total":156,"cols":120,"rows":36}}}
             """, ct);
         var frameWithHistory = await frames.Reader.ReadAsync(ct);
-        Assert.Equal(new TerminalHistoryMeta(4, 120, 156, 120, 36), frameWithHistory.History);
+        Assert.Equal(new Wire.TerminalHistoryViewport { Revision = 4, Top = 120, Total = 156, Cols = 120, Rows = 36 }, frameWithHistory.History);
         AssertScope(await ReadAsync(server, ct), "terminal.frame_ack");
 
         await SendAsync(server, """
@@ -302,12 +302,12 @@ public sealed class ThyraWsClientTests
         AssertScope(layoutRequest, "pane.layout");
         Assert.Equal("pane-2", layoutRequest.GetProperty("params").GetProperty("pane_id").GetString());
         await ReplyAsync(server, layoutRequest, SplitLayout, ct, scoped: true);
-        var split = Assert.IsType<PaneLayoutInfo>(await layout);
+        var split = Assert.IsType<Wire.PaneLayout>(await layout);
         Assert.Equal(("ws-1", "tab-1", false, "pane-2"), (split.WorkspaceId, split.TabId, split.Zoomed, split.FocusedPaneId));
-        Assert.Equal(new LayoutRect(0, 1, 120, 40), split.Area);
+        Assert.Equal(new Wire.Rect { X = 0, Y = 1, Width = 120, Height = 40 }, split.Area);
         Assert.Equal(["pane-1", "pane-2", "pane-3"], split.Panes.Select(pane => pane.PaneId));
-        Assert.Equal(new LayoutPaneInfo("pane-2", true, new LayoutRect(61, 1, 59, 20)), split.Panes[1]);
-        Assert.Equal(new LayoutSplitInfo("s-1", "down", 0.5, new LayoutRect(61, 1, 59, 40)), split.Splits[1]);
+        Assert.Equal(new Wire.LayoutPane { PaneId = "pane-2", Focused = true, Rect = new Wire.Rect { X = 61, Y = 1, Width = 59, Height = 20 } }, split.Panes[1]);
+        Assert.Equal(new Wire.LayoutSplit { Id = "s-1", Direction = "down", Ratio = 0.5, Rect = new Wire.Rect { X = 61, Y = 1, Width = 59, Height = 40 } }, split.Splits[1]);
 
         var nullLayout = client.GetPaneLayoutAsync("local", 7, "pane-9", ct);
         var nullLayoutRequest = await ReadAsync(server, ct);
@@ -375,7 +375,7 @@ public sealed class ThyraWsClientTests
              "panes":[{"pane_id":"pane-2","focused":true,"rect":{"x":0,"y":0,"width":80.5,"height":24}}],
              "splits":[]}}
             """);
-        var layout = Assert.IsType<PaneLayoutInfo>(ProtocolJson.ReadPaneLayout(zoomed.RootElement));
+        var layout = Assert.IsType<Wire.PaneLayout>(ProtocolJson.ReadPaneLayout(zoomed.RootElement));
         Assert.True(layout.Zoomed);
         Assert.Equal(80.5, layout.Area.Width);
         Assert.Equal("pane-2", Assert.Single(layout.Panes).PaneId);
@@ -1047,7 +1047,7 @@ public sealed class ThyraWsClientTests
         var origin = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
         await using var client = new ThyraWsClient();
         var snapshots = Channel.CreateUnbounded<(string Connection, CollaborationSnapshotInfo Snapshot)>();
-        var owners = Channel.CreateUnbounded<(string Connection, IReadOnlyList<CollaborationDisplayOwnerInfo> Owners)>();
+        var owners = Channel.CreateUnbounded<(string Connection, IReadOnlyList<Wire.CollaborationDisplayOwner> Owners)>();
         var identities = Channel.CreateUnbounded<BridgeIdentityInfo>();
         client.CollaborationSnapshotReceived += (connection, snapshot) => snapshots.Writer.TryWrite((connection, snapshot));
         client.DisplayOwnersReceived += (connection, list) => owners.Writer.TryWrite((connection, list));
@@ -1128,7 +1128,7 @@ public sealed class ThyraWsClientTests
             scoped: true);
         var claimed = await claim;
         Assert.True(claimed.Granted);
-        Assert.Equal(new CollaborationDisplayOwnerInfo("pane", "participant", false, 5), Assert.Single(claimed.DisplayOwners!));
+        Assert.Equal(Owner("participant", false, 5), Assert.Single(claimed.DisplayOwners!));
         var access = PaneControlEvaluator.Evaluate(claimed.Snapshot, "pane", "participant", false, "p-self", 10_000);
         Assert.Equal("In control", access.StatusLabel);
         Assert.True(access.CanResize);
@@ -1143,7 +1143,7 @@ public sealed class ThyraWsClientTests
              "data":{"type":"collaboration_focus","focus":{"participant_id":"web-alice","workspace_id":"w2",
                "pane_id":"other","activity":"away"}}}
             """, ct);
-        IReadOnlyList<CollaborationDisplayOwnerInfo> pushed;
+        IReadOnlyList<Wire.CollaborationDisplayOwner> pushed;
         do
             pushed = (await owners.Reader.ReadAsync(ct)).Owners;
         while (pushed.Single().ParticipantId != "web-alice");
@@ -1233,10 +1233,10 @@ public sealed class ThyraWsClientTests
             """, ct, scoped: true);
         var listing = await files;
         Assert.Equal(("w1", "/home/me/repo", "src", false), (listing.WorkspaceId, listing.Root, listing.Path, listing.Truncated));
-        Assert.Equal(new FileExplorerEntryInfo("lib", "src/lib", "directory", 4096, 1, false, false), listing.Entries[0]);
-        Assert.True(listing.Entries[1].IsDirectory);
+        Assert.Equal(new Wire.FileExplorerEntry { Name = "lib", Path = "src/lib", Type = "directory", Size = 4096, MtimeMs = 1, Hidden = false, Ignored = false }, listing.Entries[0]);
+        Assert.True(listing.Entries[1].IsDirectory());
         Assert.True(listing.Entries[2].Ignored);
-        Assert.False(listing.Entries[2].IsDirectory);
+        Assert.False(listing.Entries[2].IsDirectory());
 
         var read = client.ReadWorkspaceFileTextAsync("local", 7, "w1", "~/notes.md", ct);
         var readRequest = await ReadAsync(server, ct);
@@ -1275,12 +1275,15 @@ public sealed class ThyraWsClientTests
 
         Assert.Equal(500, snapshot.ClockOffsetMs);
         Assert.Equal(45_000, snapshot.LeaseTtlMs);
-        Assert.Equal(new CollaborationParticipantInfo("participant", "Yubo", "#8250df", "editor", "active", "windows",
-            "w1", null, "pane", "p-self", "d-desk", Typing: true), snapshot.Participants[0]);
-        Assert.Equal(new CollaborationPaneClaimInfo("pane", "web-alice", 1000, 2000, 50_000, 16_000),
-            Assert.Single(snapshot.PaneClaims));
-        Assert.Equal(new CollaborationDisplayOwnerInfo("pane", "web-alice", true, 900), Assert.Single(snapshot.DisplayOwners));
-        Assert.Equal(new CollaborationDeviceInfo("Laptop", "macOS"), snapshot.Devices["d-laptop"]);
+        Assert.Equal(new Wire.CollaborationParticipant
+        {
+            ParticipantId = "participant", DisplayName = "Yubo", Color = "#8250df", Role = "editor", Activity = "active",
+            Surface = "windows", WorkspaceId = "w1", PaneId = "pane", PersonId = "p-self", DeviceId = "d-desk",
+            Typing = true, UpdatedAtUnixMs = 1, ExpiresAtUnixMs = 2,
+        }, snapshot.Participants[0]);
+        Assert.Equal(Claim("web-alice", 16_000) with { UpdatedAtUnixMs = 2000 }, Assert.Single(snapshot.PaneClaims));
+        Assert.Equal(Owner("web-alice", true, 900), Assert.Single(snapshot.DisplayOwners));
+        Assert.Equal(new Wire.CollaborationDevice { Name = "Laptop", Os = "macOS", Match = "cookie" }, snapshot.Devices["d-laptop"]);
 
         using var legacy = JsonDocument.Parse("""
             {"snapshot":{"participants":[{"participant_id":"a"},{"display_name":"no id"}],
@@ -1323,7 +1326,7 @@ public sealed class ThyraWsClientTests
         Assert.Null(control.StatusLabel);
 
         var displayOnly = PaneControlEvaluator.Evaluate(
-            Snapshot([], [new("pane", "self", false, 900)]), "pane", "self", false, "p-self", 10_000);
+            Snapshot([], [Owner("self", false, 900)]), "pane", "self", false, "p-self", 10_000);
         Assert.False(displayOnly.OwnsLayout);
         Assert.True(displayOnly.CanResize);
         Assert.Equal("In control", displayOnly.StatusLabel);
@@ -1341,7 +1344,7 @@ public sealed class ThyraWsClientTests
     [Fact]
     public void PaneControlTypingWhileAnotherDeviceDisplaysThePane()
     {
-        var snapshot = Snapshot([Claim("self")], [new("pane", "alice", true, 900)]);
+        var snapshot = Snapshot([Claim("self")], [Owner("alice", true, 900)]);
         var access = PaneControlEvaluator.Evaluate(snapshot, "pane", "self", false, "p-self", 10_000);
 
         Assert.True(access.InputOnly);
@@ -1354,7 +1357,7 @@ public sealed class ThyraWsClientTests
         Assert.Equal("Alice (Laptop)", access.DisplayName);
         Assert.Equal("Typing", access.StatusLabel);
 
-        var pinnedHere = Snapshot([], [new("pane", "old-page", true, 900)]);
+        var pinnedHere = Snapshot([], [Owner("old-page", true, 900)]);
         var here = PaneControlEvaluator.Evaluate(pinnedHere, "pane", "self", false, "p-self", 10_000);
         Assert.False(here.DisplayMine);
         Assert.False(here.CanResize);
@@ -1403,7 +1406,7 @@ public sealed class ThyraWsClientTests
         Assert.Equal("resize", PaneControlEvaluator.InputTakeoverMode(resize));
 
         var type = PaneControlEvaluator.Evaluate(
-            Snapshot([Claim("self-laptop")], [new("pane", "alice", false, 1)]), "pane", "self", false, "p-self", 10_000);
+            Snapshot([Claim("self-laptop")], [Owner("alice", false, 1)]), "pane", "self", false, "p-self", 10_000);
         Assert.Equal("resize", PaneControlEvaluator.InputTakeoverMode(type));
 
         var otherPerson = PaneControlEvaluator.Evaluate(Snapshot([Claim("self-laptop")]), "pane", "self", false,
@@ -1491,15 +1494,26 @@ public sealed class ThyraWsClientTests
             client.CleanupVoiceTextAsync(origin, null, "text", "shout", ct));
     }
 
-    private static CollaborationParticipantInfo Participant(
+    private static Wire.CollaborationParticipant Participant(
         string id, string name, string person, string device, string activity = "active") =>
-        new(id, name, "#0969da", "editor", activity, "web", null, null, null, person, device);
+        new()
+        {
+            ParticipantId = id, DisplayName = name, Color = "#0969da", Role = "editor", Activity = activity, Surface = "web",
+            PersonId = person, DeviceId = device, UpdatedAtUnixMs = 1000, ExpiresAtUnixMs = 50_000,
+        };
 
-    private static CollaborationPaneClaimInfo Claim(string participant, long protectedUntil = 0, long expires = 50_000) =>
-        new("pane", participant, 1000, 1000, expires, protectedUntil);
+    private static Wire.CollaborationDisplayOwner Owner(string participant, bool pinned, long since) =>
+        new() { PaneId = "pane", ParticipantId = participant, Pinned = pinned, SinceUnixMs = since };
+
+    private static Wire.CollaborationPaneClaim Claim(string participant, long protectedUntil = 0, long expires = 50_000) =>
+        new()
+        {
+            PaneId = "pane", ParticipantId = participant, AcquiredAtUnixMs = 1000, UpdatedAtUnixMs = 1000,
+            ExpiresAtUnixMs = expires, ProtectedUntilUnixMs = protectedUntil,
+        };
 
     private static CollaborationSnapshotInfo Snapshot(
-        CollaborationPaneClaimInfo[] claims, CollaborationDisplayOwnerInfo[]? displayOwners = null) =>
+        Wire.CollaborationPaneClaim[] claims, Wire.CollaborationDisplayOwner[]? displayOwners = null) =>
         new([
                 Participant("self", "Yubo", "p-self", "d-desk"),
                 Participant("old-page", "Yubo", "p-self", "d-desk", "away"),
@@ -1507,10 +1521,10 @@ public sealed class ThyraWsClientTests
                 Participant("alice", "Alice", "p-alice", "d-laptop"),
             ],
             claims, displayOwners ?? [],
-            new Dictionary<string, CollaborationDeviceInfo>
+            new Dictionary<string, Wire.CollaborationDevice>
             {
-                ["d-desk"] = new("Desk", "Windows"),
-                ["d-laptop"] = new("Laptop", "macOS"),
+                ["d-desk"] = new() { Name = "Desk", Os = "Windows" },
+                ["d-laptop"] = new() { Name = "Laptop", Os = "macOS" },
             },
             45_000, 0);
 

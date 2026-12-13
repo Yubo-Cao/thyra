@@ -1,3 +1,4 @@
+import type { WorkspaceCapability } from "../../../shared/protocol/generated";
 import { type WorkspaceRole, workspaceRoleAtLeast } from "../accounts/store";
 import { minimumRole, RPC_POLICY, requiresInstanceAdmin } from "./policy";
 
@@ -14,10 +15,10 @@ import { minimumRole, RPC_POLICY, requiresInstanceAdmin } from "./policy";
 const WORKSPACE_CAPABILITIES = {
   edit: "pane.split",
   manage: "workspace.close",
-} as const;
+} as const satisfies Record<WorkspaceCapability, string>;
 const HOST_CAPABILITY = "workspace.create";
 
-export type WorkspaceCapability = keyof typeof WORKSPACE_CAPABILITIES;
+export type { WorkspaceCapability } from "../../../shared/protocol/generated";
 
 /** The capabilities a workspace role (or an instance admin) holds there. */
 export function workspaceCapabilities(

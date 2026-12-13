@@ -1,3 +1,4 @@
+import type { Scope } from "../../shared/protocol/generated";
 import type { ConnectionClient } from "./api";
 
 export interface TerminalConnectionIdentity {
@@ -71,9 +72,7 @@ export function terminalPushMatches(
     "generation" | "isCurrent" | "acceptsServerGeneration"
   >,
   desiredTerminalId: string | null,
-  push: {
-    connection_id: string;
-    connection_generation?: number;
+  push: Scope & {
     terminal_id?: string | null;
   },
 ): boolean {

@@ -1,3 +1,6 @@
+import type { ResolvedWorkspaceFile as ResolvedTerminalFile } from "../../shared/protocol/generated";
+export type { ResolvedWorkspaceFile as ResolvedTerminalFile } from "../../shared/protocol/generated";
+
 const FILE_PATH_CANDIDATE_RE =
   /(?:\/[A-Za-z0-9._~:@%+=,/-]+|\.\/[A-Za-z0-9._~:@%+=,-]+(?:\/[A-Za-z0-9._~:@%+=,-]+)*|[A-Za-z0-9._~@%+=,-]+(?:\/[A-Za-z0-9._~:@%+=,-]+)+)\/?/g;
 const TRAILING_PROSE_RE = /[.,;:!?]+$/;
@@ -17,11 +20,6 @@ export type TerminalFileLinkCandidate = {
   end: number;
   absolute: boolean;
   line?: number;
-};
-
-export type ResolvedTerminalFile = {
-  candidate: string;
-  path: string;
 };
 
 function overlapsRange(start: number, end: number, ranges: TextRange[]) {

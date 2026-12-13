@@ -1,39 +1,29 @@
-export type FileExplorerEntry = {
-  name: string;
-  path: string;
-  type: "directory" | "file" | "symlink";
-  symlink_target_type?: "directory" | "file";
-  symlink_status?: "internal" | "external" | "broken";
-  size: number;
-  mtime_ms: number;
-  hidden: boolean;
-  ignored?: boolean;
-};
+import type {
+  FileExplorerEntry,
+  FileExplorerList,
+  FilePreview,
+} from "../../../shared/protocol/generated";
+export type {
+  FileExplorerEntry,
+  ResolvedWorkspaceFile as FileResolution,
+} from "../../../shared/protocol/generated";
 
-export type FileListResult = {
-  root: string;
-  path: string;
-  entries: FileExplorerEntry[];
-  truncated: boolean;
+// Local and SSH readers return the file data before the workspace adds scope.
+export type FileListResult = Pick<
+  FileExplorerList,
+  "root" | "path" | "entries" | "truncated"
+>;
+export type FilePreviewDecoded = Pick<
+  FilePreview,
+  "text" | "binary" | "image_data_url"
+> & {
+  mime_type?: FilePreview["mime_type"] | null;
 };
-
-export type FilePreviewDecoded = {
-  text: string | null;
-  binary: boolean;
-  mime_type?: string | null;
-  image_data_url?: string;
-};
-
-export type FilePreviewResult = FilePreviewDecoded & {
-  root: string;
-  path: string;
-  // Omitted for regular files; "directory" marks a directory target, which
-  // has no previewable content (text stays null).
-  type?: "file" | "directory";
-  size: number;
-  mtime_ms: number;
-  truncated: boolean;
-};
+export type FilePreviewResult = FilePreviewDecoded &
+  Pick<
+    FilePreview,
+    "root" | "path" | "type" | "size" | "mtime_ms" | "truncated"
+  >;
 
 export type FileDownloadResult = {
   filename: string;
@@ -73,11 +63,6 @@ export type FileDeleteResult = {
 export type FileCreateResult = {
   path: string;
   type: "directory" | "file";
-};
-
-export type FileResolution = {
-  candidate: string;
-  path: string;
 };
 
 export type GitDiffKind =

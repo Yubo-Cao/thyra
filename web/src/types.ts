@@ -1,5 +1,5 @@
-import type { EventWorktree as ExistingWorktree } from "../../shared/protocol/events";
-export type { EventWorktree as ExistingWorktree } from "../../shared/protocol/events";
+import type { EventWorktree as ExistingWorktree } from "../../shared/protocol/generated";
+export type { EventWorktree as ExistingWorktree } from "../../shared/protocol/generated";
 export type {
   WorktreeInfo,
   GitStatusSummary,

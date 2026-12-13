@@ -1,6 +1,7 @@
 // Dragging a pane header onto another pane of the same tab: where the pointer
 // is over the target decides between swapping the two panes (the centre) and
 // moving the dragged pane beside the target (the nearest edge).
+import type { PaneSwapParams } from "../../shared/protocol/generated";
 import type { PaneLayout, Rect } from "./types";
 
 export type PaneDropZone = "center" | "left" | "right" | "top" | "bottom";
@@ -10,7 +11,7 @@ export type PaneDropTarget = { paneId: string; zone: PaneDropZone };
 export type PaneDropRequest =
   | {
       method: "pane.swap";
-      params: { source_pane_id: string; target_pane_id: string };
+      params: PaneSwapParams;
     }
   | {
       method: "pane.move";

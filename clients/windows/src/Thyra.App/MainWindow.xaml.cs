@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI;
@@ -52,7 +53,7 @@ public sealed partial class MainWindow : Window
         private bool _hasReplay;
 
         public TerminalTarget Target { get; } = target;
-        public TerminalHistoryMeta? LastHistory { get; private set; }
+        public Wire.TerminalHistoryViewport? LastHistory { get; private set; }
         public string? LastLinkFrame { get; private set; }
         public (int Cols, int Rows) Grid { get; set; }
         public DateTime LastUsedUtc { get; set; } = DateTime.UtcNow;
@@ -63,7 +64,7 @@ public sealed partial class MainWindow : Window
             Target.Scope.Id == frame.ConnectionId && Target.Scope.Generation == frame.ConnectionGeneration;
 
         // Returns false when the replay outgrew its budget and only a full frame can rebuild it.
-        public bool Record(byte[] ansi, TerminalHistoryMeta? history, string? linkFrame)
+        public bool Record(byte[] ansi, Wire.TerminalHistoryViewport? history, string? linkFrame)
         {
             LastHistory = history;
             LastLinkFrame = linkFrame;
@@ -101,7 +102,7 @@ public sealed partial class MainWindow : Window
         public TerminalScrollCoalescer? Scroll { get; set; }
         public CancellationTokenSource? InputCts { get; set; }
         public CancellationTokenSource? PrefetchCts { get; set; }
-        public (string ConnectionId, int Generation, string PaneId, int Revision)? PrefetchedHistoryKey { get; set; }
+        public (string ConnectionId, int Generation, string PaneId, long Revision)? PrefetchedHistoryKey { get; set; }
         public (int Cols, int Rows) Grid { get; set; }
         public bool PendingReset { get; set; }
         public bool Ready { get; set; }
@@ -195,7 +196,7 @@ public sealed partial class MainWindow : Window
     private readonly ThyraWsClient _client = new();
     private readonly Dictionary<string, WarmTerminalEntry> _warmTerminals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AttachedPaneState> _attachedPanes = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, PaneLayoutInfo> _layouts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Wire.PaneLayout> _layouts = new(StringComparer.Ordinal);
     private readonly DispatcherQueueTimer _topologyDebounce;
     private readonly DispatcherQueueTimer _reconcile;
     private readonly DispatcherQueueTimer _resize;
@@ -218,7 +219,7 @@ public sealed partial class MainWindow : Window
     private IReadOnlyList<WorkspaceInfo> _workspaces = [];
     private IReadOnlyList<PaneInfo> _panes = [];
     private ConnectionScope? _scope;
-    private PaneLayoutInfo? _currentLayout;
+    private Wire.PaneLayout? _currentLayout;
     private InlineRenameSession? _rename;
     private long _bridgeSession;
     private readonly object _frameGate = new();
@@ -790,7 +791,7 @@ public sealed partial class MainWindow : Window
     {
         TerminalTarget? fed = null;
         TerminalTarget? needsFullFrame = null;
-        TerminalHistoryMeta? historyToPrefetch = null;
+        Wire.TerminalHistoryViewport? historyToPrefetch = null;
         CancellationToken prefetchToken = CancellationToken.None;
         lock (_frameGate)
         {
@@ -848,7 +849,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task PrefetchHistoryAsync(TerminalTarget target, TerminalHistoryMeta historyMeta, CancellationToken cancellationToken)
+    private async Task PrefetchHistoryAsync(TerminalTarget target, Wire.TerminalHistoryViewport historyMeta, CancellationToken cancellationToken)
     {
         try
         {
@@ -1138,7 +1139,7 @@ public sealed partial class MainWindow : Window
             await ShowPanesAsync(scope, layout, focus && !shown);
     }
 
-    private async Task<PaneLayoutInfo?> TryGetLayoutAsync(ConnectionScope scope, string paneId)
+    private async Task<Wire.PaneLayout?> TryGetLayoutAsync(ConnectionScope scope, string paneId)
     {
         try
         {
@@ -1165,15 +1166,15 @@ public sealed partial class MainWindow : Window
         await ShowPanesAsync(scope, layout, focus);
     }
 
-    private static bool ContainsPane(PaneLayoutInfo layout, string paneId) =>
+    private static bool ContainsPane(Wire.PaneLayout layout, string paneId) =>
         layout.Panes.Any(pane => pane.PaneId == paneId);
 
-    private static bool SameLayout(PaneLayoutInfo? a, PaneLayoutInfo? b) =>
+    private static bool SameLayout(Wire.PaneLayout? a, Wire.PaneLayout? b) =>
         ReferenceEquals(a, b) || (a is not null && b is not null && a.TabId == b.TabId && a.Zoomed == b.Zoomed
             && a.Area == b.Area && a.Panes.SequenceEqual(b.Panes) && a.Splits.SequenceEqual(b.Splits));
 
     // Lays out the active pane's tab, keeps every visible pane streaming, and pauses the rest as warm terminals.
-    private async Task ShowPanesAsync(ConnectionScope scope, PaneLayoutInfo? layout, bool focus)
+    private async Task ShowPanesAsync(ConnectionScope scope, Wire.PaneLayout? layout, bool focus)
     {
         if (!IsCurrent(scope) || _paneId is not { } activePaneId)
             return;
@@ -1367,7 +1368,7 @@ public sealed partial class MainWindow : Window
         var terminal = PaneHost.GetTerminal(target.PaneId);
         var state = new AttachedPaneState(target) { Terminal = terminal };
         byte[]? replay;
-        TerminalHistoryMeta? historyToPrefetch = null;
+        Wire.TerminalHistoryViewport? historyToPrefetch = null;
         lock (_frameGate)
         {
             if (!_warmTerminals.TryGetValue(target.TerminalId, out var entry) || entry.Target != target)
@@ -4284,7 +4285,7 @@ public sealed partial class MainWindow : Window
         RefreshPaneControlState();
     });
 
-    private void OnDisplayOwners(string connectionId, IReadOnlyList<CollaborationDisplayOwnerInfo> owners) => OnUi(() =>
+    private void OnDisplayOwners(string connectionId, IReadOnlyList<Wire.CollaborationDisplayOwner> owners) => OnUi(() =>
     {
         if (_collabSnapshot is not { } snapshot || _scope?.Id != connectionId
             || ReferenceEquals(snapshot.DisplayOwners, owners))
@@ -5241,7 +5242,7 @@ public sealed partial class MainWindow : Window
             scope?.Generation ?? 0);
     }
 
-    private async Task<FileExplorerListInfo?> ListInspectorFilesAsync(
+    private async Task<Wire.FileExplorerList?> ListInspectorFilesAsync(
         string workspaceId, string? path, bool showHidden, CancellationToken cancellationToken)
     {
         if (_scope is not { } scope || !IsCurrent(scope))
@@ -5267,7 +5268,7 @@ public sealed partial class MainWindow : Window
             cancellationToken);
     }
 
-    private async Task<ResolvedTerminalLinkInfo?> ResolveUpstreamLinkAsync(
+    private async Task<Wire.TerminalLinkResolveResult?> ResolveUpstreamLinkAsync(
         string paneId, int row, int col, string? linkFrame, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(linkFrame))

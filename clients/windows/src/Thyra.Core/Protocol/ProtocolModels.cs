@@ -20,26 +20,10 @@ public sealed record WorkspaceInfo(
     string WorkspaceId, int Number, string Label, bool Focused, int PaneCount, int TabCount,
     string? ActiveTabId, string AgentStatus, string? Cwd, string? GitBranch);
 
-public sealed record TabInfo(
-    string TabId, string WorkspaceId, int Number, string Label, bool Focused, int PaneCount, string AgentStatus);
-
 public sealed record PaneInfo(
     string PaneId, string TerminalId, string WorkspaceId, string TabId, bool Focused, string? Cwd,
     string? ForegroundCwd, string? Agent, string? DisplayAgent, string AgentStatus, string? Label,
     string? TerminalTitleStripped);
-
-public sealed record LayoutRect(double X, double Y, double Width, double Height);
-
-public sealed record LayoutPaneInfo(string PaneId, bool Focused, LayoutRect Rect);
-
-public sealed record LayoutSplitInfo(string Id, string Direction, double Ratio, LayoutRect Rect);
-
-/// <summary>A tab's pane geometry from <c>pane.layout</c>, in Herdr terminal-cell coordinates.</summary>
-public sealed record PaneLayoutInfo(
-    string WorkspaceId, string TabId, bool Zoomed, LayoutRect Area, string FocusedPaneId,
-    IReadOnlyList<LayoutPaneInfo> Panes, IReadOnlyList<LayoutSplitInfo> Splits);
-
-public sealed record TerminalHistoryMeta(int Revision, int Top, int Total, int Cols, int Rows);
 
 public enum NetworkQualityTier { Excellent, Good, Weak }
 
@@ -50,12 +34,7 @@ public sealed record NetworkQualitySnapshot(
 public sealed record TerminalFrameData(
     string ConnectionId, string TerminalId, int Width, int Height, bool Full, bool? MouseReporting,
     bool Follow, byte[] AnsiBytes, long? FrameSeq, int? ConnectionGeneration = null,
-    TerminalHistoryMeta? History = null, string? LinkFrame = null);
-
-/// <summary>A <c>terminal.link.resolve</c> answer for one cell of a displayed frame.</summary>
-/// <param name="Uri">The untrusted OSC 8 target of the cell, never its visible label.</param>
-/// <param name="Url">A plain URL Herdr found in the text under the cell.</param>
-public sealed record ResolvedTerminalLinkInfo(string? Uri, string? Url, IReadOnlyList<TerminalLinkRegion> Regions);
+    Wire.TerminalHistoryViewport? History = null, string? LinkFrame = null);
 
 /// <summary>Port of <c>web/src/workspaceFileUrl.ts</c>: HTTP URLs that read a workspace file through its connection.</summary>
 public static class WorkspaceUrlBuilder
@@ -193,32 +172,18 @@ public sealed class BridgeRpcException(string method, string message) : Exceptio
 public sealed record BridgeIdentityInfo(
     string PersonId, string DeviceId, string? DisplayName, string? DeviceName, string Color);
 
-public sealed record CollaborationParticipantInfo(
-    string ParticipantId, string DisplayName, string Color, string Role, string Activity, string Surface,
-    string? WorkspaceId, string? TabId, string? PaneId, string? PersonId, string? DeviceId, bool Typing = false);
-
-/// <summary>A pane's single-writer control lease. Deadlines are on the server's clock.</summary>
-public sealed record CollaborationPaneClaimInfo(
-    string PaneId, string ParticipantId, long AcquiredAtUnixMs, long UpdatedAtUnixMs, long ExpiresAtUnixMs,
-    long ProtectedUntilUnixMs);
-
-/// <summary>The device whose viewport sizes a pane; others type and preview without resizing it.</summary>
-public sealed record CollaborationDisplayOwnerInfo(string PaneId, string ParticipantId, bool Pinned, long SinceUnixMs);
-
-public sealed record CollaborationDeviceInfo(string Name, string? Os);
-
 /// <param name="ClockOffsetMs">The server's clock minus this machine's, measured on receipt.</param>
 public sealed record CollaborationSnapshotInfo(
-    IReadOnlyList<CollaborationParticipantInfo> Participants,
-    IReadOnlyList<CollaborationPaneClaimInfo> PaneClaims,
-    IReadOnlyList<CollaborationDisplayOwnerInfo> DisplayOwners,
-    IReadOnlyDictionary<string, CollaborationDeviceInfo> Devices,
+    IReadOnlyList<Wire.CollaborationParticipant> Participants,
+    IReadOnlyList<Wire.CollaborationPaneClaim> PaneClaims,
+    IReadOnlyList<Wire.CollaborationDisplayOwner> DisplayOwners,
+    IReadOnlyDictionary<string, Wire.CollaborationDevice> Devices,
     long LeaseTtlMs,
     long ClockOffsetMs);
 
 /// <summary>A <c>collaboration.claim</c> outcome plus the snapshot and display owners fetched after it.</summary>
 public sealed record PaneClaimResult(
-    bool Granted, CollaborationSnapshotInfo? Snapshot, IReadOnlyList<CollaborationDisplayOwnerInfo>? DisplayOwners);
+    bool Granted, CollaborationSnapshotInfo? Snapshot, IReadOnlyList<Wire.CollaborationDisplayOwner>? DisplayOwners);
 
 /// <param name="ViewOnly">Input is forbidden by workspace permissions or another person's claim.</param>
 /// <param name="ReadOnly">The caller is a viewer of this workspace and cannot take control.</param>
@@ -273,7 +238,7 @@ public static class PaneControlEvaluator
             OwnerName: claim is null ? null : ParticipantLabel(snapshot, claim.ParticipantId) ?? AnotherCollaborator,
             // Protection guards against other people, not this person's windows.
             ProtectedUntilLocalMs: claim is not null && !ownsLayout && !samePerson && !overridesProtection
-                ? Math.Max(0, claim.ProtectedUntilUnixMs - offset)
+                ? Math.Max(0, (claim.ProtectedUntilUnixMs ?? 0) - offset)
                 : 0,
             HasForeignDisplay: display is { Mine: false },
             DisplayMine: display is { Mine: true },
@@ -303,7 +268,7 @@ public static class PaneControlEvaluator
             ownerParticipant?.Activity == "active");
     }
 
-    private static CollaborationParticipantInfo? FindParticipant(CollaborationSnapshotInfo? snapshot, string id) =>
+    private static Wire.CollaborationParticipant? FindParticipant(CollaborationSnapshotInfo? snapshot, string id) =>
         snapshot?.Participants.FirstOrDefault(item => item.ParticipantId == id);
 
     private static string? ParticipantLabel(CollaborationSnapshotInfo? snapshot, string participantId)
@@ -373,26 +338,11 @@ public static class VoiceWav
     }
 }
 
-/// <param name="Path">Checkout-relative (workspace scope) or absolute (filesystem scope).</param>
-/// <param name="Type">"directory", "file" or "symlink".</param>
-/// <param name="SymlinkTargetType">"directory" or "file" for a symlink that resolves.</param>
-public sealed record FileExplorerEntryInfo(
-    string Name, string Path, string Type, long Size, long MtimeMs, bool Hidden, bool Ignored,
-    string? SymlinkTargetType = null)
+public static class FileExplorerExtensions
 {
-    public bool IsDirectory => Type == "directory" || (Type == "symlink" && SymlinkTargetType == "directory");
+    public static bool IsDirectory(this Wire.FileExplorerEntry entry) =>
+        entry.Type == "directory" || (entry.Type == "symlink" && entry.SymlinkTargetType == "directory");
 }
-
-/// <param name="Root">The checkout's real path on its host.</param>
-/// <param name="Path">The listed directory, relative to <paramref name="Root"/>; "" is the root.</param>
-public sealed record FileExplorerListInfo(
-    string WorkspaceId, string CheckoutPath, string Root, string Path, IReadOnlyList<FileExplorerEntryInfo> Entries,
-    bool Truncated);
-
-/// <param name="Text">Null for binary files and directories.</param>
-public sealed record FilePreviewInfo(
-    string WorkspaceId, string CheckoutPath, string Root, string Path, string? Type, long Size, long MtimeMs,
-    string? Text, bool Binary, string? MimeType, bool Truncated);
 
 internal static class ProtocolJson
 {
@@ -466,11 +416,17 @@ internal static class ProtocolJson
             item.Text("active_tab_id"), item.RequiredText("agent_status"), item.Text("cwd"),
             item.Field("worktree").Field("git_status").Text("branch")));
 
-    internal static TabInfo[] ReadTabs(JsonElement result) =>
-        ReadList(result, "tabs", item => new TabInfo(
-            item.RequiredText("tab_id"), item.RequiredText("workspace_id"), item.RequiredNumber("number"),
-            item.RequiredText("label"), item.Flag("focused"), item.RequiredNumber("pane_count"),
-            item.RequiredText("agent_status")));
+    internal static Wire.Tab[] ReadTabs(JsonElement result) =>
+        ReadList(result, "tabs", item => new Wire.Tab
+        {
+            TabId = item.RequiredText("tab_id"),
+            WorkspaceId = item.RequiredText("workspace_id"),
+            Number = item.RequiredNumber("number"),
+            Label = item.RequiredText("label"),
+            Focused = item.Flag("focused"),
+            PaneCount = item.RequiredNumber("pane_count"),
+            AgentStatus = item.RequiredText("agent_status")
+        });
 
     internal static PaneInfo[] ReadPanes(JsonElement result) =>
         ReadList(result, "panes", item => new PaneInfo(
@@ -488,7 +444,7 @@ internal static class ProtocolJson
     internal static Wire.TerminalHistoryData ReadTerminalHistory(JsonElement result) =>
         new() { Text = result.Text("text") ?? "", Truncated = result.Flag("truncated") };
 
-    private static TerminalHistoryMeta? ReadHistoryMeta(JsonElement item)
+    private static Wire.TerminalHistoryViewport? ReadHistoryMeta(JsonElement item)
     {
         var history = item.Field("history");
         if (history.ValueKind != JsonValueKind.Object)
@@ -499,12 +455,12 @@ internal static class ProtocolJson
             && history.Number("total") is int total and >= 0
             && history.Number("cols") is int cols and > 0
             && history.Number("rows") is int rows and > 0)
-            return new TerminalHistoryMeta(revision, top, total, cols, rows);
+            return new Wire.TerminalHistoryViewport { Revision = revision, Top = top, Total = total, Cols = cols, Rows = rows };
 
         return null;
     }
 
-    internal static PaneLayoutInfo? ReadPaneLayout(JsonElement result)
+    internal static Wire.PaneLayout? ReadPaneLayout(JsonElement result)
     {
         var layout = result.Field("layout");
         if (layout.ValueKind == JsonValueKind.Undefined && result.Field("panes").ValueKind == JsonValueKind.Array)
@@ -516,35 +472,41 @@ internal static class ProtocolJson
         if (area is null || area.Width <= 0 || area.Height <= 0)
             return null;
 
-        var panes = new List<LayoutPaneInfo>();
+        var panes = new List<Wire.LayoutPane>();
         var paneItems = layout.Field("panes");
         if (paneItems.ValueKind == JsonValueKind.Array)
             foreach (var item in paneItems.EnumerateArray())
                 if (item.Text("pane_id") is { Length: > 0 } paneId && ReadLayoutRect(item.Field("rect")) is { } rect)
-                    panes.Add(new LayoutPaneInfo(paneId, item.Flag("focused"), rect));
+                    panes.Add(new Wire.LayoutPane { PaneId = paneId, Focused = item.Flag("focused"), Rect = rect });
         if (panes.Count == 0)
             return null;
 
-        var splits = new List<LayoutSplitInfo>();
+        var splits = new List<Wire.LayoutSplit>();
         var splitItems = layout.Field("splits");
         if (splitItems.ValueKind == JsonValueKind.Array)
             foreach (var item in splitItems.EnumerateArray())
                 if (item.Text("direction") is "right" or "down"
                     && ReadLayoutRect(item.Field("rect")) is { } rect)
-                    splits.Add(new LayoutSplitInfo(item.Text("id") ?? $"split-{splits.Count}",
-                        item.Text("direction")!, Math.Clamp(Real(item, "ratio") ?? 0.5, 0, 1), rect));
+                    splits.Add(new Wire.LayoutSplit
+                    {
+                        Id = item.Text("id") ?? $"split-{splits.Count}", Direction = item.Text("direction")!,
+                        Ratio = Math.Clamp(Real(item, "ratio") ?? 0.5, 0, 1), Rect = rect,
+                    });
 
         var focusedPaneId = layout.Text("focused_pane_id")
             ?? panes.FirstOrDefault(pane => pane.Focused)?.PaneId
             ?? panes[0].PaneId;
-        return new PaneLayoutInfo(layout.Text("workspace_id") ?? "", layout.Text("tab_id") ?? "",
-            layout.Flag("zoomed"), area, focusedPaneId, panes, splits);
+        return new Wire.PaneLayout
+        {
+            WorkspaceId = layout.Text("workspace_id") ?? "", TabId = layout.Text("tab_id") ?? "",
+            Zoomed = layout.Flag("zoomed"), Area = area, FocusedPaneId = focusedPaneId, Panes = panes, Splits = splits,
+        };
     }
 
-    private static LayoutRect? ReadLayoutRect(JsonElement rect) =>
+    private static Wire.Rect? ReadLayoutRect(JsonElement rect) =>
         Real(rect, "x") is double x && Real(rect, "y") is double y
         && Real(rect, "width") is double width && Real(rect, "height") is double height
-            ? new LayoutRect(x, y, width, height)
+            ? new Wire.Rect { X = x, Y = y, Width = width, Height = height }
             : null;
 
     private static double? Real(JsonElement item, string name)
@@ -577,16 +539,16 @@ internal static class ProtocolJson
         if (participants.ValueKind != JsonValueKind.Array || claims.ValueKind != JsonValueKind.Array)
             return null;
 
-        var devices = new Dictionary<string, CollaborationDeviceInfo>(StringComparer.Ordinal);
+        var devices = new Dictionary<string, Wire.CollaborationDevice>(StringComparer.Ordinal);
         var deviceTable = snapshot.Field("devices");
         if (deviceTable.ValueKind == JsonValueKind.Object)
             foreach (var device in deviceTable.EnumerateObject())
                 if (device.Value.ValueKind == JsonValueKind.Object)
-                    devices[device.Name] = new(device.Value.Text("name") ?? "", device.Value.Text("os"));
+                    devices[device.Name] = new() { Name = device.Value.Text("name") ?? "", Os = device.Value.Text("os"), Match = device.Value.Text("match") };
 
         return new(
-            participants.EnumerateArray().Select(ReadParticipant).OfType<CollaborationParticipantInfo>().ToArray(),
-            claims.EnumerateArray().Select(ReadPaneClaim).OfType<CollaborationPaneClaimInfo>().ToArray(),
+            participants.EnumerateArray().Select(ReadParticipant).OfType<Wire.CollaborationParticipant>().ToArray(),
+            claims.EnumerateArray().Select(ReadPaneClaim).OfType<Wire.CollaborationPaneClaim>().ToArray(),
             ReadDisplayOwners(snapshot.Field("display_owners")) ?? [],
             devices,
             snapshot.Long("lease_ttl_ms") ?? 45_000,
@@ -594,14 +556,17 @@ internal static class ProtocolJson
     }
 
     /// <summary>Validates a bridge <c>display_owners</c> list; null when absent or not a list.</summary>
-    internal static CollaborationDisplayOwnerInfo[]? ReadDisplayOwners(JsonElement owners)
+    internal static Wire.CollaborationDisplayOwner[]? ReadDisplayOwners(JsonElement owners)
     {
         if (owners.ValueKind != JsonValueKind.Array)
             return null;
         return owners.EnumerateArray()
             .Where(owner => owner.Text("pane_id") is not null && owner.Text("participant_id") is not null)
-            .Select(owner => new CollaborationDisplayOwnerInfo(owner.Text("pane_id")!, owner.Text("participant_id")!,
-                owner.Flag("pinned"), owner.Long("since_unix_ms") ?? 0))
+            .Select(owner => new Wire.CollaborationDisplayOwner
+            {
+                PaneId = owner.Text("pane_id")!, ParticipantId = owner.Text("participant_id")!,
+                Pinned = owner.Flag("pinned"), SinceUnixMs = owner.Long("since_unix_ms") ?? 0,
+            })
             .ToArray();
     }
 
@@ -625,45 +590,66 @@ internal static class ProtocolJson
         return snapshot with { Participants = participants };
     }
 
-    private static CollaborationParticipantInfo? ReadParticipant(JsonElement item) =>
+    private static Wire.CollaborationParticipant? ReadParticipant(JsonElement item) =>
         item.Text("participant_id") is not { } id
             ? null
-            : new(id, item.Text("display_name") ?? "", item.Text("color") ?? "#0969da", item.Text("role") ?? "editor",
-                item.Text("activity") ?? "active", item.Text("surface") ?? "", item.Text("workspace_id"),
-                item.Text("tab_id"), item.Text("pane_id"), item.Text("person_id"), item.Text("device_id"),
-                item.Flag("typing"));
+            : new()
+            {
+                ParticipantId = id, DisplayName = item.Text("display_name") ?? "", Color = item.Text("color") ?? "#0969da",
+                Role = item.Text("role") ?? "editor", Activity = item.Text("activity") ?? "active", Surface = item.Text("surface") ?? "",
+                WorkspaceId = item.Text("workspace_id"), TabId = item.Text("tab_id"), PaneId = item.Text("pane_id"),
+                PersonId = item.Text("person_id"), DeviceId = item.Text("device_id"), Typing = item.Flag("typing"),
+                TypingExpiresAtUnixMs = item.Long("typing_expires_at_unix_ms"),
+                UpdatedAtUnixMs = item.Long("updated_at_unix_ms") ?? 0, ExpiresAtUnixMs = item.Long("expires_at_unix_ms") ?? 0,
+            };
 
-    private static CollaborationPaneClaimInfo? ReadPaneClaim(JsonElement item) =>
+    private static Wire.CollaborationPaneClaim? ReadPaneClaim(JsonElement item) =>
         item.Text("pane_id") is not { } paneId || item.Text("participant_id") is not { } participantId
             ? null
-            : new(paneId, participantId, item.Long("acquired_at_unix_ms") ?? 0, item.Long("updated_at_unix_ms") ?? 0,
-                item.Long("expires_at_unix_ms") ?? 0, item.Long("protected_until_unix_ms") ?? 0);
+            : new()
+            {
+                PaneId = paneId, ParticipantId = participantId, AcquiredAtUnixMs = item.Long("acquired_at_unix_ms") ?? 0,
+                UpdatedAtUnixMs = item.Long("updated_at_unix_ms") ?? 0, ExpiresAtUnixMs = item.Long("expires_at_unix_ms") ?? 0,
+                ProtectedUntilUnixMs = item.Long("protected_until_unix_ms") ?? 0,
+            };
 
-    internal static FileExplorerListInfo ReadFileList(JsonElement result) =>
-        new(result.Text("workspace_id") ?? "", result.Text("checkout_path") ?? "", result.Text("root") ?? "",
-            result.Text("path") ?? "",
-            ReadList(result, "entries", item => new FileExplorerEntryInfo(
-                item.RequiredText("name"), item.RequiredText("path"), item.Text("type") ?? "file",
-                item.Long("size") ?? 0, item.Long("mtime_ms") ?? 0, item.Flag("hidden"), item.Flag("ignored"),
-                item.Text("symlink_target_type"))),
-            result.Flag("truncated"));
+    internal static Wire.FileExplorerList ReadFileList(JsonElement result) =>
+        new()
+        {
+            WorkspaceId = result.Text("workspace_id") ?? "", CheckoutPath = result.Text("checkout_path") ?? "",
+            Root = result.Text("root") ?? "", Path = result.Text("path") ?? "", RepoName = result.Text("repo_name"),
+            Entries = ReadList(result, "entries", item => new Wire.FileExplorerEntry
+            {
+                Name = item.RequiredText("name"), Path = item.RequiredText("path"), Type = item.Text("type") ?? "file",
+                Size = item.Long("size") ?? 0, MtimeMs = item.Long("mtime_ms") ?? 0, Hidden = item.Flag("hidden"),
+                Ignored = item.Flag("ignored"), SymlinkTargetType = item.Text("symlink_target_type"),
+                SymlinkStatus = item.Text("symlink_status"),
+            }),
+            Truncated = result.Flag("truncated"),
+        };
 
-    internal static FilePreviewInfo ReadFilePreview(JsonElement result) =>
-        new(result.Text("workspace_id") ?? "", result.Text("checkout_path") ?? "", result.Text("root") ?? "",
-            result.Text("path") ?? "", result.Text("type"), result.Long("size") ?? 0, result.Long("mtime_ms") ?? 0,
-            result.Text("text"), result.Flag("binary"), result.Text("mime_type"), result.Flag("truncated"));
+    internal static Wire.FilePreview ReadFilePreview(JsonElement result) =>
+        new()
+        {
+            WorkspaceId = result.Text("workspace_id") ?? "", CheckoutPath = result.Text("checkout_path") ?? "",
+            Root = result.Text("root") ?? "", Path = result.Text("path") ?? "", RepoName = result.Text("repo_name"),
+            Type = result.Text("type"), Size = result.Long("size") ?? 0, MtimeMs = result.Long("mtime_ms") ?? 0,
+            Text = result.Text("text"), Binary = result.Flag("binary"), MimeType = result.Text("mime_type"),
+            Truncated = result.Flag("truncated"), ResourceRevision = result.Long("resource_revision"),
+            ImageDataUrl = result.Text("image_data_url"),
+        };
 
     /// <summary>A <c>terminal.link.resolve</c> result; malformed regions are dropped.</summary>
-    internal static ResolvedTerminalLinkInfo ReadResolvedTerminalLink(JsonElement result)
+    internal static Wire.TerminalLinkResolveResult ReadResolvedTerminalLink(JsonElement result)
     {
-        var regions = new List<TerminalLinkRegion>();
+        var regions = new List<Wire.TerminalLinkResolveResultRegionsItem>();
         var items = result.Field("regions");
         if (items.ValueKind == JsonValueKind.Array)
             foreach (var item in items.EnumerateArray())
                 if (item.Number("row") is int row and >= 0 && item.Number("start_col") is int start and >= 0
                     && item.Number("end_col") is int end && end >= start)
-                    regions.Add(new(row, start, end));
-        return new(result.Text("uri"), result.Text("url"), regions);
+                    regions.Add(new() { Row = row, StartCol = start, EndCol = end });
+        return new() { Uri = result.Text("uri"), Url = result.Text("url"), Regions = regions };
     }
 
     /// <summary>The <c>files</c> of a <c>file.resolve</c> result; entries without a candidate and path are skipped.</summary>

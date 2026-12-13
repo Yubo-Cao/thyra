@@ -1,3 +1,4 @@
+import type { ProtocolClient } from "../../api";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { normalizeTerminalFontFamily } from "../../appearance";
 import { t } from "../../i18n";
@@ -352,7 +353,8 @@ export function useTerminalAttach(
     else refs.resizeSync.current?.markAttached({ cols, rows });
     store.setTerminalEndpoint(client, terminalId, null);
     const attachStartedAt = performance.now();
-    client
+    const rpc: ProtocolClient = client;
+    rpc
       .call("terminal.attach", {
         terminal_id: terminalId,
         ...(refs.paneId.current ? { pane_id: refs.paneId.current } : {}),

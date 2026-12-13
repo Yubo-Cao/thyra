@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using Thyra.Core.Protocol;
 
 namespace Thyra.Core.Terminal;
@@ -22,8 +23,8 @@ public static class ScrollShiftDetector
     public const int DefaultMaxShift = 16;
 
     public static int Detect(
-        TerminalHistoryMeta? prevHistory,
-        TerminalHistoryMeta? nextHistory,
+        Wire.TerminalHistoryViewport? prevHistory,
+        Wire.TerminalHistoryViewport? nextHistory,
         ReadOnlySpan<ulong> prevHashes,
         ReadOnlySpan<ulong> nextHashes,
         int maxShift = DefaultMaxShift)
@@ -34,12 +35,12 @@ public static class ScrollShiftDetector
                 return 0;
 
             if (prevHistory.Revision == nextHistory.Revision)
-                return prevHistory.Top - nextHistory.Top;
+                return (int)(prevHistory.Top - nextHistory.Top);
 
             // Both frames stayed pinned to the live bottom while new output arrived: never treat live
             // streaming output as a user scroll-down shift.
-            int prevFromBottom = Math.Max(0, prevHistory.Total - prevHistory.Rows - prevHistory.Top);
-            int nextFromBottom = Math.Max(0, nextHistory.Total - nextHistory.Rows - nextHistory.Top);
+            long prevFromBottom = Math.Max(0, prevHistory.Total - prevHistory.Rows - prevHistory.Top);
+            long nextFromBottom = Math.Max(0, nextHistory.Total - nextHistory.Rows - nextHistory.Top);
             if (prevFromBottom == 0 && nextFromBottom == 0)
                 return 0;
         }

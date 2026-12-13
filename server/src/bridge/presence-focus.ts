@@ -5,13 +5,8 @@
  * snapshots stay throttled (see COLLABORATION_FORWARD_INTERVAL_MS).
  */
 
-export type PresenceFocus = {
-  participant_id: string;
-  workspace_id?: string;
-  tab_id?: string;
-  pane_id?: string;
-  activity: string;
-};
+import type { CollaborationFocus as PresenceFocus } from "../../../shared/protocol/generated";
+export type { CollaborationFocus as PresenceFocus } from "../../../shared/protocol/generated";
 
 type Entry = { focus: PresenceFocus; seenAt: number };
 

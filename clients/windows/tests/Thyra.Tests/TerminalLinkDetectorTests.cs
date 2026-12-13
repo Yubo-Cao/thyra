@@ -307,7 +307,7 @@ public sealed class TerminalLinkDetectorTests
         var resolved = ProtocolJson.ReadResolvedTerminalLink(link.RootElement);
         Assert.Equal("https://osc8.example/", resolved.Uri);
         Assert.Null(resolved.Url);
-        Assert.Equal([new TerminalLinkRegion(1, 2, 5)], resolved.Regions);
+        Assert.Equal([new Wire.TerminalLinkResolveResultRegionsItem { Row = 1, StartCol = 2, EndCol = 5 }], resolved.Regions);
 
         using var files = JsonDocument.Parse("""
             {"files":[{"candidate":"a","path":"src/a"},{"candidate":"b"},{"path":"c"},7]}
@@ -357,7 +357,7 @@ public sealed class TerminalLinkDetectorTests
         Assert.NotNull(resolved);
         Assert.Null(resolved.Uri);
         Assert.Equal("https://example.com/", resolved.Url);
-        Assert.Equal([new TerminalLinkRegion(1, 2, 20)], resolved.Regions);
+        Assert.Equal([new Wire.TerminalLinkResolveResultRegionsItem { Row = 1, StartCol = 2, EndCol = 20 }], resolved.Regions);
 
         var stale = client.ResolveTerminalLinkAsync("local", 7, "terminal", "lf:8", 0, 0, ct);
         var staleRequest = await ReadAsync(server, ct);

@@ -1,3 +1,4 @@
+using Wire = Thyra.Core.Protocol.Generated;
 using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
@@ -128,9 +129,9 @@ public sealed partial class GpuTerminalControl : UserControl
     private bool _heldHistorySet;
     private bool _heldReset;
     private bool? _heldMouseReporting;
-    private TerminalHistoryMeta? _heldHistory;
-    private TerminalHistoryMeta? _latestHistory;
-    private TerminalHistoryMeta? _presentedHistory;
+    private Wire.TerminalHistoryViewport? _heldHistory;
+    private Wire.TerminalHistoryViewport? _latestHistory;
+    private Wire.TerminalHistoryViewport? _presentedHistory;
     private bool _pendingHistoryReset;
     private long _historySeq;
     private int _scrolledLinesFromBottom;
@@ -313,7 +314,7 @@ public sealed partial class GpuTerminalControl : UserControl
     /// Resolves the link under (row, col) of the frame identified by the link frame token through Herdr, which
     /// knows OSC 8 hyperlinks and URLs wrapped across rows.
     /// </summary>
-    public Func<int, int, string?, CancellationToken, Task<ResolvedTerminalLinkInfo?>>? ResolveUpstreamLinkAsync { get; set; }
+    public Func<int, int, string?, CancellationToken, Task<Wire.TerminalLinkResolveResult?>>? ResolveUpstreamLinkAsync { get; set; }
 
     /// <summary>Returns the workspace path a file candidate resolves to, or null when no such file exists.</summary>
     public Func<string, CancellationToken, Task<string?>>? ResolveWorkspaceFileAsync { get; set; }
@@ -366,11 +367,11 @@ public sealed partial class GpuTerminalControl : UserControl
     public void FeedFrame(byte[] ansiBytes, bool reset = false) =>
         FeedFrame(ansiBytes, reset, history: null);
 
-    public void FeedFrame(byte[] ansiBytes, bool reset, TerminalHistoryMeta? history) =>
+    public void FeedFrame(byte[] ansiBytes, bool reset, Wire.TerminalHistoryViewport? history) =>
         FeedFrame(ansiBytes.AsSpan(), mouseReporting: null, resetBeforeFeed: reset, history: history);
 
     public void FeedFrame(ReadOnlySpan<byte> ansiBytes, bool? mouseReporting = null, bool resetBeforeFeed = false,
-        TerminalHistoryMeta? history = null)
+        Wire.TerminalHistoryViewport? history = null)
     {
         if (_disposed || _terminal.Error is not null)
             return;
@@ -385,7 +386,7 @@ public sealed partial class GpuTerminalControl : UserControl
 
     // A drag selection keeps the grid it started on: frames are held in arrival order and presented on release.
     private bool HoldFrame(ReadOnlySpan<byte> ansiBytes, bool? mouseReporting, bool resetBeforeFeed,
-        TerminalHistoryMeta? history)
+        Wire.TerminalHistoryViewport? history)
     {
         if (ansiBytes.IsEmpty && mouseReporting is null && !resetBeforeFeed)
         {
@@ -476,7 +477,7 @@ public sealed partial class GpuTerminalControl : UserControl
     }
 
     private void ApplyFrame(ReadOnlySpan<byte> ansiBytes, bool? mouseReporting, bool resetBeforeFeed,
-        TerminalHistoryMeta? history)
+        Wire.TerminalHistoryViewport? history)
     {
         if (ansiBytes.IsEmpty && mouseReporting is null && !resetBeforeFeed)
         {
@@ -520,7 +521,7 @@ public sealed partial class GpuTerminalControl : UserControl
         }
     }
 
-    public void IngestHistoryAnsi(string ansiText, TerminalHistoryMeta? currentHistory = null)
+    public void IngestHistoryAnsi(string ansiText, Wire.TerminalHistoryViewport? currentHistory = null)
     {
         if (_disposed || string.IsNullOrEmpty(ansiText) || _terminal.Error is not null)
             return;
@@ -528,22 +529,22 @@ public sealed partial class GpuTerminalControl : UserControl
         int epoch = Volatile.Read(ref _cacheEpoch);
         var palette = Volatile.Read(ref _palette);
 
-        TerminalHistoryMeta? history;
+        Wire.TerminalHistoryViewport? history;
         ulong[]? liveHashes;
         int cols;
         int rows;
         lock (_historyGate)
         {
             history = currentHistory ?? _latestHistory;
-            cols = history is { Cols: > 0 } ? history.Cols : Math.Max(2, _sharedCols);
-            rows = history is { Rows: > 0 } ? history.Rows : Math.Max(1, _sharedRows);
+            cols = history is { Cols: > 0 } ? (int)history.Cols : Math.Max(2, _sharedCols);
+            rows = history is { Rows: > 0 } ? (int)history.Rows : Math.Max(1, _sharedRows);
             liveHashes = _sharedLiveHashes;
         }
 
         byte[] utf8 = Encoding.UTF8.GetBytes(ansiText);
-        int currentTop = history?.Top ?? 0;
-        int currentTotal = history?.Total ?? 0;
-        int revision = history?.Revision ?? 0;
+        int currentTop = (int)(history?.Top ?? 0);
+        int currentTotal = (int)(history?.Total ?? 0);
+        int revision = (int)(history?.Revision ?? 0);
 
         _ = Task.Run(() =>
         {
@@ -587,10 +588,10 @@ public sealed partial class GpuTerminalControl : UserControl
         Invalidate();
     }
 
-    private void UpdateScrolledFromBottom(TerminalHistoryMeta? history)
+    private void UpdateScrolledFromBottom(Wire.TerminalHistoryViewport? history)
     {
         int fromBottom = history is { Total: > 0 } h
-            ? Math.Max(0, h.Total - h.Rows - h.Top)
+            ? (int)Math.Max(0, h.Total - h.Rows - h.Top)
             : 0;
         int previous = Interlocked.Exchange(ref _scrolledLinesFromBottom, fromBottom);
         if (previous == fromBottom)
@@ -1128,7 +1129,7 @@ public sealed partial class GpuTerminalControl : UserControl
             _cellHeightPx = _renderer.CellHeightPx;
             UpdateGrid(_renderer);
 
-            TerminalHistoryMeta? nextHistory = null;
+            Wire.TerminalHistoryViewport? nextHistory = null;
             bool pendingReset = false;
             ThyraTermMeta capturedMeta = default;
             ReadOnlySpan<ThyraTermCell> cells = default;
@@ -1368,7 +1369,7 @@ public sealed partial class GpuTerminalControl : UserControl
 
     // Full-screen TUIs (Claude Code) scroll their own region on mouse reports or arrow keys; there is no
     // primary scrollback to smooth, so the region shift is detected from consecutive frames instead.
-    private bool UsesTuiRegionScroll(TerminalHistoryMeta? history) =>
+    private bool UsesTuiRegionScroll(Wire.TerminalHistoryViewport? history) =>
         (_meta.MouseMode > 0 && _meta.SgrMouse != 0) || history is not { Total: > 0 } h || h.Total <= h.Rows;
 
     /// <param name="linesUp">Positive = wheel scrolled up into older content.</param>
@@ -1390,7 +1391,7 @@ public sealed partial class GpuTerminalControl : UserControl
     }
 
     private void TrackTuiRegionScroll(ReadOnlySpan<ThyraTermCell> cells, ReadOnlySpan<byte> utf8, int cols, int rows,
-        TerminalHistoryMeta? history, bool detect)
+        Wire.TerminalHistoryViewport? history, bool detect)
     {
         if (cols <= 0 || rows <= 0 || cells.Length < cols * rows || !UsesTuiRegionScroll(history))
         {
@@ -1504,7 +1505,7 @@ public sealed partial class GpuTerminalControl : UserControl
         }
     }
 
-    private void TouchScrollbar(TerminalHistoryMeta? history)
+    private void TouchScrollbar(Wire.TerminalHistoryViewport? history)
     {
         if (history is not { Total: > 0 } h || h.Total <= h.Rows)
             return;
@@ -2191,8 +2192,8 @@ public sealed partial class GpuTerminalControl : UserControl
                 ? renderer.CellHeightPx
                 : Math.Max(1f, _cellHeightPx);
 
-            int linesAbove = Math.Max(0, history.Top);
-            int linesBelow = Math.Max(0, history.Total - history.Rows - history.Top);
+            int linesAbove = (int)Math.Max(0, history.Top);
+            int linesBelow = (int)Math.Max(0, history.Total - history.Rows - history.Top);
 
             int linesToSend = _smoothScroll.OnWheelDelta(rawDelta, cellHeightPx, WheelLinesPerNotch(), linesAbove, linesBelow);
             if (linesToSend != 0)
@@ -2558,7 +2559,7 @@ public sealed partial class GpuTerminalControl : UserControl
             : null;
         if (ResolveUpstreamLinkAsync is { } upstream && _linkFrame is { } frame)
         {
-            ResolvedTerminalLinkInfo? info = null;
+            Wire.TerminalLinkResolveResult? info = null;
             try
             {
                 info = await upstream(row, col, frame, ct);
@@ -2576,11 +2577,11 @@ public sealed partial class GpuTerminalControl : UserControl
         return (local is { Kind: TerminalLinkKind.HttpUrl } ? local : null, false);
     }
 
-    private async Task<TerminalLinkTarget?> FromUpstreamAsync(ResolvedTerminalLinkInfo info, int row, int col,
+    private async Task<TerminalLinkTarget?> FromUpstreamAsync(Wire.TerminalLinkResolveResult info, int row, int col,
         CancellationToken ct)
     {
         IReadOnlyList<TerminalLinkRegion> regions = info.Regions is { Count: > 0 }
-            ? info.Regions
+            ? info.Regions.Select(r => new TerminalLinkRegion((int)r.Row, (int)r.StartCol, (int)r.EndCol)).ToArray()
             : new[] { new TerminalLinkRegion(row, col, col) };
         if (!string.IsNullOrWhiteSpace(info.Uri))
         {
