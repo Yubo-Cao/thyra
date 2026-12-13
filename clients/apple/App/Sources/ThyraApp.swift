@@ -8,7 +8,8 @@ struct ThyraApp: App {
     private let fake: Bool
 
     init() {
-        TerminalFonts.register()
+        // TerminalFontSet also waits for this one-time registration on first use.
+        Task.detached(priority: .userInitiated) { TerminalFonts.register() }
         var file = URL.documentsDirectory.appending(path: "settings.json")
         var seed: Data?
         #if DEBUG
