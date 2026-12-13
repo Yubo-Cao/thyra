@@ -221,7 +221,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
         parent.windowModel = model
         parent.compact = UIDevice.current.userInterfaceIdiom == .phone || context.environment.horizontalSizeClass == .compact
-        parent.configure(tab, eligible: model.active && model.selected == tab.id && model.panel == nil
+        parent.configure(tab, eligible: model.active && model.panel == nil
                          && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
         let appearance = model.settings.value.appearance
         let host: UIViewController
@@ -450,7 +450,7 @@ private final class ShortcutHost: UIViewController {
             if chord.mods.contains(.shift) { flags.insert(.shift) }
             if chord.mods.contains(.control) { flags.insert(.control) }
             let command = UIKeyCommand(
-                title: item.title, action: #selector(handleShortcut(_:)), input: String(chord.key),
+                title: item.title, action: #selector(handleShortcut(_:)), input: chord.commandInput,
                 modifierFlags: flags, propertyList: item.id)
             command.discoverabilityTitle = item.title
             command.allowsAutomaticMirroring = false

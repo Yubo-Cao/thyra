@@ -9,7 +9,7 @@ import ThyraKit
     for (id, arrow, name) in [("workspacePrevious", UIKeyCommand.inputLeftArrow, "ArrowLeft"),
                               ("workspaceNext", UIKeyCommand.inputRightArrow, "ArrowRight")] {
         let chord = try #require(Chord(AppCommand.bindings[id] ?? "", prefix: ""))
-        #expect(String(chord.key) == arrow)
+        #expect(chord.commandInput == arrow)
         #expect(chord.matches(.init(key: name, modifiers: [.control, .command])))
         #expect(!chord.matches(.init(key: name, modifiers: .control)))
     }

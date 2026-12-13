@@ -74,6 +74,16 @@ struct Chord: Equatable {
         return KeyboardShortcut(KeyEquivalent(key), modifiers: result)
     }
 
+    // SwiftUI uses Unicode function keys. UIKit requires its own named
+    // constants for the same physical arrows.
+    var commandInput: String {
+        switch key {
+        case KeyEquivalent.leftArrow.character: UIKeyCommand.inputLeftArrow
+        case KeyEquivalent.rightArrow.character: UIKeyCommand.inputRightArrow
+        default: String(key)
+        }
+    }
+
     func matches(_ event: TerminalKey) -> Bool {
         var text = event.key.lowercased()
         if text == "arrowleft" { text = UIKeyCommand.inputLeftArrow }
@@ -84,7 +94,7 @@ struct Chord: Equatable {
             if text == "}" { text = "]" }
             if text == "+" && key == "+" && !mods.contains(.shift) { flags.remove(.shift) }
         }
-        return text == String(key) && flags == mods
+        return text == commandInput && flags == mods
     }
 }
 
