@@ -174,10 +174,10 @@ public actor ThyraSession: TerminalSession {
         switch update {
         case .display(let scope, let controls):
             if context == scope {
-                if presentation == .active && mode == .control && attached { takeOnAttach = controls }
                 await updateControl(controls)
             }
         case .offline(let status):
+            if previouslyAttached { takeOnAttach = false }
             context = nil
             attached = false
             resync?.cancel()

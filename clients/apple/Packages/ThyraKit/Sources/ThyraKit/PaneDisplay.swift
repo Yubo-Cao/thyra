@@ -9,6 +9,7 @@ extension ThyraConnection {
         var windows: [UUID] = []
         var sizes: [UUID: TerminalSize] = [:]
         var pane: String?
+        var registered = false
         var tookDisplay = false
         var sentInput = false
         var canResize = false
@@ -18,6 +19,7 @@ extension ThyraConnection {
         var announced: UUID?
         var lastSize: TerminalSize?
         var operation: Task<Void, Never>?
+        var lastRejoin: ContinuousClock.Instant?
     }
 
     private func announce(_ display: PaneDisplay, in scope: Context) {
@@ -34,8 +36,14 @@ extension ThyraConnection {
         switch push {
         case .frameMessage(let message):
             let frame = message.terminal
-            guard let shared = attachments[frame.terminal_id], !shared.display.windows.isEmpty else { return }
+            guard let shared = attachments[frame.terminal_id] else { return }
             let display = shared.display
+            // An attach can replay its current grid before its RPC returns,
+            // before there is a local leader. Keep this evidence across a take.
+            if frame.width > 0, frame.height > 0 {
+                display.lastSize = TerminalSize(columns: frame.width, rows: frame.height)
+            }
+            guard !display.windows.isEmpty else { return }
             let previous = display.following
             display.following = frame.follow == true
             // Initial preserve-size frames are not grants. On older bridges
@@ -51,7 +59,7 @@ extension ThyraConnection {
             for (terminal, shared) in attachments where !shared.display.windows.isEmpty {
                 let display = shared.display
                 let owner = owners.display_owners.first { $0.pane_id == display.pane }
-                let ours = owner != nil && owner?.participant_id == hello?.participant_id && owner?.pinned == false
+                let ours = owner != nil && owner?.participant_id == hello?.participant_id
                 display.foreignOwner = owner != nil && !ours
                 if ours {
                     display.tookDisplay = true
@@ -59,7 +67,22 @@ extension ThyraConnection {
                         handedBack(shared, terminal: terminal, in: scope)
                     }
                 } else {
+                    let participating = display.registered || display.tookDisplay
                     relinquish(display, in: scope)
+                    // An expired presence lease can remove a live controller.
+                    // Only rejoin a vacant pane, never retake it from another
+                    // device or keep retrying against a rejected lease.
+                    if owner == nil, participating,
+                       display.lastRejoin.map({ $0.duration(to: .now) > .seconds(2) }) ?? true {
+                        display.lastRejoin = .now
+                        Task {
+                            await display.operation?.value
+                            guard attachments[terminal] === shared, !display.tookDisplay, !display.foreignOwner,
+                                  let viewer = display.windows.last, let size = display.sizes[viewer] else { return }
+                            display.registered = false
+                            await present(viewer: viewer, terminal: terminal, pane: display.pane, size: size, take: false, in: scope)
+                        }
+                    }
                 }
             }
         default: break
@@ -70,15 +93,12 @@ extension ThyraConnection {
         display.revision += 1
         display.tookDisplay = false
         display.canResize = false
-        display.lastSize = nil
         announce(display, in: scope)
     }
 
     private func handedBack(_ shared: SharedAttachment, terminal: String, in scope: Context) {
-        // The server already picked this socket. Size immediately without
-        // taking again, even when our last local measurement is unchanged.
+        // The server already picked this socket. Compare against the live grid.
         shared.display.canResize = true
-        shared.display.lastSize = nil
         announce(shared.display, in: scope)
         Task { await resizeDisplay(shared, terminal: terminal, scope: scope) }
     }
@@ -90,17 +110,12 @@ extension ThyraConnection {
         display.sizes[viewer] = size
         display.windows.removeAll { $0 == viewer }
         display.pane = pane
-        // A displaced foreground scene remains eligible for handoff after
-        // reconnect. Its transport recovery is not a new focus gesture.
-        guard take else {
-            display.windows.insert(viewer, at: 0)
-            return
-        }
-        display.windows.append(viewer)
-        if !display.canResize && display.operation == nil {
-            display.lastSize = nil
+        // Rejoin after transport loss without displacing an active sibling.
+        if take { display.windows.append(viewer) }
+        else { display.windows.insert(viewer, at: 0) }
+        if !display.canResize && display.operation == nil && (take || !display.registered) {
             display.operation = Task {
-                await acquire(shared, terminal: terminal, scope: scope)
+                await acquire(shared, terminal: terminal, scope: scope, take: take)
                 display.operation = nil
             }
         }
@@ -117,7 +132,7 @@ extension ThyraConnection {
         await resizeDisplay(shared, terminal: terminal, scope: scope)
     }
 
-    private func acquire(_ shared: SharedAttachment, terminal: String, scope: Context) async {
+    private func acquire(_ shared: SharedAttachment, terminal: String, scope: Context, take: Bool) async {
         let display = shared.display
         func current() -> Bool {
             attachments[terminal] === shared && display.windows.last.map(shared.viewers.contains) == true
@@ -128,23 +143,20 @@ extension ThyraConnection {
                 // Unpinned displays expire with the participant. Never force a writer
                 // claim or replace an explicit pin just because this scene appeared.
                 let presence = try await updatePresence(pane, in: scope)
-                guard current(), !(presence.snapshot.display_owners ?? []).contains(where: {
-                    $0.pane_id == pane && $0.pinned
-                }) else {
-                    if current() { report(.init("session.resize", "pinned", size: display.sizes[viewer]), to: viewer) }
-                    return
-                }
+                guard current() else { return }
+                let pinned = (presence.snapshot.display_owners ?? []).contains { $0.pane_id == pane && $0.pinned }
                 let revision = display.revision
-                let result = try await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .take, pane_id: pane),
-                                            as: ThyraRPC.TerminalDisplayResult.self, in: scope)
+                let action: ThyraRPC.TerminalDisplayParamsAction = take && !pinned ? .take : .join
+                let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: true, pane_id: pane)
+                let result = try await call(.terminalDisplay, params, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
+                display.registered = true
                 guard revision == display.revision else { return }
-                display.foreignOwner = false
-                display.tookDisplay = result.display_owners.contains {
-                    $0.pane_id == pane && $0.participant_id == participant && !$0.pinned
-                }
+                let owner = result.display_owners.first { $0.pane_id == pane }
+                display.tookDisplay = owner?.participant_id == participant
+                display.foreignOwner = owner != nil && !display.tookDisplay
                 guard current() else { return }
                 guard display.tookDisplay else {
-                    report(.init("session.resize", "display unavailable", size: display.sizes[viewer]), to: viewer)
+                    report(.init("session.resize", pinned ? "pinned" : "display unavailable", size: display.sizes[viewer]), to: viewer)
                     return
                 }
             }
@@ -202,9 +214,11 @@ extension ThyraConnection {
         display.following = nil
         await display.operation?.value
         guard display.windows.isEmpty, let pane = display.pane else { return }
-        if display.tookDisplay {
+        // A joined follower must withdraw too, or it can inherit while hidden.
+        if display.registered {
+            display.registered = false
             display.tookDisplay = false
-            _ = try? await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .release, pane_id: pane),
+            _ = try? await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .release, automatic: true, pane_id: pane),
                                 as: ThyraRPC.TerminalDisplayResult.self, in: scope)
         }
         // Input can auto-claim an unclaimed pane. Leaving that claim in place

@@ -419,6 +419,7 @@ final class AppEnvironment {
         guard returning else { return }
         settings.reload()
         reconcileServers()
+        for tree in workspaces.values { Task { await tree.foreground() } }
         for tab in tabs where !tab.ended { Task { await tab.session.foreground() } }
     }
     isolated deinit {

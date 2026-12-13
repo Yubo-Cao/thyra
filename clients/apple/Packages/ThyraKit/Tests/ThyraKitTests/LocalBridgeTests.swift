@@ -4,7 +4,8 @@ import Testing
 @testable import ThyraKit
 
 /// Set THYRAKIT_ISOLATED_PORT to a disposable bridge listening on loopback.
-struct LocalBridgeTests {
+// Workspace creation changes the focused Herdr surface on this shared fixture.
+@Suite(.serialized) struct LocalBridgeTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"] != nil))
     @MainActor func workspaceAndTerminalRoundTrip() async throws {
         let port = try #require(ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init))

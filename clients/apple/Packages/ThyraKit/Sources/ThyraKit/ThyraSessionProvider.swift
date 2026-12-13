@@ -202,6 +202,8 @@ public final class ThyraWorkspaceModel {
         if let id { Task { await connection.unsubscribe(id) } }
     }
 
+    public func foreground() async { await connection.foreground() }
+
     public func resume() async { await connection.resume() }
 
     private func cancelRefresh() {

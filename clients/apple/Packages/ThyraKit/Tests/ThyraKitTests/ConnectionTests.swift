@@ -130,3 +130,39 @@ extension ConnectionTests {
         await connection.close()
     }
 }
+
+extension ConnectionTests {
+    @Test func foregroundKeepsHealthyGenerationAndWakesSuspendedRetry() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(initialRetry: .seconds(30), monitorPath: false))
+        let hello = ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "one", capabilities: .init())
+        let stream = await connection.subscribe(UUID(), frames: false)
+        async let startup = connection.connect()
+        let peer = try await server.accept()
+        try await peer.send(hello)
+        _ = try await startup
+        let original = try await connection.context()
+        async let probe: Void = connection.foreground()
+        let ping = try await peer.receive(ThyraRPC.RpcRequest.self)
+        #expect(ping.method == "bridge.ping")
+        try await peer.reply(ping, result: ThyraRPC.BridgePingResult(ok: true))
+        await probe
+        #expect(try await connection.context() == original)
+        peer.close()
+        for await update in stream {
+            if case .offline = update { break }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        async let wake: Void = connection.foreground()
+        let next = try await server.accept()
+        defer { next.close() }
+        try await next.send(hello)
+        await wake
+        #expect(ContinuousClock.now < deadline)
+        #expect(try await connection.context() != original)
+        await connection.close()
+    }
+}

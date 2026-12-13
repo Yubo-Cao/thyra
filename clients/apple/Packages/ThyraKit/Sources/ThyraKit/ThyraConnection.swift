@@ -107,6 +107,7 @@ public actor ThyraConnection {
     private var pulse: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var retry = Retry()
+    private var probing: UUID?
     private var monitor: NWPathMonitor?
     private var reachable: Bool?
     private var wanted = false
@@ -510,8 +511,27 @@ public actor ThyraConnection {
         let result = try await call(.bridgePing, ThyraRPC.BridgePingParams(), as: ThyraRPC.BridgePingResult.self)
         guard result.ok else { throw Failure.unexpectedResponse }
         // One presence lease covers all displays on this socket.
-        if let pane = attachments.values.first(where: { $0.display.tookDisplay })?.display.pane {
+        if let pane = attachments.values.first(where: { $0.display.registered })?.display.pane {
             _ = try? await updatePresence(pane, in: context())
+        }
+    }
+
+    /// A live socket can serve several windows. Only replace it if suspension
+    /// broke it, and wake a pending retry without waiting for its backoff.
+    func foreground() async {
+        guard wanted, connecting == nil, probing == nil else { return }
+        guard hello != nil else {
+            _ = try? await connect()
+            return
+        }
+        let token = epoch
+        probing = token
+        defer { if probing == token { probing = nil } }
+        do {
+            let reply = try begin(.bridgePing, ThyraRPC.BridgePingParams(), in: nil, timeout: .seconds(1))
+            guard try await reply.value(ThyraRPC.BridgePingResult.self).ok else { throw Failure.unexpectedResponse }
+        } catch {
+            if !Task.isCancelled { lost(token, error, operation: "foreground", immediate: true) }
         }
     }
 
@@ -535,6 +555,9 @@ public actor ThyraConnection {
     private func lost(_ token: UUID, _ error: any Error, operation: StaticString, immediate: Bool = false) {
         guard epoch == token else { return }
         let closeCode = socket?.closeCode.rawValue
+        let aborted = (error as NSError).domain == NSPOSIXErrorDomain && (error as NSError).code == ECONNABORTED
+        let wake = immediate || probing == token || (aborted && hello != nil)
+        probing = nil
         epoch = UUID()
         micTake?.sink.finish(throwing: Failure.disconnected)
         micTake = nil
@@ -559,7 +582,7 @@ public actor ThyraConnection {
         paneRead?.cancel()
         paneRead = nil
         guard wanted else { return }
-        let delay: Duration = immediate ? .zero : retry.next(initial: options.initialRetry)
+        let delay: Duration = wake ? .zero : retry.next(initial: options.initialRetry)
         let reason = BridgeDiagnostics.report(error, operation: String(describing: operation))
         let loss = ThyraDiagnostic("session.reconnecting", operation, error: error, delay: delay,
                                    closeCode: closeCode == 0 ? nil : closeCode)

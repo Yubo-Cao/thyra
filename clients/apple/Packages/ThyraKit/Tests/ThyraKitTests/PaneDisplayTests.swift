@@ -5,7 +5,7 @@ import Synchronization
 @testable import ThyraKit
 
 struct PaneDisplayTests {
-    enum Outcome: CaseIterable { case pinned, skippedFocus, skippedResize, lostDisplay, accepted, retake, handoff }
+    enum Outcome: CaseIterable { case pinned, skippedFocus, skippedResize, lostDisplay, accepted, retake, handoff, sameGrid }
 
     @Test(arguments: Outcome.allCases)
     func sizesOnlyWhilePermitted(_ outcome: Outcome) async throws {
@@ -64,6 +64,10 @@ struct PaneDisplayTests {
                 ]))
             case .terminalAttach:
                 #expect(rpc.params?["preserve_size"] == .bool(true))
+                if outcome == .sameGrid {
+                    let frame = ThyraRPC.ByteFrame(terminal_id: "t", width: 99, height: 32, full: true, follow: true, bytes: "")
+                    try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(frame)))
+                }
                 try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
             case .collaborationUpdate:
                 trace.append("presence")
@@ -72,8 +76,9 @@ struct PaneDisplayTests {
             case .terminalDisplay:
                 let params = try convert(rpc.params, to: ThyraRPC.TerminalDisplayParams.self)
                 #expect(params.pane_id == "p")
+                #expect(params.automatic == true)
                 trace.append(params.action.rawValue)
-                try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: params.action == .take ? [owner] : []))
+                try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: params.action == .take ? [owner] : outcome == .pinned ? [pin] : []))
             case .terminalFocus:
                 trace.append("focus")
                 #expect(rpc.params?["terminal_id"] == .string("t"))
@@ -98,15 +103,16 @@ struct PaneDisplayTests {
                 var expected = ["presence"]
                 if outcome != .pinned {
                     expected += ["take", "focus"]
-                    if outcome != .skippedFocus { expected.append("99x32") }
+                    if outcome != .skippedFocus && outcome != .sameGrid { expected.append("99x32") }
                     if outcome == .retake { expected += ["presence", "take", "focus"] }
-                    if [.accepted, .retake, .handoff].contains(outcome) { expected.append("84x30") }
+                    if [.accepted, .retake, .handoff, .sameGrid].contains(outcome) { expected.append("84x30") }
                     if outcome == .retake { expected.append("key") }
-                    if outcome != .lostDisplay { expected.append("release") }
-                }
+                } else { expected.append("join") }
+                expected.append("release")
                 #expect(trace == expected)
                 let logged = decisions.withLock { $0 }
                 switch outcome {
+                case .sameGrid: #expect(logged == ["applied 84x30"])
                 case .pinned: #expect(logged == ["pinned 99x32"])
                 case .skippedFocus: #expect(logged == ["focus skipped 99x32"])
                 case .skippedResize: #expect(logged == ["follow 99x32"])
