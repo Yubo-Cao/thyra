@@ -131,9 +131,22 @@ with `terminal.frame_ack { terminal_id, seq }`. At most four frames or 16 KiB
 are unacknowledged per viewer and terminal; newer frames replace the pending
 one, so a slow link skips to the newest screen instead of queueing repaints.
 A missing base makes the browser send `terminal.frame_ack { resync: true }` and
-the bridge answers with a full frame. Attach and resize also restart from a
-full frame, and a 10 s acknowledgement timeout releases the window. Viewers
-that do not opt in keep base64 `bytes` repaints.
+the bridge answers with a full frame. A 10 s acknowledgement timeout releases
+the window. Viewers that do not opt in keep base64 `bytes` repaints.
+
+When the default runtime is ready, hello includes `default_connection_generation`
+so clients can address it without a `connections.list` request. Clients that
+do not display collaboration state can connect with `/ws?events=compact` to
+omit collaboration events and receive the latest plain working or idle state
+per pane in a 200 ms window. Prompts and completion remain immediate.
+
+With `terminal_frame_resume`, a client retaining decoded rows across reconnects
+can pass their `resume_seq` to `terminal.attach`. The bridge matches the sequence,
+principal and `client_session` within the same warm terminal. It keeps at most
+four detached screens per terminal, each up to 64 Ki UTF-16 code units.
+The initial update includes fresh metadata and graphics even when no rows
+changed. Resizes, cache misses and ordinary attaches send a full frame.
+
 The acknowledgement is one-way: the browser sends
 `{ method: "terminal.frame_ack", params, connection_id, connection_generation }`
 without an `id`, and the bridge routes and authorizes it like the request but
@@ -850,13 +863,13 @@ The capture code loads on first use; unmounting the pane or closing the composer
 ### Host microphone
 
 The Host microphone button starts on primary pointer down, and `terminal.remoteMic` (Ctrl+M) starts on key down. Both use the same stream (`shared/remoteMic.ts`, `server/src/voice/remote-mic.ts`, `web/src/voice/remoteMic.ts`).
-`GET /api/remote-mic` reports availability and local connections to any session. When an active writable pane can use the mic, the page may POST to the same URL with `connection_id`, `terminal_id` and optional `mode=dictate`. This uses the stream's terminal write policy. Preparation can start the transcriber without pressing F12 and feed silence to a low-priority source for up to 30 seconds. It leaves the configured default alone and skips the source unless the configured mic is the effective default. A take claims that same player and its pacing clock. On standby expiry, cancellation or shutdown the bridge closes the player's input and waits for exit before creating a replacement. WirePlumber resolves the default by name, so overlapping players could route a recording to silence. Browser capture begins only on user activation.
+`GET /api/remote-mic` reports availability and local connections to any session. When an active writable pane can use the mic, the page may POST to the same URL with `connection_id`, `terminal_id` and optional `mode=dictate`. This uses the stream's terminal write policy. Preparation can start the transcriber without pressing F12 and feed silence to a low-priority source. It leaves the configured default alone and skips the source unless the configured mic is the effective default. A writable local viewer can request `prepare_mic` on `terminal.attach` to retain the player across takes and for 30 seconds after the last such viewer leaves. A take claims that player and its pacing clock. The bridge discards a starved standby or one with a backlog from the previous speaker. A new press can interrupt a drain, but a replacement waits for process exit because WirePlumber resolves nodes by name. Browser capture begins only on user activation.
 
-On an established bridge, `remote_mic_channel` advertises the `terminal.remote_mic` RPC. Each press needs terminal input permission, the current connection generation, and a local connection unless dictating. The reply grants one start on that socket for five seconds. The ordered WebRTC data channel or WebSocket carries binary packets with a zero byte, an operation byte (start, audio, stop or close), a big-endian 32-bit channel ID and optional PCM. Server messages and close codes arrive as `remote_mic` controls. Ending a take leaves the bridge connected. Disconnecting invalidates grants and ends the take.
+On an established bridge, `remote_mic_channel` advertises the `terminal.remote_mic` RPC. Each press needs terminal input permission, the current connection generation, and a local connection unless dictating. The reply grants one start on that socket for five seconds. With `remote_mic_start`, a confirmed press can include `start: true` to consume the grant immediately after the reply. The bridge buffers up to one second of incoming PCM during setup. The ordered WebRTC data channel or WebSocket carries binary packets with a zero byte, an operation byte (start, audio, stop or close), a big-endian 32-bit channel ID and optional PCM. Server messages and close codes arrive as `remote_mic` controls. Ending a take leaves the bridge connected. Disconnecting invalidates grants and ends the take.
 During transport negotiation, before the first RTC ping returns, or with an older bridge, the page uses `GET /ws/mic?connection_id=…&terminal_id=…` (strict origin check, editor or better, same locality rules). This socket carries PCM directly, with JSON control messages.
 The page streams 10 ms frames of 16 kHz mono s16le PCM (at most one second per frame). The bridge answers with `ready` after the source becomes the default or `error` on failure. Close codes are 4100 (another page took over), 4101 (failure), 4102 (no audio for 15 s) and 4103 (shutdown).
 The bridge plays PCM through `pw-cat` as an `Audio/Source` node named `thyra_remote_mic` with a 10 ms latency request and `node.always-process` so queued audio is consumed before a recorder links. The pacer starts with a 30 ms lead, tolerates 10 ms of jitter before padding with silence and drops bursts over a second ahead.
-The bridge writes the node's name to `default.configured.audio.source` with `pw-metadata` and waits until WirePlumber reports it as `default.audio.source`; when the stream ends it writes back the previous configured value (or deletes the key) unless someone chose another default meanwhile, and closes `pw-cat`'s input, which removes the node.
+The bridge writes the node's name to `default.configured.audio.source` with `pw-metadata` and waits until WirePlumber reports it as `default.audio.source`. A metadata monitor tracks both values while the player is warm, with direct reads as a fallback. On stop the bridge restores the previous configured value (or deletes the key) unless someone chose another default meanwhile. A direct handoff can transfer responsibility for restoration to the next take. Closing `pw-cat`'s input removes the node when standby ends.
 Shutdown restores the default too, synchronously at process exit; a crashed bridge leaves only the configured name, which WirePlumber skips while the node is absent.
 The page streams first and starts holding the voice key (F12, `REMOTE_MIC_VOICE_KEY`) through `terminal.key` only after `ready`, so the agent's recorder opens the new default. Holding means pressing it every 80 ms (`REMOTE_MIC_REPEAT_MS`), because Claude Code's hold mode stops 200 ms after the last repeat; tap mode is not used because it ignores the key once the prompt has text. On the second press it keeps streaming 140 ms, stops the repeats, and keeps the source 500 ms longer before closing. A failed press stops the session.
 

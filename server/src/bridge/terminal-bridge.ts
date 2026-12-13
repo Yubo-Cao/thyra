@@ -3,6 +3,7 @@ import {
   parseEndpointCreationSource,
   type EndpointCreationSource,
 } from "./endpoint-creation";
+import type { SocketData } from "./socket-data";
 import type { ServerWebSocket } from "bun";
 import {
   CONNECTION_CHANGED_DURING_REQUEST,
@@ -19,6 +20,7 @@ import type { OwnShellClients } from "./own-shell-clients";
 import type { EndpointHostTheme, HostRgb } from "./endpoint-client";
 import { frameToAnsiParts } from "./frame-to-ansi";
 import {
+  type FrameBase,
   TerminalFrameStream,
   frameIntervalFromParams,
 } from "./terminal-frame-stream";
@@ -53,6 +55,7 @@ type SharedTerminalSession = {
   viewers: Set<ServerWebSocket<unknown>>;
   frames: number;
   bytes: number;
+  resumeBases?: Map<number, { key: string; base: FrameBase }>;
   replayFrame?: (
     viewer: ServerWebSocket<unknown>,
     viewport: TerminalViewport,
@@ -319,7 +322,10 @@ export function createTerminalBridge(args: {
   >();
   const attachmentTokens = new Map<
     ServerWebSocket<unknown>,
-    Map<string, { canSize: () => boolean; passive: boolean }>
+    Map<
+      string,
+      { canSize: () => boolean; passive: boolean; releaseMic?: () => void }
+    >
   >();
   // Different panes have different endpoint lanes. Preserve each browser's
   // selection order across them, and discard superseded queued selections.
@@ -910,6 +916,58 @@ export function createTerminalBridge(args: {
     return true;
   }
 
+  // Scoped to the lifetime of the warm Herdr session. A new runtime or
+  // terminal never inherits these screens, even if it reuses a terminal id.
+  function resumeKey(ws: ServerWebSocket<unknown>) {
+    const data = ws.data as SocketData | undefined;
+    return data?.clientSession
+      ? JSON.stringify([data.principal.key, data.clientSession])
+      : null;
+  }
+
+  function rememberScreen(
+    shared: SharedTerminalSession,
+    ws: ServerWebSocket<unknown>,
+    stream: TerminalFrameStream,
+  ) {
+    const key = resumeKey(ws);
+    if (!key) return;
+    const cache = (shared.resumeBases ??= new Map());
+    for (const base of stream.bases()) {
+      if (
+        base.parts.rows.reduce(
+          (n, row) => n + row.length,
+          base.parts.tail.length,
+        ) >
+        64 * 1024
+      )
+        continue;
+      cache.set(base.seq, { key, base });
+      if (cache.size > 4) cache.delete(cache.keys().next().value!);
+    }
+  }
+
+  function resumeScreen(
+    shared: SharedTerminalSession,
+    ws: ServerWebSocket<unknown>,
+    seq: number,
+  ) {
+    const key = resumeKey(ws);
+    if (!key) return;
+    const cached = shared.resumeBases?.get(seq);
+    if (cached?.key === key) return cached.base;
+    // A phone can reopen before TCP has noticed the old socket is gone.
+    for (const viewer of shared.viewers) {
+      if (resumeKey(viewer) !== key) continue;
+      const base = frameStreams
+        .get(viewer)
+        ?.get(shared.terminalId)
+        ?.bases()
+        .find((b) => b.seq === seq);
+      if (base) return base;
+    }
+  }
+
   function detachTerminalViewer(
     ws: ServerWebSocket<unknown>,
     terminalId?: string | null,
@@ -924,8 +982,13 @@ export function createTerminalBridge(args: {
         );
     for (const id of terminalIds) {
       args.dropCoalesced?.(ws, terminalCoalesceKey(id));
-      frameStreams.get(ws)?.get(id)?.dispose();
+      const stream = frameStreams.get(ws)?.get(id);
+      const session = sharedTerminals.get(id);
+      if (stream && session?.viewers.has(ws))
+        rememberScreen(session, ws, stream);
+      stream?.dispose();
       frameStreams.get(ws)?.delete(id);
+      attachmentTokens.get(ws)?.get(id)?.releaseMic?.();
       attachmentTokens.get(ws)?.delete(id);
       if (clipboardTarget?.ws === ws && clipboardTarget.terminalId === id) {
         clipboardTarget = null;
@@ -1498,6 +1561,7 @@ export function createTerminalBridge(args: {
     viewResult: (result: unknown) => unknown = (result) => result,
     /** Live workspace and single-writer check from terminal.attach authorization. */
     canSizeTerminal: () => boolean = () => true,
+    retainMic?: () => () => void,
   ) {
     const fail = (message: string) => {
       const effectiveMessage = requestIsCurrent()
@@ -1764,6 +1828,12 @@ export function createTerminalBridge(args: {
         const streams = frameStreams.get(ws) ?? new Map();
         const existingStream = streams.get(terminalId);
         if (params.frame_delta === true) {
+          const base =
+            existingShared &&
+            !existingShared.thin.isClosed &&
+            typeof params.resume_seq === "number"
+              ? resumeScreen(existingShared, ws, params.resume_seq)
+              : undefined;
           if (existingStream) existingStream.discardViewport();
           else
             streams.set(
@@ -1786,6 +1856,7 @@ export function createTerminalBridge(args: {
                 return null;
               }),
             );
+          if (base) streams.get(terminalId)?.resume(base);
           if (frameInterval !== undefined)
             streams
               .get(terminalId)
@@ -1801,6 +1872,7 @@ export function createTerminalBridge(args: {
           // A client may deliberately ask to watch even when allowed to size.
           passive: params.preserve_size === true,
         };
+        tokens.get(terminalId)?.releaseMic?.();
         tokens.set(terminalId, token);
         attachmentTokens.set(ws, tokens);
         const ownsAttempt = () =>
@@ -1867,6 +1939,8 @@ export function createTerminalBridge(args: {
             );
           }
           validate();
+          if (retainMic && canSizeTerminal())
+            tokens.get(terminalId)!.releaseMic = retainMic();
           logger.debug("terminal attached", {
             connection: args.connectionId ?? "legacy-default",
             client: args.clientLabel(ws),

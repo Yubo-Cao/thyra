@@ -28,6 +28,18 @@ afterEach(() => {
 });
 
 describe("TerminalFrameStream", () => {
+  test("resume confirms an unchanged screen and repaints after a resize", () => {
+    const base = { seq: 123, width: 4, parts: parts(["a", "b", "c"]) };
+    const { frames, sent } = stream();
+    frames.resume(base);
+    frames.offer(base.parts, meta);
+    expect(sent[0]).toMatchObject({ base_seq: 123, changed: [] });
+    frames.discardViewport();
+    frames.resume(base);
+    frames.offer(base.parts, { ...meta, width: 5 });
+    expect(sent[1]).toMatchObject({ rows: base.parts.rows, width: 5 });
+    frames.dispose();
+  });
   test("sends image bytes once, rehydrates before coalescing, and includes them on resync", () => {
     const { frames, sent } = stream();
     const store = new TerminalGraphicsStore();

@@ -141,6 +141,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   /** Takes run one at a time; a newer take cancels the one before. */
   let take = 0;
+  let extracting = false;
 
   const command = () =>
     thyraEnv("TRANSCRIBER_CLAUDE", deps.env)?.trim() || deps.which("claude");
@@ -165,6 +166,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
     release();
     const current = terminal;
     terminal = null;
+    extracting = false;
     take++;
     starting = null;
     if (idleTimer) clearTimeout(idleTimer);
@@ -273,6 +275,9 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
   }
 
   function ensure(): Promise<TranscriberTerminal> {
+    // An interrupted editor handoff may leave another speaker's words
+    // in the prompt. Never use that prompt for a new recording.
+    if (extracting) stop();
     if (terminal && !starting) return Promise.resolve(terminal);
     if (!starting) {
       const pending = launch().finally(() => {
@@ -290,18 +295,23 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
 
   /** Let go, wait for the transcript, and take the prompt out. */
   async function collect(proc: TranscriberTerminal): Promise<string> {
+    extracting = true;
+    const collecting = take;
     release();
     await delay(RELEASE_MS);
     await waitQuiet(SETTLE_QUIET_MS, SETTLE_TIMEOUT_MS);
-    if (terminal !== proc)
-      throw new Error("Claude Code exited during dictation");
+    if (terminal !== proc || collecting !== take)
+      throw new Error("dictation was cancelled");
     rmSync(out, { force: true });
     proc.write(CTRL_G);
     const deadline = now() + EXTRACT_TIMEOUT_MS;
     for (;;) {
+      if (terminal !== proc || collecting !== take)
+        throw new Error("dictation was cancelled");
       const text = readFile(out);
       if (text !== null) {
         rmSync(out, { force: true });
+        extracting = false;
         return text.replace(/\s+$/, "");
       }
       if (now() > deadline)
@@ -325,8 +335,9 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
      * this resolves. The returned take ends with `finish` or `cancel`.
      */
     async begin() {
+      const ready = ensure();
       const id = ++take;
-      const proc = await ensure();
+      const proc = await ready;
       if (id !== take) throw new Error("dictation was cancelled");
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = null;
@@ -343,7 +354,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
           try {
             return await collect(proc);
           } finally {
-            if (terminal === proc) touch();
+            if (terminal === proc && !repeat) touch();
           }
         },
         /** Stop recording and throw the words away. */
@@ -357,7 +368,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
             await collect(proc);
           } catch {
           } finally {
-            if (terminal === proc) touch();
+            if (terminal === proc && !repeat) touch();
           }
         },
       };

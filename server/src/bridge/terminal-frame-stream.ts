@@ -35,16 +35,20 @@ export function frameIntervalFromParams(value: unknown): number | null {
 
 export type TerminalFrameMeta = Record<string, unknown>;
 
-interface SentFrame {
+export interface FrameBase {
   seq: number;
   parts: TerminalFrameParts;
-  metaKey: string;
   width: unknown;
+}
+
+interface SentFrame extends FrameBase {
+  metaKey: string;
 }
 
 // Unique across streams so a delta from a replaced stream can never match the
 // base of a new one in the browser.
-let nextFrameSeq = 1;
+// A reconnect may span a bridge restart. Keep sequence numbers exact in JS.
+let nextFrameSeq = Date.now() * 1000;
 
 export class TerminalFrameStream {
   private graphicsSent = new Set<string>();
@@ -54,7 +58,8 @@ export class TerminalFrameStream {
   } | null = null;
   private dirty = false;
   private sent: SentFrame | null = null;
-  private inflight: { seq: number; bytes: number }[] = [];
+  private acknowledged: FrameBase | null = null;
+  private inflight: { seq: number; bytes: number; base: FrameBase }[] = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setTimeout> | null = null;
   private minIntervalMs = 0;
@@ -65,6 +70,24 @@ export class TerminalFrameStream {
   constructor(
     private readonly send: (terminal: Record<string, unknown>) => number | null,
   ) {}
+
+  // Keep the last confirmed screen even if a suspended socket missed newer
+  // sends. Never retain graphics or serialized metadata across connections.
+  bases(): FrameBase[] {
+    const bases = this.acknowledged ? [this.acknowledged] : [];
+    if (this.sent && this.sent.seq !== this.acknowledged?.seq) {
+      const { seq, parts, width } = this.sent;
+      bases.push({ seq, parts, width });
+    }
+    return bases;
+  }
+
+  resume(base: FrameBase) {
+    // Always send a first frame (possibly changed:[]) to complete attach.
+    this.sent = { ...base, metaKey: "" };
+    this.graphicsSent.clear();
+    this.lastSentAt = 0;
+  }
 
   /** Record the newest frame and send it if the window allows. */
   offer(parts: TerminalFrameParts, meta: TerminalFrameMeta): void {
@@ -86,6 +109,7 @@ export class TerminalFrameStream {
     this.inflight = [];
     this.restartAckTimer();
     this.sent = null;
+    this.acknowledged = null;
     if (this.latest) this.dirty = true;
   }
 
@@ -122,6 +146,7 @@ export class TerminalFrameStream {
   ack(seq: number): void {
     const index = this.inflight.findIndex((frame) => frame.seq === seq);
     if (index < 0) return;
+    this.acknowledged = this.inflight[index]!.base;
     this.inflight.splice(0, index + 1);
     this.restartAckTimer();
     this.flush();
@@ -222,7 +247,7 @@ export class TerminalFrameStream {
     this.graphicsSent = new Set(graphics?.assets.map((a) => a.id));
     this.sent = { seq, parts, metaKey, width: meta.width };
     this.lastSentAt = Date.now();
-    this.inflight.push({ seq, bytes });
+    this.inflight.push({ seq, bytes, base: { seq, parts, width: meta.width } });
     if (!this.ackTimer) this.restartAckTimer();
   }
 

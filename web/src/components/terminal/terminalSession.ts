@@ -260,6 +260,7 @@ function createTerminalRefs(initial: {
     attachingTerminal: box<string | null>(null),
     renderedTerminal: box<string | null>(null),
     attachEvictions: box<number[]>([]),
+    resumeFrame: box<{ terminalId: string; seq: number } | null>(null),
     attachWatchdog: new TerminalAttachFrameWatchdog(),
     attachTimeouts: box(0),
     // Another device sizes this pane: mirror its size, scaled to fit, and
@@ -1324,6 +1325,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       session.disposed = true;
       abort.abort();
       off();
+      refs.resumeFrame.current = null;
       for (const stream of frameStreams.values()) stream.resync.cancel();
       offClipboard();
       offClosed();
@@ -1399,6 +1401,10 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     if (frame.frame_seq !== undefined) {
       const { decoder, resync } = frameStream(frame.terminal_id);
       const decoded = decoder.decode(frame);
+      refs.resumeFrame.current =
+        decoded.kind === "frame"
+          ? { terminalId: frame.terminal_id, seq: decoded.seq }
+          : null;
       if (decoded.kind === "none") return;
       // Acknowledge on receipt: the bridge sends the next frame only once
       // the window has room, so a slow link skips stale repaints.
@@ -1415,6 +1421,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       // The repaint text is built only if a row update cannot be written.
       parts = decoded.parts;
     } else {
+      refs.resumeFrame.current = null;
       if (frame.bytes === undefined) return;
       text = b64toText(frame.bytes);
       if (text === null) return;

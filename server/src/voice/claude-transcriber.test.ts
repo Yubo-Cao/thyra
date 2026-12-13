@@ -151,3 +151,46 @@ test("preparation shares one launch, never presses F12 and expires when idle", a
     jest.useRealTimers();
   }
 });
+
+test("a new speaker cannot inherit a pending editor handoff", async () => {
+  jest.useFakeTimers();
+  const writes: string[][] = [];
+  let clock = 0;
+  const transcriber = createClaudeTranscriber({
+    stateDir: mkdtempSync(join(tmpdir(), "thyra-transcriber-")),
+    logger: silent,
+    which: () => "/bin/claude",
+    env: {},
+    now: () => clock,
+    spawn: (_, options) => {
+      const keys: string[] = [];
+      writes.push(keys);
+      options.onData("❯ prompt");
+      return {
+        write: (key) => keys.push(key),
+        kill() {},
+        exited: new Promise(() => {}),
+      };
+    },
+  });
+  const begin = async () => {
+    const recording = transcriber.begin();
+    clock += 600;
+    jest.advanceTimersByTime(600);
+    await Promise.resolve();
+    jest.advanceTimersByTime(3000);
+    return recording;
+  };
+  try {
+    const first = await begin();
+    const pending = first.cancel();
+    await begin();
+    await pending;
+    expect(writes).toHaveLength(2);
+    expect(writes[0]).not.toContain("\x07");
+    expect(writes[1]).toEqual(["\x1b[24~"]);
+  } finally {
+    transcriber.stop();
+    jest.useRealTimers();
+  }
+});

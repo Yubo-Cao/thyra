@@ -1125,6 +1125,22 @@
           "required": false
         },
         {
+          "name": "resume_seq",
+          "schema": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Last applied row frame retained for this terminal. A miss repaints in full."
+          },
+          "required": false
+        },
+        {
+          "name": "prepare_mic",
+          "schema": {
+            "type": "boolean",
+            "description": "Keep a silent player ready while attached to a writable local pane."
+          },
+          "required": false
+        },
+        {
           "name": "encoding",
           "schema": {
             "$ref": "#/components/schemas/StreamEncoding"
@@ -1155,6 +1171,51 @@
           "$ref": "#/components/schemas/RpcError"
         },
         "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Missing terminal_id, invalid surface dimensions or encoding, and failed endpoint negotiation are errors."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.remote_mic",
+      "description": "Grant a host mic channel. With remote_mic_start, start after authorization in the same request.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "mode",
+          "schema": {
+            "type": "string",
+            "enum": ["agent", "dictate"]
+          },
+          "required": false
+        },
+        {
+          "name": "start",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalRemoteMicResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalRemoteMicParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
       },
       "x-scope": "connection"
     },
@@ -2343,6 +2404,10 @@
           "default_connection_id": {
             "type": "string"
           },
+          "default_connection_generation": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Present when the default runtime is ready at upgrade."
+          },
           "participant_id": {
             "type": "string",
             "description": "Presence participant id the bridge assigned to this page."
@@ -2396,6 +2461,19 @@
             "type": "boolean"
           },
           "terminal_frame_ack_notify": {
+            "type": "boolean"
+          },
+          "terminal_frame_resume": {
+            "type": "boolean"
+          },
+          "compact_events": {
+            "type": "boolean",
+            "description": "/ws?events=compact omits presence and coalesces busy/idle updates."
+          },
+          "remote_mic_channel": {
+            "type": "boolean"
+          },
+          "remote_mic_start": {
             "type": "boolean"
           },
           "terminal_stream_ansi": {
@@ -5458,6 +5536,14 @@
           "frame_delta": {
             "type": "boolean"
           },
+          "resume_seq": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Last applied row frame retained for this terminal. A miss repaints in full."
+          },
+          "prepare_mic": {
+            "type": "boolean",
+            "description": "Keep a silent player ready while attached to a writable local pane."
+          },
           "encoding": {
             "$ref": "#/components/schemas/StreamEncoding"
           },
@@ -5487,6 +5573,31 @@
           }
         },
         "required": ["ok", "endpoint"]
+      },
+      "TerminalRemoteMicParams": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["agent", "dictate"]
+          },
+          "start": {
+            "type": "boolean"
+          }
+        },
+        "required": ["terminal_id"]
+      },
+      "TerminalRemoteMicResult": {
+        "type": "object",
+        "properties": {
+          "channel": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["channel"]
       },
       "TerminalDetachParams": {
         "type": "object",

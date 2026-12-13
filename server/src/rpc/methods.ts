@@ -51,10 +51,13 @@ export const TERMINAL_RPC_CAPABILITIES = {
   terminal_input_pipeline: true,
   /** `terminal.frame_ack` is accepted without an `id` and gets no reply. */
   terminal_frame_ack_notify: true,
+  terminal_frame_resume: true,
 } as const;
 /** Bridge features announced in the hello's `capabilities`. */
 export const BRIDGE_RPC_CAPABILITIES = {
   /** `agent_session.*` is served (see `shared/agentSession.ts`). */
   agent_sessions: true,
   remote_mic_channel: true,
+  remote_mic_start: true,
+  compact_events: true,
 } as const;

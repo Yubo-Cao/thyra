@@ -228,7 +228,8 @@ test("the newest page wins; the previous one is told and cleaned up", async () =
   expect(first.page.closed).toEqual([
     [REMOTE_MIC_CLOSE.superseded, "another page took the host microphone"],
   ]);
-  expect(h.players[0]!.ended).toBe(true);
+  expect(h.players).toHaveLength(1);
+  expect(h.players[0]!.ended).toBe(false);
   expect(second.page.sent).toEqual([
     { type: "ready", source: REMOTE_MIC_SOURCE },
   ]);
@@ -239,7 +240,7 @@ test("the newest page wins; the previous one is told and cleaned up", async () =
   );
 });
 
-test("drops audio before ready and rejects malformed frames", async () => {
+test("buffers audio before ready and rejects malformed frames", async () => {
   const h = harness();
   const page = h.peer();
   const stream = h.mic.open(page);
@@ -247,6 +248,7 @@ test("drops audio before ready and rejects malformed frames", async () => {
   await settle();
   const player = h.players[0]!;
   const before = player.written;
+  expect(before).toBe(960 + 640);
   stream.audio(new Uint8Array(3));
   expect(player.written).toBe(before);
   expect(page.sent.at(-1)).toEqual({
@@ -548,4 +550,117 @@ test("cancelling a cold dictation does not switch devices or block another page"
   warm.resolve();
   await stream.close();
   expect(transcriber.log).toEqual([]);
+});
+
+test("early PCM owns its bytes and is limited to a second per take", async () => {
+  const h = harness();
+  const page = h.peer();
+  await h.mic.prepare(false);
+  const writes: number[][] = [];
+  h.players[0]!.write = (bytes) =>
+    writes.push([bytes.length, bytes[0]!, bytes.at(-1)!]);
+  const stream = h.mic.open(page);
+  const half = new Uint8Array(16000).fill(10);
+  stream.audio(half);
+  half.fill(20);
+  stream.audio(half);
+  stream.audio(half.fill(30));
+  await settle();
+  expect(writes[0]).toEqual([32000, 10, 20]);
+  await stream.close();
+});
+
+test("an attached mic keeps one player across idle time and consecutive takes", async () => {
+  jest.useFakeTimers();
+  const h = harness();
+  let clock = 0;
+  const mic = createRemoteMic({ ...h.deps, now: () => clock });
+  const release = mic.retain();
+  await mic.prepare(false);
+  const flush = async () => {
+    for (let i = 0; i < 60; i++) await Promise.resolve();
+  };
+  for (let i = 0; i < 35; i++) {
+    clock += 1000;
+    jest.advanceTimersByTime(1000);
+  }
+  expect(h.players[0]!.ended).toBe(false);
+  for (let i = 0; i < 2; i++) {
+    const page = h.peer();
+    const take = mic.open(page);
+    await flush();
+    expect(page.sent[0]).toMatchObject({ type: "ready" });
+    await take.close();
+    expect(h.players).toHaveLength(1);
+    expect(h.players[0]!.ended).toBe(false);
+    expect(
+      metadataNodeName(h.metadata.get("default.configured.audio.source")!),
+    ).toBe("desk_mic");
+  }
+  release();
+  clock += 31000;
+  jest.advanceTimersByTime(10);
+  expect(h.players[0]!.ended).toBe(true);
+  await mic.stop();
+});
+
+test("a new press can use the warm player while a cancelled transcript is outstanding", async () => {
+  const h = harness();
+  const cancelled = Promise.withResolvers<void>();
+  const transcriber = fakeTranscriber();
+  transcriber.begin = async () => ({
+    finish: async () => "",
+    cancel: () => cancelled.promise,
+  });
+  const mic = createRemoteMic({ ...h.deps, transcriber });
+  const first = mic.open(h.peer(), { dictate: true });
+  await settle();
+  const closing = first.close();
+  const page = h.peer();
+  const next = mic.open(page);
+  await settle();
+  expect(page.sent[0]).toMatchObject({ type: "ready" });
+  cancelled.resolve();
+  await closing;
+  await next.close();
+});
+
+test("monitored handoff inherits restoration without launching commands", async () => {
+  const h = harness();
+  let report = (line: string) => {
+    void line;
+  };
+  const mic = createRemoteMic({
+    ...h.deps,
+    monitor(update) {
+      report = update;
+      return () => {};
+    },
+  });
+  await mic.prepare(false);
+  const show = () => {
+    for (const [key, value] of h.metadata)
+      report(
+        `update: id:0 key:'${key}' value:'${value}' type:'Spa:String:JSON'`,
+      );
+  };
+  show();
+  const page = h.peer();
+  const n = h.calls.length;
+
+  mic.open(page);
+  await settle();
+  show();
+  await settle();
+  expect(page.sent[0]).toMatchObject({ type: "ready" });
+  expect(h.calls.length - n).toBe(1);
+  const next = h.peer();
+  const take = mic.open(next);
+  await settle();
+  expect(next.sent[0]).toMatchObject({ type: "ready" });
+  expect(h.calls.length - n).toBe(1);
+  await take.close();
+  expect(
+    metadataNodeName(h.metadata.get("default.configured.audio.source")!),
+  ).toBe("desk_mic");
 });

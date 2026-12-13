@@ -126,6 +126,7 @@ export function createSocketTransports(deps: {
       participantPrincipals.set(participantId, ws.data.principal.key);
       const label = assignClientId(ws);
       const webEntry = deps.bootstrap.webEntry();
+      const defaultId = connectionManager.defaultId();
       logger.debug("client connected", {
         client: label,
         clients: clients.size,
@@ -147,7 +148,9 @@ export function createSocketTransports(deps: {
             : {}),
           bridge_protocol_version: 2,
           ...(webEntry ? { web_entry: webEntry } : {}),
-          default_connection_id: connectionManager.defaultId(),
+          default_connection_id: defaultId,
+          default_connection_generation:
+            connectionManager.readyRuntimeLease(defaultId)?.generation,
           participant_id: participantId,
           capabilities: {
             connection_id: true,
@@ -197,6 +200,8 @@ export function createSocketTransports(deps: {
       const { id, method, connectionId, connectionGeneration } =
         parseRpcMeta(parsedMessage);
       const startedAt = Date.now();
+      if (method === "terminal.remote_mic")
+        logger.debug("mic request received");
       let responseConnectionId: string | null = null;
       let logConnectionId: string | null = null;
       if (method && !isBridgeGlobalMethod(method)) {

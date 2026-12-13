@@ -1,6 +1,8 @@
 import { rmSync } from "node:fs";
 import { thyraHostCommand } from "../agent-session/host-command";
 import { filterEvent } from "../authz/filters";
+import { createCompactEvents } from "../bridge/compact-events";
+import type { SocketData } from "../bridge/socket-data";
 import type { ClientRegistry } from "../bridge/client-registry";
 import { HerdrClient } from "../bridge/herdr-client";
 import type { SshTunnelConfig } from "../bridge/ssh-tunnel";
@@ -199,6 +201,10 @@ export function createConnectionWiring(deps: {
               };
       if (profileConfig.sshHost) localConnections.delete(identity.id);
       else localConnections.add(identity.id);
+      const compact = new WeakMap<
+        object,
+        ReturnType<typeof createCompactEvents>
+      >();
       let runtime: LegacyConnectionRuntime;
       try {
         runtime = createLegacyConnectionRuntime({
@@ -287,31 +293,53 @@ export function createConnectionWiring(deps: {
               // Each viewer sees only its workspaces' events.
               const views = new Map<string, string | null>();
               for (const ws of clients) {
-                const roles = viewerRoles(ws, eventIdentity.id);
-                if (!roles) {
-                  safeSend(ws, line, "event");
-                  continue;
-                }
-                const key = socketPrincipals.get(ws)?.key ?? "";
-                let view = views.get(key);
-                if (view === undefined) {
-                  const filtered = filterEvent(
-                    event,
-                    roles,
-                    peekScope(ws, eventIdentity.id),
-                  );
-                  view = !filtered
-                    ? null
-                    : serializeHerdrEventEnvelope(
-                        eventIdentity.id,
-                        "resync" in filtered
-                          ? { event: "session.resync_required", data: {} }
-                          : filtered.event,
-                        context.generation,
-                      );
-                  views.set(key, view);
-                }
-                if (view) safeSend(ws, view, "event");
+                const deliver = (cache: Map<string, string | null>) => {
+                  if (!context.isCurrent() || !clients.has(ws)) return;
+                  const roles = viewerRoles(ws, eventIdentity.id);
+                  if (!roles) {
+                    safeSend(ws, line, "event");
+                    return;
+                  }
+                  const key = socketPrincipals.get(ws)?.key ?? "";
+                  let view = cache.get(key);
+                  if (view === undefined) {
+                    const filtered = filterEvent(
+                      event,
+                      roles,
+                      peekScope(ws, eventIdentity.id),
+                    );
+                    view = !filtered
+                      ? null
+                      : serializeHerdrEventEnvelope(
+                          eventIdentity.id,
+                          "resync" in filtered
+                            ? { event: "session.resync_required", data: {} }
+                            : filtered.event,
+                          context.generation,
+                        );
+                    cache.set(key, view);
+                  }
+                  if (view) safeSend(ws, view, "event");
+                };
+                if ((ws.data as SocketData).compactEvents) {
+                  let push = compact.get(ws);
+                  if (!push) {
+                    push = createCompactEvents();
+                    compact.set(ws, push);
+                  }
+                  // Membership may change during the delay. Filter again at
+                  // delivery time without reusing another socket's view.
+                  push(event, () => {
+                    try {
+                      deliver(new Map());
+                    } catch (error) {
+                      logger.warn("dropped invalid Herdr event", {
+                        connection: eventIdentity.id,
+                        error: sanitizeConnectionError(error),
+                      });
+                    }
+                  });
+                } else deliver(views);
               }
             } catch (error) {
               logger.warn("dropped invalid Herdr event", {

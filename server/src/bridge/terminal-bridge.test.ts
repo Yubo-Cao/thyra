@@ -2147,6 +2147,50 @@ describe("warm background terminals", () => {
       .map((terminal) => terminal.terminal_id)
       .sort();
 
+  test("only a matching retained screen can resume a warm terminal", async () => {
+    const h = offlineBridge();
+    const socket = (clientSession: string, key = "owner") =>
+      ({
+        data: { clientSession, principal: { key } },
+      }) as ServerWebSocket<unknown>;
+    const original = socket("phone");
+    try {
+      await attach(h, original, "t1", { frame_delta: true });
+      const [session] = h.sessions;
+      session.emit("terminal", screen("before"));
+      const seq = JSON.parse(h.frames(original)[0]!).terminal.frame_seq;
+      h.bridge.acknowledgeFrame(original, "t1", { seq });
+      session.emit("terminal", screen("after"));
+      h.bridge.cleanupWs(original);
+      for (const [viewer, resume, hit] of [
+        [socket("phone"), seq, true],
+        [socket("phone", "guest"), seq, false],
+        [socket("other"), seq, false],
+        [socket("phone"), -1, false],
+      ] as const) {
+        await attach(h, viewer, "t1", {
+          frame_delta: true,
+          resume_seq: resume,
+          preserve_size: true,
+        });
+        const frame = JSON.parse(h.frames(viewer)[0]!).terminal;
+        if (hit) {
+          expect(frame.base_seq).toBe(seq);
+          expect(frame.changed).toEqual([
+            [0, frameToAnsiParts(screen("after").frame).rows[0]],
+          ]);
+          expect(frame.rows).toBeUndefined();
+          h.bridge.acknowledgeFrame(viewer, "t1", { resync: true });
+          expect(JSON.parse(h.frames(viewer)[1]!).terminal.rows).toHaveLength(
+            3,
+          );
+        } else expect(frame.rows).toHaveLength(3);
+      }
+    } finally {
+      h.restore();
+    }
+  });
+
   test("switching back serves the live screen without reconnecting or resizing", async () => {
     const harness = offlineBridge();
     try {

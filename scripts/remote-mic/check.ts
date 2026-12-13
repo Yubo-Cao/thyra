@@ -31,6 +31,7 @@ async function until(what: string, check: () => boolean, ms = 5000) {
 }
 const nodes = new Set<number>();
 let peak = 0;
+let sourceObservedAt = 0;
 async function monitor() {
   const dump = start(["stdbuf", "-o0", "pw-dump", "-m", "-N"]);
   let pending = "";
@@ -43,8 +44,10 @@ async function monitor() {
         if (
           item.type === "PipeWire:Interface:Node" &&
           item.info?.props?.["node.name"] === "thyra_remote_mic"
-        )
+        ) {
+          if (!nodes.has(item.id)) sourceObservedAt = Date.now();
           nodes.add(item.id);
+        }
         peak = Math.max(peak, nodes.size);
       }
       pending = pending.slice(end + 2);
@@ -120,6 +123,8 @@ try {
       [
         "bun",
         "server/src/index.ts",
+        "--log-level",
+        "debug",
         "--host",
         "127.0.0.1",
         "--port",
@@ -176,20 +181,24 @@ try {
         const expire = !hidden && i === 1;
         assert.deepEqual(defaults(), before);
         if (expire) {
-          // Starve pw-cat of stdin across the real standby deadline.
+          // Stay warm past the old deadline while attached. Then starve
+          // pw-cat of stdin and verify recovery from a real clock stall.
           // Only suspend the bridge process this test just started.
-          await Bun.sleep(29_000);
+          await Bun.sleep(31_000);
+          assert(nodes.has(standby!), "attached player expired");
+          assert.deepEqual(defaults(), before);
           process.kill(server.pid, "SIGSTOP");
           try {
             await Bun.sleep(1500);
           } finally {
             process.kill(server.pid, "SIGCONT");
           }
-          await until("standby expiry", () => nodes.size === 0, 3000);
+          await until("starved player exit", () => nodes.size === 0, 3000);
           assert.deepEqual(defaults(), before);
         }
         const count = records().length;
         await button.hover();
+        const offset = log.length;
         await page.mouse.down();
         await page.locator(".terminal-remote-mic.is-recording").waitFor();
         const down = Number(
@@ -198,6 +207,10 @@ try {
         assert.equal(run("pactl", "get-default-source"), "thyra_remote_mic");
         assert.equal(nodes.size, 1);
         if (!expire) assert(nodes.has(standby!));
+        console.log(
+          Math.round(sourceObservedAt - down),
+          "ms PipeWire source observed",
+        );
         await Bun.sleep(1100);
         await page.mouse.up();
         await button.click();
@@ -215,6 +228,18 @@ try {
             i + 1,
             "missing editor handoff",
           );
+        for (const line of log.slice(offset).split("\n")) {
+          if (
+            /mic (request received|start received|player primed|default switched|first PCM)|host microphone (started|stopped)/.test(
+              line,
+            )
+          )
+            console.log(
+              Math.round(Date.parse(line.split(" ")[0]!) - down),
+              "ms",
+              line,
+            );
+        }
         const take = records().slice(count);
         assert.deepEqual(take.map((r) => r.client).sort(), [
           "arecord",

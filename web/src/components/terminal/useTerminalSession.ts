@@ -340,8 +340,7 @@ export function useTerminalAttach(
       refs.paneId.current,
     );
     // Keep the current buffer when re-attaching the same terminal (watchdog
-    // retry, reconnect): the server repaints a full frame anyway, and keeping
-    // the buffer avoids a blank flash plus losing local scrollback.
+    // retry, reconnect) to avoid a blank flash and preserve scrollback.
     if (renderedTerminal.current !== terminalId) {
       if (renderedTerminal.current)
         terminalScreens.keep?.(renderedTerminal.current, term);
@@ -361,6 +360,11 @@ export function useTerminalAttach(
         rows,
         // Receive endpoint frames as acknowledged row updates.
         frame_delta: true,
+        resume_seq:
+          refs.resumeFrame.current?.terminalId === terminalId
+            ? refs.resumeFrame.current.seq
+            : undefined,
+        prepare_mic: !refs.viewOnly.current && refs.isActivePane.current,
         ...(surfaceSize
           ? { surface_cols: surfaceSize.cols, surface_rows: surfaceSize.rows }
           : {}),

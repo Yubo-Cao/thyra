@@ -8,6 +8,7 @@ export type SocketData = {
   principal: Principal;
   client?: ClientContext;
   clientSession: string | null;
+  compactEvents?: boolean;
   /**
    * The tailnet listener's origin, offered in the hello to account sessions
    * on the public listener so a page on a tailnet device can move there.

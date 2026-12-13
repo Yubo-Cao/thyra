@@ -290,3 +290,16 @@ test("mic grants enforce locality and expire with their connection generation", 
   expect(h.micEvents).toEqual([]);
   expect(h.sent[2].control.code).toBe(4101);
 });
+
+test("a confirmed mic request consumes its own authorized grant without a second round trip", async () => {
+  const h = harness();
+  await h.send({
+    ...micRequest,
+    params: { ...micRequest.params, start: true },
+  });
+  const { channel } = h.sent[0].result;
+  expect(h.micEvents).toEqual([{ dictate: false }]);
+  h.micChannels.receive(h.ws, micPacket(channel, MIC_OP.start));
+  h.micChannels.receive(h.ws, micPacket(channel, MIC_OP.close));
+  expect(h.micEvents).toEqual([{ dictate: false }, "close"]);
+});

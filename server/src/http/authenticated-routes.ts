@@ -145,6 +145,7 @@ export function createAuthenticatedRouter(
           data: {
             principal,
             client: upgrade.context,
+            compactEvents: url.searchParams.get("events") === "compact",
             clientSession:
               clientSession && CLIENT_SESSION_PATTERN.test(clientSession)
                 ? clientSession

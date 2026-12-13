@@ -100,6 +100,10 @@ function terminal(ctx: ConnectionRpcContext) {
     requestIsCurrent,
     roles ? (result) => filterDisplayOwners(result, roles, scope) : undefined,
     ctx.authorization.canSizeTerminal,
+    params.prepare_mic === true &&
+      ctx.services.localConnections.has(ctx.connectionId ?? "")
+      ? () => ctx.services.remoteMic.retain()
+      : undefined,
   );
 }
 
@@ -319,7 +323,11 @@ async function remoteMicChannel(ctx: ConnectionRpcContext) {
       { dictate },
     );
   });
-  sendReply({ id, result: { channel } }, ctx.method);
+  if (
+    sendReply({ id, result: { channel } }, ctx.method) &&
+    params.start === true
+  )
+    micChannels.start(ws, channel);
 }
 
 /** Terminals, panes and presence of one connection's session. */

@@ -33,6 +33,7 @@ export function openMicSocket(
     );
   }
 
+  const immediate = hello.capabilities.remote_mic_start === true;
   let channel: number | undefined;
   let closed = false;
   const unlisten: (() => void)[] = [];
@@ -96,13 +97,23 @@ export function openMicSocket(
     .call("terminal.remote_mic", {
       terminal_id: terminalId,
       mode: dictate ? "dictate" : "agent",
+      ...(immediate ? { start: true } : {}),
     })
     .then(
       (result) => {
-        if (closed) return;
         if (!Number.isInteger(result?.channel)) return finish(1006);
+        // The user may have left the pane during authorization. Close only
+        // this take, on the very same transport that issued the request.
+        if (closed) {
+          if (immediate && link.current()) {
+            try {
+              link.send(micPacket(result.channel, MIC_OP.close));
+            } catch {}
+          }
+          return;
+        }
         channel = result.channel;
-        send(MIC_OP.start);
+        if (!immediate) send(MIC_OP.start);
       },
       (error: unknown) =>
         finish(4101, error instanceof Error ? error.message : String(error)),

@@ -6,14 +6,23 @@ type Grant = { id: number; expires: number; open: () => Stream | null };
 
 /**
  * One pending permission and one live take per authenticated bridge socket.
- * The client confirms after authorization, so cancelling while the RPC is
- * in flight cannot switch the default device or supersede another page.
+ * Older clients confirm after authorization. A confirmed press can also
+ * consume its grant immediately after the ordered reply.
  */
 export function createMicChannels() {
   const grants = new WeakMap<object, Grant>();
   const live = new WeakMap<object, { id: number; stream: Stream }>();
   let next = 0;
+  function start(socket: object, id: number) {
+    const grant = grants.get(socket);
+    if (grant?.id !== id) return;
+    grants.delete(socket);
+    if (performance.now() > grant.expires) return;
+    const stream = grant.open();
+    if (stream) live.set(socket, { id, stream });
+  }
   return {
+    start,
     grant(socket: object, open: (id: number) => Stream | null) {
       const id = ++next >>> 0;
       grants.set(socket, {
@@ -27,15 +36,7 @@ export function createMicChannels() {
       if (bytes.length < MIC_HEADER_BYTES) return;
       const op = bytes[1];
       const id = new DataView(bytes.buffer, bytes.byteOffset).getUint32(2);
-      if (op === MIC_OP.start) {
-        const grant = grants.get(socket);
-        if (grant?.id !== id) return;
-        grants.delete(socket);
-        if (performance.now() > grant.expires) return;
-        const stream = grant.open();
-        if (stream) live.set(socket, { id, stream });
-        return;
-      }
+      if (op === MIC_OP.start) return start(socket, id);
       const take = live.get(socket);
       if (take?.id !== id) return;
       if (op === MIC_OP.audio)

@@ -1,6 +1,7 @@
 import {
   isRemoteMicFrame,
   REMOTE_MIC_CLOSE,
+  REMOTE_MIC_MAX_FRAME_BYTES,
   REMOTE_MIC_SAMPLE_RATE,
   parseRemoteMicClientMessage,
   type RemoteMicServerMessage,
@@ -17,8 +18,8 @@ import type { ClaudeTranscriber, TranscriberTake } from "./claude-transcriber";
  * configured default source, so any recorder that opens the default mic
  * (Claude Code's `arecord` or native capture) hears the remote speaker. The
  * node exists only while `pw-cat` runs: when the stream ends, the previous
- * configured default is written back and `pw-cat` exits, so the desk mic
- * is the default again. A crashed bridge leaves no node behind (`pw-cat`
+ * configured default is written back. Writable viewers may keep the
+ * silent node warm between presses. A crashed bridge leaves no node behind (`pw-cat`
  * exits on end of input), only the configured name, which WirePlumber skips
  * while the node is absent.
  *
@@ -62,6 +63,7 @@ export type RemoteMicPeer = {
 
 export type RemoteMicDeps = {
   run: RemoteMicRun;
+  monitor?: (update: (line: string) => void, ended: () => void) => () => void;
   spawn: (argv: string[]) => RemoteMicPlayer;
   /** Synchronous runner for process exit, where nothing can be awaited. */
   runSync: (argv: string[]) => void;
@@ -113,6 +115,11 @@ export class PcmPacer {
     if (this.written + samples > limit) return null;
     this.written += samples;
     return bytes;
+  }
+
+  /** Do not pass a queued burst from one speaker to another. */
+  backlogged(now: number) {
+    return this.written > this.due(now) + (this.rate * PACE_INTERVAL_MS) / 1000;
   }
 
   /** Silence that keeps the lead, or null when the queue is full enough. */
@@ -221,6 +228,9 @@ type Session = {
   pacer: PcmPacer;
   timer: ReturnType<typeof setInterval> | null;
   lastAudioAt: number;
+  pending: Uint8Array | null;
+  pendingLength: number;
+  firstAudio: boolean;
   /** The configured default before this stream; undefined until read. */
   previous: string | null | undefined;
   /** Whether this stream wrote the configured default. */
@@ -234,6 +244,43 @@ export function createRemoteMic(deps: RemoteMicDeps) {
   let cachedStatus: { at: number; value: RemoteMicAvailability } | null = null;
   let active: Session | null = null;
   let stopped = false;
+  let owner: Session | null = null;
+  let viewers = 0;
+  const deadPlayers = new WeakSet<RemoteMicPlayer>();
+  let stopMonitor: (() => void) | undefined;
+  let configured: string | undefined;
+  let effective: string | undefined;
+  let changed = Promise.withResolvers<void>();
+  // No poll processes on the warm path. On EOF, unrecognized removals or
+  // hosts without a line-buffered monitor, fall back to fresh reads.
+  function resetMonitor() {
+    stopMonitor?.();
+    stopMonitor = undefined;
+    configured = effective = undefined;
+    changed.resolve();
+    changed = Promise.withResolvers<void>();
+  }
+
+  function watchDefaults() {
+    if (stopMonitor || !deps.monitor) return;
+    try {
+      stopMonitor = deps.monitor((line) => {
+        if (line.startsWith("remove:") || line.startsWith("delete")) {
+          configured = effective = undefined;
+        } else if (line.startsWith("update: id:0 ")) {
+          if (line.includes("key:'" + CONFIGURED_KEY + "'"))
+            configured = parseMetadataValue(line, CONFIGURED_KEY) ?? undefined;
+          else if (line.includes("key:'" + DEFAULT_KEY + "'"))
+            effective = parseMetadataValue(line, DEFAULT_KEY) ?? undefined;
+          else return;
+        } else return;
+        changed.resolve();
+        changed = Promise.withResolvers<void>();
+      }, resetMonitor);
+    } catch {
+      /* pw-metadata without stdbuf still works */
+    }
+  }
   let standby: {
     player: RemoteMicPlayer;
     pacer: PcmPacer;
@@ -242,6 +289,8 @@ export function createRemoteMic(deps: RemoteMicDeps) {
   // A timer can expire even while setup is waiting for the transcriber
   // or metadata. A replacement must not share the retiring node's name.
   let retiring = Promise.resolve();
+  let retiringPlayer: RemoteMicPlayer | null = null;
+  const cleanups = new Set<Promise<void>>();
   // Setup and teardown of successive streams run in order, so a new stream
   // reads the default its predecessor restored.
   let chain: Promise<void> = Promise.resolve();
@@ -282,7 +331,10 @@ export function createRemoteMic(deps: RemoteMicDeps) {
         available: false,
         reason: `The host has no ${missing.join(" or ")} (PipeWire tools).`,
       };
-    if (cachedStatus && now() - cachedStatus.at < STATUS_TTL_MS)
+    if (
+      cachedStatus &&
+      (now() - cachedStatus.at < STATUS_TTL_MS || (configured && effective))
+    )
       return cachedStatus.value;
     let value: RemoteMicAvailability;
     try {
@@ -321,6 +373,16 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     }
   }
 
+  function pcm(session: Session, bytes: Uint8Array) {
+    const audio = session.pacer.push(bytes, now());
+    if (!audio) return;
+    write(session, audio);
+    if (session.firstAudio) {
+      logger.debug("mic first PCM");
+      session.firstAudio = false;
+    }
+  }
+
   function fail(session: Session, error: unknown) {
     if (session.state === "closed") return;
     const message = error instanceof Error ? error.message : String(error);
@@ -341,7 +403,9 @@ export function createRemoteMic(deps: RemoteMicDeps) {
   }
 
   function teardown(session: Session): Promise<void> {
+    if (session.teardown) return session.teardown;
     session.state = "closed";
+    session.pending = null;
     session.cancelled.resolve();
     const take = session.take;
     session.take = null;
@@ -349,37 +413,85 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     if (active === session) active = null;
     if (session.timer) clearInterval(session.timer);
     session.timer = null;
-    session.teardown ??= serial(async () => {
+    const release = serial(async () => {
       // Setup may have started the clock after the socket closed.
       if (session.timer) clearInterval(session.timer);
       session.timer = null;
+      const player = session.player;
+      session.player = null;
+      const reusable = player && !stopped && !deadPlayers.has(player);
+      // A direct handoff can keep both the device and the original restore
+      // value. The successor owns restoration even if cancelled immediately.
+      if (
+        reusable &&
+        active &&
+        !active.dictate &&
+        !session.pacer.backlogged(now()) &&
+        session.switched &&
+        metadataNodeName(configured ?? null) === REMOTE_MIC_SOURCE &&
+        metadataNodeName(effective ?? null) === REMOTE_MIC_SOURCE
+      ) {
+        active.previous = session.previous;
+        active.switched = true;
+        session.switched = false;
+        owner = active;
+        park(player, session.pacer);
+        return;
+      }
+      let restored = false;
       try {
-        await restoreDefault(session);
+        restored = await restoreDefault(session);
       } catch (error) {
         logger.warn("host microphone could not restore the default source", {
           error: error instanceof Error ? error.message : String(error),
         });
       }
-      const player = session.player;
-      session.player = null;
-      if (player) await stopPlayer(player);
-      await session.collecting?.catch(() => undefined);
-      logger.info("host microphone stopped");
+      if (owner === session) owner = null;
+      if (player) {
+        if (
+          restored &&
+          reusable &&
+          !stopped &&
+          (viewers || active) &&
+          session.previous &&
+          metadataNodeName(session.previous)
+        )
+          park(player, session.pacer);
+        else retire(player);
+      }
+      if (!standby && !active) resetMonitor();
+      logger.info("host microphone stopped", { standby: !!standby, viewers });
     });
+    // Neither a slow stdin drain nor the old editor handoff owns the
+    // default-source lock. A new press only needs exclusive node ownership.
+    const done = release.then(async () => {
+      await Promise.all([retiring, session.collecting?.catch(() => undefined)]);
+    });
+    session.teardown = done;
+    cleanups.add(done);
+    void done.finally(() => cleanups.delete(done));
     return session.teardown;
   }
 
   async function restoreDefault(session: Session) {
-    if (!session.switched) return;
-    session.switched = false;
+    if (!session.switched) return false;
     // Leave a default someone chose while the stream ran.
     const current = metadataNodeName(await readMetadata(CONFIGURED_KEY));
-    if (current !== REMOTE_MIC_SOURCE) return;
+    if (current !== REMOTE_MIC_SOURCE) return false;
+    configured = effective = undefined;
     await runChecked(
       session.previous
         ? writeMetadataArgv(CONFIGURED_KEY, session.previous)
         : deleteMetadataArgv(CONFIGURED_KEY),
     );
+    return true;
+  }
+
+  function retire(player: RemoteMicPlayer) {
+    retiringPlayer = player;
+    retiring = stopPlayer(player).finally(() => {
+      if (retiringPlayer === player) retiringPlayer = null;
+    });
   }
 
   async function stopPlayer(player: RemoteMicPlayer) {
@@ -413,8 +525,49 @@ export function createRemoteMic(deps: RemoteMicDeps) {
     const output = takeStandby();
     // pw-cat can be blocked reading the pipe. Stop feeding it, close
     // stdin and reap it just as we do for a completed recording.
-    if (output) retiring = stopPlayer(output.player);
+    if (output) retire(output.player);
+    if (!active) resetMonitor();
     return retiring;
+  }
+
+  function spawnPlayer() {
+    const player = deps.spawn(playerCommand());
+    // One listener per process, including when the same player is used for
+    // many takes. No closed peers are retained by the exit promise.
+    void player.exited.then((code) => {
+      deadPlayers.add(player);
+      if (standby?.player === player) {
+        takeStandby();
+        if (!active) resetMonitor();
+      }
+      if (active?.player === player) {
+        active.player = null;
+        fail(active, new Error(`pw-cat exited (${code})`));
+      }
+    });
+    return player;
+  }
+
+  function park(player: RemoteMicPlayer, pacer: PcmPacer) {
+    if (deadPlayers.has(player)) return;
+    let last = now();
+    let until = last + STANDBY_MS;
+    const timer = setInterval(() => {
+      const time = now();
+      if (time - last > 1000 || (!viewers && time >= until)) {
+        void discardStandby();
+        return;
+      }
+      last = time;
+      if (viewers) until = time + STANDBY_MS;
+      try {
+        const silence = pacer.tick(time);
+        if (silence) player.write(silence);
+      } catch {
+        void discardStandby();
+      }
+    }, PACE_INTERVAL_MS);
+    standby = { player, pacer, timer };
   }
 
   async function prepare(dictate: boolean) {
@@ -449,25 +602,10 @@ export function createRemoteMic(deps: RemoteMicDeps) {
         stopped
       )
         return;
-      const player = deps.spawn(playerCommand());
+      watchDefaults();
+      const player = spawnPlayer();
       const pacer = new PcmPacer();
-      const until = now() + STANDBY_MS;
-      const timer = setInterval(() => {
-        if (now() >= until) {
-          discardStandby();
-          return;
-        }
-        try {
-          const silence = pacer.tick(now());
-          if (silence) player.write(silence);
-        } catch {
-          discardStandby();
-        }
-      }, PACE_INTERVAL_MS);
-      standby = { player, pacer, timer };
-      void player.exited.then(() => {
-        if (standby?.player === player) takeStandby();
-      });
+      park(player, pacer);
       try {
         player.write(pacer.start(now()));
       } catch (error) {
@@ -494,23 +632,31 @@ export function createRemoteMic(deps: RemoteMicDeps) {
       ]);
       if (closed()) return;
     }
-    const previous = await readMetadata(CONFIGURED_KEY);
-    if (closed()) return;
-    // A name left by a crashed bridge is not worth restoring.
-    session.previous =
-      metadataNodeName(previous) === REMOTE_MIC_SOURCE ? null : previous;
+    if (!session.switched) {
+      const previous = configured ?? (await readMetadata(CONFIGURED_KEY));
+      if (closed()) return;
+      // A name left by a crashed bridge is not worth restoring.
+      session.previous =
+        metadataNodeName(previous) === REMOTE_MIC_SOURCE ? null : previous;
+    }
+    // A completed take can drain in standby. If the next speaker arrives
+    // in the middle of a burst, discard that audio before switching.
+    if (standby?.pacer.backlogged(now())) void discardStandby();
     const warm = takeStandby();
     if (!warm) {
+      // Never wait out the graceful drain deadline on a new press.
+      if (retiringPlayer) {
+        try {
+          retiringPlayer.kill();
+        } catch {}
+      }
       await retiring;
       if (closed()) return;
     }
-    const player = warm?.player ?? deps.spawn(playerCommand());
+    watchDefaults();
+    const player = warm?.player ?? spawnPlayer();
     session.player = player;
     if (warm) session.pacer = warm.pacer;
-    void player.exited.then((code) => {
-      if (session.player === player && session.state !== "closed")
-        fail(session, new Error(`pw-cat exited (${code})`));
-    });
     if (!warm) write(session, session.pacer.start(now()));
     if (closed()) return;
     session.timer = setInterval(() => {
@@ -524,23 +670,38 @@ export function createRemoteMic(deps: RemoteMicDeps) {
       }
       write(session, session.pacer.tick(now()));
     }, PACE_INTERVAL_MS);
-    session.switched = true;
-    await runChecked(
-      writeMetadataArgv(CONFIGURED_KEY, sourceValue(REMOTE_MIC_SOURCE)),
-    );
+    logger.debug("mic player primed", { warm: !!warm });
+    if (!session.switched) {
+      session.switched = true;
+      owner = session;
+      await runChecked(
+        writeMetadataArgv(CONFIGURED_KEY, sourceValue(REMOTE_MIC_SOURCE)),
+      );
+    }
     // Recorders open the effective default, which WirePlumber moves to the
     // node once it appears.
     const deadline = now() + DEFAULT_SWITCH_TIMEOUT_MS;
     while (
-      metadataNodeName(await readMetadata(DEFAULT_KEY)) !== REMOTE_MIC_SOURCE
+      metadataNodeName(effective ?? (await readMetadata(DEFAULT_KEY))) !==
+      REMOTE_MIC_SOURCE
     ) {
       if (closed()) return;
       if (now() > deadline)
         throw new Error(
           "PipeWire did not make the host microphone the default source",
         );
-      await new Promise((resolve) => setTimeout(resolve, DEFAULT_POLL_MS));
+      const wake = Promise.withResolvers<void>();
+      const timer = setTimeout(wake.resolve, DEFAULT_POLL_MS);
+      await Promise.race([
+        wake.promise,
+        changed.promise,
+        session.cancelled.promise,
+      ]);
+      clearTimeout(timer);
+      if (metadataNodeName(effective ?? null) !== REMOTE_MIC_SOURCE)
+        effective = undefined;
     }
+    logger.debug("mic default switched");
     if (closed()) return;
     if (session.dictate) {
       if (!deps.transcriber) throw new Error("dictation is not available");
@@ -573,10 +734,26 @@ export function createRemoteMic(deps: RemoteMicDeps) {
 
   return {
     status: availability,
+    retain() {
+      viewers++;
+      void prepare(false).catch((error) =>
+        logger.debug("mic warmup failed", { error: String(error) }),
+      );
+      return () => {
+        viewers--;
+      };
+    },
     prepare,
 
     /** Start a stream for a page; the previous page's stream ends. */
     open(peer: RemoteMicPeer, options: { dictate?: boolean } = {}) {
+      logger.debug("mic start received");
+
+      // Also interrupt a graceful drain that a concurrent prepare is
+      // waiting for. Only the exit notification permits a new node.
+      try {
+        retiringPlayer?.kill();
+      } catch {}
       const previous = active;
       const session: Session = {
         peer,
@@ -589,6 +766,9 @@ export function createRemoteMic(deps: RemoteMicDeps) {
         pacer: new PcmPacer(),
         timer: null,
         lastAudioAt: now(),
+        pending: null,
+        pendingLength: 0,
+        firstAudio: true,
         previous: undefined,
         switched: false,
         teardown: null,
@@ -605,6 +785,11 @@ export function createRemoteMic(deps: RemoteMicDeps) {
           if (session.state !== "starting") return;
           session.state = "streaming";
           session.lastAudioAt = now();
+          if (session.pending) {
+            pcm(session, session.pending.subarray(0, session.pendingLength));
+            session.pending = null;
+            if (!session.player) return;
+          }
           logger.info("host microphone started", { source: REMOTE_MIC_SOURCE });
           send(session, { type: "ready", source: REMOTE_MIC_SOURCE });
         },
@@ -614,14 +799,24 @@ export function createRemoteMic(deps: RemoteMicDeps) {
         /** A binary frame from the page. */
         audio(bytes: Uint8Array) {
           // A dictation keeps listening until the transcript is taken.
-          if (session.state !== "streaming" && session.state !== "finishing")
-            return;
+          if (session.state === "closed") return;
           if (!isRemoteMicFrame(bytes.byteLength)) {
             fail(session, new Error("invalid audio frame"));
             return;
           }
           session.lastAudioAt = now();
-          write(session, session.pacer.push(bytes, now()));
+          if (session.state === "starting") {
+            // The socket's view may be reused after the callback. Bound
+            // retained PCM by bytes even for tiny, adversarial packets.
+            if (
+              session.pendingLength + bytes.length >
+              REMOTE_MIC_MAX_FRAME_BYTES
+            )
+              return;
+            session.pending ??= new Uint8Array(REMOTE_MIC_MAX_FRAME_BYTES);
+            session.pending.set(bytes, session.pendingLength);
+            session.pendingLength += bytes.length;
+          } else pcm(session, bytes);
         },
         /** A text frame from the page. */
         control(text: string) {
@@ -639,17 +834,19 @@ export function createRemoteMic(deps: RemoteMicDeps) {
       deps.transcriber?.stop();
       if (active)
         void end(active, REMOTE_MIC_CLOSE.shutdown, "Thyra is stopping");
-      await Promise.all([discardStandby(), chain]);
+      await Promise.all([discardStandby(), chain, ...cleanups]);
+      resetMonitor();
     },
 
     /** Best-effort restore at process exit, where nothing can be awaited. */
     stopSync() {
+      resetMonitor();
       stopped = true;
       try {
         takeStandby()?.player.kill();
       } catch {}
       deps.transcriber?.stop();
-      const session = active;
+      const session = owner ?? active;
       if (!session) return;
       session.state = "closed";
       active = null;
@@ -684,6 +881,32 @@ export function createHostRemoteMic(
     platform: process.platform,
     env: process.env,
     which: (command) => Bun.which(command),
+    monitor(update, ended) {
+      const proc = Bun.spawn(
+        ["stdbuf", "-oL", "pw-metadata", "-m", "-n", "default", "0"],
+        { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+      );
+      let closed = false;
+      void (async () => {
+        const decoder = new TextDecoder();
+        let pending = "";
+        for await (const bytes of proc.stdout) {
+          if (closed) return;
+          pending += decoder.decode(bytes, { stream: true });
+          const lines = pending.split("\n");
+          pending = lines.pop()!;
+          for (const line of lines) update(line);
+        }
+      })()
+        .catch(() => {})
+        .finally(() => {
+          if (!closed) ended();
+        });
+      return () => {
+        closed = true;
+        proc.kill();
+      };
+    },
     run: async (argv) => {
       const proc = Bun.spawn(argv, {
         stdin: "ignore",

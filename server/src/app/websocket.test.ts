@@ -52,7 +52,12 @@ function harness(
           `web-${session}`,
       },
     } as never,
-    connections: { connectionManager: { defaultId: () => "local" } } as never,
+    connections: {
+      connectionManager: {
+        defaultId: () => "local",
+        readyRuntimeLease: () => ({ generation: 7 }),
+      },
+    } as never,
     vscodeProxy: {
       prewarm: async () => {},
       openSocket: () => ({
@@ -140,6 +145,7 @@ test("the hello names the terminal protocol capabilities", () => {
   const { sent } = open("page");
   expect(sent[0]).toMatchObject({
     hello: true,
+    default_connection_generation: 7,
     capabilities: {
       connection_id: true,
       terminal_input_pipeline: true,

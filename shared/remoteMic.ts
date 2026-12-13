@@ -7,8 +7,8 @@
  * little-endian PCM, any whole number of samples up to `MAX_FRAME_BYTES`.
  * Closing the channel or socket ends the stream.
  *
- * Bridge to browser: JSON text frames (`RemoteMicServerMessage`). Audio is
- * dropped until `ready`, which the bridge sends once the virtual source is
+ * Bridge to browser: JSON text frames (`RemoteMicServerMessage`). Early PCM is
+ * buffered for up to one second until `ready`, which the bridge sends once the virtual source is
  * the host's default; the browser holds the agent's voice key only then.
  *
  * Dictation (`mode=dictate` in the query) is for panes whose agent has no

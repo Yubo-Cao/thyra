@@ -259,10 +259,23 @@ export interface Methods {
       follow?: boolean;
       host_theme?: HostTheme;
       frame_delta?: boolean;
+      /** Last applied row frame retained for this terminal. A miss repaints in full. */
+      resume_seq?: Integer;
+      /** Keep a silent player ready while attached to a writable local pane. */
+      prepare_mic?: boolean;
       encoding?: StreamEncoding;
       min_frame_interval_ms?: FrameInterval;
     };
     result: { ok: boolean; endpoint: EndpointWelcome | null };
+  };
+  /** Grant a host mic channel. With remote_mic_start, start after authorization in the same request. */
+  "terminal.remote_mic": {
+    params: {
+      terminal_id: string;
+      mode?: "agent" | "dictate";
+      start?: boolean;
+    };
+    result: { channel: Integer };
   };
   /** Release this viewer's attachment. Omitting terminal_id selects its most recent attachment. */
   "terminal.detach": { params: TerminalTarget; result: Ok };
