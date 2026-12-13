@@ -25,7 +25,7 @@ struct TerminalDetail: View {
                 VStack(spacing: 0) {
                     if !compact { strip }
                     if compact {
-                        TabView(selection: Binding(get: { model.selected ?? current.id }, set: { model.select($0) })) {
+                        TabView(selection: Binding(get: { model.selected ?? current.id }, set: { if model.selected != $0 { model.select($0) } })) {
                             ForEach(model.tabs) { tab in
                                 TerminalPage(tab: tab, model: model, visible: tab.id == model.selected,
                                              scheme: windowScheme).tag(tab.id)
@@ -58,7 +58,8 @@ struct TerminalDetail: View {
                                         ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
                                 )
                                 .frame(width: 7, height: 7)
-                                Text(current.status ?? "Connected").fontWeight(.medium)
+                                Text(current.status ?? (current.controlsPane ? "Controlled here" : "Connected"))
+                                    .fontWeight(.medium)
                                 Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
                                 if let activity = current.agent, activity != "unknown" { Text(activity) }
                             }
@@ -72,6 +73,7 @@ struct TerminalDetail: View {
                         }
                         Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                         Menu {
+                            PaneModeActions(model: model, tab: current)
                             Button("New Session", systemImage: "plus") { model.panel = .picker }
                             Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
                             Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
@@ -138,6 +140,7 @@ struct TerminalDetail: View {
                             return NSItemProvider(object: activity)
                         }
                         .contextMenu {
+                            PaneModeActions(model: model, tab: tab)
                             Button("Move to New Window", systemImage: "macwindow.badge.plus") {
                                 openWindow(value: tab.id)
                             }
@@ -155,6 +158,28 @@ struct TerminalDetail: View {
     }
 }
 
+struct PaneModeActions: View {
+    let model: AppEnvironment
+    let tab: OpenTerminal
+
+    var body: some View {
+        if tab.session.backend is ThyraSession && !tab.ended {
+            Section(tab.controlsPane ? "Controlled here" : "Viewing - sized by another device") {
+                if !tab.controlsPane {
+                    Button("Take control", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        tab.chooseMode(.control)
+                        if model.selected != tab.id || !model.showTerminal { model.select(tab.id) }
+                    }
+                }
+                Toggle("View Mode", isOn: Binding(
+                    get: { tab.paneMode == .view },
+                    set: { tab.chooseMode($0 ? .view : .control) }
+                ))
+            }
+        }
+    }
+}
+
 private struct TerminalPage: View {
     let tab: OpenTerminal
     let model: AppEnvironment
@@ -164,7 +189,23 @@ private struct TerminalPage: View {
         if visible {
             PersistentSurface(tab: tab, model: model, scheme: scheme).accessibilityIdentifier("terminal.surface")
                 .overlay(alignment: .top) {
-                    if tab.session.backend is ThyraSession { VoiceIndicator(tab: tab) }
+                    if tab.session.backend is ThyraSession {
+                        VStack(spacing: 4) {
+                            VoiceIndicator(tab: tab)
+                            if !tab.controlsPane && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
+                                HStack(spacing: 10) {
+                                    Text("Viewing - sized by another device")
+                                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                                    Button("Take control") { tab.chooseMode(.control) }
+                                        .font(.subheadline.weight(.semibold))
+                                        .accessibilityIdentifier("pane.takeControl")
+                                }
+                                .padding(.horizontal, 14).frame(minHeight: 44)
+                                .background(.regularMaterial, in: Capsule())
+                                .padding(.horizontal, 8)
+                            }
+                        }
+                    }
                 }
         } else {
             Color.terminalPaper
@@ -235,7 +276,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             if let tab { model?.openTerminalLink(url, in: tab) }
         }
         surface.hapticBell = model.settings.value.hapticBell
-        surface.isFollowingPane = tab.followingPane
+        surface.isFollowingPane = !tab.controlsPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
         }
@@ -245,6 +286,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             ?? TerminalViewController(session: tab.session, appearance: appearance)
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
+            controller.remotePaneSize = tab.remotePaneSize
+            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
             let voice = VoiceButton(tab: tab)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()

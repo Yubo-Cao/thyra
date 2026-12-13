@@ -163,7 +163,7 @@ final class SmokeUITests: XCTestCase {
         let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
         XCTAssertTrue(pane.waitForExistence(timeout: 15))
         pane.tap()
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         showKeyboard(app)
         app.typeText(#"stty raw -echo; printf '\033[?25l\033[?1002h\033[?1006h\r\nRAW%s' READY; x=$(dd bs=1 count=6 2>/dev/null|od -An -tx1|tr -s ' '); stty sane; printf '\033[?1002l\033[?1006l\033[?25h\r\n%s' "$x"; read answer"# + "\n")
         waitForRow("RAWREADY", in: app)
@@ -178,6 +178,29 @@ final class SmokeUITests: XCTestCase {
         app.typeKey("c", modifierFlags: .control)
         waitForRow("6f 6b 0d 03 04 03", in: app)
         app.typeText("\n")
+    }
+
+    func testViewModeAndTakeControl() throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}],"defaultPaneMode":"view"}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        let take = app.buttons["pane.takeControl"]
+        XCTAssertTrue(take.waitForExistence(timeout: 8))
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "View Mode"
+        shot.lifetime = .keepAlways
+        add(shot)
+        take.tap()
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        app.buttons["Session Actions"].tap()
+        app.descendants(matching: .any)["View Mode"].firstMatch.tap()
+        XCTAssertTrue(take.waitForExistence(timeout: 8))
     }
 
     func testPaneMicrophone() async throws {

@@ -30,8 +30,14 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   (Thyra) receive keys through `terminal.key` so Ctrl+/ arrives as Ctrl+/; others get `KeyEncoder` bytes.
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
   enabled bracketed paste.
-- Resizing: the view computes `TerminalSize` from its bounds and calls `resize`. Thyra panes may be sized by
-  the server; then the local view letterboxes rather than forcing a size (follow the Windows client).
+- The view measures its local `TerminalSize` independently of the remote frame. A Thyra pane opens in
+  Control by default. The visible foreground tab can take the display on open, focus or typing. Only the
+  owner sends resizes. A server handoff reapplies the latest measured size without another take.
+- View keeps a preserve-size attachment and permits typing. Pan and pinch operate on the remote grid.
+  Set the default in Settings or change an open pane from Session Actions or its tab menu. Switching to
+  View, closing the tab or backgrounding the scene releases its display.
+- A direct tap first focuses an unfocused terminal, including mouse-tracking programs. With focus,
+  a tap can also send a mouse click. Recording and transcript delivery preserve the pane display.
 
 ## Extension points
 

@@ -88,6 +88,7 @@ struct Sidebar: View {
                             }
                         }
                         .foregroundStyle(model.selected == tab.id ? Color.terminalAccent : .primary)
+                        .contextMenu { PaneModeActions(model: model, tab: tab) }
                         .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
                     }
                 }

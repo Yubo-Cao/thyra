@@ -4,6 +4,7 @@ import Foundation
 import Observation
 import SessionKit
 import TerminalKit
+import ThyraKit
 
 struct AppSettings: Codable, Equatable {
     private static let oldSeeds = [
@@ -55,11 +56,12 @@ struct AppSettings: Codable, Equatable {
 
     var keybindings = AppCommand.bindings
     var prefix = "ctrl+opt+cmd"
+    var defaultPaneMode = ThyraSession.DisplayMode.control
     var keepAwake = true
     var hapticBell = true
     init() {}
 
-    enum CodingKeys: String, CodingKey { case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell }
+    enum CodingKeys: String, CodingKey { case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell, defaultPaneMode }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         servers = try values.decodeIfPresent([ServerEntry].self, forKey: .servers)?.map(\.value) ?? servers
@@ -103,6 +105,7 @@ struct AppSettings: Codable, Equatable {
         if keybindings["search"] == "cmd+k" && keybindings["clear"] == "cmd+k" {
             keybindings["search"] = AppCommand.bindings["search"]
         }
+        defaultPaneMode = try values.decodeIfPresent(ThyraSession.DisplayMode.self, forKey: .defaultPaneMode) ?? .control
         hapticBell = try values.decodeIfPresent(Bool.self, forKey: .hapticBell) ?? hapticBell
         prefix = try values.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
         keepAwake = try values.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? keepAwake

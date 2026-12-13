@@ -402,3 +402,28 @@ private actor ViewportRecorder: TerminalSession {
     #expect((0.24...0.27).contains(output.max() ?? 0))
     #expect((-0.27 ... -0.24).contains(output.min() ?? 0))
 }
+
+@Test func paneModeDefaultsToControlAndPersists() throws {
+    #expect(try decode("{}").defaultPaneMode == .control)
+    let view = try decode(#"{"defaultPaneMode":"view"}"#)
+    #expect(view.defaultPaneMode == .view)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(view)) == view)
+}
+
+#if DEBUG
+    @MainActor @Test func restoredPaneKeepsItsModeWhenTheDefaultChanges() throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let store = SettingsStore(file: file, seed: Data(#"{"servers":[],"defaultPaneMode":"view"}"#.utf8))
+        let first = AppEnvironment(settings: store, fake: true)
+        first.open(.init(kind: .thyra, target: "t", title: "Pane"))
+        let tab = try #require(first.current)
+        #expect(tab.paneMode == .view)
+        tab.chooseMode(.control)
+        let archive = try JSONDecoder().decode(WindowArchive.self, from: JSONEncoder().encode(first.archive))
+        let restored = AppEnvironment(settings: store, fake: true)
+        restored.restore(archive)
+        #expect(restored.current?.paneMode == .control)
+        #expect(store.value.defaultPaneMode == .view)
+    }
+#endif

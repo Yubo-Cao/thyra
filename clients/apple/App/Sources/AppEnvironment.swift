@@ -31,6 +31,7 @@ struct WindowArchive: Codable, Equatable {
     struct Entry: Codable, Equatable {
         var descriptor: SessionDescriptor
         var id: UUID
+        var paneMode: ThyraSession.DisplayMode?
     }
     var tabs: [Entry]
     var selected: UUID?
@@ -43,7 +44,9 @@ final class OpenTerminal: Identifiable {
     var title: String
     var status: String?
     var ended = false
-    var followingPane = true
+    private(set) var paneMode: ThyraSession.DisplayMode
+    private(set) var controlsPane = false
+    private(set) var remotePaneSize: TerminalSize?
     @ObservationIgnored private var presenter: UUID?
     @ObservationIgnored private var presentationRevision = 0
     let recorder = PaneRecorder()
@@ -51,7 +54,8 @@ final class OpenTerminal: Identifiable {
     var agent: String?
     @ObservationIgnored var controller: UIViewController?
 
-    init(_ backend: any TerminalSession, id: UUID = UUID()) {
+    init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control) {
+        self.paneMode = paneMode
         self.id = id
         session = WindowSession(backend)
         title = backend.descriptor.title
@@ -60,7 +64,14 @@ final class OpenTerminal: Identifiable {
         if let pane = backend as? ThyraSession {
             Task { [weak self] in
                 await pane.setVoiceAgentHandler { [weak self] agent in self?.voiceAgent = agent }
-                await pane.setFollowHandler { [weak self] following in self?.followingPane = following }
+                await pane.setFrameSizeHandler { [weak self] size in
+                    self?.remotePaneSize = size
+                    (self?.controller as? TerminalViewController)?.remotePaneSize = size
+                }
+                await pane.setControlHandler { [weak self] controls in
+                    guard let self else { return }
+                    controlsPane = controls && presenter != nil && self.paneMode == .control
+                }
             }
         }
     }
@@ -70,9 +81,29 @@ final class OpenTerminal: Identifiable {
     func present(_ visible: Bool, from host: UUID) {
         guard session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
         presenter = visible ? host : nil
+        applyPresentation()
+    }
+
+    func chooseMode(_ mode: ThyraSession.DisplayMode) {
+        if mode == paneMode {
+            if mode == .control { focusPane() }
+            return
+        }
+        paneMode = mode
+        applyPresentation()
+    }
+
+    func focusPane() {
+        guard presenter != nil, paneMode == .control, !controlsPane, let pane = session.backend as? ThyraSession else { return }
+        Task { await pane.focus() }
+    }
+
+    private func applyPresentation() {
+        let visible = presenter != nil
+        if !visible || paneMode == .view { controlsPane = false }
         presentationRevision += 1
         let revision = presentationRevision
-        Task { [session] in await session.present(visible, revision: revision) }
+        Task { [session, paneMode] in await session.present(visible, mode: paneMode, revision: revision) }
     }
 
     func receive(_ event: SessionEvent) {
@@ -106,6 +137,7 @@ actor WindowSession: TerminalSession {
     private var closed = false
     private var ready = false
     private var presented = false
+    private var mode = ThyraSession.DisplayMode.control
     private var presentationRevision = 0
     init(_ backend: any TerminalSession) { self.backend = backend }
     /// A preserve-size viewer can receive its initial paint while UIKit
@@ -127,7 +159,7 @@ actor WindowSession: TerminalSession {
                 // Replace the speculative 80x24 grid before taking a display.
                 await pane.resize(size)
                 ready = true
-                await pane.setActive(presented)
+                await pane.setActive(presented, mode: mode)
             } else { ready = true }
         } catch {
             startup = nil
@@ -148,11 +180,12 @@ actor WindowSession: TerminalSession {
         self.size = size
         await backend.resize(size)
     }
-    func present(_ visible: Bool, revision: Int) async {
+    func present(_ visible: Bool, mode: ThyraSession.DisplayMode, revision: Int) async {
         guard !closed, revision > presentationRevision else { return }
         presentationRevision = revision
         presented = visible
-        if ready, let pane = backend as? ThyraSession { await pane.setActive(visible) }
+        self.mode = mode
+        if ready, let pane = backend as? ThyraSession { await pane.setActive(visible, mode: mode) }
     }
     func foreground() async {
         if ready, !(backend is ThyraSession), let size { await backend.resize(size) }
@@ -242,7 +275,10 @@ final class AppEnvironment {
     private var connectedProfiles: [UUID: ThyraServerProfile] = [:]
     var current: OpenTerminal? { tabs.first { $0.id == selected } }
     var archive: WindowArchive {
-        WindowArchive(tabs: tabs.map { .init(descriptor: $0.session.descriptor, id: $0.id) }, selected: selected)
+        WindowArchive(tabs: tabs.map {
+            .init(descriptor: $0.session.descriptor, id: $0.id,
+                  paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil)
+        }, selected: selected)
     }
 
     init(settings: SettingsStore, fake: Bool = false, portPool: PortPool = PortPool()) {
@@ -293,9 +329,11 @@ final class AppEnvironment {
         }
         for server in settings.value.servers { _ = workspace(server) }
     }
-    func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true) {
+    func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true,
+              paneMode: ThyraSession.DisplayMode? = nil) {
         do {
-            let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id)
+            let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
+                                   paneMode: paneMode ?? settings.value.defaultPaneMode)
             if prepare, tab.session.backend is ThyraSession {
                 Task { await tab.session.prepareViewer() }
             }
@@ -306,6 +344,7 @@ final class AppEnvironment {
     }
     func select(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
+        if selected == id { current?.focusPane() }
         selected = id
         showTerminal = true
     }
@@ -329,7 +368,7 @@ final class AppEnvironment {
                let primary = AppSettings.seededServers.first, settings.value.servers.contains(primary) {
                 descriptor.profileID = primary.id
             }
-            open(descriptor, id: entry.id, prepare: false)
+            open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode)
         }
         if let selected = archive.selected { select(selected) }
     }
