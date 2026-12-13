@@ -1,6 +1,7 @@
 import SessionKit
 import SwiftUI
 import XCTest
+import TerminalKit
 @testable import Thyra
 @testable import ThyraKit
 
@@ -47,6 +48,30 @@ final class WindowGridTests: XCTestCase {
             model.foreground(true)
             try await waitForOwnership(true)
             let initial = try await Self.waitForWidth(updates)
+            let screen = try XCTUnwrap(tab.controller as? TerminalViewController)
+            screen.focusKeyboard()
+            XCTAssertTrue(screen.hasKeyboardFocus)
+            try await tree.createTab(workspaceID: workspace.id)
+            let other = try XCTUnwrap(tree.workspaces.first { $0.id == workspace.id }?.tabs.last?.panes.first)
+            XCTAssertNotEqual(other.id, pane.id)
+            model.showPane(other, on: server)
+            let transient = try XCTUnwrap(model.current)
+            let start = ContinuousClock.now
+            while transient.controller == nil && start.duration(to: .now) < .seconds(2) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(transient.controller === screen)
+            XCTAssertTrue(screen.hasKeyboardFocus)
+            XCTAssertTrue(transient.awaitingControl)
+            model.select(tab.id)
+            try await Task.sleep(for: .milliseconds(450))
+            XCTAssertTrue(tab.controller === screen)
+            XCTAssertTrue(screen.hasKeyboardFocus)
+            XCTAssertTrue(tab.controlsPane)
+            XCTAssertFalse(transient.controlsPane)
+            XCTAssertFalse(transient.awaitingControl)
+            try await waitForOwnership(true)
+            screen.view.endEditing(true)
             model.perform("larger")
             let enlarged = try await Self.waitForWidth(updates, below: initial)
             XCTAssertLessThan(enlarged, initial)

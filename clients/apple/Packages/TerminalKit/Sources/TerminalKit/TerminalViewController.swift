@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import GameController
+import os
 import SessionKit
 import SwiftTerm
 import UIKit
@@ -54,6 +55,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private let badge = UIStackView()
     private let status = UILabel()
     private let reconnect = UIButton(type: .system)
+    private var paneBinding: PaneBinding?
     private var connection: SessionConnection?
     private var resizeTask: Task<Void, Never>?
     private var lastSize: TerminalSize?
@@ -250,6 +252,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
         guard connection != nil else {
             lastSize = size
+            if let paneBinding {
+                paneBinding.writer.bind(grid.feedSender)
+                connection = paneBinding.connect(size: size)
+                return
+            }
             var fit: (@MainActor @Sendable (PaneExtent) -> Bool)?
             if let viewport {
                 fit = { [weak viewport] extent in
@@ -289,6 +296,45 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if appearance != value { appearance = value }
     }
 
+    /// Switch a server-rendered pane without moving the UITextInput out of
+    /// its window. SSH and local sessions keep their own VT history.
+    public func showPane(_ binding: PaneBinding) {
+        guard binding !== paneBinding else { return }
+        let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
+        let interval = log.beginInterval("Switch pane", id: log.makeSignpostID())
+        defer { log.endInterval("Switch pane", interval) }
+        binding.host?.leavePane()
+        leavePane()
+        paneBinding = binding
+        binding.host = self
+        session = binding.session
+        exited = false
+        badge.isHidden = true
+        viewIfLoaded?.setNeedsLayout()
+    }
+
+    private func leavePane() {
+        guard let paneBinding else { return }
+        cancelScroll()
+        gestures?.leavePane()
+        resizeTask?.cancel()
+        pendingSize = nil
+        lastSize = nil
+        grid?.cancelRepeat()
+        grid?.accessory?.resetModifiers()
+        if grid?.markedTextRange != nil { grid?.setMarkedText(nil, selectedRange: .init(location: 0, length: 0)) }
+        grid?.clearSelection()
+        paneBinding.writer.bind(nil)
+        paneBinding.host = nil
+        self.paneBinding = nil
+        connection = nil
+        grid?.feedSender.resetScreen()
+        viewport?.fit(PaneExtent())
+    }
+
+    public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
+    public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
+
     public func replaceSession(_ replacement: any TerminalSession) {
         guard session !== replacement else { return }
         let focused = grid?.isFirstResponder == true
@@ -306,6 +352,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func detach() {
+        leavePane()
         cancelScroll()
         resizeTask?.cancel()
         pendingSize = nil
@@ -323,6 +370,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     isolated deinit {
+        leavePane()
         resizeTask?.cancel()
         connection?.stop()
         _ = grid?.updateUiClosed()
@@ -483,7 +531,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if let url = TerminalLink.url(target) { onOpenURL(url) }
     }
 
-    private func receive(_ event: SessionEvent) {
+    func receive(_ event: SessionEvent) {
         switch event {
         case .title(let title): self.title = title
         case .status(let message):

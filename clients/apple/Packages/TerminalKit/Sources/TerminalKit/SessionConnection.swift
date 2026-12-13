@@ -63,7 +63,8 @@ final class SessionConnection {
                     }
                     if reset {
                         let interval = performance.beginInterval("SwiftTerm repaint", id: performance.makeSignpostID())
-                        engine.resetScreen(repainting: data)
+                        if let writer = engine as? PaneWriter { writer.repaint(data) }
+                        else { engine.resetScreen(repainting: data) }
                         performance.endInterval("SwiftTerm repaint", interval)
                         reset = false
                     } else {

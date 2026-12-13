@@ -52,6 +52,9 @@ final class OpenTerminal: Identifiable {
     let recorder: PaneRecorder
     var voiceAgent: String?
     var agent: String?
+    @ObservationIgnored var binding: PaneBinding?
+    @ObservationIgnored private var settle: Task<Void, Never>?
+    private(set) var awaitingControl = false
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
@@ -64,11 +67,15 @@ final class OpenTerminal: Identifiable {
         // The local shell has no connection handshake or ready status event.
         status = backend.descriptor.kind == .local ? nil : "Connecting"
         if let pane = backend as? ThyraSession {
+            binding = PaneBinding(session: session, onEvent: { [weak self] in self?.receive($0) },
+                                  requestRepaint: { Task { await pane.requestRepaint() } })
             Task { [weak self] in
                 await pane.setVoiceAgentHandler { [weak self] agent in self?.voiceAgent = agent }
                 await pane.setFrameSizeHandler { [weak self] size in
                     self?.remotePaneSize = size
-                    (self?.controller as? TerminalViewController)?.remotePaneSize = size
+                    if let controller = self?.controller as? TerminalViewController, controller.session === self?.session {
+                        controller.remotePaneSize = size
+                    }
                 }
                 await pane.setControlHandler { [weak self] controls in
                     guard let self else { return }
@@ -83,7 +90,7 @@ final class OpenTerminal: Identifiable {
     func present(_ visible: Bool, from host: UUID) {
         guard session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
         presenter = visible ? host : nil
-        applyPresentation()
+        applyPresentation(debounce: visible && paneMode == .control && !controlsPane)
     }
 
     func chooseMode(_ mode: ThyraSession.DisplayMode) {
@@ -100,12 +107,27 @@ final class OpenTerminal: Identifiable {
         Task { await pane.focus() }
     }
 
-    private func applyPresentation() {
+    private func applyPresentation(debounce: Bool = false) {
+        settle?.cancel()
+        awaitingControl = debounce
         let visible = presenter != nil
         if !visible || paneMode == .view { controlsPane = false }
         presentationRevision += 1
         let revision = presentationRevision
-        Task { [session, paneMode] in await session.present(visible, mode: paneMode, revision: revision) }
+        // Attach immediately as a viewer. Only the final selection should
+        // enter the server's display ordering or request terminal focus.
+        Task { [session, paneMode] in
+            await session.present(visible, mode: debounce ? .view : paneMode, revision: revision)
+        }
+        guard debounce else { return }
+        settle = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, presentationRevision == revision else { return }
+            presentationRevision += 1
+            let claim = presentationRevision
+            await session.present(true, mode: .control, revision: claim)
+            if presentationRevision == claim { awaitingControl = false }
+        }
     }
 
     func receive(_ event: SessionEvent) {
@@ -270,6 +292,7 @@ final class AppEnvironment {
     let credentials: Credentials
     let portPool: PortPool
     let fake: Bool
+    @ObservationIgnored var paneController: TerminalViewController?
     var tabs: [OpenTerminal] = []
     var selected: UUID?
     var showTerminal = false

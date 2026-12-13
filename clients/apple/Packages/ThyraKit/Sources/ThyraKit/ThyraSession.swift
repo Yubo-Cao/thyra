@@ -407,6 +407,16 @@ public actor ThyraSession: TerminalSession {
         await connection.detach(viewer: id, terminal: terminal, context: context)
     }
 
+    /// The window reused its renderer for another pane. A delta against
+    /// this session's old grid can no longer establish its screen.
+    public func requestRepaint() {
+        assembler = TerminalStream()
+        scrollPosition = nil
+        guard presentation == .active, attached, let context else { return }
+        resync?.cancel()
+        resync = retryFullFrame(connection, terminal: terminal, context: context)
+    }
+
     /// Authoritative grid, including blank rows and columns omitted from ANSI.
     public func setFrameSizeHandler(_ handler: (@MainActor @Sendable (TerminalSize) -> Void)?) async {
         frameSizeHandler = handler

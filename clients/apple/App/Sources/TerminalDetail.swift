@@ -7,8 +7,6 @@ struct TerminalDetail: View {
     let model: AppEnvironment
     let compact: Bool
     @Environment(\.openWindow) private var openWindow
-    // A paged TabView caches its own hosting environment. Read the window's
-    // appearance above it so retained terminal controllers follow changes.
     @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var height
     @State private var keyboardVisible = false
@@ -24,17 +22,7 @@ struct TerminalDetail: View {
             if let current = model.current {
                 VStack(spacing: 0) {
                     if !compact { strip }
-                    if compact {
-                        TabView(selection: Binding(get: { model.selected ?? current.id }, set: { if model.selected != $0 { model.select($0) } })) {
-                            ForEach(model.tabs) { tab in
-                                TerminalPage(tab: tab, model: model, visible: tab.id == model.selected,
-                                             scheme: windowScheme).tag(tab.id)
-                            }
-                        }
-                        .tabViewStyle(.page(indexDisplayMode: .never))
-                    } else {
-                        TerminalPage(tab: current, model: model, visible: true, scheme: windowScheme).id(current.id)
-                    }
+                    TerminalPage(tab: current, model: model, scheme: windowScheme)
                 }
                 .background(Color.terminalPaper)
                 .navigationTitle(compact ? current.title : "Terminal")
@@ -187,42 +175,35 @@ struct PaneModeActions: View {
 private struct TerminalPage: View {
     let tab: OpenTerminal
     let model: AppEnvironment
-    let visible: Bool
     let scheme: ColorScheme
     @State private var bannerHeight: CGFloat = 0
 
     var body: some View {
-        if visible {
-            PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight)
-                .accessibilityIdentifier("terminal.surface")
-                .overlay(alignment: .top) {
-                    if tab.session.backend is ThyraSession {
-                        VStack(spacing: 4) {
-                            VoiceIndicator(tab: tab)
-                            if !tab.controlsPane && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
-                                HStack(spacing: 10) {
-                                    Text("Viewing")
-                                        .font(.caption).fixedSize(horizontal: false, vertical: true)
-                                    Button("Take control") { tab.chooseMode(.control) }
-                                        .font(.subheadline.weight(.semibold))
-                                        .accessibilityIdentifier("pane.takeControl")
-                                }
-                                .padding(.horizontal, 14).frame(minHeight: 44)
-                                .background(.regularMaterial, in: Capsule())
-                                .padding(.horizontal, 8)
+        PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight)
+            .accessibilityIdentifier("terminal.surface")
+            .overlay(alignment: .top) {
+                if tab.session.backend is ThyraSession {
+                    VStack(spacing: 4) {
+                        VoiceIndicator(tab: tab).id(tab.id)
+                        if !tab.controlsPane && !tab.awaitingControl && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
+                            HStack(spacing: 10) {
+                                Text("Viewing")
+                                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                                Button("Take control") { tab.chooseMode(.control) }
+                                    .font(.subheadline.weight(.semibold))
+                                    .accessibilityIdentifier("pane.takeControl")
                             }
+                            .padding(.horizontal, 14).frame(minHeight: 44)
+                            .background(.regularMaterial, in: Capsule())
+                            .padding(.horizontal, 8)
                         }
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
                 }
-        } else {
-            Color.terminalPaper
-        }
+            }
     }
 }
 
-// The host stays with the tab when NavigationStack pops or another tab becomes visible.
-// Reattaching the same controller preserves scrollback, selection and the backend event consumer.
 private struct PersistentSurface: UIViewControllerRepresentable {
     let tab: OpenTerminal
     let model: AppEnvironment
@@ -232,6 +213,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
         parent.windowModel = model
+        parent.compact = UIDevice.current.userInterfaceIdiom == .phone || context.environment.horizontalSizeClass == .compact
         parent.configure(tab, eligible: model.active && model.selected == tab.id && model.panel == nil
                          && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
         let appearance = model.settings.value.appearance
@@ -254,6 +236,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         tab.controller = host
         guard host.parent !== parent else { return }
+        let old = parent.children.first
+        let focused = (old as? TerminalViewController)?.hasKeyboardFocus == true
         if host.parent != nil {
             host.willMove(toParent: nil)
             host.view.removeFromSuperview()
@@ -269,6 +253,10 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             host.view.bottomAnchor.constraint(equalTo: parent.view.bottomAnchor),
         ])
         host.didMove(toParent: parent)
+        if focused { (host as? TerminalViewController)?.focusKeyboard() }
+        old?.willMove(toParent: nil)
+        old?.view.removeFromSuperview()
+        old?.removeFromParent()
     }
 
     static func dismantleUIViewController(_ parent: ShortcutHost, coordinator: ()) {
@@ -285,21 +273,26 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             if let tab { model?.openTerminalLink(url, in: tab) }
         }
         surface.hapticBell = model.settings.value.hapticBell
-        surface.isFollowingPane = !tab.controlsPane
+        surface.isFollowingPane = !tab.controlsPane && !tab.awaitingControl
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
         }
-        // Retain the engine itself. SwiftUI may dismantle a representable
-        // inside an offscreen hosting controller, closing its session.
-        let controller = tab.controller as? TerminalViewController
-            ?? TerminalViewController(session: tab.session, appearance: appearance)
+        let controller: TerminalViewController
+        if let binding = tab.binding {
+            controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
+            model.paneController = controller
+            controller.showPane(binding)
+        } else {
+            controller = tab.controller as? TerminalViewController
+                ?? TerminalViewController(session: tab.session, appearance: appearance)
+        }
         controller.onFocusChange = { [id = tab.session.id] focused in
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
-            controller.paneOverlayHeight = tab.controlsPane ? 0 : bannerHeight
+            controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
             controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
             let voice = VoiceButton(tab: tab)
@@ -326,16 +319,58 @@ private struct PersistentSurface: UIViewControllerRepresentable {
 /// Sits in the focused UIKit terminal's responder chain, including on iPhone without a menu bar.
 private final class ShortcutHost: UIViewController {
     weak var windowModel: AppEnvironment?
+    var compact = false
+    private weak var departing: OpenTerminal?
+    private var withdrawal: Task<Void, Never>?
     private weak var openTab: OpenTerminal?
     private let presenter = UUID()
     private var eligible = false
     private var visible = false
 
     func configure(_ openTab: OpenTerminal?, eligible: Bool) {
-        if self.openTab !== openTab { self.openTab?.present(false, from: presenter) }
+        if self.openTab !== openTab {
+            if departing === openTab {
+                withdrawal?.cancel()
+                departing = nil
+            }
+            if let old = self.openTab {
+                if old.binding != nil { old.controller = nil }
+                if old.controlsPane, eligible, openTab?.binding != nil {
+                    // Keep at most one previous owner through a quick round trip.
+                    withdraw()
+                    departing = old
+                    withdrawal = Task { [weak self] in
+                        do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                        self?.withdraw()
+                    }
+                } else { old.present(false, from: presenter) }
+            }
+        }
         self.openTab = openTab
         self.eligible = eligible
         updatePresentation()
+    }
+
+    private func withdraw() {
+        withdrawal?.cancel()
+        departing?.present(false, from: presenter)
+        departing = nil
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(switchTab(_:)))
+            swipe.direction = direction
+            view.addGestureRecognizer(swipe)
+        }
+    }
+
+    @objc private func switchTab(_ swipe: UISwipeGestureRecognizer) {
+        guard compact, let model = windowModel,
+              let index = model.tabs.firstIndex(where: { $0.id == model.selected }) else { return }
+        let next = index + (swipe.direction == .left ? 1 : -1)
+        if model.tabs.indices.contains(next) { model.select(model.tabs[next].id) }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -361,6 +396,7 @@ private final class ShortcutHost: UIViewController {
         // Do not park and reattach through an audio permission prompt.
         // A hidden tab or background scene must still withdraw immediately.
         if visible, eligible, !key, let openTab, openTab.recorder.phase == .starting { return }
+        if !visible || !eligible || !key { withdraw() }
         openTab?.present(visible && eligible && key, from: presenter)
     }
 

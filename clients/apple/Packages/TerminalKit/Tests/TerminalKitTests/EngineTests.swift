@@ -76,3 +76,27 @@ private final class RecordedFeed: TerminalEngine {
     #expect(terminal.getText(col: 0, row: 0) == "a")
     #expect(terminal.getText(col: 0, row: 2) == "c")
 }
+
+@Test func paneWriterRequiresIndependentRepaintAfterEveryHandoff() {
+    let sink = RecordedFeed()
+    let a = PaneWriter(), b = PaneWriter()
+    a.bind(sink)
+    a.feed(byteArray: [1])
+    a.repaint(Data([2]))
+    a.feed(byteArray: [3])
+    a.bind(nil)
+    b.bind(sink)
+    a.repaint(Data([4]))
+    a.feed(byteArray: [5])
+    b.feed(byteArray: [6])
+    b.repaint(Data([7]))
+    b.bind(nil)
+    a.bind(sink)
+    a.feed(byteArray: [8])
+    a.repaint(Data([9]))
+    let expected = RecordedFeed()
+    expected.resetScreen(repainting: Data([2, 3]))
+    expected.resetScreen(repainting: Data([7]))
+    expected.resetScreen(repainting: Data([9]))
+    #expect(sink.bytes.withLock { $0 } == expected.bytes.withLock { $0 })
+}
