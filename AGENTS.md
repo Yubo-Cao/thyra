@@ -13,6 +13,19 @@ Generated build output belongs in `web/dist`, `server/public`,
 `server/src/public-files.gen.ts`, `server/thyra*`, and `dist/`; these paths
 are ignored and should not be committed.
 
+The native iOS and iPadOS app lives in `clients/apple` on `main`. The
+`apple-client` branch is retired. Follow [the Apple guidelines](clients/apple/AGENTS.md)
+for package tests, simulator builds and OTA builds from this checkout.
+
+## Shared protocol
+
+Change wire definitions only in [shared/protocol](shared/protocol/). Run
+`bun run protocol:gen` at the repository root and commit the generated
+TypeScript, Swift, C# and OpenRPC files together with the schema. Use those
+types in clients and handlers. Keep UI state and validation outside generated
+files. Run `bun run protocol:check` to verify byte-for-byte agreement. Precommit
+and CI run the same check. See [the protocol guide](docs/PROTOCOL.md).
+
 ## Build, Test, and Development Commands
 
 Install all Bun workspace dependencies from the repository root with
@@ -39,7 +52,7 @@ the root manifest. Keep runtime dependencies in their owning workspace.
 - `bun run typecheck`: build/embed web assets and run all TypeScript checks.
 - `bun run typecheck:quick`: check types without rebuilding existing web assets.
   See [local validation](CONTRIBUTING.md#validation) for prerequisites and caching.
-- `bun run precommit`: run formatting, lint, full type checks, and `test:quick`.
+- `bun run precommit`: check protocol output, formatting, lint, types, and tests.
 
 ## Coding Style & Naming Conventions
 

@@ -2,18 +2,40 @@
 
 Read `docs/DESIGN.md` first. Swift 6 strict concurrency, iOS 26 / macOS 26 package platforms.
 
+## Shared protocol
+
+The iOS and iPadOS app ships from `main`. The `apple-client` branch is retired.
+Change wire definitions only in [shared/protocol](../../shared/protocol/).
+From the repository root run `bun run protocol:gen`, then `bun run protocol:check`.
+Commit all four outputs together. Use the generated `ThyraRPC` types in ThyraKit,
+including for host microphone and pane display messages. See [the protocol guide](../../docs/PROTOCOL.md).
+
 ## Build and test (kitm only)
 
 ```sh
 cd clients/apple
-(cd Packages/<Name> && swift test)            # package tests run on macOS; keep them platform-neutral
+for package in ThyraKit TerminalKit SessionKit SSHKit LocalShell; do
+  swift test --package-path "Packages/$package" || break
+done
 xcodegen generate                              # project.yml -> Thyra.xcodeproj (not committed)
-xcodebuild -project Thyra.xcodeproj -scheme Thyra \
-  -destination "platform=iOS Simulator,name=iPad Pro 13-inch (M5)" -derivedDataPath build/dd test
+# Set DEVICE_ID to a shutdown simulator from xcrun simctl list devices.
+(
+  set -e
+  clone=$(xcrun simctl clone "${DEVICE_ID:?}" "Thyra tests $$")
+  trap 'xcrun simctl delete "$clone"' EXIT
+  xcodebuild -project Thyra.xcodeproj -scheme Thyra \
+    -destination "platform=iOS Simulator,id=$clone" -derivedDataPath build/dd test
+)
 ```
 
-Also build for an iPhone simulator (`name=iPhone 18 Pro`). Use your own `-derivedDataPath` per worktree.
-Device signing does not work from ssh (no keychain); `scripts/ota.sh` handles device builds from the GUI session.
+Run on both iPad Pro 13-inch (M5) and iPhone 18 Pro clones. Use your own
+`-derivedDataPath` per worktree. Live integration tests require disposable
+loopback services. Leave their port variables unset for offline tests.
+
+From the root of a full `main` checkout, run `clients/apple/scripts/ota-build.sh`
+to archive a development-signed IPA. It uses the checked-out commit and its
+history for the build number and delegates signing to the GUI session over SSH.
+Publishing is a separate step.
 
 ## Rules
 
