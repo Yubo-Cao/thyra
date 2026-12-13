@@ -45,8 +45,29 @@ final class PaneViewport: UIScrollView {
                             pixelWidth: Int((bounds.width * pixels).rounded()), pixelHeight: Int((bounds.height * pixels).rounded()))
     }
 
-    var pansHorizontally: Bool { contentSize.width > bounds.width + 0.5 }
-    var pansVertically: Bool { contentSize.height > bounds.height + 0.5 }
+    var rowHeight: CGFloat { max(1, contentSize.height / rows) }
+    var scrolling = false
+
+    /// The canvas can be scaled independently of SwiftTerm's backing texture.
+    /// A translation in viewport points keeps input coordinates, layout and
+    /// the negotiated terminal size stable between whole-row repaints.
+    func presentScroll(_ lines: Double) {
+        let pixels = max(1, traitCollection.displayScale)
+        let y = (lines * rowHeight * pixels).rounded() / pixels
+        if canvas.layer.position.y != y { canvas.layer.position.y = y }
+    }
+
+    /// One continuous drag can cross either end of an oversized shared pane.
+    /// Leave horizontal scrolling to UIKit and pass only vertical overflow on.
+    func panVertically(_ points: CGFloat) -> CGFloat {
+        let first = -contentInset.top
+        let last = max(first, contentSize.height - bounds.height)
+        guard last > first else { return points }
+        let old = contentOffset.y
+        let next = min(last, max(first, old - points))
+        if next != old { contentOffset.y = next }
+        return points + next - old
+    }
 
     init(grid: TerminalGridView) {
         self.grid = grid
@@ -89,7 +110,10 @@ final class PaneViewport: UIScrollView {
     }
 
     private func apply(_ fonts: TerminalFontSet) {
-        if requested?.normal != fonts.normal { revealCursor = true }
+        if requested?.normal != fonts.normal {
+            if scrolling { grid.host?.cancelScroll() }
+            revealCursor = true
+        }
         requested = fonts
         // SwiftTerm normally resizes the buffer synchronously against the
         // old frame when setting a font. A larger font would temporarily
@@ -132,10 +156,12 @@ final class PaneViewport: UIScrollView {
         let content = CGSize(width: size.width * scale, height: size.height * scale)
         if contentSize != content { contentSize = content }
         if lastBoundsSize != bounds.size {
+            if scrolling { grid.host?.cancelScroll() }
             lastBoundsSize = bounds.size
             revealCursor = true
         }
         // Manual panning must survive repaints with a stationary cursor.
+        if scrolling { revealCursor = false; return }
         guard revealCursor, !isDragging, !isDecelerating else { return }
         revealCursor = false
         guard let cursor = extent.cursor else { return }

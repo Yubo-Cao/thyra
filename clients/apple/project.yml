@@ -34,6 +34,7 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Thyra
+        CADisableMinimumFrameDurationOnPhone: true
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSUserActivityTypes: [fun.yubo.thyra.move-terminal]

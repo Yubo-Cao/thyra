@@ -48,6 +48,7 @@ public actor ThyraSession: TerminalSession {
     private var controlHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var presentation = Presentation.watching
     private var frameSize: TerminalSize?
+    private var scrollPosition: TerminalScrollPosition?
     private var frameSizeHandler: (@MainActor @Sendable (TerminalSize) -> Void)?
     private var following = true
     private var followHandler: (@MainActor @Sendable (Bool) -> Void)?
@@ -211,6 +212,17 @@ public actor ThyraSession: TerminalSession {
                     resync = nil
                     if reset { output.yield(.reset) }
                     if !data.isEmpty { output.yield(.output(data)) }
+                    // Deliver metadata in parser order, including position-only
+                    // changes when identical rows repaint at a different offset.
+                    let position = message.terminal.history.flatMap { history -> TerminalScrollPosition? in
+                        guard history.rows == grid.rows, history.cols == grid.columns,
+                              history.rows > 0, history.total >= history.rows else { return nil }
+                        return .init(top: history.top, maximum: history.total - history.rows)
+                    }
+                    if position != scrollPosition {
+                        scrollPosition = position
+                        output.yield(.scrollPosition(position))
+                    }
                     if let seq {
                         try? await connection.acknowledge(.init(terminalID: terminal, sequence: seq), in: context)
                     }
@@ -325,10 +337,20 @@ public actor ThyraSession: TerminalSession {
 
     /// Positive lines move into scrollback. Negative lines move toward the live prompt.
     public func scroll(lines: Int) async {
-        guard lines != 0, let context, attached else { return }
+        await scroll(lines: lines, target: .history)
+    }
+
+    public func scroll(lines: Int, target: TerminalScrollTarget) async {
+        guard lines != 0, let context, attached, presentation != .parked else { return }
         do {
+            let cell: (column: Int, row: Int)?
+            switch target {
+            case .history: cell = nil
+            case .wheel(let column, let row): cell = (column, row)
+            }
             let params = ThyraRPC.TerminalScrollParams(direction: lines > 0 ? .up : .down,
-                lines: Int(min(lines.magnitude, 1000)), source: .history, terminal_id: terminal)
+                lines: Int(min(lines.magnitude, 1000)), column: cell?.column, row: cell?.row,
+                source: cell == nil ? .history : .wheel, terminal_id: terminal)
             _ = try await connection.call(.terminalScroll, params, as: ThyraRPC.TerminalScrollResult.self, in: context)
         } catch {
             report(.init("session.status", "terminal.scroll", error: error))

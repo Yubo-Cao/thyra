@@ -57,7 +57,8 @@ struct SessionTests {
                             #expect(params.terminal_id == "term" && params.pane_id == "pane")
                             #expect(params.encoding == (index == 0 ? .ansi : nil))
                             let frame: ThyraRPC.WireFrame = index == 0
-                                ? .byteFrame(.init(terminal_id: "term", width: 3, height: 1, full: true, bytes: "dmUx", frame_seq: 4))
+                                ? .byteFrame(.init(terminal_id: "term", width: 3, height: 1, full: true,
+                                                   history: .init(revision: 1, top: 8, total: 9, cols: 3, rows: 1), bytes: "dmUx", frame_seq: 4))
                                 : .rowFrame(.init(rows: ["ve2"], tail: "", terminal_id: "term", width: 3, height: 1, full: true, frame_seq: 1))
                             try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: frame))
                             try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
@@ -86,7 +87,15 @@ struct SessionTests {
                             try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true))
                         case .terminalScroll:
                             #expect(sizes == [80, 120])
-                            #expect(rpc.params?["direction"] == .string("up") && rpc.params?["lines"] == .number(3))
+                            let params = try convert(rpc.params, to: ThyraRPC.TerminalScrollParams.self)
+                            if params.source == .wheel {
+                                #expect(params.direction == .down && params.lines == 2)
+                                #expect(params.column == 1 && params.row == 0)
+                                try await peer.reply(rpc, result: ThyraRPC.TerminalScrollResult(ok: true))
+                                continue
+                            }
+                            #expect(params.source == .history && params.column == nil && params.row == nil)
+                            #expect(params.direction == .up && params.lines == 3)
                             try await peer.reply(rpc, result: ThyraRPC.TerminalScrollResult(ok: true))
                         case .collaborationRelease:
                             try await peer.reply(rpc, result: ThyraRPC.CollaborationReleaseResult(released: true))
@@ -106,7 +115,12 @@ struct SessionTests {
                 await session.send(Data("abc".utf8))
                 await session.send(key: .init(key: "/", code: "Slash", modifiers: .control))
                 var recovered = false, first = false, sawStatus = false, onlineAgain = false, disconnected = false
+                var gotPosition = false
                 for await event in session.events {
+                    if case .scrollPosition(let position?) = event {
+                        #expect(first && position == .init(top: 8, maximum: 8))
+                        gotPosition = true
+                    }
                     if event == .output(Data("ve1".utf8)) { first = true }
                     if case .status(let text?) = event, text.hasPrefix("Reconnecting") { disconnected = true }
                     if event == .status(nil) {
@@ -115,6 +129,7 @@ struct SessionTests {
                     }
                     if event == .title("Review") {
                         await session.resize(.init(columns: 120, rows: 40))
+                        await session.scroll(lines: -2, target: .wheel(column: 1, row: 0))
                         await session.scroll(lines: 3)
                     }
                     if case .output(let bytes) = event, String(decoding: bytes, as: UTF8.self).contains("ve2") {
@@ -122,7 +137,7 @@ struct SessionTests {
                     }
                     if recovered && onlineAgain { break }
                 }
-                #expect(first && recovered && sawStatus)
+                #expect(first && recovered && sawStatus && gotPosition)
                 await session.close()
                 let events = diagnostics.withLock { $0 }
                 let loss = try #require(events.first { String(describing: $0.name) == "session.reconnecting" })

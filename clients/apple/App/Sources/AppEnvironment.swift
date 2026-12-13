@@ -190,7 +190,10 @@ actor WindowSession: TerminalSession {
     func foreground() async {
         if ready, !(backend is ThyraSession), let size { await backend.resize(size) }
     }
-    func scroll(lines: Int) async { if !closed { await backend.scroll(lines: lines) } }
+    func scroll(lines: Int) async { await scroll(lines: lines, target: .history) }
+    func scroll(lines: Int, target: TerminalScrollTarget) async {
+        if !closed { await backend.scroll(lines: lines, target: target) }
+    }
     func close() async {
         guard !closed else { return }
         closed = true

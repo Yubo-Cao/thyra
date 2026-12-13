@@ -84,21 +84,6 @@ import Testing
     #expect(TerminalLink.loopbackPort(URL(string: "http://localhost.example")!) == nil)
 }
 
-@Test func momentumIsBoundedAndRefreshIndependent() {
-    func distance(_ velocity: Double, _ rate: Double) -> Int {
-        var motion = ScrollMomentum(linesPerSecond: velocity)
-        var total = 0
-        while motion.moving { total += motion.advance(seconds: 1 / rate) }
-        return total
-    }
-    #expect(distance(4, 60) == 0)
-    #expect(distance(100, 60) == -distance(-100, 120))
-    #expect(distance(10_000, 60) <= 30)
-    var motion = ScrollMomentum(linesPerSecond: 100)
-    #expect(motion.advance(seconds: 1) == 0)
-    #expect(!motion.moving)
-}
-
 @Test func onlyRepeatTextEditingAndNavigationPresses() {
     for name in ["Enter", "Escape", "Tab", "F12"] {
         #expect(!KeyboardLayout.repeats(.init(key: name)))
