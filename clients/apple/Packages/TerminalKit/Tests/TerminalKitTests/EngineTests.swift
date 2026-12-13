@@ -63,3 +63,16 @@ private final class RecordedFeed: TerminalEngine {
     #expect(terminal.getText(col: 4, row: 1) == "\u{e901}")
     #expect(terminal.getText(col: 6, row: 1) == "|")
 }
+
+@Test func historyMovementReusesRowsWithoutAddingLocalScrollback() {
+    let host = Host()
+    let terminal = Terminal(delegate: host, options: TerminalOptions(cols: 12, rows: 3, scrollback: 0))
+    terminal.changeScrollback(nil)
+    let csi = "\u{1b}["
+    terminal.feed(text: "\(csi)?7la\(csi)2;1Hb\(csi)3;1Hc\(csi)1S\(csi)3;1Hd")
+    #expect(terminal.getText(col: 0, row: 0) == "b")
+    #expect(terminal.getText(col: 0, row: 2) == "d")
+    terminal.feed(text: "\(csi)1T\(csi)1;1Ha")
+    #expect(terminal.getText(col: 0, row: 0) == "a")
+    #expect(terminal.getText(col: 0, row: 2) == "c")
+}

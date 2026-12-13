@@ -58,3 +58,18 @@ private let tail = "\(csi)?7h\(csi)?25l"
     #expect(extent.update(Data((delta + tail).utf8), reset: false) == true)
     #expect(extent.cursor == nil)
 }
+
+@Test func authoritativeGridOnlyTracksCursorSuffix() {
+    var extent = PaneExtent()
+    _ = extent.update(Data((head + "abc" + tail).utf8), reset: true)
+    let cursor = "\(csi)?7h\(csi)0m\(csi)12;18H\(csi)1 q\(csi)?25h"
+    let data = Data((head + String(repeating: "large", count: 1000) + cursor).utf8)
+    let shown = extent.update(data, reset: true, knownGrid: true)
+    #expect(shown)
+    #expect(extent.columns == 3 && extent.cursor == .init(column: 18, row: 12))
+    let same = extent.update(data, reset: false, knownGrid: true)
+    #expect(!same)
+    let hidden = extent.update(Data((head + tail).utf8), reset: false, knownGrid: true)
+    #expect(hidden)
+    #expect(extent.cursor == nil)
+}

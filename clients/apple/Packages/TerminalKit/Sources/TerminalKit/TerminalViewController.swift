@@ -150,7 +150,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         appearanceChanged()
     }
 
-    private var boundedHistory: Int { min(100_000, max(0, appearance.scrollbackLines)) }
+    // Herdr owns history and search for pane sessions. SwiftTerm only
+    // displays their current grid, including when the user scrolls remotely.
+    private var boundedHistory: Int {
+        session.descriptor.kind == .thyra ? 0 : min(100_000, max(0, appearance.scrollbackLines))
+    }
 
     open func appearanceChanged() {
         guard let grid else { return }
@@ -160,7 +164,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             if grid.font != fonts.normal { fonts.apply(to: grid) }
         }
         grid.optionAsMetaKey = appearance.optionIsMeta
-        grid.changeScrollback(boundedHistory)
+        grid.changeScrollback(viewport == nil ? boundedHistory : nil)
         applyCursor()
         applyTheme()
         view.setNeedsLayout()
@@ -237,8 +241,13 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
         guard connection != nil else {
             lastSize = size
-            var fit: (@MainActor @Sendable (PaneExtent) -> Void)?
-            if let viewport { fit = { [weak viewport] extent in viewport?.fit(extent) } }
+            var fit: (@MainActor @Sendable (PaneExtent) -> Bool)?
+            if let viewport {
+                fit = { [weak viewport] extent in
+                    viewport?.fit(extent)
+                    return viewport?.remoteSize != nil
+                }
+            }
             connection = SessionConnection(session: session, size: size, engine: grid.feedSender, fitPane: fit) { [weak self, weak grid] event in
                 guard let self, let grid, self.grid === grid else { return }
                 self.receive(event)
@@ -319,7 +328,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if !string.isEmpty { grid.send(data: Array(string.utf8)[...]) }
     }
 
-    func scrollHistory(_ lines: Int) { if !exited { connection?.send(.scroll(lines)) } }
+    func scrollHistory(_ lines: Int) { if !exited { connection?.scroll(lines) } }
 
     // UIKit resolves editing and focus commands before delivering raw presses.
     // Claim its conflicting defaults only while the terminal owns the keyboard.

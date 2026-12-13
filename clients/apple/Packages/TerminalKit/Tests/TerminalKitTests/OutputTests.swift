@@ -61,3 +61,16 @@ import Testing
                        .output(Data([3])), .exited(code: 0, reason: nil)])
 }
 #endif
+
+@Test func scrollBurstsPreserveReversalsAndStopMergingAtDispatch() {
+    let drag = ScrollBurst(6)
+    #expect(drag.append(4))
+    #expect(!drag.append(-1))
+    #expect(!drag.append(991))
+    #expect(drag.take() == 10)
+    #expect(!drag.append(2))
+    let reverse = ScrollBurst(-1)
+    #expect(reverse.append(-999))
+    #expect(!reverse.append(-1))
+    #expect(reverse.take() == -1000)
+}

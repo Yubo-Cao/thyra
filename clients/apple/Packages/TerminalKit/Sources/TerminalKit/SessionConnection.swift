@@ -7,7 +7,7 @@ import UIKit
 final class SessionConnection {
     enum Input: Sendable {
         case paste(@Sendable () async -> Void)
-        case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(Int)
+        case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(ScrollBurst)
     }
 
     private let writer: Task<Void, Never>
@@ -16,9 +16,10 @@ final class SessionConnection {
     private let clock: FrameClock
     private let session: any TerminalSession
     private var stopped = false
+    private var queuedScroll: ScrollBurst?
 
     init(session: any TerminalSession, size: TerminalSize, engine: any TerminalEngine,
-         fitPane: (@MainActor @Sendable (PaneExtent) -> Void)? = nil,
+         fitPane: (@MainActor @Sendable (PaneExtent) -> Bool)? = nil,
          onEvent: @escaping @MainActor @Sendable (SessionEvent) -> Void) {
         self.session = session
         let clock = FrameClock()
@@ -36,13 +37,14 @@ final class SessionConnection {
         reader = Task.detached(priority: .userInitiated) {
             var extent = PaneExtent()
             var reset = false
+            var knownGrid = false
             for await event in stream {
                 guard !Task.isCancelled else { return }
                 switch event {
                 case .output(let data):
-                    if let fitPane, extent.update(data, reset: reset) {
+                    if let fitPane, extent.update(data, reset: reset, knownGrid: knownGrid) {
                         await batch.flush()
-                        await fitPane(extent)
+                        knownGrid = await fitPane(extent)
                     }
                     if reset {
                         let interval = performance.beginInterval("SwiftTerm repaint", id: performance.makeSignpostID())
@@ -77,7 +79,7 @@ final class SessionConnection {
                     case .bytes(let data): await session.send(data)
                     case .key(let key): await session.send(key: key)
                     case .resize(let size): await session.resize(size)
-                    case .scroll(let lines): await session.scroll(lines: lines)
+                    case .scroll(let burst): await session.scroll(lines: burst.take())
                     }
                 }
             } catch {
@@ -86,7 +88,17 @@ final class SessionConnection {
         }
     }
 
-    func send(_ command: Input) { if !stopped { input.yield(command) } }
+    func send(_ command: Input) {
+        queuedScroll = nil
+        if !stopped { input.yield(command) }
+    }
+
+    func scroll(_ lines: Int) {
+        guard !stopped, lines != 0, queuedScroll?.append(lines) != true else { return }
+        let burst = ScrollBurst(lines)
+        queuedScroll = burst
+        input.yield(.scroll(burst))
+    }
 
     func stop() {
         guard !stopped else { return }

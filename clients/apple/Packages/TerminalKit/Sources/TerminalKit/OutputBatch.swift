@@ -1,4 +1,29 @@
 import Foundation
+import Synchronization
+
+/// Adjacent drag samples can arrive faster than the remote scroll RPC.
+/// Coalesce only while still queued, without crossing a key or a reversal.
+final class ScrollBurst: Sendable {
+    private let lines: Mutex<Int>
+
+    init(_ count: Int) { lines = Mutex(count) }
+
+    func append(_ count: Int) -> Bool {
+        lines.withLock { value in
+            guard value != 0, value.signum() == count.signum(),
+                  count.magnitude <= 1000, value.magnitude <= 1000 - count.magnitude else { return false }
+            value += count
+            return true
+        }
+    }
+
+    func take() -> Int {
+        lines.withLock { value in
+            defer { value = 0 }
+            return value
+        }
+    }
+}
 
 /// One ordered parser writer, independent of the main actor. Small reads share a frame;
 /// a full batch is parsed immediately, bounding both backlog and the engine's lock hold.

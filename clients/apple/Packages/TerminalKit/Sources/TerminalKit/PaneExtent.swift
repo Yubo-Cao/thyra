@@ -14,7 +14,18 @@ struct PaneExtent: Equatable, Sendable {
 
     /// Full repaints can shrink the viewport. Deltas can only extend it,
     /// since other rows still refer to the previous coordinate system.
-    mutating func update(_ data: Data, reset: Bool) -> Bool {
+    mutating func update(_ data: Data, reset: Bool, knownGrid: Bool = false) -> Bool {
+        // After the bridge has supplied authoritative dimensions the only
+        // useful layout information is the short cursor suffix. Avoid copying
+        // or scanning all styled rows on every repaint.
+        if knownGrid, let marker = data.suffix(128).range(of: Self.tail, options: .backwards) {
+            var suffix = Data(Self.full)
+            suffix.append(data[marker.lowerBound...])
+            var next = Self()
+            guard next.update(suffix, reset: true), next.cursor != cursor else { return false }
+            cursor = next.cursor
+            return true
+        }
         let bytes = Array(data)
         guard bytes.starts(with: Self.full) || bytes.starts(with: Self.delta) else { return false }
         var next = reset ? Self() : self
@@ -82,7 +93,7 @@ struct PaneExtent: Equatable, Sendable {
                 if args.elementsEqual("?25".utf8) {
                     next.cursor = command == 0x68 ? Cursor(column: min(1000, column), row: row) : nil
                 }
-            case 0x4a, 0x4b, 0x6d, 0x71: break
+            case 0x4a, 0x4b, 0x6d, 0x71, 0x53, 0x54: break
             default: return false
             }
         }
@@ -91,6 +102,7 @@ struct PaneExtent: Equatable, Sendable {
         return true
     }
 
+    private static let tail = Data("\u{1b}[?7h".utf8)
     private static let full = Array("\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7l".utf8)
     private static let delta = Array("\u{1b}[0m\u{1b}[?7l".utf8)
 
