@@ -31,8 +31,15 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
   enabled bracketed paste.
 - The view measures its local `TerminalSize` independently of the remote frame. A Thyra pane opens in
-  Control by default. The visible foreground tab can take the display on open, focus or typing. Only the
-  owner sends resizes. A server handoff reapplies the latest measured size without another take.
+  Control by default. Show the preserve-size stream immediately and wait 300 ms before taking control.
+  A quick return to the previous owner cancels its pending handoff. Only the owner sends resizes,
+  and only when the reported grid differs. A server handoff reapplies the latest measured size.
+- Each window keeps one SwiftTerm grid for server panes. Changing panes keeps the same text input and
+  accessory bar. Each pane retains its ordered session reader. A new binding waits for an independent
+  repaint before accepting deltas. SSH and local sessions retain their own engines and scrollback.
+- The automatic theme follows the window appearance. The default colors and ANSI palette match the web
+  client. Report them with `terminal.host_theme` before attachment and on changes. The server associates
+  the theme with the socket and Herdr answers color queries for the foreground viewer.
 - View keeps a preserve-size attachment and permits typing. Pan and pinch operate on the remote grid.
   Set the default in Settings or change an open pane from Session Actions or its tab menu. Switching to
   View, closing the tab or backgrounding the scene releases its display.
@@ -59,6 +66,10 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   configurable app prefix (default Ctrl+Opt+Cmd) and Cmd+T/Cmd+W/Cmd+number/Cmd+comma.
 - iPhone: `NavigationStack` with the same sidebar as the root list; the terminal is full screen with a
   soft-key bar (Esc, Ctrl, Alt, Tab, arrows, |, ~, /, -) above the keyboard; pinch to change font size.
+- Swipe left or right with three fingers for the previous or next workspace (Control-Command-Left/Right).
+  Swipe up with four fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
+  Tap a card to return to its most recently used pane. Swipe down, tap outside or press Escape to close.
+  On compact screens a one-finger horizontal swipe switches open sessions.
 - Native iOS 26 look (system Liquid Glass components), light and dark, icon-first, SF Symbols.
 - VS Code: per SSH host, "Open VS Code" runs `VSCodeLaunch.defaultCommand` (or the profile's command) over
   SSH exec, forwards the port, and opens it in an in-app `WKWebView` window. Any forwarded port can be opened

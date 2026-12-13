@@ -187,6 +187,32 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
     }
 
+    func testWorkspaceOverviewPreservesKeyboard() throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let panes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'"))
+        XCTAssertTrue(panes.firstMatch.waitForExistence(timeout: 15))
+        panes.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        showKeyboard(app)
+        app.buttons["workspace.overview"].tap()
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'overview.'"))
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        cards.element(boundBy: cards.count > 1 ? 1 : 0).tap()
+        XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        app.typeKey("o", modifierFlags: [.command, .shift])
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
+    }
+
     // A disposable POSIX shell. Keep the cursor over the result so VoiceOver's
     // current line exposes exactly what the remote PTY received, including CR.
     func testPhoneMouseModeRawBytes() throws {

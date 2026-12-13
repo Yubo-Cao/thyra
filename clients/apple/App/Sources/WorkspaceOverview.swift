@@ -47,15 +47,15 @@ extension AppEnvironment {
         overview = false
         let recent = tabs.filter { !$0.ended }.sorted { $0.lastSelected > $1.lastSelected }
         guard let pane = destination.destination(recent: recent.map({ $0.session.descriptor })) else { return }
-        if openSession(for: pane, on: destination.server) !== current || current == nil {
-            showPane(pane, on: destination.server)
-        } else { showTerminal = true }
+        if let current, openSession(for: pane, on: destination.server) === current { showTerminal = true }
+        else { showPane(pane, on: destination.server) }
     }
 }
 
 struct WorkspaceOverview: View {
     let model: AppEnvironment
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var contentHeight: CGFloat?
     @State private var atTop = true
 
     var body: some View {
@@ -89,13 +89,16 @@ struct WorkspaceOverview: View {
                                     .accessibilityIdentifier("overview." + item.workspace.id)
                                 }
                             }.padding(2)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                         }
                         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y <= 0 } action: { _, top in atTop = top }
                         .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: contentHeight)
                     }
                 }
                 .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 16)
-                .frame(maxWidth: 880, maxHeight: geometry.size.height * 0.86, alignment: .top)
+                .frame(maxWidth: 880)
+                .frame(maxHeight: min(geometry.size.height * 0.86, (contentHeight ?? geometry.size.height) + 102))
                 .background(.regularMaterial, in: .rect(cornerRadius: 26))
                 .padding(.horizontal, 12)
                 .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
@@ -123,7 +126,8 @@ private struct WorkspaceCard: View {
             Divider()
             ForEach(item.workspace.tabs) { tab in
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(sidebarText(tab.title)).font(.subheadline.weight(.medium))
+                    let title = sidebarText(tab.title)
+                    Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline.weight(.medium))
                     ForEach(tab.panes) { pane in
                         HStack(spacing: 4) {
                             AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
