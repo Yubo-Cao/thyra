@@ -133,7 +133,7 @@ test("one bad image refuses the prompt, naming the image", async () => {
 
   // A file of another user's, whatever it holds.
   if (process.getuid?.() !== 0)
-    expect(await refusal("/etc/hostname")).toBe(
+    expect(await refusal("/etc/hosts")).toBe(
       "image 2 does not belong to the session's user",
     );
   const unreadable = uploadedImage(dir);

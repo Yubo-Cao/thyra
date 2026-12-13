@@ -15,15 +15,19 @@ import { createTrash, createTrashRegistry, trashInfoPath } from "./file-trash";
 
 let root = "";
 let data = "";
+const previousHome = process.env.HOME;
 const previousData = process.env.XDG_DATA_HOME;
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "thyra-file-manager-"));
   data = join(root, ".data");
+  process.env.HOME = root;
   process.env.XDG_DATA_HOME = data;
 });
 
 afterEach(async () => {
+  if (previousHome === undefined) delete process.env.HOME;
+  else process.env.HOME = previousHome;
   if (previousData === undefined) delete process.env.XDG_DATA_HOME;
   else process.env.XDG_DATA_HOME = previousData;
   await rm(root, { recursive: true, force: true });
@@ -60,7 +64,7 @@ test("trash info paths are percent-encoded", () => {
 });
 
 describe.each(hosts)("%s trash", (_label, host) => {
-  test("trashes to the freedesktop trash and restores", async () => {
+  test("uses the host trash and restores", async () => {
     await mkdir(join(root, "work"));
     await writeFile(join(root, "work/note.txt"), "keep me");
     const [entry] = await operations.trash(
@@ -68,16 +72,22 @@ describe.each(hosts)("%s trash", (_label, host) => {
       [join(root, "work/note.txt")],
       new Set([join(root, "work")]),
     );
-    expect(entry?.method).toBe("freedesktop");
-    expect(entry?.trashed).toBe(join(data, "Trash/files/note.txt"));
-    const info = await readFile(
-      join(data, "Trash/info/note.txt.trashinfo"),
-      "utf8",
-    );
-    expect(info).toContain(
-      `Path=${trashInfoPath(join(root, "work/note.txt"))}`,
-    );
-    expect(info).toMatch(/DeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+    const mac = process.platform === "darwin";
+    if (mac) {
+      expect(entry?.method).toBe("macos");
+      expect(entry?.trashed).toBe(join(root, ".Trash/note.txt"));
+    } else {
+      expect(entry?.method).toBe("freedesktop");
+      expect(entry?.trashed).toBe(join(data, "Trash/files/note.txt"));
+      const info = await readFile(
+        join(data, "Trash/info/note.txt.trashinfo"),
+        "utf8",
+      );
+      expect(info).toContain(
+        `Path=${trashInfoPath(join(root, "work/note.txt"))}`,
+      );
+      expect(info).toMatch(/DeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/);
+    }
 
     await writeFile(join(root, "work/note.txt"), "second");
     const [second] = await operations.trash(
@@ -85,13 +95,18 @@ describe.each(hosts)("%s trash", (_label, host) => {
       [join(root, "work/note.txt")],
       new Set(),
     );
-    expect(second?.trashed).toBe(join(data, "Trash/files/note.txt.2"));
+    expect(second?.trashed).toBe(
+      mac
+        ? join(root, ".Trash/note (2).txt")
+        : join(data, "Trash/files/note.txt.2"),
+    );
 
     await operations.restore(host, [entry!]);
     expect(await readFile(join(root, "work/note.txt"), "utf8")).toBe("keep me");
-    expect(await readdir(join(data, "Trash/info"))).toEqual([
-      "note.txt.2.trashinfo",
-    ]);
+    if (!mac)
+      expect(await readdir(join(data, "Trash/info"))).toEqual([
+        "note.txt.2.trashinfo",
+      ]);
     await expect(operations.restore(host, [second!])).rejects.toBeInstanceOf(
       FileConflictError,
     );

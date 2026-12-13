@@ -101,7 +101,9 @@ async function trashLocal(path: string): Promise<TrashedEntry> {
   const name = basename(path);
   if (method !== "freedesktop") {
     const directory =
-      method === "macos" ? join(homedir(), ".Trash") : thyraTrashDir();
+      method === "macos"
+        ? join(process.env.HOME || homedir(), ".Trash")
+        : thyraTrashDir();
     await mkdir(directory, { recursive: true });
     const isDirectory = (await lstat(path)).isDirectory();
     let target = join(directory, name);
@@ -177,7 +179,7 @@ while IFS= read -r src64; do
           target=$(uniq_name "$dir" "$name" number "$isdir")
         fi
         mv -- "$src" "$target"
-        printf 'OK\\t%s\\t%s\\t\\tmacos\\n' "$src64" "$(enc64 "$target")"
+        printf 'OK\\t%s\\t%s\\t\\t%s\\n' "$src64" "$(enc64 "$target")" "$(enc64 macos)"
         continue
       fi
       root="$data/Trash"; top=
@@ -204,13 +206,13 @@ while IFS= read -r src64; do
         [ "$attempt" -lt 1000 ] || fail "could not find a free trash name"
       done
       if ! mv -- "$src" "$root/files/$entry"; then rm -f -- "$info"; fail "could not move to the trash: $src"; fi
-      printf 'OK\\t%s\\t%s\\t%s\\tfreedesktop\\n' "$src64" "$(enc64 "$root/files/$entry")" "$(enc64 "$info")"
+      printf 'OK\\t%s\\t%s\\t%s\\t%s\\n' "$src64" "$(enc64 "$root/files/$entry")" "$(enc64 "$info")" "$(enc64 freedesktop)"
       ;;
     *)
       dir="$data/thyra/trash"; mkdir -p "$dir"
       target=$(uniq_name "$dir" "$name" number 0)
       mv -- "$src" "$target"
-      printf 'OK\\t%s\\t%s\\t\\tthyra\\n' "$src64" "$(enc64 "$target")"
+      printf 'OK\\t%s\\t%s\\t\\t%s\\n' "$src64" "$(enc64 "$target")" "$(enc64 thyra)"
       ;;
   esac
 done
