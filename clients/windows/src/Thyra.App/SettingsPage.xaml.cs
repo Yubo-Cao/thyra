@@ -81,6 +81,8 @@ public sealed partial class SettingsPage : UserControl
             () => Settings.TerminalClearType, value => Settings.TerminalClearType = value);
         AddToggle(TerminalCards, "\uE8BD", "Show quick prompt bar", "Send text to the selected pane from below the terminal.",
             () => Settings.ShowQuickPromptBar, value => Settings.ShowQuickPromptBar = value);
+        AddToggle(TerminalCards, "\uE7B3", "Open terminals in View mode", "Follow the current size until you take control. You can still type.",
+            () => Settings.ViewTerminalsByDefault, value => Settings.ViewTerminalsByDefault = value);
 
         AddToggle(DesktopCards, "\uE718", "Always on top", "Keep Thyra above other windows.",
             () => Settings.AlwaysOnTop, value => Settings.AlwaysOnTop = value);

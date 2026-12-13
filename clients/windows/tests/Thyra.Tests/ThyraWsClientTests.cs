@@ -1152,6 +1152,17 @@ public sealed class ThyraWsClientTests
         await ReplyAsync(server, refresh, SnapshotJson(claimedBy: null, displayOwner: null), ct, scoped: true);
         Assert.True(await release);
 
+        foreach (var action in new[] { "take", "join", "release" })
+        {
+            var activity = client.UpdatePaneDisplayActivityAsync("local", 7, "pane", action != "release", action == "join", ct);
+            var request = await ReadAsync(server, ct);
+            AssertScope(request, "terminal.display");
+            Assert.Equal(action, request.GetProperty("params").GetProperty("action").GetString());
+            Assert.True(request.GetProperty("params").GetProperty("automatic").GetBoolean());
+            await ReplyAsync(server, request, """{"display_owners":[]}""", ct, scoped: true);
+            await activity;
+        }
+
         var pin = client.SetPaneDisplayOwnerAsync("local", 7, "pane", pinned: true, ct);
         var pinRequest = await ReadAsync(server, ct);
         AssertScope(pinRequest, "terminal.display");
@@ -1261,23 +1272,30 @@ public sealed class ThyraWsClientTests
     {
         var empty = Snapshot([]);
         var viewing = PaneControlEvaluator.Evaluate(empty, "pane", "self", localViewOnly: true, "p-self", 10_000);
-        Assert.True(viewing.ViewOnly);
+        Assert.False(viewing.ViewOnly);
+        Assert.True(viewing.Viewing);
         Assert.False(viewing.CanResize);
         Assert.Equal("Viewing", viewing.StatusLabel);
         Assert.Null(PaneControlEvaluator.InputTakeoverMode(viewing));
 
         var free = PaneControlEvaluator.Evaluate(empty, "pane", "self", false, "p-self", 10_000);
         Assert.False(free.ViewOnly);
-        Assert.True(free.CanResize);
+        Assert.False(free.CanResize);
         Assert.Null(free.StatusLabel);
         Assert.Null(free.OwnerName);
 
         var mine = Snapshot([Claim("self")]);
         var control = PaneControlEvaluator.Evaluate(mine, "pane", "self", false, "p-self", 10_000);
         Assert.True(control.OwnsLayout);
-        Assert.True(control.CanResize);
+        Assert.False(control.CanResize);
         Assert.False(control.InputOnly);
-        Assert.Equal("In control", control.StatusLabel);
+        Assert.Null(control.StatusLabel);
+
+        var displayOnly = PaneControlEvaluator.Evaluate(
+            Snapshot([], [new("pane", "self", false, 900)]), "pane", "self", false, "p-self", 10_000);
+        Assert.False(displayOnly.OwnsLayout);
+        Assert.True(displayOnly.CanResize);
+        Assert.Equal("In control", displayOnly.StatusLabel);
         Assert.Equal("Yubo (Desk)", control.OwnerName);
         Assert.Equal(0, control.ProtectedUntilLocalMs);
 
@@ -1307,8 +1325,8 @@ public sealed class ThyraWsClientTests
 
         var pinnedHere = Snapshot([], [new("pane", "old-page", true, 900)]);
         var here = PaneControlEvaluator.Evaluate(pinnedHere, "pane", "self", false, "p-self", 10_000);
-        Assert.True(here.DisplayMine);
-        Assert.True(here.CanResize);
+        Assert.False(here.DisplayMine);
+        Assert.False(here.CanResize);
         Assert.False(here.DisplayActive);
         Assert.Equal("Yubo (Desk)", here.DisplayName);
     }
@@ -1355,7 +1373,7 @@ public sealed class ThyraWsClientTests
 
         var type = PaneControlEvaluator.Evaluate(
             Snapshot([Claim("self-laptop")], [new("pane", "alice", false, 1)]), "pane", "self", false, "p-self", 10_000);
-        Assert.Equal("type", PaneControlEvaluator.InputTakeoverMode(type));
+        Assert.Equal("resize", PaneControlEvaluator.InputTakeoverMode(type));
 
         var otherPerson = PaneControlEvaluator.Evaluate(Snapshot([Claim("self-laptop")]), "pane", "self", false,
             "p-someone-else", 10_000);

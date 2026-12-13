@@ -225,22 +225,22 @@ public sealed record CollaborationSnapshotInfo(
 public sealed record PaneClaimResult(
     bool Granted, CollaborationSnapshotInfo? Snapshot, IReadOnlyList<CollaborationDisplayOwnerInfo>? DisplayOwners);
 
-/// <param name="ViewOnly">No input or resizing: chosen here, a viewer, or another person controls the pane.</param>
+/// <param name="ViewOnly">Input is forbidden by workspace permissions or another person's claim.</param>
 /// <param name="ReadOnly">The caller is a viewer of this workspace and cannot take control.</param>
 /// <param name="ProtectedUntilLocalMs">On this machine's clock; 0 when taking control is not held off.</param>
 /// <param name="HasForeignDisplay">Another device displays (sizes) the pane.</param>
-/// <param name="DisplayMine">This client, or a pinned page of this device, displays the pane.</param>
+/// <param name="DisplayMine">This window displays the pane.</param>
 /// <param name="DisplayName">"Person (device)" of the display owner, or null when it has no live page.</param>
 /// <param name="InputOnly">This client holds the claim (types) while another device displays the pane.</param>
 public sealed record PaneControlAccess(
     bool ViewOnly, bool ReadOnly, bool OwnsLayout, bool CanResize, string? OwnerName, long ProtectedUntilLocalMs,
     bool HasForeignDisplay, bool DisplayMine, bool DisplayPinned, bool DisplayActive, string? DisplayName,
-    bool InputOnly)
+    bool InputOnly, bool Viewing = false)
 {
     public bool HasDisplay => HasForeignDisplay || DisplayMine;
 
     /// <summary>The pane header token: "Viewing", "Typing", "In control", or null.</summary>
-    public string? StatusLabel => ViewOnly ? "Viewing" : InputOnly ? "Typing" : OwnsLayout ? "In control" : null;
+    public string? StatusLabel => ViewOnly || Viewing ? "Viewing" : InputOnly ? "Typing" : DisplayMine ? "In control" : HasForeignDisplay ? "Viewing" : null;
 
     public bool IsProtected(long nowUnixMs) => ProtectedUntilLocalMs > nowUnixMs;
 }
@@ -268,13 +268,13 @@ public static class PaneControlEvaluator
         // One writer per pane: the claim holder, or this person's other windows.
         var samePerson = !string.IsNullOrEmpty(selfPersonId) && owner?.PersonId == selfPersonId;
         var heldByOther = claim is not null && !ownsLayout && !samePerson;
-        var blocked = localViewOnly || readOnly || heldByOther;
+        var blocked = readOnly || heldByOther;
         return new PaneControlAccess(
             ViewOnly: blocked,
             ReadOnly: readOnly,
             OwnsLayout: ownsLayout,
-            // A display owner alone sizes the pane; otherwise the claim holder does.
-            CanResize: !blocked && (display is { } shown ? shown.Mine : claim is null || ownsLayout),
+            // An input claim alone never grants display ownership.
+            CanResize: !localViewOnly && !blocked && display is { Mine: true },
             OwnerName: claim is null ? null : ParticipantLabel(snapshot, claim.ParticipantId) ?? AnotherCollaborator,
             // Protection guards against other people, not this person's windows.
             ProtectedUntilLocalMs: claim is not null && !ownsLayout && !samePerson && !overridesProtection
@@ -285,20 +285,14 @@ public static class PaneControlEvaluator
             DisplayPinned: display?.Pinned == true,
             DisplayActive: display?.Active == true,
             DisplayName: display?.Name,
-            InputOnly: !blocked && ownsLayout && display is { Mine: false });
+            InputOnly: !localViewOnly && !blocked && ownsLayout && display is { Mine: false, Pinned: true },
+            Viewing: localViewOnly);
     }
 
-    /// <summary>
-    /// How input typed here takes control from this person's other window that holds the pane:
-    /// "type" keeps another device's display, "resize" sizes it here. Null when this client already
-    /// controls the pane, nobody does, or it may not type at all.
-    /// </summary>
-    public static string? InputTakeoverMode(PaneControlAccess access)
-    {
-        if (access.ViewOnly || access.ReadOnly || access.OwnsLayout || access.OwnerName is null)
-            return null;
-        return access.HasForeignDisplay ? "type" : "resize";
-    }
+    /// <summary>Typing takes an unpinned display independently of the input claim.</summary>
+    public static string? InputTakeoverMode(PaneControlAccess access) =>
+        access.ViewOnly || access.Viewing || access.ReadOnly || access.DisplayMine || access.DisplayPinned
+            ? null : "resize";
 
     private readonly record struct DisplayState(bool Mine, bool Pinned, string? Name, bool Active);
 
@@ -309,9 +303,7 @@ public static class PaneControlEvaluator
         if (owner is null)
             return null;
         var ownerParticipant = FindParticipant(snapshot, owner.ParticipantId);
-        var self = FindParticipant(snapshot, participantId);
-        var mine = owner.ParticipantId == participantId
-            || (owner.Pinned && !string.IsNullOrEmpty(self?.DeviceId) && self.DeviceId == ownerParticipant?.DeviceId);
+        var mine = owner.ParticipantId == participantId;
         return new DisplayState(mine, owner.Pinned, ParticipantLabel(snapshot, owner.ParticipantId),
             ownerParticipant?.Activity == "active");
     }

@@ -263,7 +263,7 @@ public sealed partial class MainWindow : Window
     // Pane control: who types into and who sizes each pane, shared with every other client.
     private readonly string _participantId = $"win-{Guid.NewGuid():N}"[..16];
     private readonly string _deviceDisplayName = Environment.MachineName;
-    private readonly HashSet<string> _viewOnlyPanes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _paneViewModes = new(StringComparer.Ordinal);
     private readonly HashSet<string> _resizeDeferred = new(StringComparer.Ordinal);
     private readonly DispatcherQueueTimer _presenceTimer;
     private readonly DispatcherQueueTimer _typingIdle;
@@ -309,7 +309,8 @@ public sealed partial class MainWindow : Window
     private bool _inspectorOpen;
     private bool _inspectorRichPreview;
 
-    private bool LocalViewOnly => _paneId is { } paneId && _viewOnlyPanes.Contains(paneId);
+    private bool Viewing(string paneId) => _paneViewModes.GetValueOrDefault(paneId, Settings.ViewTerminalsByDefault);
+    private bool LocalViewOnly => _paneId is { } paneId && Viewing(paneId);
     private string ParticipantId => _client.ParticipantId is { Length: > 0 } assigned ? assigned : _participantId;
 
     internal AppSettings Settings => _app.Settings;
@@ -590,12 +591,9 @@ public sealed partial class MainWindow : Window
             FlashControlHint(paneId, access, verb);
             return false;
         }
-        if (PaneControlEvaluator.InputTakeoverMode(access) is { } mode && !_controlClaimInFlight
-            && _scope is { } scope && IsCurrent(scope))
-        {
-            _controlClaimInFlight = true;
-            _inputBarrier = ClaimAfterAsync(_inputBarrier, scope, paneId, mode == "resize" && access.HasDisplay);
-        }
+        if (_active && PaneControlEvaluator.InputTakeoverMode(access) is not null
+            && AttachmentForPane(paneId) is { Ready: true } state)
+            _ = DisplayActivityAsync(state.Target, true);
         NoteTyping();
         return true;
     }
@@ -606,13 +604,6 @@ public sealed partial class MainWindow : Window
         catch (Exception exception) { Debug.WriteLine(exception); }
         if (!cancellationToken.IsCancellationRequested)
             _ = SendInputAsync(target, bytes, cancellationToken);
-    }
-
-    private async Task ClaimAfterAsync(Task previous, ConnectionScope scope, string paneId, bool takeDisplay)
-    {
-        try { await previous; }
-        catch (Exception exception) { Debug.WriteLine(exception); }
-        await ClaimPaneControlCoreAsync(scope, paneId, takeDisplay, userInitiated: false);
     }
 
     private async Task SendPasteAfterAsync(Task previous, TerminalTarget target, string text, bool submit)
@@ -1297,9 +1288,11 @@ public sealed partial class MainWindow : Window
         if (!IsCurrent(target.Scope))
             return;
 
-        if (await TryResumeWarmTerminalAsync(target) || !IsCurrent(target.Scope))
-            return;
-        await AttachFreshAsync(target);
+        bool firstOpen = _paneViewModes.TryAdd(target.PaneId, Settings.ViewTerminalsByDefault);
+        if (!await TryResumeWarmTerminalAsync(target) && IsCurrent(target.Scope))
+            await AttachFreshAsync(target);
+        if (IsCurrent(target) && _active)
+            await DisplayActivityAsync(target, true, reconnect: !firstOpen || target.PaneId != _paneId);
     }
 
     private async Task AttachFreshAsync(TerminalTarget target)
@@ -1457,6 +1450,7 @@ public sealed partial class MainWindow : Window
                 entry.LastUsedUtc = DateTime.UtcNow;
             }
         }
+        _ = DisplayActivityAsync(target, false);
         _ = PauseTerminalAsync(target);
     }
 
@@ -1597,9 +1591,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async Task DisplayActivityAsync(TerminalTarget target, bool active, bool reconnect = false)
+    {
+        var paneId = target.PaneId;
+        if (_collaborationUnsupported || !IsCurrent(target.Scope) || Viewing(paneId)
+            || (active && (!_active || !IsCurrent(target) || AccessFor(paneId).ViewOnly)))
+            return;
+        try
+        {
+            await _client.UpdatePaneDisplayActivityAsync(target.Scope.Id, target.Scope.Generation, paneId, active, reconnect);
+        }
+        catch (Exception exception)
+        {
+            Debug.WriteLine($"Display activity skipped: {exception.Message}");
+        }
+    }
+
     private async Task FocusPaneAsync(TerminalTarget target)
     {
         RestoreFocus();
+        await DisplayActivityAsync(target, true);
+        if (!_active || !IsCurrent(target) || !AccessFor(target.PaneId).CanResize)
+            return;
         await _client.FocusTerminalAsync(target.Scope.Id, target.Scope.Generation, target.TerminalId);
     }
 
@@ -1746,7 +1759,7 @@ public sealed partial class MainWindow : Window
     {
         if (_closed || _scope is not { } scope)
             return;
-        if (AccessFor(paneId) is { ViewOnly: true } access)
+        if (AccessFor(paneId) is { CanResize: false } access)
         {
             FlashControlHint(paneId, access, "resize");
             return;
@@ -4004,7 +4017,11 @@ public sealed partial class MainWindow : Window
         var wasActive = _active;
         _active = args.WindowActivationState != WindowActivationState.Deactivated;
         if (wasActive != _active)
+        {
             QueuePresence();
+            foreach (var state in AttachedSnapshot())
+                _ = DisplayActivityAsync(state.Target, _active, reconnect: state.Target.PaneId != _paneId);
+        }
         if (!_active || !_ready)
             return;
         _app.MarkActive(this);
@@ -4026,6 +4043,8 @@ public sealed partial class MainWindow : Window
             return;
         args.Cancel = true;
         _active = false;
+        foreach (var state in AttachedSnapshot())
+            _ = DisplayActivityAsync(state.Target, false);
         AppWindow.Hide();
         _app.QueueSave();
     }
@@ -4295,7 +4314,7 @@ public sealed partial class MainWindow : Window
     {
         var scope = _scope;
         if (scope?.Id != previousConnectionId)
-            _viewOnlyPanes.Clear();
+            _paneViewModes.Clear();
         _resizeDeferred.Clear();
         _collaborationUnsupported = false;
         _presencePaneId = null;
@@ -4418,9 +4437,13 @@ public sealed partial class MainWindow : Window
         QueuePresence();
     }
 
-    private PaneControlAccess AccessFor(string? paneId) => PaneControlEvaluator.Evaluate(
-        _collaborationUnsupported ? null : _collabSnapshot, paneId, ParticipantId,
-        paneId is not null && _viewOnlyPanes.Contains(paneId), _bridgeIdentity?.PersonId, NowUnixMs());
+    private PaneControlAccess AccessFor(string? paneId)
+    {
+        var access = PaneControlEvaluator.Evaluate(
+            _collaborationUnsupported ? null : _collabSnapshot, paneId, ParticipantId,
+            paneId is not null && Viewing(paneId), _bridgeIdentity?.PersonId, NowUnixMs());
+        return access with { CanResize = _active && (access.CanResize || (_collaborationUnsupported && !access.Viewing)) };
+    }
 
     // One status token plus the action that changes it, worded like the web pane header.
     private void RefreshPaneControlState()
@@ -4429,6 +4452,10 @@ public sealed partial class MainWindow : Window
             return;
 
         var access = _currentControlAccess = AccessFor(_paneId);
+        // A handoff must refit even unchanged viewports, including inactive splits.
+        foreach (var state in AttachedSnapshot())
+            if (!AccessFor(state.Target.PaneId).CanResize)
+                _resizeDeferred.Add(state.Target.PaneId);
         if (_scope is not null && !_collaborationUnsupported && _presencePaneId != _paneId)
             QueuePresence();
         ResumeDeferredResizes();
@@ -4461,12 +4488,12 @@ public sealed partial class MainWindow : Window
             primary = access.HasForeignDisplay;
             detail = $"{holder} controls this pane. Take control to type here.";
         }
-        else if (access.ViewOnly)
+        else if (access.ViewOnly || LocalViewOnly)
         {
-            label = "Viewing";
+            label = access.HasForeignDisplay ? $"Viewing - sized by {display}" : "Viewing";
             action = ControlAction.TakeControl;
             primary = true;
-            detail = "View only on this device: typing and resizing are off.";
+            detail = access.ViewOnly ? "Another collaborator controls this pane." : "Follow the current size. You can still type.";
         }
         else if (access.InputOnly)
         {
@@ -4475,12 +4502,18 @@ public sealed partial class MainWindow : Window
             action = ControlAction.DisplayHere;
             detail = $"You type here; {display} keeps the pane size.";
         }
-        else if (access.OwnsLayout)
+        else if (access.HasForeignDisplay)
         {
-            label = "In control";
+            label = $"Viewing - sized by {display}";
+            action = ControlAction.TakeControl;
+            detail = "Take control to resize here.";
+        }
+        else if (access.DisplayMine)
+        {
+            label = "Controlled here";
             tone = AgentStatusKind.Idle;
             action = ControlAction.ViewOnly;
-            detail = "You control this pane. Others watch until they take control.";
+            detail = "This window sets the pane size. Other authorized windows can still type.";
         }
         else if (access.OwnerName is { } other)
         {
@@ -4555,7 +4588,7 @@ public sealed partial class MainWindow : Window
                     ? $"Take control and resize here instead of on {access.DisplayName ?? "another device"}"
                     : "Take control and resize here"),
             ControlAction.DisplayHere => ("\uE7F4", "Display here", "Size this pane for this device's screen"),
-            _ => ("\uE7B3", "", "Switch to View only"),
+            _ => ("\uE7B3", "", "Switch to View mode"),
         };
         if (ControlActionGlyph.Glyph != glyph)
             ControlActionGlyph.Glyph = glyph;
@@ -4598,16 +4631,9 @@ public sealed partial class MainWindow : Window
     {
         if (_resizeDeferred.Count == 0)
             return;
-        bool resumed = false;
         foreach (var paneId in _resizeDeferred.ToArray())
-        {
-            if (!AccessFor(paneId).CanResize)
-                continue;
-            _resizeDeferred.Remove(paneId);
-            resumed = true;
-        }
-        if (resumed)
-            QueueResize();
+            if (AccessFor(paneId).CanResize)
+                RequestControlResize(paneId);
     }
 
     // Sends this device's grid even when it matches the last one sent: the pane may be at another device's size.
@@ -4643,7 +4669,7 @@ public sealed partial class MainWindow : Window
             menu.Items.Add(new MenuFlyoutItem { Text = line, IsEnabled = false });
         if (menu.Items.Count > 0)
             menu.Items.Add(new MenuFlyoutSeparator());
-        if (!access.ReadOnly && (access.ViewOnly || !access.OwnsLayout))
+        if (!access.ReadOnly && !access.InputOnly && (access.ViewOnly || !access.DisplayMine))
         {
             var take = new MenuFlyoutItem
             {
@@ -4667,7 +4693,7 @@ public sealed partial class MainWindow : Window
         }
         var viewOnly = new ToggleMenuFlyoutItem
         {
-            Text = "View only",
+            Text = "View mode",
             Icon = new FontIcon { Glyph = "\uE7B3" },
             IsChecked = LocalViewOnly,
         };
@@ -4686,7 +4712,6 @@ public sealed partial class MainWindow : Window
     {
         if (_scope is not { } scope || !IsCurrent(scope) || _paneId is not { } paneId || _controlClaimInFlight)
             return;
-        _viewOnlyPanes.Remove(paneId);
         var access = AccessFor(paneId);
         if (access.ReadOnly)
         {
@@ -4700,22 +4725,20 @@ public sealed partial class MainWindow : Window
                 + "Try again in a few seconds.");
             return;
         }
+        // Changing display mode does not move an existing input claim.
+        if (!access.ViewOnly)
+        {
+            await DisplayHereAsync();
+            return;
+        }
         _controlClaimInFlight = true;
-        // The web takes the display only when the pane has one; otherwise the claim holder sizes it.
-        await ClaimPaneControlCoreAsync(scope, paneId, takeDisplay: access.HasDisplay, userInitiated: true);
-        RestoreFocus();
-    }
-
-    // Callers set _controlClaimInFlight; this clears it.
-    private async Task ClaimPaneControlCoreAsync(ConnectionScope scope, string paneId, bool takeDisplay, bool userInitiated)
-    {
         RefreshPaneControlState();
         try
         {
             await EnsurePresenceAsync(scope);
-            if (!IsCurrent(scope))
+            if (!IsCurrent(scope) || !_active || _paneId != paneId)
                 return;
-            var result = await _client.ClaimPaneControlAsync(scope.Id, scope.Generation, paneId, ParticipantId, takeDisplay);
+            var result = await _client.ClaimPaneControlAsync(scope.Id, scope.Generation, paneId, ParticipantId, takeDisplay: true);
             if (!IsCurrent(scope))
                 return;
             if (!result.Granted)
@@ -4724,14 +4747,18 @@ public sealed partial class MainWindow : Window
                     InfoBarSeverity.Warning);
                 return;
             }
+            _paneViewModes[paneId] = false;
             if (result.Snapshot is { } snapshot)
                 _collabSnapshot = snapshot;
-            RequestControlResize(paneId);
+            if (!_active || !IsPaneVisible(paneId))
+                await _client.UpdatePaneDisplayActivityAsync(scope.Id, scope.Generation, paneId, false);
+            else
+                RestoreFocus();
         }
         catch (Exception exception)
         {
             Debug.WriteLine(exception);
-            if (userInitiated && IsCurrent(scope) && IsRpcFailure(exception) && !IsStaleReply(exception))
+            if (IsCurrent(scope) && IsRpcFailure(exception) && !IsStaleReply(exception))
                 ReportStatus($"Could not take control: {exception.Message}", InfoBarSeverity.Warning);
         }
         finally
@@ -4749,13 +4776,18 @@ public sealed partial class MainWindow : Window
         RefreshPaneControlState();
         try
         {
+            if (!_active)
+                return;
             var owners = await _client.SetPaneDisplayOwnerAsync(scope.Id, scope.Generation, paneId, pinned: false);
-            if (IsCurrent(scope))
-            {
-                if (_collabSnapshot is { } snapshot)
-                    _collabSnapshot = snapshot with { DisplayOwners = owners };
+            if (!IsCurrent(scope))
+                return;
+            _paneViewModes[paneId] = false;
+            if (_collabSnapshot is { } snapshot)
+                _collabSnapshot = snapshot with { DisplayOwners = owners };
+            if (!_active || !IsPaneVisible(paneId))
+                await _client.UpdatePaneDisplayActivityAsync(scope.Id, scope.Generation, paneId, false);
+            else
                 RequestControlResize(paneId);
-            }
         }
         catch (Exception exception)
         {
@@ -4775,14 +4807,12 @@ public sealed partial class MainWindow : Window
     {
         if (_scope is not { } scope || !IsCurrent(scope) || _paneId is not { } paneId)
             return;
-        // Input stops here before the release reaches the bridge.
-        _viewOnlyPanes.Add(paneId);
-        _typing = false;
-        _typingIdle.Stop();
+        // Stop sizing immediately while keeping authorized input available.
+        _paneViewModes[paneId] = true;
         RefreshPaneControlState();
         try
         {
-            await _client.ReleasePaneControlAsync(scope.Id, scope.Generation, paneId, ParticipantId);
+            await _client.ClearPaneDisplayOwnerAsync(scope.Id, scope.Generation, paneId);
         }
         catch (Exception exception)
         {
@@ -4799,7 +4829,7 @@ public sealed partial class MainWindow : Window
             return;
         _lastControlHintMs = now;
         var message = access.ReadOnly ? $"Viewing only \u2014 you can't {verb} in this pane"
-            : _viewOnlyPanes.Contains(paneId) ? $"View only \u2014 click Take control to {verb}"
+            : Viewing(paneId) ? $"View only \u2014 click Take control to {verb}"
             : $"{access.OwnerName ?? PaneControlEvaluator.AnotherCollaborator} controls this pane \u2014 click Take control to {verb}";
         _controlHint = message;
         ReportStatus(message);

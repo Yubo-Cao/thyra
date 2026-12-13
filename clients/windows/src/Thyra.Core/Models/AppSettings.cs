@@ -42,6 +42,7 @@ public class AppSettings
     public bool EnableFluentWebTheme { get; set; } = true;
     public bool SyncWindowsAccentColor { get; set; } = true;
     public bool FullKeyboardCapture { get; set; } = true;
+    public bool ViewTerminalsByDefault { get; set; }
     public bool MinimizeToTray { get; set; } = false;
     public bool EnableNativeNotifications { get; set; } = true;
     public bool RestoreTabsOnStartup { get; set; } = true;

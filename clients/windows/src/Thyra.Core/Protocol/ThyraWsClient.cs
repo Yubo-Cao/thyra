@@ -979,8 +979,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
     /// the bridge grants claims only to registered participants.
     /// </summary>
     /// <param name="takeDisplay">
-    /// Also size the pane for this device. The web takes the display only when the pane already has a
-    /// display owner (<see cref="PaneControlAccess.HasDisplay"/>); otherwise the claim holder sizes it.
+    /// Also take the display for this window, overriding any device pin.
     /// </param>
     /// <param name="pinDisplay">Pin the display here ("Display on this device") instead of taking it.</param>
     public async Task<PaneClaimResult> ClaimPaneControlAsync(
@@ -1008,7 +1007,7 @@ public sealed class ThyraWsClient : IAsyncDisposable
         return new PaneClaimResult(true, snapshot, owners);
     }
 
-    /// <summary>Gives up control ("Viewing") and republishes the snapshot; false when this client held no claim.</summary>
+    /// <summary>Releases the input claim independently of the display and republishes the snapshot; false when this client held no claim.</summary>
     public async Task<bool> ReleasePaneControlAsync(
         string connectionId, int generation, string paneId, string participantId,
         CancellationToken cancellationToken = default)
@@ -1037,14 +1036,23 @@ public sealed class ThyraWsClient : IAsyncDisposable
         string connectionId, int generation, string paneId, CancellationToken cancellationToken = default) =>
         PaneDisplayAsync(connectionId, generation, paneId, "release", cancellationToken);
 
+    /// <summary>Foreground activity and background release respect device pins.</summary>
+    public Task<IReadOnlyList<CollaborationDisplayOwnerInfo>> UpdatePaneDisplayActivityAsync(
+        string connectionId, int generation, string paneId, bool active, bool reconnect = false,
+        CancellationToken cancellationToken = default) =>
+        PaneDisplayAsync(connectionId, generation, paneId, !active ? "release" : reconnect ? "join" : "take",
+            cancellationToken, automatic: true);
+
     private async Task<IReadOnlyList<CollaborationDisplayOwnerInfo>> PaneDisplayAsync(
-        string connectionId, int generation, string paneId, string action, CancellationToken cancellationToken)
+        string connectionId, int generation, string paneId, string action, CancellationToken cancellationToken,
+        bool? automatic = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(paneId);
-        var result = await CallAsync("terminal.display", new Dictionary<string, object>
+        var result = await CallAsync(Generated.RpcMethod.TerminalDisplay, new Generated.TerminalDisplayParams
         {
-            ["pane_id"] = paneId,
-            ["action"] = action,
+            PaneId = paneId,
+            Action = action,
+            Automatic = automatic,
         }, connectionId, generation, cancellationToken).ConfigureAwait(false);
         var owners = ProtocolJson.ReadDisplayOwners(result.Field("display_owners"))
             ?? throw new BridgeRpcException("terminal.display", "Thyra returned invalid display owners.");
