@@ -135,8 +135,13 @@ extension PaneDisplayTests {
         let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(2), monitorPath: false))
         let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
         async let exercise: Void = {
+            let light = ThyraRPC.HostTheme(appearance: .light, foreground: "#24292f", background: "#ffffff",
+                                           palette: Array(repeating: "#123456", count: 16))
+            await session.setViewerTheme(light)
             await session.setActive(true, mode: .view)
             try await session.start(size: .default)
+            await session.setViewerTheme(light)
+            await session.setViewerTheme(.init(appearance: .dark, foreground: "#d4d8df", background: "#0e1014"))
             await session.focus()
             await session.resize(.init(columns: 42, rows: 16))
             await session.send(Data("ok".utf8))
@@ -160,6 +165,16 @@ extension PaneDisplayTests {
             case .terminalAttach:
                 #expect(request.params?["preserve_size"] == .bool(true))
                 try await peer.reply(request, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+            case .terminalHostTheme:
+                let theme = try convert(request.params, to: ThyraRPC.HostTheme.self)
+                if methods.contains("terminal.attach") {
+                    #expect(theme.appearance == .dark)
+                    #expect(theme.background == "#0e1014")
+                } else {
+                    #expect(theme.appearance == .light)
+                    #expect(theme.palette == Array(repeating: "#123456", count: 16))
+                }
+                try await peer.reply(request, result: ThyraRPC.TerminalHostThemeResult(ok: true))
             case .terminalInput:
                 #expect(request.params?["data"] == .string("b2s="))
                 try await peer.reply(request, result: ThyraRPC.TerminalInputResult(ok: true))
@@ -172,7 +187,8 @@ extension PaneDisplayTests {
             case .terminalDetach:
                 try await peer.reply(request, result: ThyraRPC.TerminalDetachResult(ok: true))
                 try await exercise
-                #expect(methods == ["pane.list", "terminal.attach", "terminal.input", "terminal.key",
+                #expect(methods == ["pane.list", "terminal.host_theme", "terminal.attach", "terminal.host_theme",
+                                    "terminal.input", "terminal.key",
                                     "collaboration.release", "terminal.detach"])
                 return
             default: throw ThyraClient.Failure.unexpectedResponse

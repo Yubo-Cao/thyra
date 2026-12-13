@@ -294,6 +294,16 @@ final class AppEnvironment {
     let portPool: PortPool
     let fake: Bool
     @ObservationIgnored var paneController: TerminalViewController?
+    @ObservationIgnored private var viewerTheme: ThyraRPC.HostTheme?
+
+    func updateTheme(_ theme: TerminalTheme) {
+        let report = theme.hostTheme
+        viewerTheme = report
+        if let pane = current?.session.backend as? ThyraSession {
+            Task { await pane.setViewerTheme(report) }
+        }
+    }
+
     var tabs: [OpenTerminal] = []
     var selected: UUID?
     var overview = false
@@ -365,18 +375,21 @@ final class AppEnvironment {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    recorder: PaneRecorder(settings: settings))
-            if prepare, tab.session.backend is ThyraSession {
-                Task { await tab.session.prepareViewer() }
-            }
             tabs.append(tab)
-            select(tab.id)
+            select(tab.id, prepare: prepare)
             panel = nil
         } catch { self.error = error.localizedDescription }
     }
-    func select(_ id: UUID) {
-        guard tabs.contains(where: { $0.id == id }) else { return }
+    func select(_ id: UUID, prepare: Bool = false) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        if let pane = tab.session.backend as? ThyraSession {
+            Task { [viewerTheme] in
+                if let viewerTheme { await pane.setViewerTheme(viewerTheme) }
+                if prepare { await tab.session.prepareViewer() }
+            }
+        }
         if selected == id { current?.focusPane() }
-        else { Logger.log("tab.select", session: tabs.first { $0.id == id }?.session.id) }
+        else { Logger.log("tab.select", session: tab.session.id) }
         tab.lastSelected = .now
         selected = id
         showTerminal = true
@@ -384,7 +397,10 @@ final class AppEnvironment {
     func take(_ id: UUID) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id }) else { return nil }
         let old = tabs.remove(at: i)
-        if selected == id { selected = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id }
+        if selected == id {
+            if tabs.isEmpty { selected = nil }
+            else { select(tabs[min(i, tabs.count - 1)].id) }
+        }
         if tabs.isEmpty { showTerminal = false }
         return old
     }

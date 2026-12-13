@@ -31,6 +31,15 @@ public actor ThyraSession: TerminalSession {
         voiceAgent = name
         Task { [agentHandler] in await agentHandler?(name) }
     }
+    private var viewerTheme: ThyraRPC.HostTheme?
+
+    public func setViewerTheme(_ theme: ThyraRPC.HostTheme) async {
+        viewerTheme = theme
+        if let context, presentation != .parked, !closed {
+            await connection.reportTheme(theme, viewer: id, in: context)
+        }
+    }
+
     private var size = TerminalSize.default
     private var assembler = TerminalStream()
     private var started = false
@@ -125,6 +134,7 @@ public actor ThyraSession: TerminalSession {
                     emit(record)
                 }
                 await connection.routeFrames(for: id, to: terminal)
+                if let viewerTheme { await connection.reportTheme(viewerTheme, viewer: id, in: next) }
                 let requested = size
                 try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: requested, context: next)
                 guard context == next, !closed else { throw CancellationError() }

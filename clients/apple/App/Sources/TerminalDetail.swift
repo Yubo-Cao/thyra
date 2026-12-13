@@ -18,13 +18,15 @@ struct TerminalDetail: View {
 
     var body: some View {
         let windowScheme = scheme
+        let paper = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark).paper
         Group {
             if let current = model.current {
                 VStack(spacing: 0) {
                     if !compact { strip }
                     TerminalPage(tab: current, model: model, scheme: windowScheme)
                 }
-                .background(Color.terminalPaper)
+                .background(paper.ignoresSafeArea())
+                .toolbarBackground(paper, for: .navigationBar)
                 .navigationTitle(compact ? current.title : "Terminal")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(fullScreenTyping ? .hidden : .automatic, for: .navigationBar)
@@ -149,7 +151,7 @@ struct TerminalDetail: View {
                 }.padding(.horizontal, 8).padding(.vertical, 2)
             }
             .buttonStyle(.plain).scrollIndicators(.hidden)
-            .background(.bar)
+            .background(TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark).paper)
             .onChange(of: model.selected) { if let id = model.selected { proxy.scrollTo(id) } }
         }
     }
@@ -286,7 +288,13 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         if let binding = tab.binding {
             controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
             model.paneController = controller
-            controller.showPane(binding)
+            if controller.session !== tab.session {
+                let start = ContinuousClock.now
+                controller.showPane(binding)
+                Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now))
+            } else {
+                controller.showPane(binding)
+            }
         } else {
             controller = tab.controller as? TerminalViewController
                 ?? TerminalViewController(session: tab.session, appearance: appearance)

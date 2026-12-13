@@ -192,13 +192,23 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private func applyTheme() {
         guard let grid else { return }
         let theme = TerminalTheme.resolve(appearance.theme, dark: traitCollection.userInterfaceStyle == .dark)
+        let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
+        let interval = log.beginInterval("Apply palette", id: log.makeSignpostID())
+        defer { log.endInterval("Apply palette", interval) }
         grid.installColors(theme.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 255),
                                                             green8: UInt16(($0 >> 8) & 255), blue8: UInt16($0 & 255)) })
         grid.collapseBrightColorsToBase = false
         grid.nativeForegroundColor = UIColor(rgb: theme.foreground)
         grid.nativeBackgroundColor = UIColor(rgb: theme.background)
         view.backgroundColor = grid.nativeBackgroundColor
-        grid.keyboardAppearance = grid.nativeBackgroundColor.isDark ? .dark : .light
+        grid.caretColor = UIColor(rgb: theme.cursor)
+        grid.caretTextColor = grid.nativeBackgroundColor
+        grid.selectedTextBackgroundColor = UIColor(rgb: theme.selection).withAlphaComponent(theme.selectionOpacity)
+        grid.selectionHandleColor = grid.caretColor
+        grid.keyboardAppearance = theme.isDark ? .dark : .light
+        // Local and SSH applications can subscribe directly. Herdr answers
+        // OSC 10/11/4 and sends the scheme notification for remote panes.
+        grid.updateColorScheme(theme.isDark ? .dark : .light, notify: viewport == nil)
     }
 
     private func installAccessory() {
@@ -601,11 +611,6 @@ private extension UIColor {
     convenience init(rgb: UInt32) {
         self.init(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                   blue: CGFloat(rgb & 255) / 255, alpha: 1)
-    }
-    var isDark: Bool {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        return red * 0.299 + green * 0.587 + blue * 0.114 < 0.5
     }
 }
 #endif

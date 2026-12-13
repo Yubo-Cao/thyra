@@ -94,3 +94,22 @@ import Testing
         #expect(!KeyboardLayout.repeats(.init(key: name, modifiers: [.shift, .command])))
     }
 }
+
+@Test func systemPalettesMatchWebDefaults() {
+    let dark = TerminalTheme.resolve("auto", dark: true)
+    #expect(dark.isDark)
+    #expect(dark.foreground == 0xd4d8df && dark.background == 0x0e1014)
+    #expect(dark.cursor == 0x6ea0ff && dark.selection == dark.cursor && dark.selectionOpacity == 0.3)
+    #expect(dark.ansi == [
+        0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf,
+        0x555753, 0xef2929, 0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec,
+    ])
+    let light = TerminalTheme.resolve("auto", dark: false)
+    #expect(!light.isDark)
+    #expect(light.foreground == 0x24292f && light.background == 0xffffff)
+    #expect(light.cursor == 0x2f6fe0 && light.selection == light.cursor && light.selectionOpacity == 0.2)
+    #expect(light.ansi == [
+        0x24292f, 0xcf222e, 0x116329, 0x7d4e00, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781,
+        0x57606a, 0xa40e26, 0x1a7f37, 0x9a6700, 0x0550ae, 0x6639ba, 0x0a6b74, 0x8c959f,
+    ])
+}

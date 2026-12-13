@@ -142,6 +142,7 @@ public actor ThyraConnection {
     private var paneRead: Task<[ThyraRPC.Pane], any Error>?
     private var paneIndex: [String: ThyraRPC.Pane] = [:]
     private var generations: [String: Int] = [:]
+    private var reportedTheme: (scope: Context, theme: ThyraRPC.HostTheme)?
     var attachments: [String: SharedAttachment] = [:]
     var inputs: [String: InputLane] = [:]
 
@@ -413,6 +414,27 @@ public actor ThyraConnection {
             throw Failure.unknownConnection
         }
         return Context(epoch: epoch, id: id, generation: generations[id])
+    }
+
+    // The bridge keys viewer colors by socket. Enqueue before attach so the
+    // first OSC query sees the right defaults. Never block a pane on support
+    // for this optional method (older bridges and restricted grants).
+    func reportTheme(_ theme: ThyraRPC.HostTheme, viewer: UUID, in scope: Context) {
+        guard (try? context()) == scope else { return }
+        if let previous = reportedTheme, previous.scope == scope,
+           previous.theme.appearance == theme.appearance, previous.theme.foreground == theme.foreground,
+           previous.theme.background == theme.background, previous.theme.cursor == theme.cursor,
+           previous.theme.palette == theme.palette { return }
+        do {
+            let reply = try begin(.terminalHostTheme, theme, in: scope)
+            reportedTheme = (scope, theme)
+            Task {
+                do {
+                    let result = try await reply.value(ThyraRPC.TerminalHostThemeResult.self)
+                    report(.init("session.theme", result.ok ? "applied" : "skipped"), to: viewer)
+                } catch { report(.init("session.theme", "unavailable", error: error), to: viewer) }
+            }
+        } catch { report(.init("session.theme", "failed", error: error), to: viewer) }
     }
 
     /// The workspace model and sessions share the same default runtime.
