@@ -10,6 +10,16 @@ final class PaneViewport: UIScrollView {
     private let canvas = UIView()
     private let grid: TerminalGridView
     private var extent = PaneExtent()
+    // Use scroll insets so the overlay can never affect localSize or
+    // the size we send when the server hands the pane back to us.
+    var overlayHeight: CGFloat = 0 {
+        didSet {
+            guard overlayHeight != oldValue else { return }
+            let atTop = contentOffset.y <= -oldValue + 0.5
+            contentInset.top = overlayHeight
+            if atTop || contentOffset.y < -overlayHeight { contentOffset.y = -overlayHeight }
+        }
+    }
     var remoteSize: TerminalSize? {
         didSet {
             guard oldValue != remoteSize else { return }
@@ -133,6 +143,9 @@ final class PaneViewport: UIScrollView {
         let height = content.height / rows
         let rect = CGRect(x: CGFloat(cursor.column - 1) * width, y: CGFloat(cursor.row - 1) * height,
                           width: width, height: height)
+        if rect.minY < bounds.minY + overlayHeight {
+            contentOffset.y = max(-overlayHeight, rect.minY - overlayHeight)
+        }
         if !bounds.contains(rect) { scrollRectToVisible(rect, animated: false) }
     }
 

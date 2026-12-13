@@ -185,9 +185,12 @@ private struct TerminalPage: View {
     let model: AppEnvironment
     let visible: Bool
     let scheme: ColorScheme
+    @State private var bannerHeight: CGFloat = 0
+
     var body: some View {
         if visible {
-            PersistentSurface(tab: tab, model: model, scheme: scheme).accessibilityIdentifier("terminal.surface")
+            PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight)
+                .accessibilityIdentifier("terminal.surface")
                 .overlay(alignment: .top) {
                     if tab.session.backend is ThyraSession {
                         VStack(spacing: 4) {
@@ -205,6 +208,7 @@ private struct TerminalPage: View {
                                 .padding(.horizontal, 8)
                             }
                         }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
                     }
                 }
         } else {
@@ -219,6 +223,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     let tab: OpenTerminal
     let model: AppEnvironment
     let scheme: ColorScheme
+    let bannerHeight: CGFloat
 
     func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
@@ -287,6 +292,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
+            controller.paneOverlayHeight = tab.controlsPane ? 0 : bannerHeight
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
             controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
             let voice = VoiceButton(tab: tab)

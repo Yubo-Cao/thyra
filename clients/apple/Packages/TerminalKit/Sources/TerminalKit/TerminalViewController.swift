@@ -20,6 +20,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var remotePaneSize: TerminalSize? {
         didSet { viewport?.remoteSize = remotePaneSize }
     }
+    /// Keep the first line reachable beneath floating pane controls.
+    public var paneOverlayHeight: CGFloat = 0 {
+        didSet { viewport?.overlayHeight = paneOverlayHeight }
+    }
     public var isFollowingPane = true {
         didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
     }
@@ -127,6 +131,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if session.descriptor.kind == .thyra {
             viewport = PaneViewport(grid: grid)
             viewport?.remoteSize = remotePaneSize
+            viewport?.overlayHeight = paneOverlayHeight
         }
         gestures = TerminalGestures(grid: grid)
         let surface: UIView = viewport ?? grid
