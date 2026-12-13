@@ -1,0 +1,6026 @@
+{
+  "openrpc": "1.3.2",
+  "info": {
+    "title": "Thyra WebSocket protocol",
+    "version": "2",
+    "description": "OpenRPC method descriptors for /ws. Thyra uses string request IDs, named parameters and message-only errors. The first server message is BridgeHello."
+  },
+  "x-events": [
+    {
+      "event": "workspace.created",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceCreatedEvent"
+      }
+    },
+    {
+      "event": "workspace.updated",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceUpdatedEvent"
+      }
+    },
+    {
+      "event": "workspace.renamed",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceRenamedEvent"
+      }
+    },
+    {
+      "event": "workspace.closed",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceClosedEvent"
+      }
+    },
+    {
+      "event": "workspace.focused",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceFocusedEvent"
+      }
+    },
+    {
+      "event": "workspace.moved",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceMovedEvent"
+      }
+    },
+    {
+      "event": "workspace.reordered",
+      "data": {
+        "$ref": "#/components/schemas/WorkspaceReorderedEvent"
+      }
+    },
+    {
+      "event": "tab.created",
+      "data": {
+        "$ref": "#/components/schemas/TabCreatedEvent"
+      }
+    },
+    {
+      "event": "tab.closed",
+      "data": {
+        "$ref": "#/components/schemas/TabClosedEvent"
+      }
+    },
+    {
+      "event": "tab.focused",
+      "data": {
+        "$ref": "#/components/schemas/TabFocusedEvent"
+      }
+    },
+    {
+      "event": "tab.renamed",
+      "data": {
+        "$ref": "#/components/schemas/TabRenamedEvent"
+      }
+    },
+    {
+      "event": "pane.created",
+      "data": {
+        "$ref": "#/components/schemas/PaneCreatedEvent"
+      }
+    },
+    {
+      "event": "pane.closed",
+      "data": {
+        "$ref": "#/components/schemas/PaneClosedEvent"
+      }
+    },
+    {
+      "event": "pane.exited",
+      "data": {
+        "$ref": "#/components/schemas/PaneExitedEvent"
+      }
+    },
+    {
+      "event": "pane.focused",
+      "data": {
+        "$ref": "#/components/schemas/PaneFocusedEvent"
+      }
+    },
+    {
+      "event": "pane.moved",
+      "data": {
+        "$ref": "#/components/schemas/PaneMovedEvent"
+      }
+    },
+    {
+      "event": "pane.agent_detected",
+      "data": {
+        "$ref": "#/components/schemas/PaneAgentDetectedEvent"
+      }
+    },
+    {
+      "event": "pane.agent_status_changed",
+      "data": {
+        "$ref": "#/components/schemas/PaneAgentStatusChangedEvent"
+      }
+    },
+    {
+      "event": "layout.updated",
+      "data": {
+        "$ref": "#/components/schemas/LayoutUpdatedEvent"
+      }
+    },
+    {
+      "event": "worktree.created",
+      "data": {
+        "$ref": "#/components/schemas/WorktreeCreatedEvent"
+      }
+    },
+    {
+      "event": "worktree.opened",
+      "data": {
+        "$ref": "#/components/schemas/WorktreeOpenedEvent"
+      }
+    },
+    {
+      "event": "worktree.removed",
+      "data": {
+        "$ref": "#/components/schemas/WorktreeRemovedEvent"
+      }
+    },
+    {
+      "event": "collaboration.updated",
+      "data": {
+        "$ref": "#/components/schemas/CollaborationUpdatedEvent"
+      }
+    },
+    {
+      "event": "collaboration_updated",
+      "data": {
+        "$ref": "#/components/schemas/CollaborationUpdatedEvent"
+      }
+    },
+    {
+      "event": "collaboration.focus",
+      "data": {
+        "$ref": "#/components/schemas/CollaborationFocusEvent"
+      }
+    },
+    {
+      "event": "collaboration.display",
+      "data": {
+        "$ref": "#/components/schemas/CollaborationDisplayEvent"
+      }
+    },
+    {
+      "event": "session.resync_required",
+      "data": {
+        "$ref": "#/components/schemas/SessionResyncRequiredEvent"
+      }
+    },
+    {
+      "event": "settings.terminal_transport.updated",
+      "data": {
+        "$ref": "#/components/schemas/SettingsTerminalTransportUpdatedEvent"
+      }
+    }
+  ],
+  "x-hello": {
+    "$ref": "#/components/schemas/BridgeHello"
+  },
+  "x-push": {
+    "$ref": "#/components/schemas/ServerPush"
+  },
+  "x-request": {
+    "$ref": "#/components/schemas/RpcRequest"
+  },
+  "x-notification": {
+    "$ref": "#/components/schemas/FrameAckNotification"
+  },
+  "x-success": {
+    "$ref": "#/components/schemas/RpcSuccess"
+  },
+  "x-failure": {
+    "$ref": "#/components/schemas/RpcFailure"
+  },
+  "methods": [
+    {
+      "name": "bridge.ping",
+      "description": "Round-trip heartbeat, answered by the bridge process.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgePingResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgePingParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "bridge.identity",
+      "description": "Identify this socket's person and device. Fails when its identity is unavailable.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "hints",
+          "schema": {
+            "$ref": "#/components/schemas/DeviceHints"
+          },
+          "required": false
+        },
+        {
+          "name": "legacy_profile",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "display_name": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              }
+            }
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeIdentityResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeIdentityParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. The bridge could not identify this client."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "bridge.status",
+      "description": "Report clients, devices, attached terminals and the caller's visible connections.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeStatusResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeStatusParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "connections.list",
+      "description": "List connection profiles visible to the principal. Use their current generations on scoped calls.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectionsListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/ConnectionsListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "workspace.list",
+      "description": "List visible workspaces enriched with checkout status and endpoint advertisements.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/WorkspaceListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "workspace.create",
+      "description": "Create a workspace. An attached browser source must still refer to the same pane.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "source_workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "browser_source",
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndpointCreationSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "required": false
+        },
+        {
+          "name": "cwd",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "label",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "focus",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "env",
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceCreateResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/WorkspaceCreateParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Herdr could not create the workspace, or the browser source moved or disconnected."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "workspace.rename",
+      "description": "Rename the identified workspace.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "label",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceRenameResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/WorkspaceRenameParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace no longer exists."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "workspace.close",
+      "description": "Close a workspace. Herdr can require explicit confirmation to close a group.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "close_group",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceCloseResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/WorkspaceCloseParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace belongs to a group that must be closed explicitly."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "tab.list",
+      "description": "List tabs, optionally within one workspace.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TabListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TabListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "tab.create",
+      "description": "Create a tab and its root pane. A browser source must belong to the target workspace.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "browser_source",
+          "schema": {
+            "$ref": "#/components/schemas/EndpointCreationSource"
+          },
+          "required": false
+        },
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "cwd",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "label",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "focus",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "env",
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TabCreateResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TabCreateParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace or attached creation source is unavailable."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.list",
+      "description": "List panes and their current terminal identities.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.layout",
+      "description": "Read the target tab's split geometry in terminal cells.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneLayoutResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneLayoutParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.split",
+      "description": "Split beside the target pane. Herdr uses target_pane_id for the split target.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "direction",
+          "schema": {
+            "type": "string",
+            "enum": ["right", "down"]
+          },
+          "required": true
+        },
+        {
+          "name": "target_pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "ratio",
+          "schema": {
+            "type": "number"
+          },
+          "required": false
+        },
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "cwd",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "label",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "focus",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "env",
+          "schema": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneSplitResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneSplitParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The target pane or requested working directory is unavailable."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.rename",
+      "description": "Set the pane's custom label. A null label clears it.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "label",
+          "schema": {
+            "type": ["string", "null"]
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneRenameResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneRenameParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The named pane no longer exists."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.close",
+      "description": "Close a pane and its terminal.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneCloseResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneCloseParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The named pane no longer exists."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.resize",
+      "description": "Move a split boundary in the given direction and return the resulting layout.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "direction",
+          "schema": {
+            "type": "string",
+            "enum": ["left", "right", "up", "down"]
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "amount",
+          "schema": {
+            "type": "number"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneResizeResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneResizeParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane or resize direction is invalid."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.zoom",
+      "description": "Zoom or restore the pane. The default mode toggles.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "mode",
+          "schema": {
+            "type": "string",
+            "enum": ["toggle", "on", "off"]
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneZoomResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneZoomParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.swap",
+      "description": "Exchange two named panes. The bridge rejects directional swaps.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "source_pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "target_pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneSwapResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneSwapParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Both source_pane_id and target_pane_id must name visible panes."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.focus_direction",
+      "description": "Focus the neighboring pane, returning whether focus moved.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "direction",
+          "schema": {
+            "type": "string",
+            "enum": ["left", "right", "up", "down"]
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneFocusDirectionResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneFocusDirectionParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane or direction is invalid."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.send_text",
+      "description": "Send literal text to the addressed pane.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneSendTextResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneSendTextParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane is unavailable or another participant holds its input claim."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.send_input",
+      "description": "Send paste text and/or named keys in order using the pane's input modes.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "keys",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneSendInputResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneSendInputParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane is unavailable or another participant holds its input claim."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "agent.list",
+      "description": "List agents, with last_activity_at when a native session file could be identified.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AgentListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/AgentListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.attach",
+      "description": "Open a viewport. With frame_delta or explicit encoding, acknowledge sequenced frames. Stale terminal identities fail and may receive terminal_closed.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "cols",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "rows",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "surface_cols",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "surface_rows",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "preserve_size",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "follow",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "host_theme",
+          "schema": {
+            "$ref": "#/components/schemas/HostTheme"
+          },
+          "required": false
+        },
+        {
+          "name": "frame_delta",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "encoding",
+          "schema": {
+            "$ref": "#/components/schemas/StreamEncoding"
+          },
+          "required": false
+        },
+        {
+          "name": "min_frame_interval_ms",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalAttachResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalAttachParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Missing terminal_id, invalid surface dimensions or encoding, and failed endpoint negotiation are errors."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.detach",
+      "description": "Release this viewer's attachment. Omitting terminal_id selects its most recent attachment.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalDetachResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalDetachParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.stream",
+      "description": "Configure an attached sequenced stream. A changed encoding or resync starts with a complete repaint. An absent stream returns ok=false.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "encoding",
+          "schema": {
+            "$ref": "#/components/schemas/StreamEncoding"
+          },
+          "required": false
+        },
+        {
+          "name": "min_frame_interval_ms",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "required": false
+        },
+        {
+          "name": "paused",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "resync",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalStreamResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalStreamParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Invalid encoding, interval, paused or resync values fail before changing the stream."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.input",
+      "description": "Write nonempty standard base64 input. Malformed data or a missing attachment fails.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "data",
+          "schema": {
+            "type": "string",
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalInputResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalInputParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Invalid base64, empty input or a missing attachment fails."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.key",
+      "description": "Send 1 to 256 semantic keys. Herdr encodes them for the pane's keyboard mode. Invalid keys fail.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "keys",
+          "schema": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TerminalKey"
+            },
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalKeyResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalKeyParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Malformed key events or a missing attachment fails."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.resize",
+      "description": "Resize a pane viewport. Another display owner or sizing viewer can cause a successful skip.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "cols",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "rows",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalResizeResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalResizeParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The terminal is detached or its attachment changed."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.scroll",
+      "description": "Deliver a wheel or page key to the pane, or scroll its history. Missing attachments fail.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "direction",
+          "schema": {
+            "type": "string",
+            "enum": ["up", "down"]
+          },
+          "required": false
+        },
+        {
+          "name": "lines",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "column",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "row",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "source",
+          "schema": {
+            "type": "string",
+            "enum": ["wheel", "page-key", "history"]
+          },
+          "required": false
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalScrollResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalScrollParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. No live terminal is attached."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.frame_ack",
+      "description": "Acknowledge frame_seq in seq or request a complete repaint with resync. May omit id when terminal_frame_ack_notify is true.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "seq",
+          "schema": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Cumulatively acknowledges through the displayed frame."
+          },
+          "required": false
+        },
+        {
+          "name": "resync",
+          "schema": {
+            "type": "boolean",
+            "description": "Discard the delta base and send the newest complete frame."
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalFrameAckResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalFrameAckParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.display",
+      "description": "Pin or take display ownership, or release it. Requires a pane and a recognized device.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "action",
+          "schema": {
+            "type": "string",
+            "enum": ["pin", "take", "release"]
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalDisplayResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalDisplayParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The device, pane or action is unavailable."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.focus",
+      "description": "Focus an attached terminal unless another device owns its display.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalFocusResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalFocusParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The terminal is detached or the attachment changed during focus."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.history",
+      "description": "Read local-view scrollback as ANSI text. Lines must be between 1 and 1000.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "lines",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalHistoryResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalHistoryParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane, history reader or requested line count is invalid."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.preview_text",
+      "description": "Read up to 200 plain-text lines without sending pane input.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "lines",
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalPreviewTextResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalPreviewTextParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane, preview reader or requested line count is invalid."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.host_theme",
+      "description": "Set host colors for the attached viewer. Invalid foreground, background or appearance fails.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "appearance",
+          "schema": {
+            "type": "string",
+            "enum": ["dark", "light"]
+          },
+          "required": true
+        },
+        {
+          "name": "foreground",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "background",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "cursor",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "palette",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalHostThemeResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalHostThemeParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Appearance or RGB colors are invalid."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "terminal.link.resolve",
+      "description": "Resolve the link under a zero-based cell of link_frame. A stale frame or out-of-range cell fails.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "frame",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "row",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": true
+        },
+        {
+          "name": "col",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/TerminalLinkResolveResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/TerminalLinkResolveParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The frame changed, the cell is outside the viewport, or the terminal is detached."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "collaboration.list",
+      "description": "Read the current presence and pane-control snapshot.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CollaborationListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/CollaborationListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "collaboration.update",
+      "description": "Refresh this socket's presence. The bridge assigns identity and role.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "participant_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "display_name",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "color",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "role",
+          "schema": {
+            "type": "string",
+            "enum": ["owner", "editor", "viewer"]
+          },
+          "required": false
+        },
+        {
+          "name": "activity",
+          "schema": {
+            "type": "string",
+            "enum": ["active", "idle", "away"]
+          },
+          "required": false
+        },
+        {
+          "name": "surface",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "tab_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "typing",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "typing_expires_at_unix_ms",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "updated_at_unix_ms",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "expires_at_unix_ms",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "person_id",
+          "schema": {
+            "type": "string",
+            "description": "Opaque bridge-assigned ids; keys of the snapshot's people/devices."
+          },
+          "required": false
+        },
+        {
+          "name": "device_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CollaborationUpdateResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/CollaborationUpdateParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "collaboration.claim",
+      "description": "Try to take control of a pane. An existing protected claim may deny takeover.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "participant_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "takeover",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "protect_ms",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CollaborationClaimResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/CollaborationClaimParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "collaboration.release",
+      "description": "Release this participant's pane claim.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "participant_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CollaborationReleaseResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/CollaborationReleaseParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "file.list",
+      "description": "List one directory in the checkout or host filesystem.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "scope",
+          "schema": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          },
+          "required": false
+        },
+        {
+          "name": "show_hidden",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "preview",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/FileListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace or requested directory is unavailable."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "file.read",
+      "description": "Read a bounded file preview from the selected workspace or host path.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "inspector",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "scope",
+          "schema": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileReadResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/FileReadParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace, path or preview is unavailable."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "file.resolve",
+      "description": "Resolve candidate paths from terminal output to existing files.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "paths",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileResolveResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/FileResolveParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace directory is unavailable."
+      },
+      "x-scope": "connection"
+    }
+  ],
+  "components": {
+    "schemas": {
+      "Integer": {
+        "type": "integer",
+        "description": "Integer representable exactly by all clients.",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      },
+      "ConnectionLifecycleState": {
+        "type": "string",
+        "enum": [
+          "disconnected",
+          "connecting",
+          "ready",
+          "reconnecting",
+          "stopping",
+          "error"
+        ]
+      },
+      "ConnectionSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ConnectionLifecycleState"
+          },
+          "generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": ["message"]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["local", "ssh"],
+            "description": "Present in profile-aware catalogs; optional during legacy bridge.status transition."
+          },
+          "read_only": {
+            "type": "boolean"
+          },
+          "auto_connect": {
+            "type": "boolean"
+          },
+          "control_socket_path": {
+            "type": "string"
+          },
+          "client_socket_path": {
+            "type": "string"
+          },
+          "ssh_destination": {
+            "type": "string"
+          },
+          "remote_control_socket_path": {
+            "type": "string"
+          },
+          "remote_client_socket_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "source",
+          "is_default",
+          "state",
+          "generation"
+        ]
+      },
+      "BridgePrincipal": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["local", "user", "guest"],
+            "description": "`guest`: an anonymous visitor who opened a read-only share link."
+          },
+          "role": {
+            "type": "string",
+            "enum": ["admin", "member", "guest"]
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "const": "host"
+            },
+            "description": "Host-wide capabilities; `host`: instance-admin actions."
+          },
+          "user": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": ["admin", "member"]
+                  },
+                  "avatar_url": {
+                    "type": ["string", "null"],
+                    "description": "Uploaded profile picture (`/avatars/<hash>.webp`)."
+                  }
+                },
+                "required": ["id", "name", "display_name", "role"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "share": {
+            "type": "object",
+            "properties": {
+              "connection_id": {
+                "type": "string"
+              },
+              "workspace_id": {
+                "type": "string"
+              },
+              "pane_id": {
+                "type": ["string", "null"]
+              },
+              "label": {
+                "type": ["string", "null"]
+              },
+              "shared_by": {
+                "type": ["string", "null"]
+              },
+              "shared_by_avatar": {
+                "type": ["string", "null"]
+              },
+              "expires_at": {
+                "$ref": "#/components/schemas/Integer"
+              }
+            },
+            "required": [
+              "connection_id",
+              "workspace_id",
+              "pane_id",
+              "label",
+              "shared_by",
+              "expires_at"
+            ],
+            "description": "What a guest's share link shows, and until when."
+          }
+        },
+        "required": ["kind", "role", "user"],
+        "description": "Who the bridge authenticated this page as."
+      },
+      "BridgeHello": {
+        "type": "object",
+        "properties": {
+          "hello": {
+            "type": "boolean",
+            "const": true
+          },
+          "socket": {
+            "type": "string"
+          },
+          "bridge_protocol_version": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "web_entry": {
+            "type": "string",
+            "description": "Entry script of the frontend build the bridge serves now."
+          },
+          "default_connection_id": {
+            "type": "string"
+          },
+          "participant_id": {
+            "type": "string",
+            "description": "Presence participant id the bridge assigned to this page."
+          },
+          "principal": {
+            "$ref": "#/components/schemas/BridgePrincipal"
+          },
+          "direct_origin": {
+            "type": "string",
+            "description": "Public listener: the tailnet origin of the direct path (directPath.ts)."
+          },
+          "rtc": {
+            "type": "boolean",
+            "description": "Public listener: the page may move to a data channel (rtcPath.ts)."
+          },
+          "rtc_ice_servers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "STUN URLs for that data channel."
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/BridgeCapabilities"
+          }
+        },
+        "required": [
+          "hello",
+          "bridge_protocol_version",
+          "default_connection_id",
+          "capabilities"
+        ]
+      },
+      "BridgeCapabilities": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "boolean"
+          },
+          "connection_scoped_http": {
+            "type": "boolean"
+          },
+          "connection_runtime_generation": {
+            "type": "boolean"
+          },
+          "agent_sessions": {
+            "type": "boolean",
+            "description": "The bridge serves agent sessions (shared/agentSession.ts)."
+          },
+          "terminal_input_pipeline": {
+            "type": "boolean"
+          },
+          "terminal_frame_ack_notify": {
+            "type": "boolean"
+          },
+          "terminal_stream_ansi": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": {}
+      },
+      "HerdrEventMsg": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "event": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "Some Herdr events (e.g. pane.agent_status_changed) omit data.type."
+          }
+        },
+        "required": ["connection_id", "event", "data"]
+      },
+      "FrameMetadata": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "mouse_reporting": {
+            "type": "boolean",
+            "description": "Whether the pane application reports mouse input; set on every frame."
+          },
+          "follow": {
+            "type": "boolean",
+            "description": "Another viewer sizes this stream: mirror this frame's size."
+          },
+          "link_frame": {
+            "type": "string",
+            "description": "Opaque identity from this terminal socket's advertised read-only resolver."
+          },
+          "graphics": {
+            "$ref": "#/components/schemas/TerminalGraphics"
+          },
+          "history": {
+            "$ref": "#/components/schemas/TerminalHistoryViewport",
+            "description": "Absolute rows of a complete endpoint pane viewport."
+          }
+        },
+        "required": ["terminal_id", "width", "height", "full"]
+      },
+      "TerminalGraphics": {
+        "type": "object",
+        "properties": {
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TerminalImageAsset"
+            }
+          },
+          "placements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TerminalImagePlacement"
+            }
+          }
+        },
+        "required": ["assets", "placements"]
+      },
+      "TerminalImageAsset": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "format": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "data": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "width", "height", "format", "data"],
+        "description": "Complete placements; frame deltas may omit assets already sent to that viewer."
+      },
+      "TerminalImagePlacement": {
+        "type": "object",
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "x": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "y": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "cols": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "rows": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "sourceX": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "sourceY": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "sourceWidth": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "sourceHeight": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "offsetX": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "offsetY": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "z": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": [
+          "asset",
+          "id",
+          "x",
+          "y",
+          "cols",
+          "rows",
+          "sourceX",
+          "sourceY",
+          "sourceWidth",
+          "sourceHeight",
+          "offsetX",
+          "offsetY",
+          "z"
+        ]
+      },
+      "TerminalHistoryViewport": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "top": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "cols": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "rows": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["revision", "top", "total", "cols", "rows"]
+      },
+      "TerminalFrame": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "string"
+          },
+          "frame_seq": {
+            "type": "object",
+            "properties": {}
+          },
+          "base_seq": {
+            "type": "object",
+            "properties": {}
+          },
+          "rows": {
+            "type": "object",
+            "properties": {}
+          },
+          "tail": {
+            "type": "object",
+            "properties": {}
+          },
+          "changed": {
+            "allOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ChangedRow"
+                }
+              },
+              {
+                "type": "object",
+                "properties": {}
+              }
+            ]
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "mouse_reporting": {
+            "type": "boolean",
+            "description": "Whether the pane application reports mouse input; set on every frame."
+          },
+          "follow": {
+            "type": "boolean",
+            "description": "Another viewer sizes this stream: mirror this frame's size."
+          },
+          "link_frame": {
+            "type": "string",
+            "description": "Opaque identity from this terminal socket's advertised read-only resolver."
+          },
+          "graphics": {
+            "$ref": "#/components/schemas/TerminalGraphics"
+          },
+          "history": {
+            "$ref": "#/components/schemas/TerminalHistoryViewport",
+            "description": "Absolute rows of a complete endpoint pane viewport."
+          }
+        },
+        "required": ["full", "height", "terminal_id", "width"],
+        "description": "Frame fields exposed to the existing browser presentation pipeline."
+      },
+      "ChangedRow": {
+        "type": "array",
+        "minItems": 2,
+        "items": [
+          {
+            "$ref": "#/components/schemas/Integer"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "maxItems": 2
+      },
+      "TerminalClipboard": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "string",
+            "description": "Standard base64 text emitted by Herdr's Clipboard server message."
+          }
+        },
+        "required": ["terminal_id", "data"]
+      },
+      "TerminalClosed": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "description": "`terminal_replaced`: Herdr gave the pane a new terminal (live handoff); `terminal_gone`: Herdr no longer has it. Otherwise the stream just ended."
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "replacement_terminal_id": {
+            "type": "string"
+          }
+        },
+        "required": ["terminal_id"]
+      },
+      "BridgeControlMsg": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pause_connection"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": ["type"]
+      },
+      "WorktreeInfo": {
+        "type": "object",
+        "properties": {
+          "repo_key": {
+            "type": "string"
+          },
+          "repo_name": {
+            "type": "string"
+          },
+          "repo_root": {
+            "type": "string"
+          },
+          "checkout_path": {
+            "type": "string"
+          },
+          "is_linked_worktree": {
+            "type": "boolean"
+          },
+          "parent_workspace_id": {
+            "type": "string"
+          },
+          "gui_settings_key": {
+            "type": "string"
+          },
+          "git_status": {
+            "$ref": "#/components/schemas/GitStatusSummary"
+          }
+        },
+        "required": [
+          "repo_key",
+          "repo_name",
+          "repo_root",
+          "checkout_path",
+          "is_linked_worktree"
+        ]
+      },
+      "GitStatusSummary": {
+        "type": "object",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "ahead": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "behind": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "staged": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "unstaged": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "untracked": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "conflicted": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "dirty": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ahead",
+          "behind",
+          "staged",
+          "unstaged",
+          "untracked",
+          "conflicted",
+          "dirty"
+        ]
+      },
+      "Workspace": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "number": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "pane_count": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "tab_count": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "active_tab_id": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/WorktreeInfo"
+          },
+          "access": {
+            "$ref": "#/components/schemas/WorkspaceAccess",
+            "description": "The caller's role here: owners share it, viewers only watch."
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceCapability"
+            },
+            "description": "What the bridge lets the caller do here (see capabilities.ts)."
+          }
+        },
+        "required": [
+          "workspace_id",
+          "number",
+          "label",
+          "focused",
+          "pane_count",
+          "tab_count",
+          "agent_status"
+        ]
+      },
+      "WorkspaceAccess": {
+        "type": "string",
+        "enum": ["owner", "editor", "viewer"]
+      },
+      "WorkspaceCapability": {
+        "type": "string",
+        "enum": ["edit", "manage"],
+        "description": "`edit`: layout, input, files and Git; `manage`: rename, close, share."
+      },
+      "Tab": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "number": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "pane_count": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "agent_status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "tab_id",
+          "workspace_id",
+          "number",
+          "label",
+          "focused",
+          "pane_count",
+          "agent_status"
+        ]
+      },
+      "PaneMemoryIncident": {
+        "type": "object",
+        "properties": {
+          "processes": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "limit_bytes": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["processes", "limit_bytes"],
+        "description": "What a memory limit did to a pane's process tree."
+      },
+      "Pane": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "foreground_cwd": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "display_agent": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "terminal_title": {
+            "type": "string"
+          },
+          "restore_error": {
+            "type": "string"
+          },
+          "state_labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "tokens": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "agent_session": {
+            "$ref": "#/components/schemas/AgentSessionRef"
+          },
+          "scroll": {
+            "type": "object",
+            "properties": {
+              "offset_from_bottom": {
+                "$ref": "#/components/schemas/Integer"
+              },
+              "max_offset_from_bottom": {
+                "$ref": "#/components/schemas/Integer"
+              },
+              "viewport_rows": {
+                "$ref": "#/components/schemas/Integer"
+              }
+            },
+            "required": [
+              "offset_from_bottom",
+              "max_offset_from_bottom",
+              "viewport_rows"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "User-assigned pane name from `herdr pane rename`."
+          },
+          "terminal_title_stripped": {
+            "type": "string",
+            "description": "Terminal title with agent spinners and status glyphs stripped."
+          },
+          "memory_incident": {
+            "$ref": "#/components/schemas/PaneMemoryIncident",
+            "description": "Present while this pane's last process tree is known to have been killed for exceeding its memory limit. A killed tree exits with no status and no output, so without this the pane is indistinguishable from one whose agent simply finished."
+          },
+          "state_change_seq": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Herdr agent.list state-change sequence, scoped to this server lifetime."
+          },
+          "last_activity_at": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Session file modification time in epoch milliseconds, from the bridge."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": [
+          "pane_id",
+          "terminal_id",
+          "workspace_id",
+          "tab_id",
+          "focused",
+          "agent_status",
+          "revision"
+        ]
+      },
+      "AgentSessionRef": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": ["source", "agent", "kind", "value"]
+      },
+      "Rect": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "y": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["x", "y", "width", "height"]
+      },
+      "LayoutPane": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "rect": {
+            "$ref": "#/components/schemas/Rect"
+          }
+        },
+        "required": ["pane_id", "focused", "rect"]
+      },
+      "LayoutSplit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["right", "down"]
+          },
+          "ratio": {
+            "type": "number"
+          },
+          "rect": {
+            "$ref": "#/components/schemas/Rect"
+          }
+        },
+        "required": ["id", "direction", "ratio", "rect"]
+      },
+      "PaneLayout": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "zoomed": {
+            "type": "boolean"
+          },
+          "area": {
+            "$ref": "#/components/schemas/Rect"
+          },
+          "focused_pane_id": {
+            "type": "string"
+          },
+          "panes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LayoutPane"
+            }
+          },
+          "splits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LayoutSplit"
+            }
+          }
+        },
+        "required": [
+          "workspace_id",
+          "tab_id",
+          "zoomed",
+          "area",
+          "focused_pane_id",
+          "panes",
+          "splits"
+        ]
+      },
+      "FileExplorerEntry": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["directory", "file", "symlink"]
+          },
+          "symlink_target_type": {
+            "type": "string",
+            "enum": ["directory", "file"]
+          },
+          "symlink_status": {
+            "type": "string",
+            "enum": ["internal", "external", "broken"]
+          },
+          "size": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "mtime_ms": {
+            "type": "number"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "ignored": {
+            "type": "boolean"
+          }
+        },
+        "required": ["name", "path", "type", "size", "mtime_ms", "hidden"]
+      },
+      "FileExplorerList": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "repo_name": {
+            "type": "string"
+          },
+          "checkout_path": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileExplorerEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "checkout_path",
+          "root",
+          "path",
+          "entries",
+          "truncated"
+        ]
+      },
+      "FilePreview": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "repo_name": {
+            "type": "string"
+          },
+          "checkout_path": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "directory"]
+          },
+          "size": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "mtime_ms": {
+            "type": "number"
+          },
+          "text": {
+            "type": ["string", "null"]
+          },
+          "binary": {
+            "type": "boolean"
+          },
+          "mime_type": {
+            "type": "string"
+          },
+          "image_data_url": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "resource_revision": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "checkout_path",
+          "root",
+          "path",
+          "size",
+          "mtime_ms",
+          "text",
+          "binary",
+          "truncated"
+        ]
+      },
+      "CollaborationParticipant": {
+        "type": "object",
+        "properties": {
+          "participant_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["owner", "editor", "viewer"]
+          },
+          "activity": {
+            "type": "string",
+            "enum": ["active", "idle", "away"]
+          },
+          "surface": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "typing": {
+            "type": "boolean"
+          },
+          "typing_expires_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "updated_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "expires_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "person_id": {
+            "type": "string",
+            "description": "Opaque bridge-assigned ids; keys of the snapshot's people/devices."
+          },
+          "device_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "participant_id",
+          "display_name",
+          "color",
+          "role",
+          "activity",
+          "surface",
+          "updated_at_unix_ms",
+          "expires_at_unix_ms"
+        ]
+      },
+      "CollaborationFocus": {
+        "type": "object",
+        "properties": {
+          "participant_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "activity": {
+            "type": "string",
+            "enum": ["active", "idle", "away"]
+          }
+        },
+        "required": ["participant_id", "activity"],
+        "description": "A `collaboration.focus` event: one participant moved (ids only)."
+      },
+      "CollaborationIdentityMatch": {
+        "type": "string",
+        "enum": ["tailscale", "tailnet-address", "cookie", "device-hints"],
+        "description": "How the bridge recognized a device (see docs/ARCHITECTURE.md)."
+      },
+      "CollaborationPerson": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "avatar_url": {
+            "type": "string"
+          }
+        },
+        "required": ["display_name", "color"]
+      },
+      "CollaborationDevice": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/components/schemas/CollaborationIdentityMatch"
+          }
+        },
+        "required": ["name"]
+      },
+      "CollaborationSelfIdentity": {
+        "type": "object",
+        "properties": {
+          "person_id": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": ["string", "null"]
+          },
+          "custom_name": {
+            "type": "boolean"
+          },
+          "color": {
+            "type": "string"
+          },
+          "device_name": {
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/components/schemas/CollaborationIdentityMatch"
+          },
+          "os": {
+            "type": "string"
+          },
+          "avatar_url": {
+            "type": "string"
+          },
+          "login": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "device_id",
+          "display_name",
+          "custom_name",
+          "color",
+          "device_name",
+          "match"
+        ],
+        "description": "This browser's identity as resolved by the bridge (`bridge.identity`)."
+      },
+      "CollaborationPaneClaim": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "participant_id": {
+            "type": "string"
+          },
+          "acquired_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "updated_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "expires_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "protected_until_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": [
+          "pane_id",
+          "participant_id",
+          "acquired_at_unix_ms",
+          "updated_at_unix_ms",
+          "expires_at_unix_ms"
+        ]
+      },
+      "CollaborationDisplayOwner": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "participant_id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "\"Display on this device\": sticky for the device, not just this page."
+          },
+          "since_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["pane_id", "participant_id", "pinned", "since_unix_ms"],
+        "description": "The device whose viewport sizes a pane (see docs/ARCHITECTURE.md). Kept by the bridge; other devices type and preview without resizing the pane."
+      },
+      "CollaborationSnapshot": {
+        "type": "object",
+        "properties": {
+          "participants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaborationParticipant"
+            }
+          },
+          "pane_claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaborationPaneClaim"
+            }
+          },
+          "display_owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaborationDisplayOwner"
+            }
+          },
+          "lease_ttl_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "people": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CollaborationPerson"
+            }
+          },
+          "devices": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CollaborationDevice"
+            }
+          },
+          "server_now_unix_ms": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "The server's clock when it sent this; absent from an older server."
+          }
+        },
+        "required": ["participants", "pane_claims", "lease_ttl_ms"]
+      },
+      "TerminalFrameParts": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One self-contained styled line per screen row, without positioning."
+          },
+          "tail": {
+            "type": "string",
+            "description": "Starts with TERMINAL_FRAME_TAIL_MARK."
+          }
+        },
+        "required": ["rows", "tail"]
+      },
+      "TerminalKeyName": {
+        "type": "string",
+        "enum": [
+          "Backspace",
+          "Enter",
+          "Left",
+          "Right",
+          "Up",
+          "Down",
+          "Home",
+          "End",
+          "PageUp",
+          "PageDown",
+          "Tab",
+          "BackTab",
+          "Delete",
+          "Insert",
+          "Esc",
+          "Char",
+          "F"
+        ]
+      },
+      "TerminalKeyKind": {
+        "type": "string",
+        "enum": ["press", "repeat", "release"]
+      },
+      "TerminalKey": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/TerminalKeyName"
+          },
+          "char": {
+            "type": "string",
+            "description": "The unshifted character on the current layout, for `Char`.",
+            "minLength": 1,
+            "maxLength": 1
+          },
+          "fn": {
+            "type": "integer",
+            "description": "Function key number, for `F`.",
+            "minimum": 1,
+            "maximum": 24
+          },
+          "shifted": {
+            "type": "string",
+            "description": "The character with Shift held, when Shift is held.",
+            "minLength": 1,
+            "maxLength": 1
+          },
+          "text": {
+            "type": "string",
+            "description": "Text the key types (plain or Shift-only keys).",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "mods": {
+            "type": "integer",
+            "description": "crossterm bit mask: Shift=1, Control=2, Alt=4, Super=8. Defaults to zero.",
+            "minimum": 0,
+            "maximum": 15
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TerminalKeyKind"
+          }
+        },
+        "required": ["key"],
+        "if": {
+          "properties": {
+            "key": {
+              "const": "Char"
+            }
+          }
+        },
+        "then": {
+          "required": ["char"]
+        },
+        "else": {
+          "if": {
+            "properties": {
+              "key": {
+                "const": "F"
+              }
+            }
+          },
+          "then": {
+            "required": ["fn"]
+          }
+        }
+      },
+      "Scope": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["connection_id"]
+      },
+      "RpcRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {}
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["id", "method"],
+        "description": "Neither requests nor replies carry a jsonrpc version member."
+      },
+      "FrameAckNotification": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "method": {
+            "type": "string",
+            "const": "terminal.frame_ack"
+          },
+          "params": {
+            "$ref": "#/components/schemas/FrameAck"
+          }
+        },
+        "required": ["method", "params"],
+        "not": {
+          "required": ["id"]
+        }
+      },
+      "RpcSuccess": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "result": {}
+        },
+        "required": ["id", "result"],
+        "not": {
+          "required": ["error"]
+        }
+      },
+      "RpcError": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["message"]
+      },
+      "RpcFailure": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "id": {
+            "type": "string",
+            "description": "Absent when the request could not be identified."
+          },
+          "error": {
+            "$ref": "#/components/schemas/RpcError"
+          }
+        },
+        "required": ["error"],
+        "not": {
+          "required": ["result"]
+        }
+      },
+      "ByteFrame": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "mouse_reporting": {
+            "type": "boolean",
+            "description": "Whether the pane application reports mouse input; set on every frame."
+          },
+          "follow": {
+            "type": "boolean",
+            "description": "Another viewer sizes this stream: mirror this frame's size."
+          },
+          "link_frame": {
+            "type": "string",
+            "description": "Opaque identity from this terminal socket's advertised read-only resolver."
+          },
+          "graphics": {
+            "$ref": "#/components/schemas/TerminalGraphics"
+          },
+          "history": {
+            "$ref": "#/components/schemas/TerminalHistoryViewport",
+            "description": "Absolute rows of a complete endpoint pane viewport."
+          },
+          "bytes": {
+            "type": "string"
+          },
+          "frame_seq": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "base_seq": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["bytes", "full", "height", "terminal_id", "width"],
+        "description": "VT bytes. A sequenced repaint with a base depends on that exact frame.",
+        "if": {
+          "required": ["base_seq"]
+        },
+        "then": {
+          "required": ["frame_seq"]
+        },
+        "not": {
+          "anyOf": [
+            {
+              "required": ["rows"]
+            },
+            {
+              "required": ["changed"]
+            }
+          ]
+        }
+      },
+      "RowFrame": {
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One self-contained styled line per screen row, without positioning."
+          },
+          "tail": {
+            "type": "string",
+            "description": "Starts with TERMINAL_FRAME_TAIL_MARK."
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "mouse_reporting": {
+            "type": "boolean",
+            "description": "Whether the pane application reports mouse input; set on every frame."
+          },
+          "follow": {
+            "type": "boolean",
+            "description": "Another viewer sizes this stream: mirror this frame's size."
+          },
+          "link_frame": {
+            "type": "string",
+            "description": "Opaque identity from this terminal socket's advertised read-only resolver."
+          },
+          "graphics": {
+            "$ref": "#/components/schemas/TerminalGraphics"
+          },
+          "history": {
+            "$ref": "#/components/schemas/TerminalHistoryViewport",
+            "description": "Absolute rows of a complete endpoint pane viewport."
+          },
+          "frame_seq": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": [
+          "frame_seq",
+          "full",
+          "height",
+          "rows",
+          "tail",
+          "terminal_id",
+          "width"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": ["bytes"]
+            },
+            {
+              "required": ["base_seq"]
+            },
+            {
+              "required": ["changed"]
+            }
+          ]
+        }
+      },
+      "DeltaFrame": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "width": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "height": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "full": {
+            "type": "boolean"
+          },
+          "mouse_reporting": {
+            "type": "boolean",
+            "description": "Whether the pane application reports mouse input; set on every frame."
+          },
+          "follow": {
+            "type": "boolean",
+            "description": "Another viewer sizes this stream: mirror this frame's size."
+          },
+          "link_frame": {
+            "type": "string",
+            "description": "Opaque identity from this terminal socket's advertised read-only resolver."
+          },
+          "graphics": {
+            "$ref": "#/components/schemas/TerminalGraphics"
+          },
+          "history": {
+            "$ref": "#/components/schemas/TerminalHistoryViewport",
+            "description": "Absolute rows of a complete endpoint pane viewport."
+          },
+          "frame_seq": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "base_seq": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangedRow"
+            }
+          },
+          "tail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_seq",
+          "changed",
+          "frame_seq",
+          "full",
+          "height",
+          "terminal_id",
+          "width"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": ["bytes"]
+            },
+            {
+              "required": ["rows"]
+            }
+          ]
+        }
+      },
+      "WireFrame": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ByteFrame"
+          },
+          {
+            "$ref": "#/components/schemas/RowFrame"
+          },
+          {
+            "$ref": "#/components/schemas/DeltaFrame"
+          }
+        ]
+      },
+      "FrameMessage": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "terminal": {
+            "$ref": "#/components/schemas/WireFrame"
+          }
+        },
+        "required": ["connection_id", "terminal"]
+      },
+      "ClipboardMessage": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "terminal_clipboard": {
+            "$ref": "#/components/schemas/TerminalClipboard"
+          }
+        },
+        "required": ["connection_id", "terminal_clipboard"]
+      },
+      "ClosedMessage": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "terminal_closed": {
+            "$ref": "#/components/schemas/TerminalClosed"
+          }
+        },
+        "required": ["connection_id", "terminal_closed"]
+      },
+      "ControlMessage": {
+        "type": "object",
+        "properties": {
+          "control": {
+            "$ref": "#/components/schemas/BridgeControlMsg"
+          }
+        },
+        "required": ["control"]
+      },
+      "MessageBoardPush": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["message_board.created", "message_board.updated"]
+          },
+          "message_id": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "message_id"]
+      },
+      "ServerPush": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/HerdrEventMsg"
+          },
+          {
+            "$ref": "#/components/schemas/FrameMessage"
+          },
+          {
+            "$ref": "#/components/schemas/ClipboardMessage"
+          },
+          {
+            "$ref": "#/components/schemas/ClosedMessage"
+          },
+          {
+            "$ref": "#/components/schemas/ControlMessage"
+          },
+          {
+            "$ref": "#/components/schemas/MessageBoardPush"
+          }
+        ]
+      },
+      "FrameAck": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "seq": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Cumulatively acknowledges through the displayed frame."
+          },
+          "resync": {
+            "type": "boolean",
+            "description": "Discard the delta base and send the newest complete frame."
+          }
+        }
+      },
+      "StreamEncoding": {
+        "type": "string",
+        "enum": ["rows", "ansi"]
+      },
+      "HostTheme": {
+        "type": "object",
+        "properties": {
+          "appearance": {
+            "type": "string",
+            "enum": ["dark", "light"]
+          },
+          "foreground": {
+            "type": "string"
+          },
+          "background": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "palette": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["appearance", "foreground", "background"]
+      },
+      "EndpointWelcome": {
+        "type": "object",
+        "properties": {
+          "generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "serverVersion": {
+            "type": "string"
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["generation", "serverVersion", "methods", "capabilities"]
+      },
+      "EndpointCreationSource": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        },
+        "required": ["workspace_id", "tab_id", "pane_id", "terminal_id"]
+      },
+      "AgentInfo": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "foreground_cwd": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "display_agent": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "terminal_title": {
+            "type": "string"
+          },
+          "restore_error": {
+            "type": "string"
+          },
+          "state_labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "tokens": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "agent_session": {
+            "$ref": "#/components/schemas/AgentSessionRef"
+          },
+          "scroll": {
+            "type": "object",
+            "properties": {
+              "offset_from_bottom": {
+                "$ref": "#/components/schemas/Integer"
+              },
+              "max_offset_from_bottom": {
+                "$ref": "#/components/schemas/Integer"
+              },
+              "viewport_rows": {
+                "$ref": "#/components/schemas/Integer"
+              }
+            },
+            "required": [
+              "offset_from_bottom",
+              "max_offset_from_bottom",
+              "viewport_rows"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "description": "User-assigned pane name from `herdr pane rename`."
+          },
+          "terminal_title_stripped": {
+            "type": "string",
+            "description": "Terminal title with agent spinners and status glyphs stripped."
+          },
+          "memory_incident": {
+            "$ref": "#/components/schemas/PaneMemoryIncident",
+            "description": "Present while this pane's last process tree is known to have been killed for exceeding its memory limit. A killed tree exits with no status and no output, so without this the pane is indistinguishable from one whose agent simply finished."
+          },
+          "state_change_seq": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Herdr agent.list state-change sequence, scoped to this server lifetime."
+          },
+          "last_activity_at": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Session file modification time in epoch milliseconds, from the bridge."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "screen_detection_skipped": {
+            "type": "boolean"
+          },
+          "launch_pending": {
+            "type": "boolean"
+          },
+          "interactive_ready": {
+            "type": "boolean"
+          },
+          "completion_seq": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": [
+          "agent_status",
+          "focused",
+          "pane_id",
+          "revision",
+          "tab_id",
+          "terminal_id",
+          "workspace_id"
+        ]
+      },
+      "TerminalHistoryData": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": ["text", "truncated"]
+      },
+      "ResolvedWorkspaceFile": {
+        "type": "object",
+        "properties": {
+          "candidate": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": ["candidate", "path"],
+        "description": "The original candidate and the path of an existing file."
+      },
+      "DeviceHints": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string"
+          },
+          "language": {
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "standalone": {
+            "type": "boolean"
+          }
+        }
+      },
+      "EventWorktree": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "is_bare": {
+            "type": "boolean"
+          },
+          "is_detached": {
+            "type": "boolean"
+          },
+          "is_prunable": {
+            "type": "boolean"
+          },
+          "is_linked_worktree": {
+            "type": "boolean"
+          },
+          "open_workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "label",
+          "is_bare",
+          "is_detached",
+          "is_prunable",
+          "is_linked_worktree"
+        ]
+      },
+      "WorkspaceCreatedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": ["workspace"]
+      },
+      "WorkspaceUpdatedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": ["workspace"]
+      },
+      "WorkspaceRenamedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": ["workspace_id", "label"]
+      },
+      "WorkspaceClosedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": ["workspace_id"]
+      },
+      "WorkspaceFocusedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["workspace_id"]
+      },
+      "WorkspaceMovedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "insert_index": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Workspace"
+            }
+          }
+        },
+        "required": ["workspace_id", "insert_index", "workspaces"]
+      },
+      "WorkspaceReorderedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "before_workspace_id": {
+            "type": "string"
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Workspace"
+            }
+          }
+        },
+        "required": ["workspace_ids", "workspaces"]
+      },
+      "TabCreatedEvent": {
+        "type": "object",
+        "properties": {
+          "tab": {
+            "$ref": "#/components/schemas/Tab"
+          }
+        },
+        "required": ["tab"]
+      },
+      "TabClosedEvent": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["tab_id", "workspace_id"]
+      },
+      "TabFocusedEvent": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["tab_id", "workspace_id"]
+      },
+      "TabRenamedEvent": {
+        "type": "object",
+        "properties": {
+          "tab_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": ["tab_id", "workspace_id", "label"]
+      },
+      "PaneCreatedEvent": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "$ref": "#/components/schemas/Pane"
+          }
+        },
+        "required": ["pane"]
+      },
+      "PaneClosedEvent": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "workspace_id"]
+      },
+      "PaneExitedEvent": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "workspace_id"]
+      },
+      "PaneFocusedEvent": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "workspace_id"]
+      },
+      "PaneMovedEvent": {
+        "type": "object",
+        "properties": {
+          "previous_pane_id": {
+            "type": "string"
+          },
+          "previous_workspace_id": {
+            "type": "string"
+          },
+          "previous_tab_id": {
+            "type": "string"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/Pane"
+          },
+          "created_workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "created_tab": {
+            "$ref": "#/components/schemas/Tab"
+          },
+          "closed_workspace_id": {
+            "type": "string"
+          },
+          "closed_tab_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "previous_pane_id",
+          "previous_workspace_id",
+          "previous_tab_id",
+          "pane"
+        ]
+      },
+      "PaneAgentDetectedEvent": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "released": {
+            "type": "boolean"
+          },
+          "final_status": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "workspace_id"]
+      },
+      "PaneAgentStatusChangedEvent": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "display_agent": {
+            "type": "string"
+          },
+          "state_labels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["pane_id", "workspace_id", "agent_status"]
+      },
+      "LayoutUpdatedEvent": {
+        "type": "object",
+        "properties": {
+          "layout": {
+            "$ref": "#/components/schemas/PaneLayout"
+          }
+        },
+        "required": ["layout"]
+      },
+      "WorktreeCreatedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/EventWorktree"
+          }
+        },
+        "required": ["workspace", "worktree"]
+      },
+      "WorktreeOpenedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/EventWorktree"
+          },
+          "already_open": {
+            "type": "boolean"
+          }
+        },
+        "required": ["workspace", "worktree", "already_open"]
+      },
+      "WorktreeRemovedEvent": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "worktree": {
+            "$ref": "#/components/schemas/EventWorktree"
+          },
+          "forced": {
+            "type": "boolean"
+          }
+        },
+        "required": ["workspace_id", "worktree", "forced"]
+      },
+      "CollaborationUpdatedEvent": {
+        "type": "object",
+        "properties": {
+          "snapshot": {
+            "$ref": "#/components/schemas/CollaborationSnapshot"
+          }
+        },
+        "required": ["snapshot"]
+      },
+      "CollaborationFocusEvent": {
+        "type": "object",
+        "properties": {
+          "focus": {
+            "$ref": "#/components/schemas/CollaborationFocus"
+          }
+        },
+        "required": ["focus"]
+      },
+      "CollaborationDisplayEvent": {
+        "type": "object",
+        "properties": {
+          "display_owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaborationDisplayOwner"
+            }
+          }
+        },
+        "required": ["display_owners"]
+      },
+      "SessionResyncRequiredEvent": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        }
+      },
+      "SettingsTerminalTransportUpdatedEvent": {
+        "type": "object",
+        "properties": {
+          "surface_codecs": {
+            "type": "boolean"
+          }
+        },
+        "required": ["surface_codecs"]
+      },
+      "BridgePingParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "BridgePingResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "BridgeIdentityParams": {
+        "type": "object",
+        "properties": {
+          "hints": {
+            "$ref": "#/components/schemas/DeviceHints"
+          },
+          "legacy_profile": {
+            "type": "object",
+            "properties": {
+              "display_name": {
+                "type": "string"
+              },
+              "color": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "BridgeIdentityResult": {
+        "type": "object",
+        "properties": {
+          "identity": {
+            "$ref": "#/components/schemas/CollaborationSelfIdentity"
+          },
+          "migrated": {
+            "type": "boolean"
+          }
+        },
+        "required": ["identity", "migrated"]
+      },
+      "BridgeStatusParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "BridgeStatusResult": {
+        "type": "object",
+        "properties": {
+          "clients": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "devices": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "terminals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "terminal_id": {
+                  "type": "string"
+                },
+                "viewers": {
+                  "$ref": "#/components/schemas/Integer"
+                }
+              },
+              "required": ["terminal_id", "viewers"]
+            }
+          },
+          "default_connection_id": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionSummary"
+            }
+          }
+        },
+        "required": [
+          "clients",
+          "devices",
+          "terminals",
+          "default_connection_id",
+          "connections"
+        ]
+      },
+      "ConnectionsListParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "ConnectionsListResult": {
+        "type": "object",
+        "properties": {
+          "default_connection_id": {
+            "type": "string"
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectionSummary"
+            }
+          }
+        },
+        "required": ["default_connection_id", "connections"]
+      },
+      "WorkspaceListParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "WorkspaceListResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "workspace_list"
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Workspace"
+            }
+          },
+          "endpoint_availability": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EndpointWelcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "required": ["workspaces"]
+      },
+      "WorkspaceCreateParams": {
+        "type": "object",
+        "properties": {
+          "source_workspace_id": {
+            "type": "string"
+          },
+          "browser_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndpointCreationSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "focus": {
+            "type": "boolean"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "WorkspaceCreateResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "workspace_created"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          },
+          "tab": {
+            "$ref": "#/components/schemas/Tab"
+          },
+          "root_pane": {
+            "$ref": "#/components/schemas/Pane"
+          }
+        },
+        "required": ["workspace", "tab", "root_pane"]
+      },
+      "WorkspaceRenameParams": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": ["workspace_id", "label"]
+      },
+      "WorkspaceRenameResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "workspace_info"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": ["workspace"]
+      },
+      "WorkspaceCloseParams": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "close_group": {
+            "type": "boolean"
+          }
+        },
+        "required": ["workspace_id"]
+      },
+      "WorkspaceCloseResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "ok"
+          }
+        },
+        "required": ["type"]
+      },
+      "TabListParams": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TabListResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tab_list"
+          },
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tab"
+            }
+          }
+        },
+        "required": ["tabs"]
+      },
+      "TabCreateParams": {
+        "type": "object",
+        "properties": {
+          "browser_source": {
+            "$ref": "#/components/schemas/EndpointCreationSource"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "focus": {
+            "type": "boolean"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TabCreateResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "tab_created"
+          },
+          "tab": {
+            "$ref": "#/components/schemas/Tab"
+          },
+          "root_pane": {
+            "$ref": "#/components/schemas/Pane"
+          }
+        },
+        "required": ["tab", "root_pane"]
+      },
+      "PaneListParams": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          }
+        }
+      },
+      "PaneListResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_list"
+          },
+          "panes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Pane"
+            }
+          }
+        },
+        "required": ["panes"]
+      },
+      "PaneLayoutParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          }
+        }
+      },
+      "PaneLayoutResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_layout"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/PaneLayout"
+          }
+        },
+        "required": ["layout"]
+      },
+      "PaneSplitParams": {
+        "type": "object",
+        "properties": {
+          "target_pane_id": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["right", "down"]
+          },
+          "ratio": {
+            "type": "number"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "focus": {
+            "type": "boolean"
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["direction"]
+      },
+      "PaneSplitResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_info"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/Pane"
+          }
+        },
+        "required": ["pane"]
+      },
+      "PaneRenameParams": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": ["string", "null"]
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["label", "pane_id"]
+      },
+      "PaneRenameResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_info"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/Pane"
+          }
+        },
+        "required": ["pane"]
+      },
+      "PaneCloseParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "PaneCloseResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "ok"
+          }
+        },
+        "required": ["type"]
+      },
+      "PaneResizeParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["left", "right", "up", "down"]
+          },
+          "amount": {
+            "type": "number"
+          }
+        },
+        "required": ["direction"]
+      },
+      "PaneResizeResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_resize"
+          },
+          "resize": {
+            "type": "object",
+            "properties": {
+              "focused_pane_id": {
+                "type": "string"
+              },
+              "pane_id": {
+                "type": "string"
+              },
+              "changed": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "layout": {
+                "$ref": "#/components/schemas/PaneLayout"
+              }
+            },
+            "required": ["changed", "focused_pane_id", "layout", "pane_id"]
+          }
+        },
+        "required": ["resize"]
+      },
+      "PaneZoomParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["toggle", "on", "off"]
+          }
+        }
+      },
+      "PaneZoomResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_zoom"
+          },
+          "zoom": {
+            "type": "object",
+            "properties": {
+              "focused_pane_id": {
+                "type": "string"
+              },
+              "zoomed": {
+                "type": "boolean"
+              },
+              "zoom_changed": {
+                "type": "boolean"
+              },
+              "focus_changed": {
+                "type": "boolean"
+              },
+              "pane_id": {
+                "type": "string"
+              },
+              "changed": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "layout": {
+                "$ref": "#/components/schemas/PaneLayout"
+              }
+            },
+            "required": [
+              "changed",
+              "focus_changed",
+              "focused_pane_id",
+              "layout",
+              "pane_id",
+              "zoom_changed",
+              "zoomed"
+            ]
+          }
+        },
+        "required": ["zoom"]
+      },
+      "PaneSwapParams": {
+        "type": "object",
+        "properties": {
+          "source_pane_id": {
+            "type": "string"
+          },
+          "target_pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["source_pane_id", "target_pane_id"]
+      },
+      "PaneSwapResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_swap"
+          },
+          "swap": {
+            "type": "object",
+            "properties": {
+              "source_pane_id": {
+                "type": "string"
+              },
+              "target_pane_id": {
+                "type": "string"
+              },
+              "focused_pane_id": {
+                "type": "string"
+              },
+              "changed": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "layout": {
+                "$ref": "#/components/schemas/PaneLayout"
+              }
+            },
+            "required": [
+              "changed",
+              "focused_pane_id",
+              "layout",
+              "source_pane_id"
+            ]
+          }
+        },
+        "required": ["swap"]
+      },
+      "PaneFocusDirectionParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["left", "right", "up", "down"]
+          }
+        },
+        "required": ["direction"]
+      },
+      "PaneFocusDirectionResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_focus_direction"
+          },
+          "focus": {
+            "type": "object",
+            "properties": {
+              "source_pane_id": {
+                "type": "string"
+              },
+              "focused_pane_id": {
+                "type": "string"
+              },
+              "changed": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "layout": {
+                "$ref": "#/components/schemas/PaneLayout"
+              }
+            },
+            "required": ["changed", "layout", "source_pane_id"]
+          }
+        },
+        "required": ["focus"]
+      },
+      "PaneSendTextParams": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "text"]
+      },
+      "PaneSendTextResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "ok"
+          }
+        },
+        "required": ["type"]
+      },
+      "PaneSendInputParams": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "PaneSendInputResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "ok"
+          }
+        },
+        "required": ["type"]
+      },
+      "AgentListParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "AgentListResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "agent_list"
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentInfo"
+            }
+          }
+        },
+        "required": ["agents"]
+      },
+      "TerminalAttachParams": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "cols": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "rows": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "surface_cols": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "surface_rows": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "preserve_size": {
+            "type": "boolean"
+          },
+          "follow": {
+            "type": "boolean"
+          },
+          "host_theme": {
+            "$ref": "#/components/schemas/HostTheme"
+          },
+          "frame_delta": {
+            "type": "boolean"
+          },
+          "encoding": {
+            "$ref": "#/components/schemas/StreamEncoding"
+          },
+          "min_frame_interval_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          }
+        },
+        "required": ["terminal_id"]
+      },
+      "TerminalAttachResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "endpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EndpointWelcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["ok", "endpoint"]
+      },
+      "TerminalDetachParams": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TerminalDetachResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalStreamParams": {
+        "type": "object",
+        "properties": {
+          "encoding": {
+            "$ref": "#/components/schemas/StreamEncoding"
+          },
+          "min_frame_interval_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "resync": {
+            "type": "boolean"
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TerminalStreamResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "minIntervalMs": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalInputParams": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string",
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        },
+        "required": ["data"]
+      },
+      "TerminalInputResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalKeyParams": {
+        "type": "object",
+        "properties": {
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TerminalKey"
+            },
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        },
+        "required": ["keys"]
+      },
+      "TerminalKeyResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalResizeParams": {
+        "type": "object",
+        "properties": {
+          "cols": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "rows": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TerminalResizeResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "skipped": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["follow", "display_owner"]
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalScrollParams": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": ["up", "down"]
+          },
+          "lines": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "column": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "row": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "source": {
+            "type": "string",
+            "enum": ["wheel", "page-key", "history"]
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TerminalScrollResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalFrameAckParams": {
+        "$ref": "#/components/schemas/FrameAck"
+      },
+      "TerminalFrameAckResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalDisplayParams": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["pin", "take", "release"]
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["action", "pane_id"]
+      },
+      "TerminalDisplayResult": {
+        "type": "object",
+        "properties": {
+          "display_owners": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollaborationDisplayOwner"
+            }
+          }
+        },
+        "required": ["display_owners"]
+      },
+      "TerminalFocusParams": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TerminalFocusResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalHistoryParams": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "TerminalHistoryResult": {
+        "$ref": "#/components/schemas/TerminalHistoryData"
+      },
+      "TerminalPreviewTextParams": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "TerminalPreviewTextResult": {
+        "$ref": "#/components/schemas/TerminalHistoryData"
+      },
+      "TerminalHostThemeParams": {
+        "$ref": "#/components/schemas/HostTheme"
+      },
+      "TerminalHostThemeResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "TerminalLinkResolveParams": {
+        "type": "object",
+        "properties": {
+          "frame": {
+            "type": "string"
+          },
+          "row": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "col": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "terminal_id": {
+            "type": "string"
+          }
+        },
+        "required": ["col", "frame", "row"]
+      },
+      "TerminalLinkResolveResult": {
+        "type": "object",
+        "properties": {
+          "uri": {
+            "type": "string"
+          },
+          "url": {
+            "type": ["string", "null"]
+          },
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "row": {
+                  "$ref": "#/components/schemas/Integer"
+                },
+                "start_col": {
+                  "$ref": "#/components/schemas/Integer"
+                },
+                "end_col": {
+                  "$ref": "#/components/schemas/Integer"
+                }
+              },
+              "required": ["row", "start_col", "end_col"]
+            }
+          }
+        },
+        "required": ["url", "regions"]
+      },
+      "CollaborationListParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "CollaborationListResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "collaboration_snapshot"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/CollaborationSnapshot"
+          }
+        },
+        "required": ["snapshot"]
+      },
+      "CollaborationUpdateParams": {
+        "type": "object",
+        "properties": {
+          "participant_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["owner", "editor", "viewer"]
+          },
+          "activity": {
+            "type": "string",
+            "enum": ["active", "idle", "away"]
+          },
+          "surface": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "typing": {
+            "type": "boolean"
+          },
+          "typing_expires_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "updated_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "expires_at_unix_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "person_id": {
+            "type": "string",
+            "description": "Opaque bridge-assigned ids; keys of the snapshot's people/devices."
+          },
+          "device_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CollaborationUpdateResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "collaboration_snapshot"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/CollaborationSnapshot"
+          }
+        },
+        "required": ["snapshot"]
+      },
+      "CollaborationClaimParams": {
+        "type": "object",
+        "properties": {
+          "participant_id": {
+            "type": "string"
+          },
+          "takeover": {
+            "type": "boolean"
+          },
+          "protect_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "CollaborationClaimResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "collaboration_claim"
+          },
+          "granted": {
+            "type": "boolean"
+          },
+          "claim": {
+            "$ref": "#/components/schemas/CollaborationPaneClaim"
+          }
+        },
+        "required": ["granted", "claim"]
+      },
+      "CollaborationReleaseParams": {
+        "type": "object",
+        "properties": {
+          "participant_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "CollaborationReleaseResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "collaboration_released"
+          },
+          "released": {
+            "type": "boolean"
+          }
+        },
+        "required": ["released"]
+      },
+      "FileListParams": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          },
+          "show_hidden": {
+            "type": "boolean"
+          },
+          "preview": {
+            "type": "boolean"
+          }
+        },
+        "required": ["workspace_id"]
+      },
+      "FileListResult": {
+        "$ref": "#/components/schemas/FileExplorerList"
+      },
+      "FileReadParams": {
+        "type": "object",
+        "properties": {
+          "inspector": {
+            "type": "boolean"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          }
+        },
+        "required": ["path", "workspace_id"]
+      },
+      "FileReadResult": {
+        "$ref": "#/components/schemas/FilePreview"
+      },
+      "FileResolveParams": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["workspace_id", "paths"]
+      },
+      "FileResolveResult": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "checkout_path": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResolvedWorkspaceFile"
+            }
+          }
+        },
+        "required": ["workspace_id", "files"]
+      }
+    }
+  }
+}

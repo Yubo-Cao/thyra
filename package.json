@@ -55,22 +55,26 @@
     "test:quick": "bun test --parallel=4",
     "typecheck": "tsc --noEmit && bun run --filter thyra-web typecheck && bun run --filter thyra-server typecheck",
     "typecheck:quick": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p server/tsconfig.json",
-    "precommit": "bun run format:check && bun run lint && bun run typecheck && bun run test:quick",
+    "precommit": "bun run protocol:check && bun run format:check && bun run lint && bun run typecheck && bun run test:quick",
     "install-hooks": "git config core.hooksPath .githooks",
     "clean:bun-build": "command find server -maxdepth 1 -name '*.bun-build' -exec rm -rf {} +",
     "clean": "rm -rf web/dist server/public server/src/public-files.gen.ts server/thyra server/thyra.exe server/thyra-* && bun run clean:bun-build",
-    "start:server": "bun run --filter thyra-server start"
+    "start:server": "bun run --filter thyra-server start",
+    "protocol:gen": "bun scripts/protocol/generate.ts",
+    "protocol:check": "bun scripts/protocol/generate.ts --check"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.9",
     "@types/web-push": "^3.6.4",
     "@typescript/typescript6": "^6.0.2",
+    "ajv": "8.20.0",
     "bun-types": "^1.4.1",
     "oxlint": "1.85.0",
     "parse5": "^8.0.1",
     "playwright-core": "1.62.1",
     "postcss": "^8.5.28",
     "postcss-selector-parser": "^7.1.6",
+    "ts-json-schema-generator": "2.10.0",
     "typescript": "^7.0.2"
   },
   "patchedDependencies": {
