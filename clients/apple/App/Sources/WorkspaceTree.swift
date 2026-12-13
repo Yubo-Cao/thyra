@@ -36,11 +36,11 @@ struct ServerTree: View {
     let tree: ThyraWorkspaceModel
 
     var body: some View {
-        if tree.state == .connected, tree.workspaces.isEmpty {
+        if tree.state == .connected, tree.workspaceRows.isEmpty {
             Text("No workspaces").font(.footnote).foregroundStyle(.secondary)
         }
-        ForEach(tree.workspaces) { workspace in
-            WorkspaceRows(model: model, server: server, tree: tree, workspace: workspace)
+        ForEach(tree.workspaceRows) { row in
+            WorkspaceRows(model: model, server: server, tree: tree, row: row)
         }
     }
 }
@@ -49,7 +49,8 @@ private struct WorkspaceRows: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
-    let workspace: ThyraWorkspaceModel.Workspace
+    let row: ThyraWorkspaceModel.WorkspaceRow
+    private var workspace: ThyraWorkspaceModel.Workspace { row.value }
     @State private var collapsed = false
 
     var body: some View {

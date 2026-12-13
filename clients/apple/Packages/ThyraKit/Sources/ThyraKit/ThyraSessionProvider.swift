@@ -84,7 +84,29 @@ public final class ThyraWorkspaceModel {
     public enum ConnectionState: Equatable, Sendable { case idle, connecting, connected, failed(String) }
 
     public let serverID: UUID
-    public private(set) var workspaces: [Workspace] = []
+    /// A status event invalidates its workspace summary and panes, not the
+    /// enclosing SwiftUI list. Keep the value snapshot API for search and cache.
+    @MainActor @Observable public final class WorkspaceRow: Identifiable {
+        public nonisolated let id: String
+        public fileprivate(set) var value: Workspace
+
+        fileprivate init(_ value: Workspace) {
+            id = value.id
+            self.value = value
+        }
+    }
+
+    public private(set) var workspaceRows: [WorkspaceRow] = []
+    public private(set) var workspaces: [Workspace] {
+        get { workspaceRows.map(\.value) }
+        set {
+            if workspaceRows.map(\.id) == newValue.map(\.id) {
+                for (row, value) in zip(workspaceRows, newValue) where row.value != value { row.value = value }
+            } else {
+                workspaceRows = newValue.map(WorkspaceRow.init)
+            }
+        }
+    }
     public private(set) var state: ConnectionState = .idle
     public private(set) var lastError: String?
     @ObservationIgnored public var onSnapshot: (([Workspace]) -> Void)?
@@ -232,20 +254,21 @@ public final class ThyraWorkspaceModel {
         }
     }
 
-    private func applyAgentEvent(_ event: ThyraRPC.HerdrEventMsg) -> Bool {
+    func applyAgentEvent(_ event: ThyraRPC.HerdrEventMsg) -> Bool {
         guard event.name == "pane.agent_status_changed",
               let change = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
-              let ws = workspaces.firstIndex(where: { $0.id == change.workspace_id }) else { return false }
-        for tab in workspaces[ws].tabs.indices {
-            guard let index = workspaces[ws].tabs[tab].panes.firstIndex(where: { $0.paneID == change.pane_id }) else { continue }
-            var pane = workspaces[ws].tabs[tab].panes[index]
+              let row = workspaceRows.first(where: { $0.id == change.workspace_id }) else { return false }
+        for tab in row.value.tabs.indices {
+            guard let index = row.value.tabs[tab].panes.firstIndex(where: { $0.paneID == change.pane_id }) else { continue }
+            var pane = row.value.tabs[tab].panes[index]
             pane.state = change.agent_status
             if let identity = change.agent { pane.agentID = identity }
             pane.agent = change.display_agent ?? change.agent ?? pane.agent
             if pane.label == nil, let title = change.title, !title.isEmpty { pane.title = title }
+            guard pane != row.value.tabs[tab].panes[index] else { return true }
             enrichment?.cancel()
             agents.removeAll { $0.pane_id == pane.paneID }
-            workspaces[ws].tabs[tab].panes[index] = pane
+            row.value.tabs[tab].panes[index] = pane
             return true
         }
         return false
@@ -267,7 +290,8 @@ public final class ThyraWorkspaceModel {
             let (workspaces, tabs, panes) = try await (ws.workspaces, ts.tabs, ps)
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
-            let tree = Self.tree(workspaces, tabs, panes, agents)
+            let tree = await Self.treeOffMain(workspaces, tabs, panes, agents)
+            guard !Task.isCancelled, context == scope else { throw CancellationError() }
             if self.workspaces != tree || state != .connected {
                 self.workspaces = tree
                 onSnapshot?(tree)
@@ -279,7 +303,8 @@ public final class ThyraWorkspaceModel {
                     let result = try await metadata.value
                     guard !Task.isCancelled, let self, self.context == scope else { return }
                     self.agents = result.agents
-                    let updated = Self.tree(workspaces, tabs, panes, result.agents)
+                    let updated = await Self.treeOffMain(workspaces, tabs, panes, result.agents)
+                    guard !Task.isCancelled, self.context == scope else { return }
                     if updated != self.workspaces {
                         self.workspaces = updated
                         self.onSnapshot?(updated)
@@ -291,6 +316,11 @@ public final class ThyraWorkspaceModel {
         }
         refresh = task
         try await task.value
+    }
+
+    @concurrent private static func treeOffMain(_ workspaces: [ThyraRPC.Workspace], _ tabs: [ThyraRPC.Tab],
+                                                 _ panes: [ThyraRPC.Pane], _ agents: [ThyraRPC.AgentInfo]) async -> [Workspace] {
+        tree(workspaces, tabs, panes, agents)
     }
 
     nonisolated static func tree(_ workspaces: [ThyraRPC.Workspace], _ tabs: [ThyraRPC.Tab],

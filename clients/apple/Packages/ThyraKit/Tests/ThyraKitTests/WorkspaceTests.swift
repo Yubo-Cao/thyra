@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import ThyraKit
 
@@ -153,5 +154,26 @@ extension WorkspaceTests {
         """#.utf8)
         let cached = try JSONDecoder().decode(ThyraWorkspaceModel.Workspace.self, from: old)
         #expect(cached.state == nil && cached.tabs.first?.panes.first?.agentID == nil)
+    }
+}
+
+extension WorkspaceTests {
+    @Test @MainActor func statusOnlyInvalidatesItsWorkspace() throws {
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1")!))
+        let tree = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        tree.restoreSnapshot(["a", "b"].map { id in
+            .init(id: id, title: id, tabs: [.init(id: id, title: id, panes: [.init(id: id, title: id, state: "idle")])])
+        })
+        let first = tree.workspaceRows[0]
+        let event = ThyraRPC.HerdrEventMsg(connection_id: "local", event: "pane.agent_status_changed",
+            data: try convert(ThyraRPC.PaneAgentStatusChangedEvent(pane_id: "a", workspace_id: "a", agent_status: "working")))
+        withObservationTracking {
+            _ = tree.workspaceRows[1].value
+        } onChange: { Issue.record("Unrelated row or list changed") }
+        #expect(tree.applyAgentEvent(event))
+        #expect(tree.workspaceRows.first === first)
+        #expect(tree.workspaces.first?.tabs.first?.panes.first?.state == "working")
+        withObservationTracking { _ = first.value } onChange: { Issue.record("Duplicate status changed row") }
+        #expect(tree.applyAgentEvent(event))
     }
 }
