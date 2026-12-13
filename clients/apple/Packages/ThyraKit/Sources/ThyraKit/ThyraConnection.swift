@@ -53,6 +53,7 @@ public actor ThyraConnection {
         let frames: Bool
         let report: @Sendable (ThyraDiagnostic) -> Void
         var terminal: String?
+        var parkedGrid: (Context, TerminalSize)?
         let continuation: AsyncStream<Update>.Continuation
     }
     // Decode the envelope and hot frame variants in one JSON pass. Trial
@@ -229,7 +230,20 @@ public actor ThyraConnection {
     }
 
     func routeFrames(for id: UUID, to terminal: String) {
+        if subscribers[id]?.terminal != terminal { subscribers[id]?.parkedGrid = nil }
         subscribers[id]?.terminal = terminal
+    }
+
+    // A quiet stream may not replay a frame before focus completes. Only
+    // trust a grid from this same viewer, terminal and runtime until it does.
+    func rememberGrid(_ size: TerminalSize?, for id: UUID, in scope: Context) {
+        subscribers[id]?.parkedGrid = size.map { (scope, $0) }
+    }
+
+    func parkedGrid(for id: UUID, terminal: String, in scope: Context) -> TerminalSize? {
+        guard let subscriber = subscribers[id], subscriber.terminal == terminal,
+              let (previous, size) = subscriber.parkedGrid, previous == scope else { return nil }
+        return size
     }
 
     func unsubscribe(_ id: UUID) {

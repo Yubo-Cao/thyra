@@ -18,6 +18,7 @@ extension ThyraConnection {
         var revision = 0
         var announced: UUID?
         var lastSize: TerminalSize?
+        var provisionalGrid = false
         var operation: Task<Void, Never>?
         var lastRejoin: ContinuousClock.Instant?
     }
@@ -42,6 +43,12 @@ extension ThyraConnection {
             // before there is a local leader. Keep this evidence across a take.
             if frame.width > 0, frame.height > 0 {
                 display.lastSize = TerminalSize(columns: frame.width, rows: frame.height)
+                if display.provisionalGrid {
+                    display.provisionalGrid = false
+                    if display.canResize {
+                        Task { await resizeDisplay(shared, terminal: frame.terminal_id, scope: scope) }
+                    }
+                }
             }
             guard !display.windows.isEmpty else { return }
             let previous = display.following
@@ -154,7 +161,7 @@ extension ThyraConnection {
                 let revision = display.revision
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && !pinned ? .take : .join
                 let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: true, pane_id: pane)
-                report(.init(action == .take ? "display.take" : "display.join", "automatic"), to: viewer)
+                report(.init(action == .take ? "display.take" : "display.join", "automatic", size: display.lastSize), to: viewer)
                 let result = try await call(.terminalDisplay, params, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
                 display.registered = true
                 guard revision == display.revision else { return }
@@ -186,6 +193,7 @@ extension ThyraConnection {
         let display = shared.display
         guard attachments[terminal] === shared, display.canResize, let viewer = display.windows.last,
               shared.viewers.contains(viewer), let size = display.sizes[viewer], size != display.lastSize else { return }
+        display.provisionalGrid = false
         display.lastSize = size
         defer { announce(display, in: scope) }
         do {
