@@ -22,6 +22,21 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["~/Documents"].exists)
     }
 
+    func testHeadsetMicrophoneOptIn() {
+        let app = launch(#"{"servers":[]}"#)
+        let settings = app.buttons["settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 4))
+        let toggle = app.switches["Use headset microphone"].firstMatch
+        if !toggle.exists || !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 4))
+        XCTAssertEqual(toggle.value as? String, "0")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '1'"), object: toggle)
+        wait(for: [enabled], timeout: 4)
+    }
+
     func testCustomSettingsAndSessionPicker() {
         let app = launch(#"{"servers":[],"hosts":[{"name":"Build Mac","user":"dev","host":"test.invalid"}]}"#)
         XCTAssertTrue(
@@ -180,7 +195,7 @@ final class SmokeUITests: XCTestCase {
         app.typeText("\n")
     }
 
-    func testMicrophoneKeepsGridAndKeyboard() throws {
+    private func microphonePane() throws -> (XCUIApplication, XCUIElement) {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_MIC_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback pane with a microphone sink and recording permission") }
         let app = XCUIApplication()
@@ -195,6 +210,29 @@ final class SmokeUITests: XCTestCase {
         if phone { showKeyboard(app) }
         let mic = app.buttons[phone ? "terminal.accessoryMicrophone" : "Host Microphone"]
         XCTAssertTrue(mic.waitForExistence(timeout: 6))
+        return (app, mic)
+    }
+
+    func testRepeatedMicrophoneHolds() throws {
+        let (app, mic) = try microphonePane()
+        let level = app.descendants(matching: .any)["Microphone level"]
+        for index in 0..<4 {
+            if index == 0 {
+                mic.tap()
+                XCTAssertTrue(level.waitForExistence(timeout: 8))
+                mic.tap()
+            } else {
+                mic.press(forDuration: 1)
+            }
+            let off = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Off'"), object: mic)
+            wait(for: [off], timeout: 6)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+    }
+
+    func testMicrophoneKeepsGridAndKeyboard() throws {
+        let (app, mic) = try microphonePane()
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
         let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
         let size = terminal.frame.size
         mic.tap()
