@@ -11,7 +11,7 @@ extension ThyraConnection {
         }
     }
 
-    func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, refreshForNewViewer: Bool = true) async throws {
+    func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, resume: Int? = nil, refreshForNewViewer: Bool = true) async throws {
         guard try self.context() == context else { throw Failure.disconnected }
         if let existing = attachments[terminal] {
             existing.viewers.insert(viewer)
@@ -22,6 +22,7 @@ extension ThyraConnection {
         }
         let params = ThyraRPC.TerminalAttachParams(terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
                                                    preserve_size: true, frame_delta: true,
+                                                   resume_seq: hello?.capabilities.terminal_frame_resume == true ? resume : nil,
                                                    encoding: hello?.capabilities.terminal_stream_ansi == true ? .ansi : nil)
         let reply = try begin(.terminalAttach, params, in: context)
         let ready = Task {

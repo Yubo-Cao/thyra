@@ -66,6 +66,8 @@ export interface BridgeHello {
   /** Entry script of the frontend build the bridge serves now. */
   web_entry?: string;
   default_connection_id: string;
+  /** Present when the default runtime is ready at upgrade. */
+  default_connection_generation?: Integer;
   /** Presence participant id the bridge assigned to this page. */
   participant_id?: string;
   principal?: BridgePrincipal;
@@ -85,6 +87,11 @@ export interface BridgeCapabilities {
   agent_sessions?: boolean;
   terminal_input_pipeline?: boolean;
   terminal_frame_ack_notify?: boolean;
+  terminal_frame_resume?: boolean;
+  /** /ws?events=compact omits presence and coalesces busy/idle updates. */
+  compact_events?: boolean;
+  remote_mic_channel?: boolean;
+  remote_mic_start?: boolean;
   terminal_stream_ansi?: boolean;
   [key: string]: unknown;
 }

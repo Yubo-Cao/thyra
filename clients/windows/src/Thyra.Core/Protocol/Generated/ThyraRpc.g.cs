@@ -32,6 +32,7 @@ public static class RpcMethod
     public const string PaneSendInput = "pane.send_input";
     public const string AgentList = "agent.list";
     public const string TerminalAttach = "terminal.attach";
+    public const string TerminalRemoteMic = "terminal.remote_mic";
     public const string TerminalDetach = "terminal.detach";
     public const string TerminalStream = "terminal.stream";
     public const string TerminalInput = "terminal.input";
@@ -62,6 +63,10 @@ public static class Capability
     public const string AgentSessions = "agent_sessions";
     public const string TerminalInputPipeline = "terminal_input_pipeline";
     public const string TerminalFrameAckNotify = "terminal_frame_ack_notify";
+    public const string TerminalFrameResume = "terminal_frame_resume";
+    public const string CompactEvents = "compact_events";
+    public const string RemoteMicChannel = "remote_mic_channel";
+    public const string RemoteMicStart = "remote_mic_start";
     public const string TerminalStreamAnsi = "terminal_stream_ansi";
 }
 
@@ -228,6 +233,22 @@ public sealed record BridgeCapabilities
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TerminalFrameAckNotify { get; init; }
 
+    [JsonPropertyName("terminal_frame_resume")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalFrameResume { get; init; }
+
+    [JsonPropertyName("compact_events")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CompactEvents { get; init; }
+
+    [JsonPropertyName("remote_mic_channel")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RemoteMicChannel { get; init; }
+
+    [JsonPropertyName("remote_mic_start")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RemoteMicStart { get; init; }
+
     [JsonPropertyName("terminal_stream_ansi")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TerminalStreamAnsi { get; init; }
@@ -251,6 +272,10 @@ public sealed record BridgeHello
 
     [JsonPropertyName("default_connection_id")]
     public required string DefaultConnectionId { get; init; }
+
+    [JsonPropertyName("default_connection_generation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? DefaultConnectionGeneration { get; init; }
 
     [JsonPropertyName("participant_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -2731,6 +2756,14 @@ public sealed record TerminalAttachParams
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? FrameDelta { get; init; }
 
+    [JsonPropertyName("resume_seq")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ResumeSeq { get; init; }
+
+    [JsonPropertyName("prepare_mic")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? PrepareMic { get; init; }
+
     [JsonPropertyName("encoding")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Encoding { get; init; }
@@ -2747,6 +2780,26 @@ public sealed record TerminalAttachResult
 
     [JsonPropertyName("endpoint")]
     public required EndpointWelcome? Endpoint { get; init; }
+}
+
+public sealed record TerminalRemoteMicParams
+{
+    [JsonPropertyName("terminal_id")]
+    public required string TerminalId { get; init; }
+
+    [JsonPropertyName("mode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Mode { get; init; }
+
+    [JsonPropertyName("start")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Start { get; init; }
+}
+
+public sealed record TerminalRemoteMicResult
+{
+    [JsonPropertyName("channel")]
+    public required long Channel { get; init; }
 }
 
 public sealed record TerminalDetachParams

@@ -13,9 +13,23 @@ struct TerminalStream {
     private var tail = ""
     private var recovering = false
 
+    private var reconnecting = false
+
+    // A restarted bridge can return a full frame with a smaller sequence.
+    mutating func reconnect() -> Int? {
+        guard rows != nil, !recovering else {
+            self = TerminalStream()
+            return nil
+        }
+        reconnecting = true
+        return sequence
+    }
+
     mutating func apply(_ frame: ThyraRPC.WireFrame) -> Update {
         let grid = TerminalSize(columns: frame.width, rows: frame.height)
         guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
+        if reconnecting && frame.base_seq == nil { self = TerminalStream() }
+        reconnecting = false
         if let next = frame.frame_seq, let sequence, next <= sequence { return .ignored }
         if let base = frame.base_seq, recovering || sequence != base || grid != size { return loseBase() }
         let result: Data

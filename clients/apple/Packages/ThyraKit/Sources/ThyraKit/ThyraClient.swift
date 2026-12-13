@@ -56,7 +56,7 @@ public actor ThyraClient {
 
     public func attach(terminalID: String, connectionID: String? = nil, columns: Int, rows: Int) async throws
         -> AsyncThrowingStream<ThyraTerminal, any Error> {
-        let context = try await connection.context(connectionID)
+        let context = try await connection.viewerContext(connectionID)
         guard target == nil else { throw Failure.alreadyAttached }
         guard !terminalID.isEmpty, (1...1000).contains(columns), (1...1000).contains(rows) else { throw Failure.invalidTerminal }
         let (stream, sink) = AsyncThrowingStream<ThyraTerminal, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))

@@ -10,6 +10,10 @@ export type BridgeCapability =
   | "agent_sessions"
   | "terminal_input_pipeline"
   | "terminal_frame_ack_notify"
+  | "terminal_frame_resume"
+  | "compact_events"
+  | "remote_mic_channel"
+  | "remote_mic_start"
   | "terminal_stream_ansi";
 export type RpcParams<M extends RpcMethod> = Methods[M]["params"];
 export type RpcResult<M extends RpcMethod> = Methods[M]["result"];
@@ -59,6 +63,8 @@ export type AgentListParams = RpcParams<"agent.list">;
 export type AgentListResult = RpcResult<"agent.list">;
 export type TerminalAttachParams = RpcParams<"terminal.attach">;
 export type TerminalAttachResult = RpcResult<"terminal.attach">;
+export type TerminalRemoteMicParams = RpcParams<"terminal.remote_mic">;
+export type TerminalRemoteMicResult = RpcResult<"terminal.remote_mic">;
 export type TerminalDetachParams = RpcParams<"terminal.detach">;
 export type TerminalDetachResult = RpcResult<"terminal.detach">;
 export type TerminalStreamParams = RpcParams<"terminal.stream">;

@@ -43,6 +43,20 @@ struct StreamTests {
         #expect(rows.apply(delta(6, [])) == .ignored)
     }
 
+    @Test func reconnectRetainsOnlyRowFramesAndAcceptsRestart() {
+        var stream = TerminalStream()
+        let row = ThyraRPC.WireFrame.rowFrame(.init(rows: ["A"], tail: "", terminal_id: "t", width: 4,
+                                                    height: 1, full: true, frame_seq: 7))
+        _ = stream.apply(row)
+        #expect(stream.reconnect() == 7)
+        let delta = ThyraRPC.WireFrame.deltaFrame(.init(terminal_id: "t", width: 4, height: 1, full: true,
+                                                       frame_seq: 9, base_seq: 7, changed: []))
+        #expect(stream.apply(delta) == .output(Data(), reset: false, sequence: 9))
+        #expect(stream.reconnect() == 9)
+        #expect(stream.apply(bytes("new", seq: 1)) == .output(Data("new".utf8), reset: true, sequence: 1))
+        #expect(stream.reconnect() == nil)
+    }
+
     @Test func semanticKeysPreservePhysicalChordsAndTypedText() {
         typealias K = ThyraRPC.TerminalKey
         let slash = K(.init(key: "/", code: "Slash", modifiers: .control))

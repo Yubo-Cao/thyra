@@ -28,6 +28,7 @@ public enum ThyraRPC {
         public static let `paneSendInput` = Self(rawValue: "pane.send_input")
         public static let `agentList` = Self(rawValue: "agent.list")
         public static let `terminalAttach` = Self(rawValue: "terminal.attach")
+        public static let `terminalRemoteMic` = Self(rawValue: "terminal.remote_mic")
         public static let `terminalDetach` = Self(rawValue: "terminal.detach")
         public static let `terminalStream` = Self(rawValue: "terminal.stream")
         public static let `terminalInput` = Self(rawValue: "terminal.input")
@@ -210,14 +211,22 @@ public enum ThyraRPC {
         public let `agent_sessions`: Bool?
         public let `terminal_input_pipeline`: Bool?
         public let `terminal_frame_ack_notify`: Bool?
+        public let `terminal_frame_resume`: Bool?
+        public let `compact_events`: Bool?
+        public let `remote_mic_channel`: Bool?
+        public let `remote_mic_start`: Bool?
         public let `terminal_stream_ansi`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
             self.`agent_sessions` = `agent_sessions`
             self.`terminal_input_pipeline` = `terminal_input_pipeline`
             self.`terminal_frame_ack_notify` = `terminal_frame_ack_notify`
+            self.`terminal_frame_resume` = `terminal_frame_resume`
+            self.`compact_events` = `compact_events`
+            self.`remote_mic_channel` = `remote_mic_channel`
+            self.`remote_mic_start` = `remote_mic_start`
             self.`terminal_stream_ansi` = `terminal_stream_ansi`
         }
     }
@@ -228,18 +237,20 @@ public enum ThyraRPC {
         public let `bridge_protocol_version`: Int
         public let `web_entry`: String?
         public let `default_connection_id`: String
+        public let `default_connection_generation`: Int?
         public let `participant_id`: String?
         public let `principal`: BridgePrincipal?
         public let `direct_origin`: String?
         public let `rtc`: Bool?
         public let `rtc_ice_servers`: [String]?
         public let `capabilities`: BridgeCapabilities
-        public init(`hello`: Bool, `socket`: String? = nil, `bridge_protocol_version`: Int, `web_entry`: String? = nil, `default_connection_id`: String, `participant_id`: String? = nil, `principal`: BridgePrincipal? = nil, `direct_origin`: String? = nil, `rtc`: Bool? = nil, `rtc_ice_servers`: [String]? = nil, `capabilities`: BridgeCapabilities) {
+        public init(`hello`: Bool, `socket`: String? = nil, `bridge_protocol_version`: Int, `web_entry`: String? = nil, `default_connection_id`: String, `default_connection_generation`: Int? = nil, `participant_id`: String? = nil, `principal`: BridgePrincipal? = nil, `direct_origin`: String? = nil, `rtc`: Bool? = nil, `rtc_ice_servers`: [String]? = nil, `capabilities`: BridgeCapabilities) {
             self.`hello` = `hello`
             self.`socket` = `socket`
             self.`bridge_protocol_version` = `bridge_protocol_version`
             self.`web_entry` = `web_entry`
             self.`default_connection_id` = `default_connection_id`
+            self.`default_connection_generation` = `default_connection_generation`
             self.`participant_id` = `participant_id`
             self.`principal` = `principal`
             self.`direct_origin` = `direct_origin`
@@ -2343,9 +2354,11 @@ public enum ThyraRPC {
         public let `follow`: Bool?
         public let `host_theme`: HostTheme?
         public let `frame_delta`: Bool?
+        public let `resume_seq`: Int?
+        public let `prepare_mic`: Bool?
         public let `encoding`: StreamEncoding?
         public let `min_frame_interval_ms`: Int?
-        public init(`terminal_id`: String, `pane_id`: String? = nil, `cols`: Int? = nil, `rows`: Int? = nil, `surface_cols`: Int? = nil, `surface_rows`: Int? = nil, `preserve_size`: Bool? = nil, `follow`: Bool? = nil, `host_theme`: HostTheme? = nil, `frame_delta`: Bool? = nil, `encoding`: StreamEncoding? = nil, `min_frame_interval_ms`: Int? = nil) {
+        public init(`terminal_id`: String, `pane_id`: String? = nil, `cols`: Int? = nil, `rows`: Int? = nil, `surface_cols`: Int? = nil, `surface_rows`: Int? = nil, `preserve_size`: Bool? = nil, `follow`: Bool? = nil, `host_theme`: HostTheme? = nil, `frame_delta`: Bool? = nil, `resume_seq`: Int? = nil, `prepare_mic`: Bool? = nil, `encoding`: StreamEncoding? = nil, `min_frame_interval_ms`: Int? = nil) {
             self.`terminal_id` = `terminal_id`
             self.`pane_id` = `pane_id`
             self.`cols` = `cols`
@@ -2356,6 +2369,8 @@ public enum ThyraRPC {
             self.`follow` = `follow`
             self.`host_theme` = `host_theme`
             self.`frame_delta` = `frame_delta`
+            self.`resume_seq` = `resume_seq`
+            self.`prepare_mic` = `prepare_mic`
             self.`encoding` = `encoding`
             self.`min_frame_interval_ms` = `min_frame_interval_ms`
         }
@@ -2372,6 +2387,31 @@ public enum ThyraRPC {
             var values = encoder.container(keyedBy: CodingKeys.self)
             try values.encode(self.`ok`, forKey: .`ok`)
             try values.encode(self.`endpoint`, forKey: .`endpoint`)
+        }
+    }
+
+    public struct TerminalRemoteMicParamsMode: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `agent` = Self(rawValue: "agent")
+        public static let `dictate` = Self(rawValue: "dictate")
+    }
+
+    public struct TerminalRemoteMicParams: Codable, Sendable {
+        public let `terminal_id`: String
+        public let `mode`: TerminalRemoteMicParamsMode?
+        public let `start`: Bool?
+        public init(`terminal_id`: String, `mode`: TerminalRemoteMicParamsMode? = nil, `start`: Bool? = nil) {
+            self.`terminal_id` = `terminal_id`
+            self.`mode` = `mode`
+            self.`start` = `start`
+        }
+    }
+
+    public struct TerminalRemoteMicResult: Codable, Sendable {
+        public let `channel`: Int
+        public init(`channel`: Int) {
+            self.`channel` = `channel`
         }
     }
 

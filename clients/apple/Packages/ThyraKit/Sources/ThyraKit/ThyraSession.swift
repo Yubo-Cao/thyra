@@ -74,7 +74,6 @@ public actor ThyraSession: TerminalSession {
         if next == context, let attaching { return attaching }
         context = next
         attached = false
-        assembler = TerminalStream()
         retryTask?.cancel()
         resync?.cancel()
         let task = Task {
@@ -83,13 +82,16 @@ public actor ThyraSession: TerminalSession {
                 let record = try? await connection.resolve(terminal: terminal, pane: pane, in: next)
                 guard context == next, !closed else { throw CancellationError() }
                 if let record {
+                    if terminal != record.terminal_id { assembler = TerminalStream() }
                     pane = record.pane_id
                     terminal = record.terminal_id
                     emit(record)
                 }
                 await connection.routeFrames(for: id, to: terminal)
                 let requested = size
-                try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: requested, context: next)
+                let resume = assembler.reconnect()
+                try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: requested,
+                                            context: next, resume: resume)
                 guard context == next, !closed else { throw CancellationError() }
                 attached = true
                 previouslyAttached = true
@@ -162,6 +164,7 @@ public actor ThyraSession: TerminalSession {
                 if let replacement = message.terminal_closed.replacement_terminal_id, replacement != terminal {
                     await connection.detach(viewer: id, terminal: terminal, context: context)
                     guard !closed, self.context == context else { return }
+                    assembler = TerminalStream()
                     terminal = replacement
                     pane = message.terminal_closed.pane_id ?? pane
                     self.context = nil

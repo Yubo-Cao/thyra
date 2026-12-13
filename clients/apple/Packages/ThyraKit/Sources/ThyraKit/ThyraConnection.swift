@@ -84,6 +84,7 @@ public actor ThyraConnection {
     private let endpoint: @Sendable (_ refresh: Bool) async throws -> (origin: URL, cookie: String?, renewable: Bool)
     private let session: URLSession
     private let options: Options
+    private let compactEvents: Bool
     private let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     private var epoch = UUID()
     private var connecting: Task<ThyraRPC.BridgeHello, any Error>?
@@ -106,6 +107,7 @@ public actor ThyraConnection {
     var inputs: [String: InputLane] = [:]
 
     public init(serverID: UUID, source: any ThyraServerSource) {
+        compactEvents = true
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.urlCache = nil
@@ -128,6 +130,7 @@ public actor ThyraConnection {
     }
 
     init(origin: URL, cookie: String? = nil, session: URLSession = .shared, options: Options = Options()) throws {
+        compactEvents = false
         _ = try Self.upgrade(origin: origin, cookie: cookie, nonce: "")
         endpoint = { _ in (origin, cookie, false) }
         self.session = session
@@ -143,7 +146,7 @@ public actor ThyraConnection {
         retryTask?.cancel()
     }
 
-    static func upgrade(origin: URL, cookie: String?, nonce: String) throws -> URLRequest {
+    static func upgrade(origin: URL, cookie: String?, nonce: String, compactEvents: Bool = false) throws -> URLRequest {
         guard var url = URLComponents(url: origin, resolvingAgainstBaseURL: false),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty, url.path.isEmpty || url.path == "/",
@@ -157,6 +160,7 @@ public actor ThyraConnection {
         url.scheme = scheme == "https" ? "wss" : "ws"
         url.path = "/ws"
         url.queryItems = [.init(name: "client_session", value: nonce)]
+        if compactEvents { url.queryItems?.append(.init(name: "events", value: "compact")) }
         guard let address = url.url else { throw Failure.invalidOrigin }
         // Go straight to the WebSocket upgrade. No HTTP discovery, DNS
         // preflight or speculative QUIC connection on the tailnet path.
@@ -214,7 +218,7 @@ public actor ThyraConnection {
     private func open(_ token: UUID, refresh: Bool = false) async throws -> (URLSessionWebSocketTask, ThyraRPC.BridgeHello) {
         let (origin, cookie, renewable) = try await endpoint(refresh)
         guard token == epoch else { throw Failure.disconnected }
-        let request = try Self.upgrade(origin: origin, cookie: cookie, nonce: nonce)
+        let request = try Self.upgrade(origin: origin, cookie: cookie, nonce: nonce, compactEvents: compactEvents)
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 32 * 1024 * 1024
         self.socket = socket
@@ -243,7 +247,9 @@ public actor ThyraConnection {
             }
             guard epoch == token else { throw Failure.disconnected }
             startIO(socket, token: token)
-            if hello.capabilities.connection_runtime_generation == true {
+            if let generation = hello.default_connection_generation {
+                generations = [hello.default_connection_id: generation]
+            } else if hello.capabilities.connection_runtime_generation == true {
                 let list = try await call(.connectionsList, ThyraRPC.ConnectionsListParams(), as: ThyraRPC.ConnectionsListResult.self)
                 guard epoch == token else { throw Failure.disconnected }
                 generations = Dictionary(list.connections.map { ($0.id, $0.generation) }, uniquingKeysWith: { _, new in new })
@@ -333,6 +339,17 @@ public actor ThyraConnection {
 
     private func canWrite(_ id: String?, _ token: UUID) -> Bool {
         epoch == token && (id.map { pending[$0] != nil } ?? true)
+    }
+
+    // Only the compatibility viewer may explicitly select a non-default connection.
+    func viewerContext(_ id: String?) async throws -> Context {
+        if let id, hello?.default_connection_generation != nil, generations[id] == nil {
+            let token = epoch
+            let list = try await call(.connectionsList, ThyraRPC.ConnectionsListParams(), as: ThyraRPC.ConnectionsListResult.self)
+            guard epoch == token else { throw Failure.disconnected }
+            generations[id] = list.connections.first(where: { $0.id == id })?.generation
+        }
+        return try context(id)
     }
 
     func context(_ id: String? = nil) throws -> Context {
