@@ -136,14 +136,24 @@ final class AccessoryBar: UIInputView {
         }
     }
 
-    func emit(_ key: TerminalKey) {
+    func resetModifiers() {
+        guard hasModifiers else { return }
+        ctrl = ModifierLatch()
+        alt = ModifierLatch()
+        refresh()
+    }
+
+    func emit(_ key: TerminalKey) { send(applyingModifiers(to: key)) }
+
+    func applyingModifiers(to key: TerminalKey) -> TerminalKey {
+        guard hasModifiers else { return key }
         var key = key
         if ctrl.state != .off { key.modifiers.insert(.control) }
         if alt.state != .off { key.modifiers.insert(.option) }
         ctrl.consume()
         alt.consume()
         refresh()
-        send(key)
+        return key
     }
 }
 #endif

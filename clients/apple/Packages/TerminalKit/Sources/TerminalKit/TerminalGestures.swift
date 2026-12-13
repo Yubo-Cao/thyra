@@ -8,7 +8,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private let hold = UILongPressGestureRecognizer()
     private let drag = UIPanGestureRecognizer()
     private let scroll = UIPanGestureRecognizer()
-    private let linkTap = UITapGestureRecognizer()
+    private let primaryTap = UITapGestureRecognizer()
+    private var focusOnly = false
     private var linkLookup: Task<Void, Never>?
     private var hoverLookup: Task<Void, Never>?
     private var underlines: [UIView] = []
@@ -27,13 +28,13 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         surface.addGestureRecognizer(zoom)
         hold.minimumPressDuration = 0.45
         grid.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
-        linkTap.delegate = self
-        linkTap.addTarget(self, action: #selector(activateLink(_:)))
-        grid.addGestureRecognizer(linkTap)
+        primaryTap.delegate = self
+        primaryTap.addTarget(self, action: #selector(activateTap(_:)))
+        grid.addGestureRecognizer(primaryTap)
         for tap in systemGestures.compactMap({ $0 as? UITapGestureRecognizer }) {
-            if tap.numberOfTapsRequired > 1 { linkTap.require(toFail: tap) }
+            if tap.numberOfTapsRequired > 1 { primaryTap.require(toFail: tap) }
             else {
-                tap.require(toFail: linkTap)
+                tap.require(toFail: primaryTap)
                 tap.addTarget(self, action: #selector(checkPaneLink(_:)))
             }
         }
@@ -61,9 +62,14 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         momentum?.cancel()
-        if gestureRecognizer === linkTap, touch.type == .indirectPointer,
-           grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off {
-            return gestureRecognizer.modifierFlags.contains(.command)
+        if gestureRecognizer === primaryTap {
+            // SwiftTerm forwards even an unfocused tap to a mouse-tracking
+            // application. Win its single-tap dependency before it can click.
+            let pointer = touch.type == .indirectPointer
+            focusOnly = !pointer && !grid.isFirstResponder
+            if pointer, grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off {
+                return gestureRecognizer.modifierFlags.contains(.command)
+            }
         }
         return true
     }
@@ -74,8 +80,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === linkTap {
-            return actionableLink(at: linkTap.location(in: grid)) != nil
+        if gestureRecognizer === primaryTap {
+            return focusOnly || actionableLink(at: primaryTap.location(in: grid)) != nil
         }
         if gestureRecognizer === scroll {
             momentum?.cancel()
@@ -108,7 +114,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                         row: max(0, Int(floor(point.y / cell.height))))
     }
 
-    @objc private func activateLink(_ gesture: UITapGestureRecognizer) {
+    @objc private func activateTap(_ gesture: UITapGestureRecognizer) {
+        grid.focusFromTap()
+        guard !focusOnly else { return }
         let point = gesture.location(in: grid)
         guard let request = grid.linkRequest(at: point) else { return }
         resolve(point, fallback: request.link, menu: false, explicit: request.isExplicit)
@@ -117,7 +125,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     // Herdr can wrap URLs at a different column from the local viewer and
     // may supply an OSC 8 target only through terminal.link.resolve.
     @objc private func checkPaneLink(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended, grid.host?.resolvePaneLink != nil,
+        guard gesture.state == .ended else { return }
+        grid.focusFromTap()
+        guard grid.host?.resolvePaneLink != nil,
               grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off || gesture.modifierFlags.contains(.command)
         else { return }
         let point = gesture.location(in: grid)

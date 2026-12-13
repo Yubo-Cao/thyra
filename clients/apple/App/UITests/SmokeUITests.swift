@@ -106,6 +106,80 @@ final class SmokeUITests: XCTestCase {
         _ = try await settledScreenshot(dark: true)
     }
 
+    private func showKeyboard(_ app: XCUIApplication) {
+        let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.16)).tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Ctrl"].waitForExistence(timeout: 5))
+    }
+
+    private func tapReturn(_ app: XCUIApplication) {
+        // iOS 27 exposes Return as a button with a localized label.
+        let button = app.keyboards.buttons["Return"]
+        if button.exists { button.tap() } else { app.keyboards.keys["return"].tap() }
+    }
+
+    private func waitForRow(_ text: String, in app: XCUIApplication) {
+        let row = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'terminal.surface' AND value CONTAINS %@", text)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    func testPhoneLocalControlKeys() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = XCUIApplication()
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
+        app.launch()
+        XCTAssertTrue(app.buttons["open.local"].waitForExistence(timeout: 8))
+        app.buttons["open.local"].tap()
+        showKeyboard(app)
+        app.typeText("mkdir -p proof; cd proof")
+        tapReturn(app)
+        waitForRow("~/proof", in: app)
+        app.typeText("discard")
+        waitForRow("discard", in: app)
+        app.buttons["Ctrl"].tap()
+        app.keyboards.keys["c"].tap()
+        app.typeText("again")
+        waitForRow("again", in: app)
+        app.typeKey("c", modifierFlags: .control)
+        app.buttons["Ctrl"].tap()
+        app.keyboards.keys["d"].tap()
+        XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
+    }
+
+    // A disposable POSIX shell. Keep the cursor over the result so VoiceOver's
+    // current line exposes exactly what the remote PTY received, including CR.
+    func testPhoneMouseModeRawBytes() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
+        XCTAssertTrue(pane.waitForExistence(timeout: 15))
+        pane.tap()
+        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 8))
+        showKeyboard(app)
+        app.typeText(#"stty raw -echo; printf '\033[?25l\033[?1002h\033[?1006h\r\nRAW%s' READY; x=$(dd bs=1 count=6 2>/dev/null|od -An -tx1|tr -s ' '); stty sane; printf '\033[?1002l\033[?1006l\033[?25h\r\n%s' "$x"; read answer"# + "\n")
+        waitForRow("RAWREADY", in: app)
+        app.buttons["terminal.dismissKeyboard"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        showKeyboard(app)
+        app.typeText("ok")
+        tapReturn(app)
+        app.buttons["Ctrl"].tap()
+        app.keyboards.keys["c"].tap()
+        app.typeKey("d", modifierFlags: .control)
+        app.typeKey("c", modifierFlags: .control)
+        waitForRow("6f 6b 0d 03 04 03", in: app)
+        app.typeText("\n")
+    }
+
     func testPaneMicrophone() async throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }

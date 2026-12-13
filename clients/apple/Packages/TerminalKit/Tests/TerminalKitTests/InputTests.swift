@@ -98,3 +98,14 @@ import Testing
     #expect(motion.advance(seconds: 1) == 0)
     #expect(!motion.moving)
 }
+
+@Test func onlyRepeatTextEditingAndNavigationPresses() {
+    for name in ["Enter", "Escape", "Tab", "F12"] {
+        #expect(!KeyboardLayout.repeats(.init(key: name)))
+    }
+    for name in ["d", "c", "ArrowUp", "Backspace", "PageDown"] {
+        #expect(KeyboardLayout.repeats(.init(key: name)))
+        #expect(!KeyboardLayout.repeats(.init(key: name, modifiers: .control)))
+        #expect(!KeyboardLayout.repeats(.init(key: name, modifiers: [.shift, .command])))
+    }
+}

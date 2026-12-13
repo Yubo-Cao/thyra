@@ -8,7 +8,7 @@ import UIKit
 final class TerminalGridView: TerminalView {
     weak var host: TerminalViewController?
     var accessory: AccessoryBar?
-    private var repeatingUsage: UIKeyboardHIDUsage?
+    private weak var repeatingPress: UIPress?
     private var repeatTask: Task<Void, Never>?
     private let preedit = UILabel()
     private var compositionLink: UIUpdateLink?
@@ -36,6 +36,15 @@ final class TerminalGridView: TerminalView {
     private func updatePreedit() {
         guard let range = markedTextRange, let marked = text(in: range), !marked.isEmpty else {
             if !preedit.isHidden { preedit.isHidden = true }
+            return
+        }
+        // Pinyin and other IMEs deliver the first letter as marked text.
+        // With a modifier down that letter is the chord, not a composition.
+        if let accessory, accessory.hasModifiers, marked.utf8.count == 1,
+           let byte = marked.utf8.first, (32...126).contains(byte) {
+            setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0))
+            preedit.isHidden = true
+            accessory.emit(.init(key: marked))
             return
         }
         preedit.font = font
@@ -69,10 +78,12 @@ final class TerminalGridView: TerminalView {
     }
 
     override func insertText(_ text: String) {
+        let enter = text == "\n" || text == "\r" || text == "\r\n"
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
-            accessory.emit(.init(key: text == "\n" ? "Enter" : text))
+            accessory.emit(.init(key: enter ? "Enter" : text))
         } else {
-            super.insertText(text)
+            // SwiftTerm clears the input context and emits CR for LF.
+            super.insertText(enter && markedTextRange == nil ? "\n" : text)
         }
         updatePreedit()
     }
@@ -85,6 +96,11 @@ final class TerminalGridView: TerminalView {
         }
     }
 
+    func focusFromTap() {
+        host?.onTerminalTap()
+        if !isFirstResponder { _ = becomeFirstResponder() }
+    }
+
     override func becomeFirstResponder() -> Bool {
         let focused = super.becomeFirstResponder()
         compositionLink?.isEnabled = focused
@@ -95,6 +111,7 @@ final class TerminalGridView: TerminalView {
         let resigned = super.resignFirstResponder()
         if resigned {
             cancelRepeat()
+            accessory?.resetModifiers()
             compositionLink?.isEnabled = false
             preedit.isHidden = true
         }
@@ -143,23 +160,28 @@ final class TerminalGridView: TerminalView {
             let ime = ["zh", "ja", "ko"].contains { language.hasPrefix($0) }
             let ordinary = mods.subtracting(.shift).isEmpty && physical.key.count == 1
             let composingOption = !host.appearance.optionIsMeta && mods.contains(.option) && key.characters.isEmpty
-            if markedTextRange != nil || (ime && ordinary) || composingOption || (ordinary && key.characters.isEmpty) {
+            if markedTextRange != nil || (ime && ordinary && accessory?.hasModifiers != true) || composingOption || (ordinary && key.characters.isEmpty) {
                 super.pressesBegan([press], with: event)
                 continue
             }
-            guard let stroke = KeyboardLayout.key(usage: key.keyCode.rawValue, characters: key.characters,
+            guard let rawStroke = KeyboardLayout.key(usage: key.keyCode.rawValue, characters: key.characters,
                                                   base: key.charactersIgnoringModifiers, modifiers: mods,
                                                   optionIsMeta: host.appearance.optionIsMeta) else { continue }
             // UIKit text repeat applies to its text system. Consumed raw presses need
             // their own repeat. Ignore duplicate began events from an external keyboard.
-            guard repeatingUsage != key.keyCode else { continue }
+            guard repeatingPress !== press else { continue }
             cancelRepeat()
+            let stroke = accessory?.applyingModifiers(to: rawStroke) ?? rawStroke
             host.send(stroke)
-            repeatingUsage = key.keyCode
-            repeatTask = Task { [weak self] in
+            guard KeyboardLayout.repeats(stroke) else { continue }
+            repeatingPress = press
+            // UIKit may consume the release before the host receives it.
+            // Never keep an ended press alive or repeat it into a new shell.
+            repeatTask = Task { [weak self, weak press] in
                 do {
                     try await Task.sleep(for: .milliseconds(450))
-                    while !Task.isCancelled, self?.isFirstResponder == true,
+                    while !Task.isCancelled, let press, press.phase == .began || press.phase == .stationary,
+                          self?.isFirstResponder == true,
                           self?.window?.windowScene?.activationState == .foregroundActive {
                         self?.host?.send(stroke)
                         try await Task.sleep(for: .milliseconds(50))
@@ -172,13 +194,13 @@ final class TerminalGridView: TerminalView {
 
     // SwiftTerm forwards ended/cancelled to the responder chain after its own bookkeeping.
     func released(_ presses: Set<UIPress>) {
-        if presses.contains(where: { $0.key?.keyCode == repeatingUsage }) { cancelRepeat() }
+        if let repeatingPress, presses.contains(repeatingPress) { cancelRepeat() }
     }
 
     func cancelRepeat() {
         repeatTask?.cancel()
         repeatTask = nil
-        repeatingUsage = nil
+        repeatingPress = nil
     }
 }
 

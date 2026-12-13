@@ -2,6 +2,12 @@ import SessionKit
 
 /// USB HID keyboard page to DOM physical codes. Printable values come from UIKit's active layout.
 enum KeyboardLayout {
+    static func repeats(_ key: TerminalKey) -> Bool {
+        guard key.modifiers.intersection([.command, .control]).isEmpty else { return false }
+        return key.key.count == 1 || key.key.hasPrefix("Arrow") ||
+            ["Backspace", "Delete", "PageUp", "PageDown"].contains(key.key)
+    }
+
     static func key(usage: Int, characters: String, base: String, modifiers: TerminalKey.Modifiers,
                     optionIsMeta: Bool) -> TerminalKey? {
         let code: String?

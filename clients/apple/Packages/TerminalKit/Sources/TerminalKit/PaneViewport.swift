@@ -49,7 +49,7 @@ final class PaneViewport: UIScrollView {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     @objc private func focus(_ tap: UITapGestureRecognizer) {
-        if !grid.bounds.contains(tap.location(in: grid)) { _ = grid.becomeFirstResponder() }
+        if !grid.bounds.contains(tap.location(in: grid)) { grid.focusFromTap() }
     }
 
     func fit(_ extent: PaneExtent) {
