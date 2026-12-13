@@ -7,10 +7,35 @@ import ThyraKit
 private final class MicrophoneControl: UIButton {
     weak var tab: OpenTerminal?
 
+    @objc func chooseInput() {
+        tab?.recorder.choosingInput = true
+    }
+
     override func accessibilityActivate() -> Bool {
         guard isEnabled, let tab else { return false }
         tab.recorder.handle(.toggle, tab: tab)
         return true
+    }
+}
+
+/// The recording target needs touch-down, including on a long hold. Give
+/// the disclosure side of the same button its own tap and long-press target.
+struct VoiceToolbarButton: View {
+    let tab: OpenTerminal
+
+    var body: some View {
+        HStack(spacing: 0) {
+            VoiceButton(tab: tab).frame(width: 36, height: 40)
+            Image(systemName: "chevron.down")
+                .font(.caption.weight(.semibold))
+                .frame(width: 30, height: 40)
+                .contentShape(Rectangle())
+                .onLongPressGesture { tab.recorder.choosingInput = true }
+                .onTapGesture { tab.recorder.choosingInput = true }
+                .accessibilityLabel("Choose microphone")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { tab.recorder.choosingInput = true }
+        }
     }
 }
 
@@ -27,6 +52,16 @@ struct VoiceButton: UIViewRepresentable {
         button.tab = tab
         button.accessibilityLabel = "Host Microphone"
         button.accessibilityHint = "Tap to toggle or hold to talk. Control M toggles recording."
+        button.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "Choose microphone") { [weak button] _ in
+                button?.chooseInput()
+                return true
+            }
+        ]
+        let secondary = UITapGestureRecognizer(target: button, action: #selector(MicrophoneControl.chooseInput))
+        secondary.buttonMaskRequired = .secondary
+        secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        button.addGestureRecognizer(secondary)
         func bind(_ event: UIControl.Event, _ input: VoiceHold.Event) {
             button.addAction(UIAction { [weak tab] _ in
                 if let tab { tab.recorder.handle(input, tab: tab) }
@@ -95,6 +130,19 @@ struct VoiceIndicator: View {
                 recorder.routeChanged(reason)
             }
         }
+        .sheet(isPresented: $recorder.choosingInput) {
+            if let settings = recorder.settings {
+                NavigationStack {
+                    MicrophonePicker(store: settings)
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { recorder.choosingInput = false }
+                            }
+                        }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
         .alert("Host Microphone", isPresented: Binding(get: { recorder.error != nil }, set: { if !$0 { recorder.error = nil } })) {
             Button("OK") { recorder.error = nil }
         } message: { Text(recorder.error ?? "") }
@@ -112,11 +160,12 @@ final class PaneRecorder {
     // The bridge also allows only one live channel per socket. Reserve it
     // before starting either half, so a second window cannot supersede a take.
     private static weak var current: PaneRecorder?
-    private let settings: SettingsStore?
+    let settings: SettingsStore?
     private let microphone: VoiceCapture
     private var trace: MicTrace?
     private var hold = VoiceHold()
     var phase: VoiceHold.Phase { hold.phase }
+    var choosingInput = false
     var error: String?
     var level: Float = 0
     private var nextLevel = ContinuousClock.now
@@ -158,7 +207,10 @@ final class PaneRecorder {
     }
 
     func interrupt() {
-        guard capture != nil else { return }
+        guard capture != nil else {
+            Task { [microphone] in await microphone.endGrace() }
+            return
+        }
         trace?.mark("mic.interrupted")
         cancel()
     }
@@ -188,7 +240,7 @@ final class PaneRecorder {
     func handle(_ event: VoiceHold.Event, tab: OpenTerminal) {
         guard let pane = tab.session.backend as? ThyraSession else { return }
         if event == .up { trace?.mark("mic.up") }
-        if event == .tailSent { endCapture() }
+        if event == .tailSent { endCapture(released: true) }
         switch hold.handle(event, dictate: mode == .dictate) {
         case .start: start(pane, tab: tab)
         case .cancel: trace?.mark("mic.cancel"); cancel()
@@ -217,7 +269,7 @@ final class PaneRecorder {
         trace.mark("mic.down")
         trace.mark("mic.permission.check")
         let granted = AVAudioApplication.shared.recordPermission == .granted
-        let headset = settings?.value.useHeadsetMicrophone ?? false
+        let choice = settings?.value.microphone ?? .automatic
         let capture = UUID()
         self.capture = capture
         let source = Task.detached(priority: .userInitiated) { [self] in
@@ -231,7 +283,7 @@ final class PaneRecorder {
             trace.mark("mic.permission.granted")
             let samples: ThyraVoice.Samples
             do {
-                samples = try await microphone.start(id: capture, headset: headset, trace: trace) { [weak recorder = self] value in
+                samples = try await microphone.start(id: capture, choice: choice, trace: trace) { [weak recorder = self] value in
                     guard let recorder, recorder.capture == capture, ContinuousClock.now >= recorder.nextLevel else { return }
                     recorder.level = value
                     recorder.nextLevel = .now + .milliseconds(50)
@@ -329,10 +381,10 @@ final class PaneRecorder {
         try Task.checkCancellation()
     }
 
-    private func endCapture() {
+    private func endCapture(released: Bool = false) {
         guard let capture else { return }
         self.capture = nil
-        Task { [microphone] in await microphone.stop(id: capture) }
+        Task { [microphone] in await microphone.stop(id: capture, released: released) }
     }
 
     func disconnect() {

@@ -415,12 +415,23 @@ private actor ViewportRecorder: TerminalSession {
     }
 }
 
-@Test func headsetMicrophoneRequiresExplicitOptIn() throws {
-    #expect(!AppSettings().useHeadsetMicrophone)
-    #expect(try !decode("{}").useHeadsetMicrophone)
-    let enabled = try decode(#"{"useHeadsetMicrophone":true}"#)
-    #expect(enabled.useHeadsetMicrophone)
-    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(enabled)) == enabled)
+@Test func microphoneSettingsMigrateAndRoundTrip() throws {
+    #expect(AppSettings().microphone == .automatic)
+    #expect(try decode("{}").microphone == .automatic)
+    #expect(try decode(#"{"useHeadsetMicrophone":true}"#).microphone == .automatic)
+    #expect(try decode(#"{"useHeadsetMicrophone":false}"#).microphone == .builtIn)
+    #expect(try decode(#"{"useHeadsetMicrophone":false,"microphone":"automatic"}"#).microphone == .automatic)
+    let device = try decode(#"{"microphone":{"uid":"usb:123","name":"Studio mic"}}"#)
+    #expect(device.microphone == .device(uid: "usb:123", name: "Studio mic"))
+    for input in [device.microphone, .builtIn, .automatic] {
+        var settings = AppSettings()
+        settings.microphone = input
+        let data = try JSONEncoder().encode(settings)
+        #expect(!String(decoding: data, as: UTF8.self).contains("useHeadsetMicrophone"))
+        #expect(try JSONDecoder().decode(AppSettings.self, from: data) == settings)
+    }
+    #expect(throws: DecodingError.self) { try decode(#"{"microphone":"other"}"#) }
+    #expect(throws: DecodingError.self) { try decode(#"{"microphone":{"uid":"","name":"Missing"}}"#) }
 }
 
 @Test func paneModeDefaultsToControlAndPersists() throws {

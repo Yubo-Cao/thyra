@@ -59,13 +59,14 @@ struct AppSettings: Codable, Equatable {
     var defaultPaneMode = ThyraSession.DisplayMode.control
     var keepAwake = true
     var hapticBell = true
-    var useHeadsetMicrophone = false
+    var microphone = MicrophoneChoice.automatic
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
-        case defaultPaneMode, useHeadsetMicrophone
+        case defaultPaneMode, microphone
     }
+    private enum LegacyKey: CodingKey { case useHeadsetMicrophone }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         servers = try values.decodeIfPresent([ServerEntry].self, forKey: .servers)?.map(\.value) ?? servers
@@ -111,7 +112,12 @@ struct AppSettings: Codable, Equatable {
         }
         defaultPaneMode = try values.decodeIfPresent(ThyraSession.DisplayMode.self, forKey: .defaultPaneMode) ?? .control
         hapticBell = try values.decodeIfPresent(Bool.self, forKey: .hapticBell) ?? hapticBell
-        useHeadsetMicrophone = try values.decodeIfPresent(Bool.self, forKey: .useHeadsetMicrophone) ?? false
+        if let input = try values.decodeIfPresent(MicrophoneChoice.self, forKey: .microphone) {
+            microphone = input
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKey.self)
+            if try legacy.decodeIfPresent(Bool.self, forKey: .useHeadsetMicrophone) == false { microphone = .builtIn }
+        }
         prefix = try values.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
         keepAwake = try values.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? keepAwake
     }

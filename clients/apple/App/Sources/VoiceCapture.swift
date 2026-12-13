@@ -6,32 +6,38 @@ protocol MicrophoneSession: Sendable {
     func configure(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
                    options: AVAudioSession.CategoryOptions) throws
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
-    func preferInput(_ ports: [AVAudioSession.Port]) throws
+    var inputs: [MicrophonePort] { get }
+    func preferInput(uid: String) throws
 }
 
 struct DeviceMicrophoneSession: MicrophoneSession {
     func configure(_ category: AVAudioSession.Category, mode: AVAudioSession.Mode,
                    options: AVAudioSession.CategoryOptions) throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(category, mode: mode, options: options)
-        // A mixing session shares the hardware clock. Its buffer size is only a hint.
-        try? session.setPreferredIOBufferDuration(0.01)
+        if session.category != category || session.mode != mode || session.categoryOptions != options {
+            try session.setCategory(category, mode: mode, options: options)
+        }
     }
 
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
-        try AVAudioSession.sharedInstance().setActive(active, options: options)
+        let session = AVAudioSession.sharedInstance()
+        // A mixing session shares the hardware clock. Its buffer size is only a hint.
+        if active { try? session.setPreferredIOBufferDuration(0.01) }
+        try session.setActive(active, options: options)
     }
 
-    func preferInput(_ ports: [AVAudioSession.Port]) throws {
-        let session = AVAudioSession.sharedInstance()
-        let inputs = session.availableInputs ?? []
-        for port in ports {
-            if let input = inputs.first(where: { $0.portType == port }) {
-                try session.setPreferredInput(input)
-                return
-            }
+    var inputs: [MicrophonePort] {
+        (AVAudioSession.sharedInstance().availableInputs ?? []).map {
+            MicrophonePort(uid: $0.uid, name: $0.portName, type: $0.portType)
         }
-        throw SettingsFailure.invalid("No microphone input available.")
+    }
+
+    func preferInput(uid: String) throws {
+        let session = AVAudioSession.sharedInstance()
+        guard let port = session.availableInputs?.first(where: { $0.uid == uid }) else {
+            throw SettingsFailure.invalid("Microphone disconnected.")
+        }
+        try session.setPreferredInput(port)
     }
 }
 
@@ -42,6 +48,9 @@ actor VoiceCapture {
     private let session: any MicrophoneSession
     private var owner: UUID?
     private var activeTrace: MicTrace?
+    private var activeInput: MicrophonePort?
+    private var releaseTask: Task<Void, Never>?
+    private var headsetGrace: Duration = .seconds(2)
     private var engine: AVAudioEngine?
     private var output: ThyraVoice.Samples.Continuation?
     private var prepared: VoiceResampler?
@@ -54,7 +63,8 @@ actor VoiceCapture {
     #if DEBUG && targetEnvironment(simulator)
         private var silent = ProcessInfo.processInfo.arguments.contains("--silent-test-mic")
 
-        init(testSession: any MicrophoneSession) {
+        init(testSession: any MicrophoneSession, grace: Duration = .seconds(2)) {
+            headsetGrace = grace
             session = testSession
             silent = true
         }
@@ -66,30 +76,65 @@ actor VoiceCapture {
         prepared = VoiceResampler(source: format)
     }
 
-    private func activate(headset: Bool, trace: MicTrace) throws {
-        // HFP has priority over A2DP when both are allowed. Do not request
-        // voice chat mode (which enables HFP) or override the output port.
-        var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothA2DP]
-        if headset { options.insert(.allowBluetoothHFP) }
+    // availableInputs is filtered by category, even before the first take.
+    // Only an explicit picker request can configure discovery. Never activate
+    // to enumerate ports or change a recording's route underneath it.
+    func pickerInputs(opening: Bool = true) throws -> [MicrophonePort] {
+        if opening, activeTrace == nil {
+            try session.configure(.playAndRecord, mode: .default, options: MicrophoneChoice.automatic.options(known: []))
+        }
+        return session.inputs
+    }
+
+    private func activate(choice: MicrophoneChoice, trace: MicTrace) throws {
+        if releaseTask != nil {
+            releaseTask?.cancel()
+            releaseTask = nil
+            if let activeInput, choice.resolve(in: session.inputs)?.uid == activeInput.uid {
+                activeTrace = trace
+                trace.mark("mic.reused")
+                return
+            }
+            deactivate()
+        }
         trace.mark("mic.category")
+        var options = choice.options(known: session.inputs)
         try session.configure(.playAndRecord, mode: .default, options: options)
+        // Discovery can expose a wired or USB device hidden by the old
+        // category. Remove HFP before activation when it isn't needed.
+        let discovered = choice.options(known: session.inputs)
+        if discovered != options {
+            options = discovered
+            try session.configure(.playAndRecord, mode: .default, options: options)
+        }
         try Task.checkCancellation()
         trace.mark("mic.activate")
         try session.setActive(true, options: [])
         activeTrace = trace
         trace.mark("mic.active")
         try Task.checkCancellation()
-        try session.preferInput(headset ? [.headsetMic, .bluetoothHFP, .builtInMic] : [.builtInMic])
+        guard let selected = choice.resolve(in: session.inputs) else {
+            throw SettingsFailure.invalid("No microphone input available.")
+        }
+        do {
+            try session.preferInput(uid: selected.uid)
+            activeInput = selected
+        } catch {
+            // A cable or Bluetooth link may disappear between lookup and selection.
+            guard let fallback = choice.resolve(in: session.inputs), fallback.uid != selected.uid else { throw error }
+            try session.preferInput(uid: fallback.uid)
+            activeInput = fallback
+        }
         trace.mark("mic.input")
     }
 
-    func start(id: UUID, headset: Bool, trace: MicTrace,
+    func start(id: UUID, choice: MicrophoneChoice, trace: MicTrace,
                level: @escaping @MainActor @Sendable (Float) -> Void) throws -> ThyraVoice.Samples {
         try Task.checkCancellation()
         guard owner == nil else { throw SettingsFailure.invalid("Another window is recording.") }
         owner = id
         do {
-            try activate(headset: headset, trace: trace)
+            try activate(choice: choice, trace: trace)
             try Task.checkCancellation()
             // At 10 ms/tap this covers even the bridge's 45 s dictation startup.
             // Never evict the first syllable in favor of later audio.
@@ -162,7 +207,7 @@ actor VoiceCapture {
         owner == id && engine?.isRunning == false
     }
 
-    func stop(id: UUID) {
+    func stop(id: UUID, released: Bool = false) {
         guard owner == id else { return }
         owner = nil
         engine?.stop()
@@ -172,6 +217,26 @@ actor VoiceCapture {
             self.output = nil
         }
         engine = nil
+        // Stop the tap and finish the stream immediately. Only the Bluetooth
+        // route survives a normal release, never cancellation or a failed start.
+        if released, activeInput?.type == .bluetoothHFP {
+            releaseTask = Task {
+                do { try await Task.sleep(for: headsetGrace) } catch { return }
+                guard !Task.isCancelled else { return }
+                endGrace()
+            }
+        } else { deactivate() }
+    }
+
+    func endGrace() {
+        guard owner == nil, let releaseTask else { return }
+        releaseTask.cancel()
+        self.releaseTask = nil
+        deactivate()
+    }
+
+    private func deactivate() {
+        activeInput = nil
         guard let trace = activeTrace else { return }
         activeTrace = nil
         do {

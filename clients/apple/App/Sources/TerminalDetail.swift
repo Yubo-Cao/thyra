@@ -71,7 +71,7 @@ struct TerminalDetail: View {
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if current.session.backend is ThyraSession {
-                            VoiceButton(tab: current).frame(width: 36, height: 40).id(current.id)
+                            VoiceToolbarButton(tab: current).id(current.id)
                         }
                         Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                         Menu {

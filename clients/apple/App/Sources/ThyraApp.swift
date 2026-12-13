@@ -120,6 +120,7 @@ struct TerminalWindow: View {
             // System permission prompts briefly interrupt a visible scene.
             // Only an actual background transition hands back its display.
             if phase != .inactive { model.foreground(phase == .active) }
+            if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
         }
         .onChange(of: model.settings.value.servers) { model.reconcileServers() }
         .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }

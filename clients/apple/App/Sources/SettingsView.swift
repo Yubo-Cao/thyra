@@ -51,15 +51,13 @@ struct SettingsView: View {
             } footer: {
                 Text("Control sizes new panes to this window. View keeps the other device's size, even when you type.")
             }
-            Section {
-                Toggle("Use headset microphone", isOn: Binding(
-                    get: { store.value.useHeadsetMicrophone },
-                    set: { enabled in store.edit { $0.useHeadsetMicrophone = enabled } }
-                ))
-            } header: {
-                Text("Host Microphone")
-            } footer: {
-                Text("The built-in microphone keeps Bluetooth playback in stereo. Using a headset microphone can lower audio quality while recording.")
+            Section("Host Microphone") {
+                NavigationLink {
+                    MicrophonePicker(store: store)
+                } label: {
+                    LabeledContent("Microphone", value: microphoneLabel)
+                }
+                .accessibilityIdentifier("settings.microphone")
             }
             Section("Keyboard") {
                 NavigationLink("Keybindings") { KeybindingsView(store: store) }
@@ -82,6 +80,14 @@ struct SettingsView: View {
                 Button("Import ~/.ssh/config", systemImage: "square.and.arrow.down") { model.panel = .importHosts }
             }
         }.navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var microphoneLabel: String {
+        switch store.value.microphone {
+        case .automatic: "Automatic"
+        case .builtIn: UIDevice.current.userInterfaceIdiom == .pad ? "iPad microphone" : "iPhone microphone"
+        case .device(_, let name): name
+        }
     }
 
     private func appearance<T>(_ key: WritableKeyPath<TerminalAppearance, T>) -> Binding<T> {
