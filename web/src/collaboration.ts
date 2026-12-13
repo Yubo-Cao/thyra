@@ -1,3 +1,4 @@
+import type { CollaborationDisplayOwner } from "../../shared/protocol/generated";
 import { bridge, type ConnectionClient, type HerdrEventMsg } from "./api";
 import { thyraLocalStorage } from "./browserStorage";
 import { t } from "./i18n";
@@ -74,13 +75,7 @@ export type CollaborationPaneClaim = {
  * The device whose viewport sizes a pane (see docs/ARCHITECTURE.md). Kept by
  * the bridge; other devices type and preview without resizing the pane.
  */
-export type CollaborationDisplayOwner = {
-  pane_id: string;
-  participant_id: string;
-  /** "Resize here" persists for the device across page reloads. */
-  pinned: boolean;
-  since_unix_ms: number;
-};
+export type { CollaborationDisplayOwner };
 
 export type CollaborationSnapshot = {
   participants: CollaborationParticipant[];

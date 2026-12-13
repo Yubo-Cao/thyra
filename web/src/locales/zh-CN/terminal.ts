@@ -316,6 +316,18 @@ export default {
   "Restore defaults": "恢复默认",
   "Save shortcuts": "保存快捷键",
   // Single-writer pane control
+  "Take control": "接管尺寸",
+  "Display options": "显示选项",
+  "Another device": "其他设备",
+  "Viewing at the current size": "按当前尺寸查看",
+  "Controlled here": "本机控制中",
+  "Viewing - sized by {device}": "查看中 · 尺寸由 {device} 决定",
+  "View mode": "查看模式",
+  "View without resizing. You can still type.":
+    "查看时不改变终端尺寸，仍可输入。",
+  "Open terminals in View mode": "默认以查看模式打开终端",
+  "On this browser, follow the current size until you take control. You can still type.":
+    "此浏览器在接管前会跟随现有终端尺寸，仍可输入。",
   "Another collaborator has protected control": "另一位协作者已锁定控制",
   "Another collaborator controls this pane. Try again when its protection ends.":
     "另一位协作者正在控制此窗格。请在其保护期结束后重试。",

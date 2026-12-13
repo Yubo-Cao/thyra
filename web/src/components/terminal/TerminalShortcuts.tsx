@@ -101,6 +101,7 @@ export function terminalShortcutActions(
   { modifiers, tapModifier }: ReturnType<typeof useTerminalModifiers>,
   terminalId: string | undefined,
   viewOnly: boolean,
+  takeOverOnInput: () => void,
 ) {
   const blurTerminalInput = () => {
     if (shouldAvoidVirtualKeyboard()) refs.term.current?.textarea.blur();
@@ -113,6 +114,7 @@ export function terminalShortcutActions(
     } else if (execution.type === "modifier") {
       tapModifier(execution.modifier);
     } else {
+      takeOverOnInput();
       blurTerminalInput();
       const target = refs.desiredTerminal.current ?? terminalId;
       if (!target) return;

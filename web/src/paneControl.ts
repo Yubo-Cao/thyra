@@ -17,6 +17,8 @@ export type PaneDisplayOwner = {
 export type PaneControlState = {
   /** Input is off locally, this is a viewer, or a different person holds the claim. */
   viewOnly: boolean;
+  /** Display preference, independent of the input claim. */
+  viewing: boolean;
   /** The caller is a viewer of this workspace and cannot take control. */
   readOnly: boolean;
   ownsInput: boolean;
@@ -78,6 +80,7 @@ export function paneControlState(
   viewOnly: boolean,
   now = Date.now(),
   options: {
+    viewing?: boolean;
     readOnly?: boolean;
     overridesProtection?: boolean;
     personId?: string | null;
@@ -103,11 +106,12 @@ export function paneControlState(
   const readOnly = options.readOnly === true;
   const canSetDisplay = !readOnly && !heldByOther;
   return {
+    viewing: options.viewing === true,
     viewOnly: viewOnly || !canSetDisplay,
     readOnly,
     ownsInput,
     canSetDisplay,
-    canResize: canSetDisplay && (!display || display.mine),
+    canResize: canSetDisplay && !options.viewing && display?.mine === true,
     ownerName: claim
       ? (participantLabel(snapshot, claim.participant_id) ??
         t("Another collaborator"))
@@ -123,6 +127,11 @@ export function paneControlState(
         : 0,
     display,
   };
+}
+
+/** A focus or keystroke may take the display, never a layout event. */
+export function shouldTakeDisplay(access: PaneControlState) {
+  return access.canSetDisplay && !access.viewing && !access.display?.mine;
 }
 
 /** Methods that actually write to the pane, including mouse reports. */
@@ -183,9 +192,10 @@ export function paneControlClient(
         if (input && !access.ownsInput && access.ownerName !== null)
           claimInput?.();
       }
+      const maySize = access.canResize && !globalThis.document?.hidden;
       if (
-        (!access.canResize && method === "terminal.resize") ||
-        ((access.viewOnly || !access.canResize) && method === "terminal.focus")
+        (!maySize && method === "terminal.resize") ||
+        ((access.viewOnly || !maySize) && method === "terminal.focus")
       ) {
         return { ok: true, skipped: true };
       }
@@ -199,7 +209,7 @@ export function paneControlClient(
       return client.call(
         method,
         method === "terminal.attach"
-          ? { ...params, preserve_size: !access.canResize }
+          ? { ...params, preserve_size: !maySize }
           : params,
         timeout,
       );

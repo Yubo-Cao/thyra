@@ -575,6 +575,13 @@
   container: terminal-pane / inline-size;
 }
 
+.pane-control-status {
+  width: clamp(7em, 22cqw, 18em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .terminal-pane-head .pane-control {
   background: color-mix(in srgb, var(--text) 5%, transparent);
 }
@@ -617,6 +624,12 @@
   min-width: 40px;
   padding-inline: 7px;
   gap: 4px;
+}
+
+@container terminal-pane (max-width: 560px) {
+  .pane-control .button > span:not(.pane-control-status) {
+    display: none;
+  }
 }
 
 @container terminal-pane (max-width: 360px) {

@@ -1,6 +1,7 @@
-import { Keyboard, Scaling } from "lucide-react";
+import { ChevronDown, Eye, Keyboard, Pin, Scaling } from "lucide-react";
 import { t } from "../../i18n";
 import type { usePaneControl } from "../../usePaneControl";
+import { Menu } from "../ui/Menu";
 import { Button } from "../ui/Button";
 import { keepFocus } from "../ui/keepFocus";
 
@@ -25,6 +26,15 @@ export function PaneControls({
             owner: access.ownerName,
           })
         : t("Send keyboard, mouse and microphone input without resizing");
+  const here = access.canResize;
+  const status = here
+    ? t("Controlled here")
+    : access.display && !access.display.mine
+      ? t("Viewing - sized by {device}", {
+          device: access.display.name ?? t("Another device"),
+        })
+      : t("Viewing at the current size");
+  const action = here ? t("View mode") : t("Take control");
   const resizeHint = !access.canSetDisplay
     ? t("Enable input before resizing another collaborator's pane")
     : pinned
@@ -54,16 +64,56 @@ export function PaneControls({
         <span>{t("Input")}</span>
       </Button>
       <Button
-        aria-label={t("Resize here")}
-        aria-pressed={!!pinned}
-        data-tooltip={resizeHint}
+        aria-label={action}
+        aria-pressed={here}
+        data-tooltip={
+          here
+            ? t("View without resizing. You can still type.")
+            : status + " · " + action
+        }
         disabled={busy || !access.canSetDisplay}
         onMouseDown={keepFocus}
-        onClick={() => void control.toggleDisplay()}
+        onClick={() => void (here ? control.watch() : control.takeControl())}
       >
-        <Scaling size={14} />
-        <span>{t("Resize here")}</span>
+        {pinned ? (
+          <Pin size={14} />
+        ) : access.viewing ? (
+          <Eye size={14} />
+        ) : (
+          <Scaling size={14} />
+        )}
+        <span className="pane-control-status" role="status">
+          {status}
+        </span>
       </Button>
+      <Menu
+        aria-label={t("Display options")}
+        header={{ title: status }}
+        placement="bottom end"
+        trigger={
+          <Button icon aria-label={t("Display options")} disabled={busy}>
+            <ChevronDown size={14} />
+          </Button>
+        }
+        items={[
+          {
+            id: "view",
+            label: t("View mode"),
+            checked: access.viewing,
+            onAction: () =>
+              void (access.viewing ? control.takeControl() : control.watch()),
+            disabled: access.viewing && !access.canSetDisplay,
+          },
+          {
+            id: "pin",
+            label: t("Resize here"),
+            checked: !!pinned,
+            description: resizeHint,
+            disabled: !access.canSetDisplay,
+            onAction: () => void control.toggleDisplayPin(),
+          },
+        ]}
+      />
     </div>
   );
 }

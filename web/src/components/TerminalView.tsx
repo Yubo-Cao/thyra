@@ -144,6 +144,15 @@ const Dialog = terminalMessageDialog.Component;
 
 // Between a typed single-line draft and its Enter; see submitTerminalComposer.
 const TYPED_ENTER_DELAY_MS = 200;
+/** Keys that type nothing alone, so pressing them takes no control. */
+const MODIFIER_KEYS = new Set([
+  "Shift",
+  "Control",
+  "Alt",
+  "Meta",
+  "AltGraph",
+  "CapsLock",
+]);
 // Height of the floating touch controls at the pane's bottom, with margins.
 const FLOATING_ACTIONS_CLEARANCE = 60;
 
@@ -245,17 +254,30 @@ export function TerminalView({
     [serverRuntimeGeneration, terminalIdentity],
   );
   const connectionScopeKey = terminalConnectionKey(terminalIdentity);
+  const selectedPaneInLayout =
+    s.selectedPaneId &&
+    s.layout?.panes.some((p) => p.pane_id === s.selectedPaneId)
+      ? s.selectedPaneId
+      : null;
+  const pane = paneId
+    ? (s.panes.find((p) => p.pane_id === paneId) ?? null)
+    : (s.panes.find((p) => p.pane_id === selectedPaneInLayout) ??
+      s.panes.find((p) => p.pane_id === s.layout?.focused_pane_id) ??
+      null);
+  const activePaneId =
+    selectedPaneInLayout ?? s.layout?.focused_pane_id ?? null;
+  const isActivePane = !!pane && (!paneId || pane.pane_id === activePaneId);
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const control = usePaneControl(
     baseConnectionClient,
-    paneId ??
-      (s.selectedPaneId &&
-      s.layout?.panes.some((item) => item.pane_id === s.selectedPaneId)
-        ? s.selectedPaneId
-        : s.layout?.focused_pane_id),
+    pane?.pane_id,
+    container,
+    isActivePane,
+    s.status === "connected" && !s.connectionPaused,
+    s.terminalAttachEpoch,
   );
   const connectionClient = control.client;
   const assertInputAllowed = control.assertInputAllowed;
-  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [uploadError, setUploadError] = useState("");
   const [fileLinkMenu, setFileLinkMenu] =
     useState<TerminalFileLinkMenuState | null>(null);
@@ -322,19 +344,6 @@ export function TerminalView({
     [],
   );
   usePaneSwipe(container);
-  const selectedPaneInLayout =
-    s.selectedPaneId &&
-    s.layout?.panes.some((p) => p.pane_id === s.selectedPaneId)
-      ? s.selectedPaneId
-      : null;
-  const pane = paneId
-    ? (s.panes.find((p) => p.pane_id === paneId) ?? null)
-    : (s.panes.find((p) => p.pane_id === selectedPaneInLayout) ??
-      s.panes.find((p) => p.pane_id === s.layout?.focused_pane_id) ??
-      null);
-  const activePaneId =
-    selectedPaneInLayout ?? s.layout?.focused_pane_id ?? null;
-  const isActivePane = !!pane && (!paneId || pane.pane_id === activePaneId);
   const canClosePane = !!pane && paneCanClose(s.panes, pane.pane_id);
   const paneTab = pane
     ? s.tabs.find((tab) => tab.tab_id === pane.tab_id)
@@ -506,6 +515,29 @@ export function TerminalView({
   // Only an explicit text preview pauses the stream.
   const inputOnly =
     following && control.access.ownsInput && !control.access.viewOnly;
+  // Typing here while this person's other window controls the pane moves
+  // control here. Only the person's own keys, IME and paste count: the
+  // terminal's automatic replies to the application do not.
+  const takeOverOnInput = control.takeOverOnInput;
+  useEffect(() => {
+    const main = container?.parentElement;
+    if (!main) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        shortcutMatches(event, "terminal.remoteMic") ||
+        shortcutMatches(event, "voice.pushToTalk")
+      )
+        return;
+      if (!MODIFIER_KEYS.has(event.key)) takeOverOnInput();
+    };
+    const listeners = new AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    main.addEventListener("keydown", onKey, options);
+    main.addEventListener("beforeinput", takeOverOnInput, options);
+    main.addEventListener("compositionstart", takeOverOnInput, options);
+    main.addEventListener("paste", takeOverOnInput, options);
+    return () => listeners.abort();
+  }, [container, takeOverOnInput]);
   const [previewMode, setPreviewMode] = useState<TerminalPreviewMode>(
     loadTerminalPreviewMode,
   );
@@ -660,20 +692,22 @@ export function TerminalView({
       focusTerminalEndpoint(connectionClient, refs.attachedTerminal.current);
   }, [connectionClient, refs]);
   useEffect(() => {
-    if (isActivePane) focusEndpoint();
-  }, [focusEndpoint, isActivePane, pane?.terminal_id]);
+    if (isActivePane && canResize) focusEndpoint();
+  }, [focusEndpoint, isActivePane, canResize, pane?.terminal_id]);
   useEffect(() => {
     if (!container || !isActivePane) return;
     // Observe the active pane *before* React's split selection capture.
     // That capture can commit a new active pane and install its listener
     // during the very same event. Only reassert an already-active cursor.
     const refocus = (event: PointerEvent) => {
-      if (event.target instanceof Node && container.contains(event.target))
+      if (event.target instanceof Node && container.contains(event.target)) {
+        takeOverOnInput();
         focusEndpoint();
+      }
     };
     window.addEventListener("pointerdown", refocus, true);
     return () => window.removeEventListener("pointerdown", refocus, true);
-  }, [container, focusEndpoint, isActivePane]);
+  }, [container, focusEndpoint, isActivePane, takeOverOnInput]);
   useEffect(() => {
     if (isActivePane) focusTerminalSoon();
   }, [focusTerminalSoon, isActivePane]);
@@ -682,6 +716,7 @@ export function TerminalView({
     modifiers,
     pane?.terminal_id,
     control.access.viewOnly,
+    takeOverOnInput,
   );
   // The text preview refreshes soon after a key is sent.
   const shortcuts = framesPaused

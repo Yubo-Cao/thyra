@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  shouldTakeDisplay,
   paneControlClient,
   paneControlState,
   type PaneControlState,
@@ -41,18 +42,18 @@ test("control is pane-specific, exclusive, expires, and does not grant input in 
     ownerName: "Alice",
     protectedUntil: 250,
   });
-  expect(paneControlState(snapshot, "p2", "bob", false, 200).canResize).toBe(
-    true,
-  );
+  expect(
+    paneControlState(snapshot, "p2", "bob", false, 200).canSetDisplay,
+  ).toBe(true);
   expect(paneControlState(snapshot, "p1", "alice", true, 200)).toMatchObject({
     ownsInput: true,
-    canResize: true,
+    canResize: false,
     viewOnly: true,
   });
   expect(paneControlState(snapshot, "p1", "bob", false, 501)).toMatchObject({
     viewOnly: false,
     ownerName: null,
-    canResize: true,
+    canResize: false,
   });
 });
 test("claims expire by the server's clock, not a browser clock that is off", () => {
@@ -97,7 +98,7 @@ test("the same person's other page may type and the bridge decides the unpinned 
   ).toMatchObject({
     viewOnly: false,
     canSetDisplay: true,
-    canResize: true,
+    canResize: false,
     readOnly: false,
     // Its protection is against other people: this window may take over.
     protectedUntil: 0,
@@ -138,6 +139,7 @@ test("one live gate blocks keys, IME, paste/composer and resizing while preservi
     },
   };
   let access: PaneControlState = {
+    viewing: false,
     viewOnly: true,
     readOnly: false,
     ownsInput: false,
@@ -203,6 +205,7 @@ test("read-only viewers browse history locally instead of moving Herdr's shared 
   const client = paneControlClient(
     base,
     () => ({
+      viewing: false,
       viewOnly: true,
       readOnly: true,
       ownsInput: false,
@@ -485,4 +488,56 @@ test("the gated client keeps the bridge's capabilities and one-way messages", ()
   expect(wrapped.supports?.("terminal_input_pipeline")).toBe(false);
   expect(wrapped.notify?.("terminal.frame_ack", { seq: 1 })).toBe(false);
   expect(wrapped.transportEpoch?.()).toBe(0);
+});
+
+test("VIEW keeps input while suppressing geometry, even before release is acknowledged", async () => {
+  const snapshot = displayed("phone", {
+    participant_id: "phone",
+    pinned: false,
+  });
+  const view = paneControlState(snapshot, "p1", "phone", false, 200, {
+    viewing: true,
+  });
+  expect(view).toMatchObject({
+    canResize: false,
+    viewOnly: false,
+    ownsInput: true,
+  });
+  expect(shouldTakeDisplay(view)).toBe(false);
+  const calls: unknown[] = [];
+  const client = paneControlClient(
+    {
+      connectionId: "local",
+      generation: 1,
+      serverRuntimeGeneration: 1,
+      isCurrent: () => true,
+      acceptsServerGeneration: () => true,
+      call: async (method, params) => {
+        calls.push([method, params]);
+        return { ok: true };
+      },
+    },
+    () => view,
+  );
+  await client.call("terminal.attach");
+  await client.call("terminal.focus");
+  await client.call("terminal.resize");
+  await client.call("terminal.input", { data: "eA==" });
+  expect(calls).toEqual([
+    ["terminal.attach", { preserve_size: true }],
+    ["terminal.input", { data: "eA==" }],
+  ]);
+});
+
+test("CONTROL waits for the display event and can take on activity without an input claim", () => {
+  const state = paneControlState(null, "p1", "phone", false);
+  expect(state.canResize).toBe(false);
+  expect(shouldTakeDisplay(state)).toBe(true);
+  const other = displayed("phone", { participant_id: "ipad", pinned: false });
+  expect(
+    shouldTakeDisplay(paneControlState(other, "p1", "phone", false, 200)),
+  ).toBe(true);
+  expect(
+    shouldTakeDisplay(paneControlState(other, "p1", "stranger", false, 200)),
+  ).toBe(false);
 });

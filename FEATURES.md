@@ -396,11 +396,12 @@ that another fetch could change.
   (**Upload picture**, **Remove picture**): signed-in people change their
   account's picture, and direct local use keeps one on the server.
 - **Watch on one device, type on another.**
-  The first eligible window sets the pane size. Other windows show a scaled live view.
-  Choose **Input** to send keyboard, mouse or voice input while keeping the current size.
-  On a phone this opens the keyboard. Start the microphone separately when you want to speak.
-  Choose **Resize here** to keep the pane sized for this device, even across a reload.
-  Use both controls to type at this device's size. Press either again to turn it off independently.
+  **Input** turns keyboard, mouse and microphone input on or off independently of sizing. On a phone, enabling input opens the keyboard. Start the microphone separately when you want to speak.
+  In Control mode (the default), opening, focusing or typing into a terminal makes it fit that window. Its header shows **Controlled here**.
+  Choose **View mode** from the display menu or press **Controlled here** on a phone to keep the desktop size, or on the desktop to follow the phone. You can still type if you have input access. The shared screen scales to fit and supports pinch zoom and pan.
+  **Take control** switches back. Closing or hiding the controlling page returns the display to the last active Control viewer. With no controller, the pane keeps its size.
+  Set **Open terminals in View mode** under **Configuration / Behavior** for this browser or in Windows terminal settings. A pane choice in a browser tab survives reloads.
+  **Resize here** in the display menu pins the size across sleep and reloads until you unpin, switch that page to View, or explicitly take control elsewhere.
   When typing from a second device, the lines button switches the live view to a text preview that uses no terminal frames.
 - Choose light/dark/system appearance, accents, built-in terminal themes,
   and UI text size (80%–150%). Preferences stay in this browser.

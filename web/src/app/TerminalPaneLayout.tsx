@@ -483,7 +483,14 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
               width: `${(rect.width / areaWidth) * 100}%`,
               height: `${(rect.height / areaHeight) * 100}%`,
             }}
-            onPointerDownCapture={() => {
+            onPointerDownCapture={(event) => {
+              // Input, microphone and display controls act on their own
+              // pane. Opening them is not a request to move the cursor.
+              if (
+                event.target instanceof Element &&
+                event.target.closest(".terminal-pane-head button")
+              )
+                return;
               if (!isActive) void store.focusPane(layoutPane.pane_id);
             }}
           >
