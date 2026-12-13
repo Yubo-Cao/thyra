@@ -382,8 +382,7 @@ private actor ViewportRecorder: TerminalSession {
 
 @Test func microphoneResamplesDeviceBuffersWithoutRestartingTheConverter() async throws {
     let source = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-    let target = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
-    let converter = try #require(AVAudioConverter(from: source, to: target))
+    let converter = try #require(VoiceResampler(source: source))
     let buffer = try #require(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 480))
     buffer.frameLength = 480
     let channel = try #require(buffer.floatChannelData?[0])
@@ -392,7 +391,7 @@ private actor ViewportRecorder: TerminalSession {
     }
     let (samples, sink) = ThyraVoice.Samples.makeStream()
     for _ in 0..<10 {
-        VoiceCapture.convert(buffer, with: converter, sink: sink) { _ in }
+        converter.convert(buffer, sink: sink) { _ in }
     }
     sink.finish()
     var output = [Float]()
@@ -401,6 +400,27 @@ private actor ViewportRecorder: TerminalSession {
     #expect((1536...1600).contains(output.count))
     #expect((0.24...0.27).contains(output.max() ?? 0))
     #expect((-0.27 ... -0.24).contains(output.min() ?? 0))
+}
+
+@Test func microphoneRejectsChangedTapFormat() async throws {
+    let original = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+    let changed = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+    let converter = try #require(VoiceResampler(source: original))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: changed, frameCapacity: 160))
+    let (samples, sink) = ThyraVoice.Samples.makeStream()
+    converter.convert(buffer, sink: sink) { _ in }
+    sink.finish()
+    await #expect(throws: SettingsFailure.self) {
+        for try await _ in samples {}
+    }
+}
+
+@Test func headsetMicrophoneRequiresExplicitOptIn() throws {
+    #expect(!AppSettings().useHeadsetMicrophone)
+    #expect(try !decode("{}").useHeadsetMicrophone)
+    let enabled = try decode(#"{"useHeadsetMicrophone":true}"#)
+    #expect(enabled.useHeadsetMicrophone)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(enabled)) == enabled)
 }
 
 @Test func paneModeDefaultsToControlAndPersists() throws {

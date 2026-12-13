@@ -49,12 +49,14 @@ final class OpenTerminal: Identifiable {
     private(set) var remotePaneSize: TerminalSize?
     @ObservationIgnored private var presenter: UUID?
     @ObservationIgnored private var presentationRevision = 0
-    let recorder = PaneRecorder()
+    let recorder: PaneRecorder
     var voiceAgent: String?
     var agent: String?
     @ObservationIgnored var controller: UIViewController?
 
-    init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control) {
+    init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
+         recorder: PaneRecorder = PaneRecorder()) {
+        self.recorder = recorder
         self.paneMode = paneMode
         self.id = id
         session = WindowSession(backend)
@@ -336,7 +338,8 @@ final class AppEnvironment {
               paneMode: ThyraSession.DisplayMode? = nil) {
         do {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
-                                   paneMode: paneMode ?? settings.value.defaultPaneMode)
+                                   paneMode: paneMode ?? settings.value.defaultPaneMode,
+                                   recorder: PaneRecorder(settings: settings))
             if prepare, tab.session.backend is ThyraSession {
                 Task { await tab.session.prepareViewer() }
             }

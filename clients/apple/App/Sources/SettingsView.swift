@@ -51,6 +51,16 @@ struct SettingsView: View {
             } footer: {
                 Text("Control sizes new panes to this window. View keeps the other device's size, even when you type.")
             }
+            Section {
+                Toggle("Use headset microphone", isOn: Binding(
+                    get: { store.value.useHeadsetMicrophone },
+                    set: { enabled in store.edit { $0.useHeadsetMicrophone = enabled } }
+                ))
+            } header: {
+                Text("Host Microphone")
+            } footer: {
+                Text("The built-in microphone keeps Bluetooth playback in stereo. Using a headset microphone can lower audio quality while recording.")
+            }
             Section("Keyboard") {
                 NavigationLink("Keybindings") { KeybindingsView(store: store) }
                 NavigationLink("Soft Keys") { SoftKeysView(store: store) }

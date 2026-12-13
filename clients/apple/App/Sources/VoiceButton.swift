@@ -1,4 +1,5 @@
 import AVFAudio
+import Combine
 import SwiftUI
 import TerminalKit
 import ThyraKit
@@ -49,7 +50,6 @@ struct VoiceButton: UIViewRepresentable {
 struct VoiceIndicator: View {
     let tab: OpenTerminal
     @Environment(\.scenePhase) private var scene
-    @State private var lease = UUID()
     private var recorder: PaneRecorder { tab.recorder }
 
     var body: some View {
@@ -70,52 +70,34 @@ struct VoiceIndicator: View {
             }
         }
         .padding(.top, 8)
-        .task(id: scene == .active && tab.controlsPane && tab.status == nil && !tab.ended) {
-            if scene == .active && tab.controlsPane && tab.status == nil && !tab.ended {
-                await VoiceCapture.shared.warm(pane: lease, session: tab.session.id)
-            } else { await VoiceCapture.shared.cool(pane: lease) }
-        }
         .task(id: Warmup(agent: tab.voiceAgent, online: scene == .active && tab.status == nil && !tab.ended,
                          idle: recorder.phase == .idle)) {
             if tab.status != nil || tab.ended { recorder.disconnect() }
             else if scene == .active && recorder.phase == .idle { await recorder.warm(tab) }
         }
-        .onDisappear {
-            recorder.cancel()
-            Task { await VoiceCapture.shared.cool(pane: lease) }
-        }
-        .onChange(of: scene) { _, phase in
-            if phase == .background || phase == .inactive && recorder.phase == .recording { recorder.cancel() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+        .onDisappear { recorder.cancel() }
+        .onChange(of: scene) { _, phase in recorder.sceneChanged(phase) }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)) { note in
             if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-                recorder.cancel()
-                Task { await VoiceCapture.shared.invalidate() }
-            } else { renewAudio() }
+                recorder.interrupt()
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
-            renewAudio()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
-            if let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-               [AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
-                AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue].contains(reason) {
-                renewAudio()
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification))
+            .receive(on: DispatchQueue.main)) { _ in recorder.interrupt() }
+        .onReceive(NotificationCenter.default.publisher(for: .AVAudioEngineConfigurationChange)
+            .receive(on: DispatchQueue.main)) { _ in recorder.engineChanged() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main)) { note in
+            if let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) {
+                recorder.routeChanged(reason)
             }
         }
         .alert("Host Microphone", isPresented: Binding(get: { recorder.error != nil }, set: { if !$0 { recorder.error = nil } })) {
             Button("OK") { recorder.error = nil }
         } message: { Text(recorder.error ?? "") }
-    }
-
-    private func renewAudio() {
-        recorder.cancel()
-        Task {
-            await VoiceCapture.shared.invalidate()
-            if scene == .active && tab.controlsPane {
-                await VoiceCapture.shared.warm(pane: lease, session: tab.session.id)
-            }
-        }
     }
 
     private struct Warmup: Equatable {
@@ -130,6 +112,8 @@ final class PaneRecorder {
     // The bridge also allows only one live channel per socket. Reserve it
     // before starting either half, so a second window cannot supersede a take.
     private static weak var current: PaneRecorder?
+    private let settings: SettingsStore?
+    private let microphone: VoiceCapture
     private var trace: MicTrace?
     private var hold = VoiceHold()
     var phase: VoiceHold.Phase { hold.phase }
@@ -144,6 +128,41 @@ final class PaneRecorder {
     private var capture: UUID?
     private var source: Task<ThyraVoice.Samples, any Error>?
 
+    init(settings: SettingsStore? = nil, microphone: VoiceCapture = .shared) {
+        self.settings = settings
+        self.microphone = microphone
+    }
+
+    func sceneChanged(_ scene: ScenePhase) {
+        // A first-use permission alert makes the scene inactive during startup.
+        if scene == .background || scene == .inactive && phase == .recording { cancel() }
+    }
+
+    // A device change can invalidate the tap format. End only the current
+    // take. Never reopen the microphone when a route or interruption settles.
+    func routeChanged(_ reason: AVAudioSession.RouteChangeReason) {
+        switch reason {
+        case .newDeviceAvailable, .oldDeviceUnavailable, .noSuitableRouteForCategory:
+            interrupt()
+        default: break // Includes our own category and preferred input changes.
+        }
+    }
+
+    // A sample-rate change can stop the engine without adding or removing
+    // a port. Check the current take off the engine's notification queue.
+    func engineChanged() {
+        guard let capture else { return }
+        Task {
+            if await microphone.engineStopped(id: capture), self.capture == capture { interrupt() }
+        }
+    }
+
+    func interrupt() {
+        guard capture != nil else { return }
+        trace?.mark("mic.interrupted")
+        cancel()
+    }
+
     var label: String {
         switch phase {
         case .idle: "Off"
@@ -155,6 +174,7 @@ final class PaneRecorder {
     }
 
     func warm(_ tab: OpenTerminal) async {
+        await microphone.warm()
         guard let pane = tab.session.backend as? ThyraSession else { return }
         let agent = tab.voiceAgent
         let warm = MicTrace(session: pane.id)
@@ -197,6 +217,7 @@ final class PaneRecorder {
         trace.mark("mic.down")
         trace.mark("mic.permission.check")
         let granted = AVAudioApplication.shared.recordPermission == .granted
+        let headset = settings?.value.useHeadsetMicrophone ?? false
         let capture = UUID()
         self.capture = capture
         let source = Task.detached(priority: .userInitiated) { [self] in
@@ -210,7 +231,7 @@ final class PaneRecorder {
             trace.mark("mic.permission.granted")
             let samples: ThyraVoice.Samples
             do {
-                samples = try await VoiceCapture.shared.start(id: capture, trace: trace) { [weak recorder = self] value in
+                samples = try await microphone.start(id: capture, headset: headset, trace: trace) { [weak recorder = self] value in
                     guard let recorder, recorder.capture == capture, ContinuousClock.now >= recorder.nextLevel else { return }
                     recorder.level = value
                     recorder.nextLevel = .now + .milliseconds(50)
@@ -311,7 +332,7 @@ final class PaneRecorder {
     private func endCapture() {
         guard let capture else { return }
         self.capture = nil
-        Task { await VoiceCapture.shared.stop(id: capture) }
+        Task { [microphone] in await microphone.stop(id: capture) }
     }
 
     func disconnect() {
