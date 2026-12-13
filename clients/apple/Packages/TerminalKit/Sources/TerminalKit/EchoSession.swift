@@ -45,6 +45,13 @@ public actor EchoSession: TerminalSession {
         }
     }
 
+    public func scroll(lines: Int, target: TerminalScrollTarget) {
+        guard !closed, descriptor.kind == .thyra, lines != 0 else { return }
+        let direction = lines > 0 ? "up" : "down"
+        let source = target == .history ? "history" : "wheel"
+        output.yield(.output(Data("\u{1b}[H\u{1b}[2K\(source) \(direction)".utf8)))
+    }
+
     public func close() {
         guard !closed else { return }
         closed = true

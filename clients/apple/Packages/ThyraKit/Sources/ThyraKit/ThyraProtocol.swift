@@ -168,6 +168,7 @@ private protocol FrameDimensions {
     var height: Int { get }
     var full: Bool { get }
     var mouse_reporting: Bool? { get }
+    var history: ThyraRPC.TerminalHistoryViewport? { get }
     var link_frame: String? { get }
     var follow: Bool? { get }
 }
@@ -189,6 +190,7 @@ extension ThyraRPC.WireFrame {
     public var height: Int { dimensions.height }
     public var full: Bool { dimensions.full }
     var linkFrame: String? { dimensions.link_frame }
+    var history: ThyraRPC.TerminalHistoryViewport? { dimensions.history }
     public var mouse_reporting: Bool? { dimensions.mouse_reporting }
     public var follow: Bool? { dimensions.follow }
     public var frame_seq: Int? {

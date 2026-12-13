@@ -2,6 +2,34 @@ import XCTest
 
 @MainActor
 final class KeyboardUITests: XCTestCase {
+    func testOneFingerWheelAtSharedPaneEdgeWithMouseReporting() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-keyboard-test", "-scroll-pane"]
+        app.launch()
+        let grid = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8))
+        func waitForRow(_ text: String) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value BEGINSWITH %@", text), object: grid)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 6), .completed, grid.debugDescription)
+        }
+        waitForRow("ready")
+        XCTAssertGreaterThan(grid.frame.height, app.frame.height)
+        // The lower part of a phone can be covered by the keyboard accessory.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.23))
+        let accessory = app.buttons["terminal.dismissKeyboard"]
+        let bottom = accessory.exists ? 0.75 * accessory.frame.minY / app.frame.height : 0.45
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: bottom))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        waitForRow("wheel up")
+        let top = grid.frame.minY
+        end.press(forDuration: 0.05, thenDragTo: start)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while grid.frame.minY >= top - 60 && .now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertLessThan(grid.frame.minY, top - 60, grid.debugDescription)
+    }
+
     func testPanAndPinchSharedPane() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-keyboard-test", "-shared-pane"]

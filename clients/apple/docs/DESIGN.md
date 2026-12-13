@@ -36,6 +36,10 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 - View keeps a preserve-size attachment and permits typing. Pan and pinch operate on the remote grid.
   Set the default in Settings or change an open pane from Session Actions or its tab menu. Switching to
   View, closing the tab or backgrounding the scene releases its display.
+- Drag vertically to pan a shared pane. At either edge, the same drag sends a wheel at the touched cell.
+  A two-finger vertical drag goes directly to history. Pinch adjusts the font. History motion is presented
+  in device pixels between whole-row repaints and reconciled with the position after each frame. Applications
+  that report mouse input draw their own scrolling regions. Trackpad events keep system momentum.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs. With focus,
   a tap can also send a mouse click. Recording and transcript delivery preserve the pane display.
 

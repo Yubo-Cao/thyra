@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import SessionKit
 import SwiftTerm
 import UIKit
 
@@ -15,12 +16,19 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var underlines: [UIView] = []
     private var anchor: Position?
     private var dragMode = Terminal.MouseMode.off
-    private var momentum: Task<Void, Never>?
+    private let clock = FrameClock()
+    private var motion = PaneScroll()
+    private var target = TerminalScrollTarget.history
+    private var directTouch = false
+    private var lastTick = 0.0
+    private var tracking = false
+    private var lastTranslation: CGFloat = 0
     private var initialSize = 14.0
 
     init(grid: TerminalGridView) {
         self.grid = grid
         super.init()
+        clock.tick = { [weak self] in self?.animateScroll() }
         let systemGestures = grid.gestureRecognizers ?? []
         let zoom = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:)))
         // A mostly blank repaint may cover only a few columns of the pane.
@@ -46,22 +54,27 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                                      (drag, #selector(pointerDrag(_:))), (scroll, #selector(remoteScroll(_:)))] {
             recognizer.delegate = self
             recognizer.addTarget(self, action: action)
-            grid.addGestureRecognizer(recognizer)
+            (recognizer === scroll ? surface : grid).addGestureRecognizer(recognizer)
         }
         for recognizer in systemGestures where recognizer is UILongPressGestureRecognizer {
             recognizer.require(toFail: hold)
         }
     }
 
+    isolated deinit { clock.invalidate() }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         // SwiftTerm adds mouse-mode recognizers dynamically. Claim only the gesture
         // assigned here. Once our recognizer declines, the engine handles it normally.
         (gestureRecognizer === drag || gestureRecognizer === scroll) && other is UIPanGestureRecognizer
             && other !== drag && other !== scroll
+            && (other.view === grid || other.view === grid.host?.viewport)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        momentum?.cancel()
+        if (gestureRecognizer === scroll || gestureRecognizer === primaryTap) && !tracking && motion.active {
+            grid.host?.cancelScroll()
+        }
         if gestureRecognizer === primaryTap {
             // SwiftTerm forwards even an unfocused tap to a mouse-tracking
             // application. Win its single-tap dependency before it can click.
@@ -84,15 +97,10 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             return focusOnly || actionableLink(at: primaryTap.location(in: grid)) != nil
         }
         if gestureRecognizer === scroll {
-            momentum?.cancel()
-            guard grid.host?.session.prefersSemanticKeys == true else { return false }
-            if let viewport = grid.host?.viewport {
-                let delta = scroll.velocity(in: grid)
-                if abs(delta.x) > abs(delta.y) && viewport.pansHorizontally { return false }
-                if scroll.numberOfTouches < 2 && viewport.pansVertically { return false }
-            }
-            // Reporting applications own the wheel; two-finger touch still browses history.
-            return scroll.numberOfTouches >= 2 || grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
+            guard let viewport = grid.host?.viewport, grid.host?.session.prefersSemanticKeys == true else { return false }
+            let velocity = scroll.velocity(in: viewport)
+            // Keep horizontal pans and the navigation edge swipe available.
+            return abs(velocity.y) >= abs(velocity.x)
         }
         if gestureRecognizer === hold {
             return grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
@@ -236,34 +244,86 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                             pixelX: max(0, Int(location.x * scale)), pixelY: max(0, Int(location.y * scale)))
     }
 
+    func cancelScroll() {
+        tracking = false
+        motion.cancel()
+        grid.host?.viewport?.scrolling = false
+        grid.host?.viewport?.presentScroll(0)
+    }
+
+    func receive(_ position: TerminalScrollPosition?) {
+        motion.receive(position)
+        if let viewport = grid.host?.viewport { present(in: viewport) }
+    }
+
     @objc private func remoteScroll(_ gesture: UIPanGestureRecognizer) {
-        let height = cellSize.height
-        if gesture.state == .ended {
-            var drift = ScrollMomentum(linesPerSecond: gesture.velocity(in: grid).y / height)
-            momentum = Task { [weak grid] in
-                var last = CACurrentMediaTime()
-                while !Task.isCancelled, grid?.window != nil, drift.moving {
-                    do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
-                    let now = CACurrentMediaTime()
-                    let lines = drift.advance(seconds: now - last)
-                    if lines != 0 { grid?.host?.scrollHistory(lines) }
-                    last = now
-                }
+        guard let viewport = grid.host?.viewport else { return }
+        switch gesture.state {
+        case .began:
+            tracking = true
+            lastTranslation = 0
+            directTouch = gesture.numberOfTouches > 0
+            let point = gesture.location(in: grid)
+            let cell = cell(at: CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY))
+            target = gesture.numberOfTouches >= 2 ? .history :
+                .wheel(column: cell.col, row: min(max(0, grid.terminalDimensions.rows - 1), cell.row))
+            motion.begin()
+            viewport.scrolling = true
+            fallthrough
+        case .changed, .ended:
+            guard tracking else { return }
+            let now = CACurrentMediaTime()
+            // Resetting UIPanGestureRecognizer's translation also resets its
+            // velocity estimate, including on the final touch sample.
+            let translation = gesture.translation(in: viewport).y
+            move(translation - lastTranslation, in: viewport, now: now)
+            lastTranslation = translation
+            if gesture.state == .ended {
+                tracking = false
+                // Trackpads already supply their own deceleration.
+                let coast = directTouch && !UIAccessibility.isReduceMotionEnabled
+                motion.end(velocity: coast ? gesture.velocity(in: viewport).y / viewport.rowHeight : 0)
             }
-            return
+            lastTick = now
+            present(in: viewport)
+        default: grid.host?.cancelScroll()
         }
-        guard gesture.state == .began || gesture.state == .changed else { return }
-        let distance = gesture.translation(in: grid).y
-        let lines = Int(distance / height)
-        if lines != 0 {
-            grid.host?.scrollHistory(lines)
-            gesture.setTranslation(CGPoint(x: 0, y: distance - CGFloat(lines) * height), in: grid)
+    }
+
+    private func move(_ points: CGFloat, in viewport: PaneViewport, now: Double) {
+        let excess = target == .history ? points : viewport.panVertically(points)
+        guard excess != 0 else { return }
+        let history = target == .history || grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
+        let lines = motion.travel(excess / viewport.rowHeight, history: history, now: now)
+        if lines != 0 { grid.host?.scrollHistory(lines, target: target) }
+    }
+
+    private func present(in viewport: PaneViewport) {
+        viewport.scrolling = motion.active
+        viewport.presentScroll(motion.offset)
+        if motion.needsFrame { clock.schedule() }
+    }
+
+    private func animateScroll() {
+        guard let viewport = grid.host?.viewport, viewport.window?.windowScene?.activationState == .foregroundActive
+        else { grid.host?.cancelScroll(); return }
+        let now = CACurrentMediaTime()
+        let seconds = now - lastTick
+        lastTick = now
+        if motion.moving {
+            let lines = motion.coast(seconds: seconds)
+            move(lines * viewport.rowHeight, in: viewport, now: now)
         }
+        motion.settle(seconds: seconds, now: now)
+        present(in: viewport)
     }
 
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
         guard let host = grid.host else { return }
-        if gesture.state == .began { initialSize = host.appearance.fontSize }
+        if gesture.state == .began {
+            host.cancelScroll()
+            initialSize = host.appearance.fontSize
+        }
         if gesture.state == .cancelled {
             host.appearance.fontSize = initialSize
             return
@@ -274,28 +334,3 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 }
 #endif
-
-
-import Foundation
-
-/// Integrate velocity rather than counting display frames. Keep fractional
-/// lines so slow swipes and high refresh rates produce the same result.
-struct ScrollMomentum {
-    private var velocity: Double
-    private var remainder = 0.0
-    var moving: Bool { abs(velocity) >= 5 }
-
-    init(linesPerSecond: Double) {
-        velocity = max(-150, min(150, linesPerSecond))
-    }
-
-    mutating func advance(seconds: Double) -> Int {
-        guard moving, seconds > 0, seconds < 0.25 else { velocity = 0; return 0 }
-        let next = velocity * exp(-5 * seconds)
-        remainder += (velocity - next) / 5
-        velocity = next
-        let lines = Int(remainder)
-        remainder -= Double(lines)
-        return lines
-    }
-}

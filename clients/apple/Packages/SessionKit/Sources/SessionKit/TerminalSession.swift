@@ -17,6 +17,23 @@ public struct TerminalSize: Equatable, Hashable, Sendable, Codable {
     public static let `default` = TerminalSize(columns: 80, rows: 24)
 }
 
+/// A wheel is routed according to the active application's terminal modes.
+/// An explicit history gesture always browses scrollback.
+public enum TerminalScrollTarget: Equatable, Sendable {
+    case wheel(column: Int, row: Int)
+    case history
+}
+
+public struct TerminalScrollPosition: Equatable, Sendable {
+    public let top: Int
+    public let maximum: Int
+
+    public init(top: Int, maximum: Int) {
+        self.maximum = max(0, maximum)
+        self.top = min(max(0, top), self.maximum)
+    }
+}
+
 /// What a session emits. Every backend ends up as a VT byte stream for the local terminal engine:
 /// SSH and the local shell produce bytes directly; Thyra frames are converted to repaint sequences
 /// (see the Windows client's `TerminalFrameAssembler`).
@@ -24,6 +41,8 @@ public enum SessionEvent: Sendable, Equatable {
     case output(Data)
     /// Throw away the local screen and scrollback before the next output (a full repaint follows).
     case reset
+    /// Follows the output that moved the viewport. Nil drops a stale position.
+    case scrollPosition(TerminalScrollPosition?)
     case title(String)
     /// A status line for the UI ("Connecting...", "Reconnecting in 2 s"). nil clears it.
     case status(String?)
@@ -76,6 +95,7 @@ public protocol TerminalSession: AnyObject, Sendable {
     func resize(_ size: TerminalSize) async
     /// Scroll the remote's scrollback (Thyra panes); byte sessions ignore it and scroll locally.
     func scroll(lines: Int) async
+    func scroll(lines: Int, target: TerminalScrollTarget) async
     func close() async
 }
 
@@ -83,6 +103,7 @@ public extension TerminalSession {
     var prefersSemanticKeys: Bool { false }
     func send(key: TerminalKey) async { await send(Data(KeyEncoder.xterm(key).utf8)) }
     func scroll(lines: Int) async {}
+    func scroll(lines: Int, target: TerminalScrollTarget) async { await scroll(lines: lines) }
 }
 
 /// Serializable description of what a session connects to; enough to reopen it.

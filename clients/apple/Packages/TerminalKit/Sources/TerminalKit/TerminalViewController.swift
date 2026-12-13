@@ -18,7 +18,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var onTerminalTap: () -> Void = {}
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var remotePaneSize: TerminalSize? {
-        didSet { viewport?.remoteSize = remotePaneSize }
+        didSet {
+            if oldValue != remotePaneSize { cancelScroll() }
+            viewport?.remoteSize = remotePaneSize
+        }
     }
     /// Keep the first line reachable beneath floating pane controls.
     public var paneOverlayHeight: CGFloat = 0 {
@@ -221,6 +224,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if GCKeyboard.coalesced != nil { _ = grid?.becomeFirstResponder() }
     }
 
+    open override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        cancelScroll()
+    }
+
     open override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         viewport?.layoutIfNeeded()
@@ -288,6 +296,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func detach() {
+        cancelScroll()
         resizeTask?.cancel()
         pendingSize = nil
         lastSize = nil
@@ -311,6 +320,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     func send(_ key: TerminalKey) {
         guard !exited, let grid else { return }
+        cancelScroll()
         if session.prefersSemanticKeys { connection?.send(.key(key)); return }
         let mode = grid.terminalInputStateSnapshot()
         let string = KeyEncoder.xterm(key, applicationCursor: mode?.applicationCursor ?? false,
@@ -319,7 +329,14 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if !string.isEmpty { grid.send(data: Array(string.utf8)[...]) }
     }
 
-    func scrollHistory(_ lines: Int) { if !exited { connection?.send(.scroll(lines)) } }
+    func scrollHistory(_ lines: Int, target: TerminalScrollTarget = .history) {
+        if !exited { connection?.scroll(lines, target: target) }
+    }
+
+    func cancelScroll() {
+        gestures?.cancelScroll()
+        connection?.cancelScroll()
+    }
 
     // UIKit resolves editing and focus commands before delivering raw presses.
     // Claim its conflicting defaults only while the terminal owns the keyboard.
@@ -446,6 +463,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     open func paste(_ text: String) {
         guard !exited else { return }
+        cancelScroll()
         if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
         else { grid?.pasteText(text) }
     }
@@ -467,6 +485,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         case .bell: flash()
         case .exited(let code, let reason):
             guard !exited else { return }
+            cancelScroll()
             exited = true
             grid?.cancelRepeat()
             grid?.programStatusProcessExited()
@@ -480,6 +499,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         case .reset:
             grid?.clearSelection()
             applyCursor()
+        case .scrollPosition(let position): gestures?.receive(position)
         case .output, .agentState: break
         }
         onEvent(event)
@@ -500,7 +520,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { view.setNeedsLayout() }
     public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
-    public func send(source: TerminalView, data: ArraySlice<UInt8>) { if !exited { connection?.send(.bytes(Data(data))) } }
+    public func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        guard !exited else { return }
+        if data.first != 0x1b { cancelScroll() }
+        connection?.send(.bytes(Data(data)))
+    }
     public func clipboardCopy(source: TerminalView, content: Data) {
         if let text = String(data: content, encoding: .utf8) { UIPasteboard.general.string = text }
     }

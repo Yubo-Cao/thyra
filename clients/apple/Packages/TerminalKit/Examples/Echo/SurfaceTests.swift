@@ -50,6 +50,49 @@ final class SurfaceTests: XCTestCase {
         }
     }
 
+    func testScrollPreservesGridAndPassesOnlyOverflowToHistory() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let session = ProbeSession(semantic: true, kind: .thyra)
+        let host = TerminalViewController(session: session)
+        host.remotePaneSize = TerminalSize(columns: 60, rows: 150)
+        host.paneOverlayHeight = 40
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        defer { host.detach(); window.isHidden = true }
+        try await until { await !session.sizes.isEmpty }
+        let viewport = try XCTUnwrap(host.viewport)
+        let grid = try XCTUnwrap(viewport.subviews.flatMap(\.subviews).compactMap { $0 as? TerminalGridView }.first)
+        let size = viewport.localSize
+        let backing = grid.bounds
+        viewport.contentOffset = CGPoint(x: 0, y: 12)
+        XCTAssertEqual(viewport.panVertically(60), 8, accuracy: 0.5)
+        XCTAssertEqual(viewport.contentOffset.y, -40, accuracy: 0.5)
+        let bottom = viewport.contentSize.height - viewport.bounds.height
+        viewport.contentOffset.y = bottom - 5
+        XCTAssertEqual(viewport.panVertically(-17), -12, accuracy: 0.5)
+        XCTAssertEqual(viewport.contentOffset.y, bottom, accuracy: 0.5)
+        let origin = grid.convert(CGPoint.zero, to: window).y
+        viewport.presentScroll(0.375)
+        let delta = grid.convert(CGPoint.zero, to: window).y - origin
+        XCTAssertEqual(delta, viewport.rowHeight * 0.375, accuracy: 0.5)
+        XCTAssertEqual(delta * viewport.traitCollection.displayScale, (delta * viewport.traitCollection.displayScale).rounded(), accuracy: 0.01)
+        host.cancelScroll()
+        XCTAssertEqual(grid.convert(CGPoint.zero, to: window).y, origin, accuracy: 0.01)
+        XCTAssertEqual(grid.bounds, backing)
+        XCTAssertEqual(viewport.localSize, size)
+        // Consecutive samples merge until the writer takes the command.
+        host.scrollHistory(2)
+        host.scrollHistory(3)
+        host.scrollHistory(-1)
+        try await until { await session.scrolls == [4] }
+        host.scrollHistory(9)
+        host.cancelScroll()
+        host.scrollHistory(-2)
+        try await until { await session.scrolls == [4, -2] }
+    }
+
     func testSharedPaneKeepsRightEdgeAndCursorAfterZoom() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)

@@ -4,9 +4,25 @@ import UIKit
 
 @MainActor
 final class SessionConnection {
+    /// While one RPC is awaiting its reply, fold subsequent display ticks
+    /// into a single queued command. A non-scroll command ends that batch.
+    @MainActor final class ScrollBatch {
+        var lines: Int
+        let target: TerminalScrollTarget
+        private(set) var taken = false
+
+        init(_ lines: Int, target: TerminalScrollTarget) {
+            self.lines = lines
+            self.target = target
+        }
+
+        func take() -> Int { taken = true; return lines }
+    }
+
+    private var pendingScroll: ScrollBatch?
     enum Input: Sendable {
         case paste(@Sendable () async -> Void)
-        case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(Int)
+        case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(ScrollBatch)
     }
 
     private let writer: Task<Void, Never>
@@ -70,7 +86,9 @@ final class SessionConnection {
                     case .bytes(let data): await session.send(data)
                     case .key(let key): await session.send(key: key)
                     case .resize(let size): await session.resize(size)
-                    case .scroll(let lines): await session.scroll(lines: lines)
+                    case .scroll(let batch):
+                        let lines = await batch.take()
+                        if lines != 0 { await session.scroll(lines: lines, target: batch.target) }
                     }
                 }
             } catch {
@@ -79,7 +97,26 @@ final class SessionConnection {
         }
     }
 
-    func send(_ command: Input) { if !stopped { input.yield(command) } }
+    func scroll(_ lines: Int, target: TerminalScrollTarget) {
+        guard !stopped, lines != 0 else { return }
+        if let batch = pendingScroll, !batch.taken, batch.target == target {
+            batch.lines += lines
+            return
+        }
+        let batch = ScrollBatch(lines, target: target)
+        pendingScroll = batch
+        input.yield(.scroll(batch))
+    }
+
+    func cancelScroll() {
+        pendingScroll?.lines = 0
+        pendingScroll = nil
+    }
+
+    func send(_ command: Input) {
+        pendingScroll = nil
+        if !stopped { input.yield(command) }
+    }
 
     func stop() {
         guard !stopped else { return }
@@ -94,7 +131,7 @@ final class SessionConnection {
 
 /// A one-shot CADisplayLink. The target never retains a view or its connection.
 @MainActor
-private final class FrameClock: NSObject {
+final class FrameClock: NSObject {
     var tick: () -> Void = {}
     private var link: CADisplayLink?
     private var producer: CheckedContinuation<Void, Never>?
