@@ -64,13 +64,21 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 
 - Home lists workspaces by server, recent sessions, SSH hosts and the on-device shell.
   Use search to narrow the list, pull to refresh, tap a workspace to resume or expand it to pick a pane.
-  iPad places recent sessions and hosts in a second column.
-- iPad: `NavigationSplitView` (sidebar: Thyra servers -> workspaces -> tabs -> panes with agent state;
-  SSH hosts; Local), terminal in the detail column, multiple windows (one session per window scene is allowed),
-  Stage Manager, external keyboard first. Full keyboard capture while a terminal is focused, except a
-  configurable app prefix (default Ctrl+Opt+Cmd) and Cmd+T/Cmd+W/Cmd+number/Cmd+comma.
-- iPhone: the terminal is full screen with a
-  soft-key bar (Esc, Ctrl, Alt, Tab, arrows, |, ~, /, -) above the keyboard; pinch to change font size.
+  Regular windows at least 600 points wide show workspace cards. Narrow windows and
+  landscape phones use rows. Home and overview keep separate snapshots of the same session.
+  Visible cards can read passive previews on activity changes at most once every five seconds
+  per workspace while the scene is active.
+- Both devices open the terminal full screen. The glass pane bar has a back button,
+  session status, file inspector, workspace overview and session menu. Swipe from the
+  left edge to return home. Local shells and SSH use the native navigation bar.
+- On iPad, open the sidebar from the bar, session menu or Control-Command-S. Escape
+  dismisses the overlay. Pin it alongside the terminal in windows at least 1100 points wide.
+  Only the dock reserves terminal width. Settings > Appearance > Show Session Tabs restores
+  the optional tab strip on regular windows. Drag a session to another window or choose
+  Move to New Window from its menu.
+- The terminal captures external keyboard input except for app shortcuts. The default
+  shortcut prefix is Control-Option-Command. The iPhone soft-key bar sits above the
+  keyboard. Pinch with two fingers to change font size.
 - Swipe horizontally with two or three fingers to cycle workspace sessions (Control-Command-Left/Right).
   Within a single workspace the gesture walks panes. SSH and local shells use open tabs. On compact
   screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.

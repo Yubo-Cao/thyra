@@ -58,7 +58,7 @@ import Testing
     #expect(motion.destination(at: 0.7, velocity: 0, cancelled: false) == 1)
 }
 
-@Test func zoomMapsTheWholePaneAndClipsCenteredAtTheTop() {
+@Test func zoomMapsTheWholePaneAndClipsAtTheTopLeadingCorner() {
     let pane = CGRect(x: 330, y: 98, width: 800, height: 1100)
     let card = CGRect(x: 20, y: 152, width: 240, height: 190)
     let zoom = ZoomGeometry(pane: pane, card: card)
@@ -68,7 +68,7 @@ import Testing
     #expect(ZoomGeometry.fill(pane.size, in: pane) == pane)
     #expect(ZoomGeometry.fill(pane.size, in: card) == CGRect(x: 20, y: 152, width: 240, height: 330))
     let landscape = ZoomGeometry.fill(CGSize(width: 1200, height: 600), in: card)
-    #expect(landscape.minY == card.minY && landscape.midX == card.midX && landscape.height == card.height)
+    #expect(landscape.minY == card.minY && landscape.minX == card.minX && landscape.height == card.height)
     let extra = zoom.frame(at: 1.12)
     #expect(extra.width > 0 && extra.width < card.width && extra.midY < card.midY)
 }
@@ -83,4 +83,45 @@ import Testing
     #expect(abs(reversed.value(after: 0.42)) < 0.003)
     let overshoot = NavigationMotion(start: 1.07, minimum: 0)
     #expect(abs(overshoot.progress(0, extent: 200) - 1.07) < 0.00001)
+}
+
+@MainActor @Test func zoomLiftsHomeCardsAndReturnsBorrowedPhoneFacesOnCancel() throws {
+    let model = layoutFixture()
+    let server = try #require(model.settings.value.servers.first)
+    model.installSamples(on: server, arguments: ["--home"])
+    let item = try #require(model.destinations.first)
+    let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let controller = UIViewController()
+    window.rootViewController = controller
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let pane = UIView(frame: CGRect(x: 0, y: 80, width: 330, height: 500))
+    controller.view.addSubview(pane)
+    model.navigation.placeholder = pane
+    let card = PreviewSlot(frame: CGRect(x: 12, y: 140, width: 140, height: 160))
+    let home = PreviewSlot(frame: card.frame)
+    let overviewFace = UIView(frame: pane.bounds)
+    let homeFace = UIView(frame: pane.bounds)
+    controller.view.addSubview(card)
+    controller.view.addSubview(home)
+    model.navigation.register(card, id: item.id, route: .overview)
+    model.navigation.register(home, id: item.id, route: .home)
+    card.mount(overviewFace)
+    let selection = model.selected
+    for hasFace in [true, false] {
+        if hasFace { home.mount(homeFace) } else { homeFace.removeFromSuperview() }
+        model.navigation.zoom(item)
+        #expect(model.switching && !model.showTerminal && selection == model.selected)
+        #expect(home.content == nil)
+        #expect((card.content === overviewFace) == hasFace)
+        let moving = hasFace ? homeFace : overviewFace
+        if !UIAccessibility.isReduceMotionEnabled {
+            #expect(moving.superview?.superview?.alpha == (hasFace ? 1 : 0))
+        }
+        model.navigation.abort()
+        #expect((home.content === homeFace) == hasFace)
+        #expect(card.content === overviewFace)
+        #expect(!model.switching && !model.showTerminal && selection == model.selected)
+    }
 }

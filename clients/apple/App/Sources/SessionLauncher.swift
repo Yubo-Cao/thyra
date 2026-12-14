@@ -55,12 +55,13 @@ extension AppEnvironment {
 
 struct QuickStart: View {
     let model: AppEnvironment
+    var size: CGFloat = 44
     var body: some View {
         HStack(spacing: 4) {
             ForEach(LaunchKind.allCases, id: \.self) { kind in
                 Button { model.start(kind) } label: {
                     AgentMark(brand: kind.brand)
-                        .frame(width: 44, height: 44)
+                        .frame(width: size, height: size)
                         .background(Color.terminalAccent.opacity(0.08), in: .rect(cornerRadius: 8))
                         .contentShape(Rectangle())
                 }
