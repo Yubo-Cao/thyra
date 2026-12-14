@@ -111,7 +111,7 @@ final class NavigationDriver: NSObject {
 
     private func liveRect(in window: UIWindow) -> CGRect? {
         guard let view = anchor(anchorKey, route: route), view.window === window else { return nil }
-        let rect = view.convert(view.bounds, to: window)
+        let rect = view.layer.convert(view.bounds, to: window.layer)
         return window.bounds.intersects(rect) ? rect : nil
     }
 
@@ -263,7 +263,7 @@ final class NavigationDriver: NSObject {
         guard machine.phase == .held, route != .sessions, let model, let window = overlay?.window else { return }
         for (key, ref) in anchors[route] ?? [:] {
             guard let view = ref.view, view.window === window,
-                  view.convert(view.bounds, to: window).contains(point) else { continue }
+                  view.layer.convert(view.bounds, to: window.layer).contains(point) else { continue }
             if case .workspace(let id) = key, let item = model.destinations.first(where: { $0.id == id }) {
                 if item.workspace.tabs.count == 1 || (route == .overview && model.destination(for: model.current)?.id == id) {
                     zoom(item)
@@ -403,7 +403,8 @@ final class NavigationDriver: NSObject {
         #if DEBUG
         if clock.manual && existing == nil {
             stage.accessibilityElementsHidden = false
-            let button = UIButton(frame: CGRect(x: stage.bounds.width - 56, y: stage.bounds.height - 88, width: 52, height: 52))
+            let y = heldController?.hasKeyboardFocus == true ? window.safeAreaInsets.top + 12 : stage.bounds.height - 88
+            let button = UIButton(frame: CGRect(x: stage.bounds.width - 56, y: y, width: 52, height: 52))
             button.accessibilityIdentifier = "navigation.advance"
             button.addAction(UIAction { [weak self] _ in self?.clock.advance(6) }, for: .touchUpInside)
             stage.addSubview(button)
@@ -436,7 +437,7 @@ final class NavigationDriver: NSObject {
                     marker.accessibilityIdentifier = name
                     marker.isAccessibilityElement = true
                     marker.isUserInteractionEnabled = false
-                    marker.frame = slot.convert(slot.bounds, to: window)
+                    marker.frame = slot.layer.convert(slot.bounds, to: window.layer)
                     overlay.addSubview(marker)
                 }
             }
@@ -465,7 +466,10 @@ final class NavigationDriver: NSObject {
         let scale = reduced ? 1 : 0.93 + 0.07 * p
         // Clear the old toolbar before bringing the new title into focus.
         destination?.alpha = reduced ? p : min(1, p * 5)
-        destination?.subviews.first?.transform = CGAffineTransform(scaleX: scale, y: scale)
+        // Scaling the hosting view changes its safe area on the next pass,
+        // shifting the iPad title and every anchor by the previous frame's inset.
+        // Keep UIKit geometry fixed and scale only the composited children.
+        destination?.layer.sublayerTransform = CATransform3DMakeScale(scale, scale, 1)
         destination?.subviews.first?.alpha = reduced ? 1 : max(0, (p - 0.12) / 0.88)
         accessory?.alpha = 1 - p
         if let window = overlay?.window, let card = liveRect(in: window) {
@@ -674,7 +678,7 @@ final class NavigationDriver: NSObject {
     }
 
     private func resetDestination() {
-        destination?.subviews.first?.transform = .identity
+        destination?.layer.sublayerTransform = CATransform3DIdentity
         destination?.subviews.first?.alpha = 1
         destination = nil
         if let grid { sync(grid, visible: model?.overview == true) }

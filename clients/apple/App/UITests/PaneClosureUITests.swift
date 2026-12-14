@@ -148,11 +148,24 @@ final class PaneClosureUITests: XCTestCase {
     }
 
     func testEscapeReversesZoom() {
-        beginZoom()
+        // Exercise the actual grid, responder chain and Escape accessory.
+        // A preview TextField cannot deliver terminal keys.
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["--navigation-clock=manual", "--settings-json",
+            #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
+        app.launch()
+        button("open.local").tap()
+        let grid = element("terminal.surface")
+        XCTAssertTrue(grid.waitForExistence(timeout: 10))
+        grid.coordinate(withNormalizedOffset: .init(dx: 0.22, dy: 0.78)).tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        let escape = button("Esc")
+        button("workspace.overview").tap()
         button("navigation.advance").tap()
         let page = element("navigation.page")
         let before = page.frame
-        app.typeKey(.escape, modifierFlags: [])
+        escape.tap()
         XCTAssertEqual(page.value as? String, "overview 0.0 settling")
         XCTAssertEqual(page.frame.midX, before.midX, accuracy: 1)
         button("navigation.finish").tap()
