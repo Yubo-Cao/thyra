@@ -24,7 +24,16 @@ struct InspectorRoute: Equatable {
     let workspace: WorkspaceDestination.ID
     let cwd: String?
     let file: InspectorLocation?
-    var pane: String? = nil
+    let tabID: UUID
+
+    // Keep the document and workspace fixed, even if selection changes or the tree lags a move.
+    @MainActor func paneID(in model: AppEnvironment) throws -> String {
+        guard let tab = model.tabs.first(where: { $0.id == tabID }),
+              let pane = tab.paneID ?? model.pane(for: tab)?.paneID else {
+            throw ThyraClient.Failure.disconnected
+        }
+        return pane
+    }
 }
 
 extension AppEnvironment {
@@ -34,8 +43,8 @@ extension AppEnvironment {
     }
 
     func inspect(_ file: InspectorLocation? = nil) {
-        guard let destination = destination(for: current) else { return }
-        panel = .inspector(.init(workspace: destination.id, cwd: pane(for: current)?.cwd, file: file, pane: pane(for: current)?.paneID))
+        guard let current, let destination = destination(for: current) else { return }
+        panel = .inspector(.init(workspace: destination.id, cwd: pane(for: current)?.cwd, file: file, tabID: current.id))
     }
 }
 
@@ -78,7 +87,9 @@ struct FileInspector: View {
             #endif
             do {
                 guard let tree = model.workspaces[route.workspace.server] else { throw ThyraClient.Failure.disconnected }
-                files = try await tree.files(in: route.workspace.workspace, pane: route.pane)
+                files = try await tree.files(in: route.workspace.workspace) { [route, model] in
+                    try await route.paneID(in: model)
+                }
             } catch { issue = error.localizedDescription }
         }
     }

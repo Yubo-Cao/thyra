@@ -894,7 +894,7 @@ extension ThyraSession {
 
     public func previewFile(_ path: String) async throws -> ThyraRPC.FilePreview {
         guard let context, attached, let workspace else { throw ThyraClient.Failure.disconnected }
-        return try await WorkspaceFiles(connection: connection, scope: context, workspace: workspace, pane: pane).preview(path)
+        return try await WorkspaceFiles(connection: connection, scope: context, workspace: workspace, currentPane: { [pane] in pane }).preview(path)
     }
 
     public func uploadImage(_ data: Data, to paneID: String) async throws -> String {

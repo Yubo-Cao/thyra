@@ -16,6 +16,7 @@ private final class Viewer {
     let connection: ThyraConnection
     let session: ThyraSession
     let peer: LoopbackWebSocket.Peer
+    var paneID: String?
     var identities: [String] = []
     var closures: [ThyraSession.Closure] = []
     var reconnecting: [Bool] = []
@@ -39,6 +40,7 @@ private final class Viewer {
         try await peer.attach("t", pane: "a", display: role == .lead ? .take : nil)
         try await started
         await session.setIdentityHandler { [weak self] pane, terminal, workspace in
+            self?.paneID = pane
             self?.identities.append("\(workspace ?? "")/\(pane)/\(terminal)")
         }
         await session.setReconnectingHandler { [weak self] in self?.reconnecting.append($0) }
@@ -179,6 +181,49 @@ struct ClosureTests {
         try await peer.attach("u", pane: moved ? "x" : "a", display: .join)
         try await viewer.verifyRecovery(on: peer, terminal: "u")
         #expect(viewer.identities == ["w/a/t", moved ? "next/x/u" : "w/a/u"])
+    }
+
+    @Test func openInspectorUsesTheMovedPaneForFileRequests() async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        let files = try await WorkspaceFiles(connection: viewer.connection, scope: viewer.connection.context(),
+                                             workspace: "w", currentPane: { await viewer.paneID })
+        let path = "/root/main.swift"
+        async let opening = files.preview(path)
+        let read = try await peer.request(.fileRead)
+        #expect(read.params?["pane_id"] == .string("a"))
+        try await peer.reply(read, result: ThyraRPC.FilePreview(workspace_id: "w", checkout_path: "/root",
+            root: "/root", path: path, size: 1, mtime_ms: 1, text: "1", binary: false, truncated: false,
+            etag: "old", pane_id: "a", scope: .workspace))
+        let preview = try await opening
+
+        let move = ThyraRPC.PaneMovedEvent(previous_pane_id: "a", previous_workspace_id: "w",
+            previous_tab_id: "tab", pane: stagePane("x", tab: "two"))
+        try await peer.event("pane.moved", convert(move))
+        try await peer.detach("t")
+        try await peer.attach("t", pane: "x", display: .join)
+
+        async let checking = files.stat(path)
+        let stat = try await peer.request(.fileStat)
+        #expect(stat.params?["pane_id"] == .string("x"))
+        try await peer.reply(stat, result: ThyraRPC.FileStat(workspace_id: "w", path: path, absolute_path: path,
+            type: .file, size: 1, mtime_ms: 1, etag: "old", writable: true))
+        let checked = try await checking
+        async let saving = files.write(path, text: "2", etag: checked.etag, force: false)
+        let write = try await peer.request(.fileWrite)
+        #expect(write.params?["pane_id"] == .string("x"))
+        #expect(write.params?["workspace_id"] == .string("w"))
+        #expect(write.params?["expected_etag"] == .string("old"))
+        try await peer.reply(write, result: ThyraRPC.SavedFile(workspace_id: "w", path: path, absolute_path: path,
+            type: .file, size: 1, mtime_ms: 2, etag: "new", writable: true, created: false))
+        _ = try await saving
+
+        let request = try await files.downloadRequest(preview)
+        let url = try #require(request.url)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        #expect(query?.filter { $0.name == "pane_id" }.map(\.value) == ["x"])
+        try await viewer.verifyRecovery(on: peer)
     }
 
     @Test func fileLookupFollowsPaneIdentityWithinWorkspace() async throws {

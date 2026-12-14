@@ -202,7 +202,7 @@ extension WorkspaceTests {
         let upgrade = try ThyraConnection.upgrade(origin: #require(URL(string: "https://example.invalid")), cookie: "test=mock", nonce: "")
         let file = ThyraRPC.FilePreview(workspace_id: "w&1", checkout_path: "/", root: "/", path: "/a+b #c.pdf", size: 123,
                                         mtime_ms: 0, text: nil, binary: true, truncated: false, resource_revision: 4)
-        let request = try WorkspaceFiles.request(file, upgrade: upgrade, scope: context)
+        let request = try WorkspaceFiles.request(file, pane: nil, upgrade: upgrade, scope: context)
         let url = try #require(request.url)
         #expect(url.host == "example.invalid")
         #expect(url.absoluteString.contains("/api/connections/remote%20dev/file/download?"))

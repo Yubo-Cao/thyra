@@ -7,6 +7,31 @@ import WebKit
 import ThyraKit
 @testable import Thyra
 
+@MainActor @Test func inspectorFollowsTheOpeningTabWhenItsPaneMoves() throws {
+    let model = layoutFixture()
+    let server = try #require(model.settings.value.servers.first)
+    let original = ThyraWorkspaceModel.Pane(id: "a", title: "Original")
+    let other = ThyraWorkspaceModel.Pane(id: "b", title: "Other")
+    model.workspace(server).restoreSnapshot([.init(id: "w", title: "Work", tabs: [
+        .init(id: "t", title: "Shell", panes: [original, other])
+    ])])
+    model.showPane(other, on: server)
+    let otherTab = try #require(model.current)
+    model.showPane(original, on: server)
+    let tab = try #require(model.current)
+    model.inspect(.init(path: "/root/main.swift"))
+    guard case .inspector(let route) = model.panel else {
+        Issue.record("Expected the file inspector")
+        return
+    }
+    #expect(try route.paneID(in: model) == original.paneID)
+    model.select(otherTab.id)
+    tab.paneID = "x" // The session can learn the move before the next workspace snapshot.
+    #expect(try route.paneID(in: model) == "x")
+    model.close(tab.id)
+    #expect(throws: ThyraClient.Failure.self) { try route.paneID(in: model) }
+}
+
 @Test func inspectorHandlesLinksFoldersAndLineNumbers() {
     let link = ThyraRPC.FileExplorerEntry(name: "Source", path: "/tmp/Source", type: .symlink,
                                           symlink_target_type: .directory, size: 1, mtime_ms: 0, hidden: false)
