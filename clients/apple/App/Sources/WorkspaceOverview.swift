@@ -65,16 +65,16 @@ struct WorkspaceOverview: View {
                 HStack(spacing: 12) {
                     Text("Workspaces").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                         .minimumScaleFactor(0.65).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .accessibilityIdentifier("workspace.heading")
                         .onTapGesture { model.navigation.dismissOverview() }
-                    Spacer()
                     Button("New Session", systemImage: "plus.rectangle.on.rectangle") { model.start(.shell) }
                         .accessibilityIdentifier("workspace.newSession")
                     Button("Return to Terminal", systemImage: "checkmark") { model.navigation.dismissOverview() }
-                        .keyboardShortcut(model.overview ? .cancelAction : nil)
                 }
                 .buttonStyle(.glass).labelStyle(.iconOnly).controlSize(.large)
                 .padding(.horizontal, 18).padding(.vertical, 14)
-                .background { Color.clear.contentShape(Rectangle()).onTapGesture { model.navigation.dismissOverview() } }
                 ScrollViewReader { scroll in
                     ScrollView {
                         if items.isEmpty {

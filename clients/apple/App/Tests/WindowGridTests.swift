@@ -91,6 +91,20 @@ final class WindowGridTests: XCTestCase {
             }
             let input = try XCTUnwrap(firstResponder(screen.view))
             XCTAssertEqual(input.editingInteractionConfiguration, .none)
+            model.overview = true
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !screen.inputSuspended && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let escape = try XCTUnwrap(screen.keyCommands?.first {
+                $0.input == UIKeyCommand.inputEscape && $0.modifierFlags.isEmpty
+            })
+            XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(escape.action), to: nil, from: escape, for: nil))
+            while model.overview && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(model.overview)
+            XCTAssertTrue(input.isFirstResponder)
             try await tree.createTab(workspaceID: workspace.id)
             let other = try XCTUnwrap(tree.workspaces.first { $0.id == workspace.id }?.tabs.last?.panes.first)
             XCTAssertNotEqual(other.id, pane.id)

@@ -48,7 +48,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var toggleMicrophone: (() -> Void)?
     /// Preserve the input context while a modal workspace picker covers the grid.
     public var inputSuspended = false {
-        didSet { if inputSuspended && !oldValue { grid?.cancelRepeat() } }
+        didSet {
+            guard inputSuspended != oldValue else { return }
+            if inputSuspended { grid?.cancelRepeat() }
+            UIMenuSystem.main.setNeedsRebuild()
+        }
     }
     public var onCancelSuspension: () -> Void = {}
     public var hapticBell = false
@@ -433,7 +437,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     func send(_ key: TerminalKey) {
         if inputSuspended {
             // Raw hardware presses and the accessory bar both arrive here.
-            if key.key == "Escape", key.modifiers.isEmpty { onCancelSuspension() }
+            if (key.key == "Escape" && key.modifiers.isEmpty) || (key.key == "." && key.modifiers == .command) {
+                onCancelSuspension()
+            }
             return
         }
         guard !exited, let grid else { return }
@@ -463,7 +469,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if inputSuspended {
             let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelSuspension))
             escape.wantsPriorityOverSystemBehavior = true
-            return [escape]
+            let cancel = UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(cancelSuspension))
+            cancel.wantsPriorityOverSystemBehavior = true
+            return [escape, cancel]
         }
         var commands = super.keyCommands ?? []
         var bindings: [(String, String, String, UIKeyModifierFlags, TerminalKey.Modifiers)] = [

@@ -106,6 +106,10 @@ struct TerminalCommands: Commands {
         CommandGroup(replacing: .newItem) { item(.newSession) }
         CommandGroup(replacing: .appSettings) { item(.settings) }
         CommandMenu("Terminal") {
+            if let window, window.overview {
+                Button("Return to Terminal") { window.navigation.dismissOverview() }
+                    .keyboardShortcut(.cancelAction)
+            }
             ForEach(AppCommand.all.filter { $0 != .newSession && $0 != .settings }) { command in item(command) }
         }
     }
