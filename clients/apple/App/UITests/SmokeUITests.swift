@@ -2,13 +2,15 @@ import XCTest
 
 @MainActor
 final class SmokeUITests: XCTestCase {
-    override func setUp() {
+    override func setUp() async throws {
         continueAfterFailure = false
+        await MainActor.run { XCUIDevice.shared.orientation = .portrait }
     }
 
-    private func launch(_ settings: String = "{}") -> XCUIApplication {
+    private func launch(_ settings: String = "{}", testWindowStyle: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--fake-sessions", "--settings-json", settings]
+        if testWindowStyle { app.launchArguments.append("--test-window-style") }
         app.launch()
         return app
     }
@@ -81,7 +83,7 @@ final class SmokeUITests: XCTestCase {
             device.orientation = .portrait
         }
         device.appearance = .light
-        let app = launch()
+        let app = launch(testWindowStyle: !pad)
         device.orientation = pad ? .landscapeLeft : .portrait
         let local = app.buttons["open.local"]
         XCTAssertTrue(local.waitForExistence(timeout: 8))
@@ -90,7 +92,8 @@ final class SmokeUITests: XCTestCase {
             app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "terminal.")).firstMatch
                 .waitForExistence(timeout: 5))
         for (name, style) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
-            device.appearance = style
+            if pad { device.appearance = style }
+            else if style == .dark { app.buttons["appearance.toggle"].tap() }
             XCTAssertTrue(app.textFields["terminal." + name].waitForExistence(timeout: 8))
             XCTAssertTrue(app.staticTexts["Connected"].exists)
             let image = try await settledScreenshot(dark: style == .dark)
@@ -127,26 +130,31 @@ final class SmokeUITests: XCTestCase {
 
     func testPhoneTerminalFollowsWindowAppearance() async throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
-        let device = XCUIDevice.shared
-        let old = device.appearance
-        defer { device.appearance = old }
-        device.appearance = .light
         let app = XCUIApplication()
-        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"servers":[]}"#]
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
+        app.launchArguments.append("--test-window-style")
         app.launch()
         let local = app.buttons["open.local"]
         XCTAssertTrue(local.waitForExistence(timeout: 8))
         local.tap()
         XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 8))
         _ = try await settledScreenshot(dark: false)
-        device.appearance = .dark
+        app.buttons["appearance.toggle"].tap()
         _ = try await settledScreenshot(dark: true)
+    }
+
+    private func openWorkspace(_ app: XCUIApplication) {
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.'")).firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        row.tap()
+        XCTAssertTrue(app.buttons["workspace.overview"].wait(for: \.isHittable, toEqual: true, timeout: 12))
     }
 
     private func showKeyboard(_ app: XCUIApplication) {
         let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
         XCTAssertTrue(terminal.waitForExistence(timeout: 8))
-        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.16)).tap()
+        // The host login banner can contain a tappable help URL near the top.
+        terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.78)).tap()
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["Ctrl"].waitForExistence(timeout: 5))
@@ -191,12 +199,10 @@ final class SmokeUITests: XCTestCase {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
         let app = XCUIApplication()
-        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
-        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["--software-keyboard", "-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
-        let panes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'"))
-        XCTAssertTrue(panes.firstMatch.waitForExistence(timeout: 15))
-        panes.firstMatch.tap()
+        openWorkspace(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         showKeyboard(app)
         app.buttons["workspace.overview"].tap()
@@ -209,13 +215,21 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         app.typeKey("o", modifierFlags: [.command, .shift])
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
-        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
-        outside.tap()
+        // Use the header outside the grid. A screen-relative coordinate
+        // can land on the New Workspace card when the keyboard is up.
+        let heading = app.staticTexts["workspace.heading"]
+        heading.tap()
         XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
         app.buttons["workspace.overview"].tap()
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
-        let header = app.staticTexts["Workspaces"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        header.press(forDuration: 0.05, thenDragTo: header.withOffset(CGVector(dx: 0, dy: 120)))
+        let header = heading.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        header.press(forDuration: 0.05, thenDragTo: header.withOffset(CGVector(dx: 0, dy: 180)))
+        XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
+        app.buttons["workspace.overview"].tap()
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
+        // The overview shortcut toggles both ways while the terminal keeps focus.
+        // WindowGridTests also dispatches the unmodified Escape command.
+        app.typeKey("o", modifierFlags: [.command, .shift])
         XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.keyboards.firstMatch.exists)
     }
@@ -230,9 +244,7 @@ final class SmokeUITests: XCTestCase {
         let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
         app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
-        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
-        XCTAssertTrue(pane.waitForExistence(timeout: 15))
-        pane.tap()
+        openWorkspace(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         showKeyboard(app)
         app.typeText(#"stty raw -echo; printf '\033[?25l\033[?1002h\033[?1006h\r\nRAW%s' READY; x=$(dd bs=1 count=6 2>/dev/null|od -An -tx1|tr -s ' '); stty sane; printf '\033[?1002l\033[?1006l\033[?25h\r\n%s' "$x"; read answer"# + "\n")
@@ -257,13 +269,11 @@ final class SmokeUITests: XCTestCase {
         let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
         app.launchArguments = ["--silent-test-mic", "-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
-        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
-        XCTAssertTrue(pane.waitForExistence(timeout: 15))
-        pane.tap()
+        openWorkspace(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         let accessory = useKeyboard && UIDevice.current.userInterfaceIdiom == .phone
         if accessory { showKeyboard(app) }
-        let mic = accessory ? app.buttons["terminal.accessoryMicrophone"] : app.navigationBars.buttons["Host Microphone"]
+        let mic = accessory ? app.buttons["terminal.accessoryMicrophone"] : app.buttons["Host Microphone"].firstMatch
         XCTAssertTrue(mic.waitForExistence(timeout: 6))
         return (app, mic)
     }
@@ -275,13 +285,13 @@ final class SmokeUITests: XCTestCase {
         picker.press(forDuration: 0.8)
         XCTAssertTrue(app.navigationBars["Microphone"].waitForExistence(timeout: 5))
         app.buttons[builtInMic].tap()
-        app.buttons["Done"].tap()
+        app.navigationBars["Microphone"].buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Microphone"].waitForNonExistence(timeout: 5))
         XCTAssertEqual(mic.value as? String, "Off")
         picker.tap()
         XCTAssertTrue(app.buttons[builtInMic].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons[builtInMic].isSelected)
-        app.buttons["Done"].tap()
+        app.navigationBars["Microphone"].buttons["Done"].tap()
     }
 
     func testRepeatedMicrophoneHolds() throws {
@@ -325,12 +335,10 @@ final class SmokeUITests: XCTestCase {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
         let app = XCUIApplication()
-        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}],"defaultPaneMode":"view"}"#
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}],"defaultPaneMode":"view"}"#
         app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
-        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
-        XCTAssertTrue(pane.waitForExistence(timeout: 15))
-        pane.tap()
+        openWorkspace(app)
         let take = app.buttons["pane.takeControl"]
         XCTAssertTrue(take.waitForExistence(timeout: 8))
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -348,19 +356,15 @@ final class SmokeUITests: XCTestCase {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
         let app = XCUIApplication()
-        let settings = #"{"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
         app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
-        let pane = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pane.'")).firstMatch
-        XCTAssertTrue(pane.waitForExistence(timeout: 15))
-        pane.tap()
+        openWorkspace(app)
         XCTAssertTrue(app.buttons["Host Microphone"].waitForExistence(timeout: 8))
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         if phone {
-            let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
-            XCTAssertTrue(terminal.waitForExistence(timeout: 8))
-            terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.15)).tap()
-            if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+            XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
+            showKeyboard(app)
             let mic = app.buttons["terminal.accessoryMicrophone"]
             XCTAssertTrue(mic.waitForExistence(timeout: 5))
             XCTAssertTrue(mic.isHittable)
@@ -379,7 +383,7 @@ final class SmokeUITests: XCTestCase {
         let device = XCUIDevice.shared
         defer { device.orientation = .portrait }
         let app = XCUIApplication()
-        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"servers":[]}"#]
+        app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
         app.launch()
         let local = app.buttons["open.local"]
         XCTAssertTrue(local.waitForExistence(timeout: 8))
@@ -394,10 +398,10 @@ final class SmokeUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Escape"].exists)
         XCTAssertFalse(app.buttons["terminal.accessoryMicrophone"].exists)
         device.orientation = .landscapeLeft
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Local Shell"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(dismiss.isHittable)
         dismiss.tap()
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Local Shell"].waitForExistence(timeout: 5))
     }
 }
