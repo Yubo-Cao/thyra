@@ -52,12 +52,13 @@ struct StageSessionTests {
         defer { server.stop() }
         let port = try await server.start()
         let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")),
-                                               options: .init(monitorPath: false))
+                                               options: .init(heartbeat: .seconds(1), monitorPath: false))
         let a = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
         let b = try ThyraSession(descriptor: .init(kind: .thyra, target: "u", title: ""), connection: connection)
         let surface = TerminalSize(columns: 84, rows: 64)
         let grid = TerminalSize(columns: 81, rows: 30)
         let (frames, frame) = AsyncStream<TerminalSize>.makeStream()
+        let (renewals, renewed) = AsyncStream<Void>.makeStream()
         let (follow, flag) = AsyncStream<Bool>.makeStream()
         async let exercise: Void = {
             await a.preparePresentation(active: true, mode: .control)
@@ -73,6 +74,7 @@ struct StageSessionTests {
             await b.setActive(true, mode: .view)
             await b.setActive(true, mode: .control)
             try await b.setMinimumFrameInterval(milliseconds: 100)
+            await a.send(Data("x".utf8))
             for await size in frames { #expect(size == grid); break }
             #expect(await b.frameSize == grid)
             await a.setRole(.follower)
@@ -83,6 +85,7 @@ struct StageSessionTests {
             await b.setFollowHandler { flag.yield($0) }
             for await following in follow where following { break }
             await b.resize(.init(columns: 95, rows: 40))
+            for await _ in renewals { break }
             await a.close()
             await b.close()
         }()
@@ -101,6 +104,9 @@ struct StageSessionTests {
                                            full: true, follow: follow, bytes: "")
             try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(value)))
         }
+        let input = try await peer.request(.terminalInput)
+        #expect(input.params?["terminal_id"] == .string("t"))
+        try await peer.reply(input, result: ThyraRPC.TerminalInputResult(ok: true))
         try await sendFrame(follow: false)
         try await peer.presence("b")
         let display = try await peer.request(.terminalDisplay)
@@ -114,6 +120,13 @@ struct StageSessionTests {
         let foreign = ThyraRPC.CollaborationDisplayOwner(pane_id: "b", participant_id: "desktop", pinned: true, since_unix_ms: 2)
         try await peer.event("collaboration.display", convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [foreign])))
         try await sendFrame(follow: true)
+        let ping = try await peer.request(.bridgePing)
+        try await peer.reply(ping, result: ThyraRPC.BridgePingResult(ok: true))
+        try await peer.presence("b")
+        renewed.yield()
+        let release = try await peer.request(.collaborationRelease)
+        #expect(release.params?["pane_id"] == .string("a"))
+        try await peer.reply(release, result: ThyraRPC.CollaborationReleaseResult(released: true))
         try await peer.detach("t")
         try await peer.detach("u")
         try await exercise
@@ -205,7 +218,15 @@ extension StageSessionTests {
             return
         }
         #expect(pane.paneID == "c" && from?.minX == 0.3 && to?.minX == 0)
-        #expect(await tile.role == .follower)
+        // An ordered stream RPC fences reflow and explicit interaction.
+        // Neither may insert display, focus or resize ahead of this marker.
+        await tile.focus()
+        await tile.resize(.init(columns: 120, rows: 60))
+        async let throttle: Void = tile.setMinimumFrameInterval(milliseconds: 100)
+        let stream = try await peer.request(.terminalStream)
+        #expect(stream.params?["terminal_id"] == .string("u"))
+        try await peer.reply(stream, result: ThyraRPC.TerminalStreamResult(ok: true))
+        try await throttle
         async let close: Void = tile.close()
         try await peer.detach("u")
         await close

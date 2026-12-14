@@ -248,8 +248,9 @@ extension ThyraConnection {
         display.following = nil
         await display.operation?.value
         guard display.windows.isEmpty, let pane = display.pane else { return }
-        // Parking drops only the input claim. Display ownership survives.
-        if !follower, display.sentInput, display.windows.isEmpty {
+        // Demotion leaves the input claim intact. The last viewer must
+        // release it even if the writer has since become a follower.
+        if display.sentInput && (!follower || shared.viewers.isEmpty) {
             display.sentInput = false
             _ = try? await call(.collaborationRelease, ThyraRPC.CollaborationReleaseParams(pane_id: pane),
                                 as: ThyraRPC.CollaborationReleaseResult.self, in: scope)

@@ -607,8 +607,11 @@ public actor ThyraConnection {
         guard token == epoch else { throw Failure.disconnected }
         let result = try await call(.bridgePing, ThyraRPC.BridgePingParams(), as: ThyraRPC.BridgePingResult.self)
         guard result.ok else { throw Failure.unexpectedResponse }
-        // One presence lease covers all displays on this socket.
-        if let pane = attachments.values.first(where: { !$0.ended && !$0.viewers.isEmpty && $0.display.registered })?.display.pane {
+        // Demoted tiles keep their sticky registration but no longer
+        // represent this socket's focus.
+        if let pane = attachments.values.first(where: {
+            !$0.ended && !$0.viewers.isEmpty && $0.display.registered && !$0.display.windows.isEmpty
+        })?.display.pane {
             _ = try? await updatePresence(pane, in: context())
         }
     }
