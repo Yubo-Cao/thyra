@@ -164,3 +164,47 @@ import Testing
     appearance.fontSize = 60
     #expect(PreviewImage.font(appearance).pointSize == 48)
 }
+
+private final class EscapeKey: UIKey {
+    override var keyCode: UIKeyboardHIDUsage { .keyboardEscape }
+}
+
+private final class EscapePress: UIPress {
+    override var key: UIKey? { MainActor.assumeIsolated { EscapeKey() } }
+}
+
+// XCTest's unmodified Escape key can be intercepted by the simulator.
+// Exercise the two UIKit delivery paths independently and on the same zoom.
+enum EscapeDelivery { case press, command }
+
+@MainActor @Test(arguments: [[EscapeDelivery.press], [.command], [.press, .command], [.command, .press]])
+func stageEscapeCancelsAnOpeningZoom(deliveries: [EscapeDelivery]) throws {
+    let model = layoutFixture()
+    let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let previous = scene.keyWindow
+    let root = UIViewController()
+    window.rootViewController = root
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; previous?.makeKey() }
+    model.showTerminal = true
+    model.navigation.install(on: root.view, model: model)
+    model.navigation.showOverview()
+    let stage = try #require(window.subviews.compactMap { $0 as? NavigationStage }.first)
+    #expect(stage.isFirstResponder && model.switching)
+    let commands = stage.keyCommands?.filter { $0.input == UIKeyCommand.inputEscape && $0.modifierFlags.isEmpty }
+    #expect(commands?.count == 1)
+    let command = try #require(commands?.first)
+    #expect(command.repeatBehavior == .nonRepeatable)
+    let action = try #require(command.action)
+    for delivery in deliveries {
+        if delivery == .press {
+            stage.pressesBegan([EscapePress()], with: nil)
+        } else {
+            let sent = UIApplication.shared.sendAction(action, to: nil, from: command, for: nil)
+            #expect(sent)
+        }
+    }
+    model.navigation.finishImmediately()
+    #expect(!model.overview && !model.switching && model.showTerminal)
+}

@@ -204,7 +204,7 @@ final class NavigationDriver: NSObject {
     func reverse() {
         if machine.phase == .handoff { clear(); return }
         guard overlay != nil else { return }
-        settle(to: route == .sessions ? 0 : target == 1 ? 0 : 1)
+        settle(to: motion.origin)
     }
 
     func showOverview() { dismiss(to: .overview) }

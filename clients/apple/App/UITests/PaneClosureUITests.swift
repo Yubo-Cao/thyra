@@ -162,6 +162,18 @@ final class PaneClosureUITests: XCTestCase {
         shot("interrupt-100")
     }
 
+    func testHardwareCancelShortcutReversesStage() {
+        beginZoom()
+        button("navigation.advance").tap()
+        let page = element("navigation.page")
+        XCTAssertEqual(page.value as? String, "overview 1.0 settling")
+        // Unmodified Escape is covered by stageEscapeCancelsAnOpeningZoom.
+        app.typeKey(".", modifierFlags: .command)
+        XCTAssertEqual(page.value as? String, "overview 0.0 settling")
+        button("navigation.finish").tap()
+        _ = button("workspace.overview")
+    }
+
     func testSwipeToLastWorkspacePreparesItsOverviewAnchor() {
         launch("--dense")
         let surface = element("terminal.surface")

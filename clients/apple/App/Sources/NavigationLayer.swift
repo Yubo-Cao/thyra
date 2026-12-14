@@ -74,12 +74,12 @@ final class NavigationStage: UIView {
             return $0
         }
     }
+    // Some keyboards deliver Escape as a raw press instead of a command.
+    // Both routes cancel to the same origin even if UIKit delivers both.
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        for press in presses {
-            if press.key?.keyCode == .keyboardEscape {
-                driver?.reverse()
-            } else { super.pressesBegan([press], with: event) }
-        }
+        let remaining = presses.filter { $0.key?.keyCode != .keyboardEscape }
+        if remaining.count != presses.count { reverse() }
+        if !remaining.isEmpty { super.pressesBegan(remaining, with: event) }
     }
     @objc private func reverse() { driver?.reverse() }
 }
