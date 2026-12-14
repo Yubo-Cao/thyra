@@ -89,7 +89,7 @@ final class NavigationDriver: NSObject {
     }
 
     private func adjacent(_ direction: Int, in model: AppEnvironment) -> SessionPreview? {
-        let current = model.current?.session.descriptor
+        let current = model.current.map(model.routingDescriptor)
         if current?.kind == .thyra, let next = WorkspaceDestination.neighbor(
             in: model.destinations, of: current, forward: direction < 0
         ) {

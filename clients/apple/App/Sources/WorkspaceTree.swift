@@ -4,10 +4,11 @@ import ThyraKit
 
 extension AppEnvironment {
     func openSession(for pane: ThyraWorkspaceModel.Pane, on server: ThyraServerProfile) -> OpenTerminal? {
-        tabs.first {
-            let descriptor = $0.session.descriptor
-            return !$0.ended && descriptor.kind == .thyra && descriptor.profileID == server.id
-                && descriptor.target == pane.id
+        tabs.first { tab in
+            let descriptor = tab.session.descriptor
+            guard !tab.ended, descriptor.kind == .thyra, descriptor.profileID == server.id else { return false }
+            if let id = tab.paneID { return id == pane.paneID }
+            return descriptor.target == pane.id
         }
     }
 
@@ -16,7 +17,7 @@ extension AppEnvironment {
             select(existing.id)
             panel = nil
         } else {
-            open(.pane(pane, server: server))
+            open(.pane(pane, server: server), paneID: pane.paneID)
         }
     }
 }

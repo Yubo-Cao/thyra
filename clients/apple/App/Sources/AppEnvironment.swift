@@ -38,6 +38,7 @@ struct WindowArchive: Codable, Equatable {
         var descriptor: SessionDescriptor
         var id: UUID
         var paneMode: ThyraSession.DisplayMode?
+        var paneID: String?
     }
     var tabs: [Entry]
     var selected: UUID?
@@ -48,6 +49,7 @@ final class OpenTerminal: Identifiable {
     let id: UUID
     var lastSelected = ContinuousClock.now
     let session: WindowSession
+    var paneID: String?
     var title: String
     var status: String?
     var ended = false
@@ -324,7 +326,7 @@ final class AppEnvironment {
     var archive: WindowArchive {
         WindowArchive(tabs: tabs.map {
             .init(descriptor: $0.session.descriptor, id: $0.id,
-                  paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil)
+                  paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil, paneID: $0.paneID)
         }, selected: selected)
     }
 
@@ -377,11 +379,14 @@ final class AppEnvironment {
         for server in settings.value.servers { _ = workspace(server) }
     }
     func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true,
-              paneMode: ThyraSession.DisplayMode? = nil) {
+              paneMode: ThyraSession.DisplayMode? = nil, paneID: String? = nil) {
         do {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    recorder: PaneRecorder(settings: settings), restored: !prepare)
+            if descriptor.kind == .thyra {
+                tab.paneID = paneID ?? destinations.first { $0.contains(descriptor) }?.panes.first { $0.id == descriptor.target }?.paneID
+            }
             tabs.append(tab)
             select(tab.id, prepare: prepare)
             panel = nil
@@ -427,7 +432,7 @@ final class AppEnvironment {
                let primary = AppSettings.seededServers.first, settings.value.servers.contains(primary) {
                 descriptor.profileID = primary.id
             }
-            open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode)
+            open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode, paneID: entry.paneID)
         }
         if let selected = archive.selected { select(selected) }
     }
@@ -441,7 +446,7 @@ final class AppEnvironment {
         overview = false
         switch command {
         case "workspacePrevious", "workspaceNext":
-            if let next = WorkspaceDestination.neighbor(in: destinations, of: current?.session.descriptor,
+            if let next = WorkspaceDestination.neighbor(in: destinations, of: current.map(routingDescriptor),
                                                         forward: command == "workspaceNext") {
                 enter(next)
             }

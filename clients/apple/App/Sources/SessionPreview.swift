@@ -17,7 +17,7 @@ struct SessionPreview {
     }
 
     init(_ item: WorkspaceDestination, model: AppEnvironment) {
-        let pane = item.destination(recent: model.recent.map { $0.session.descriptor })
+        let pane = item.destination(recent: model.recent.map(model.routingDescriptor))
         self.pane = pane
         workspace = item
         tab = pane.flatMap { model.openSession(for: $0, on: item.server)?.id }
@@ -28,7 +28,7 @@ struct SessionPreview {
     func enter(_ model: AppEnvironment) {
         if let workspace {
             guard let live = model.destinations.first(where: { $0.id == workspace.id }) else { return }
-            guard let pane, let match = live.panes.first(where: { $0.id == pane.id }) else { return }
+            guard let pane, let match = live.panes.first(where: { $0.paneID == pane.paneID }) else { return }
             if model.openSession(for: match, on: live.server) === model.current, model.current != nil {
                 model.overview = false
                 model.showTerminal = true

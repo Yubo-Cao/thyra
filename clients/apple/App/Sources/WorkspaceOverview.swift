@@ -46,7 +46,7 @@ extension AppEnvironment {
     func enter(_ destination: WorkspaceDestination) {
         overview = false
         let recent = tabs.filter { !$0.ended }.sorted { $0.lastSelected > $1.lastSelected }
-        guard let pane = destination.destination(recent: recent.map({ $0.session.descriptor })) else { return }
+        guard let pane = destination.destination(recent: recent.map(routingDescriptor)) else { return }
         if let current, openSession(for: pane, on: destination.server) === current { showTerminal = true }
         else { showPane(pane, on: destination.server) }
     }

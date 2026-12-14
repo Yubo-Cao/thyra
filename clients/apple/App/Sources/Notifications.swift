@@ -279,8 +279,7 @@ private extension AppEnvironment {
     func viewingPane(server: UUID) -> String? {
         guard active, panel == nil, let tab = current, !tab.ended, tab.presented,
               tab.session.descriptor.profileID == server else { return nil }
-        return workspaces[server]?.workspaces.lazy.flatMap(\.tabs).flatMap(\.panes)
-            .first { $0.id == tab.session.descriptor.target }?.paneID
+        return pane(for: tab)?.paneID
     }
 }
 
