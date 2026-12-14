@@ -86,6 +86,7 @@ test("CI keeps the complete non-browser validation gate", () => {
     "bun run typecheck",
     "bun run build:site",
     "bun run test:quick",
+    "bun run e2e:pane-exit --pinned",
   ]);
 });
 

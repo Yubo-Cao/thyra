@@ -44,7 +44,12 @@ rather than repeating it manually on the same revision. Without the hook, run
 `bun run precommit` before committing. Further edits require revalidation; never
 bypass the gate.
 
-PR CI runs format/lint/types, site build, and the complete `test:quick` suite.
+PR CI runs format/lint/types, site build, the complete `test:quick` suite,
+and `bun run e2e:pane-exit --pinned`. The last command downloads and verifies
+the pinned Herdr build in a temporary home. Omit `--pinned` to test a local
+`herdr` on PATH after building the web assets. Like
+`scripts/check-pane-control.ts`, it launches private Herdr and Thyra servers.
+It checks the 500 ms exit deadline, endpoint disconnect and split survivor.
 Automated tests do not launch Chrome or WebKit. Browser-specific focus, layout,
 input, accessibility, and security enforcement require manual validation against
 a real backend for affected changes:

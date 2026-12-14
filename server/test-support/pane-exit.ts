@@ -1,4 +1,4 @@
-// Run with bun server/test-support/pane-exit.ts after bun run typecheck.
+// Run with bun run e2e:pane-exit after bun run typecheck.
 // Like scripts/check-pane-control.ts, start both servers in a private home.
 import assert from "node:assert/strict";
 import {
@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { HerdrClient } from "../src/bridge/herdr-client";
+import { installVerifiedHerdr } from "../src/herdr/release";
 
 const home = mkdtempSync("/tmp/thyra-exit-");
 const env = {
@@ -62,14 +63,18 @@ try {
     join(config, "config.toml"),
     'onboarding = false\n[terminal]\ndefault_shell = "/bin/bash"\n',
   );
+  const binary = process.argv.includes("--pinned")
+    ? (await installVerifiedHerdr({ homeDir: home })).binaryPath
+    : "herdr";
   children.push(
-    Bun.spawn(["herdr", "server"], { cwd: home, env, stderr: "inherit" }),
+    Bun.spawn([binary, "server"], { cwd: home, env, stderr: "inherit" }),
   );
   await until(
     "isolated Herdr",
     () => existsSync(control) && existsSync(endpoint),
   );
-  await herdr.call("workspace.create", { cwd: home, focus: true });
+  if (!(await panes()).length)
+    await herdr.call("workspace.create", { cwd: home, focus: true });
   const bridge = Bun.spawn(
     [
       process.execPath,
@@ -105,6 +110,7 @@ try {
     messages.push({
       ...JSON.parse(String(event.data)),
       received: performance.now(),
+      wallTime: Date.now(),
     });
   const hello = await until("hello", () => messages.find((m) => m.hello));
   async function call(method: string, params: Record<string, unknown>) {
@@ -150,6 +156,7 @@ try {
       ),
     );
     messages.length = 0;
+    const startWallTime = Date.now();
     const start = performance.now();
     await call("terminal.input", {
       terminal_id,
@@ -165,19 +172,31 @@ try {
     });
     const elapsed = closed.received - start;
     console.log(pane_id, "closed in", Math.round(elapsed), "ms");
-    const exited = await until("pane.exited", () =>
+    await until("pane.exited", () =>
       messages.find(
         (m) =>
           m.event?.replace("_", ".") === "pane.exited" &&
           m.data.pane_id === pane_id,
       ),
     );
-    console.log(
-      "pane.exited received after",
-      Math.round(exited.received - start),
-      "ms",
-    );
-    assert(elapsed <= 500);
+    // The event subscription and endpoint run on different sockets, so
+    // pane.exited can arrive after terminal_closed. Each exit here is serial.
+    // Use Herdr's child-exit timestamp when logged for the ~100 ms target.
+    const log = await Bun.file(join(config, "herdr-server.log"))
+      .text()
+      .catch(() => "");
+    const exitLine = log
+      .split("\n")
+      .findLast((line) => line.includes('event="pane.exit"'));
+    const exitTime = Date.parse(exitLine?.split(" ")[0] ?? "");
+    if (exitTime >= startWallTime && exitTime <= closed.wallTime)
+      console.log(
+        pane_id,
+        "from Herdr child exit",
+        closed.wallTime - exitTime,
+        "ms",
+      );
+    assert(elapsed <= 500, pane_id + " exceeded 500 ms from exit input");
   }
   await until("connection ready", () =>
     call("workspace.list", {}).catch(() => false),
@@ -198,7 +217,8 @@ try {
         m.data.workspace_id === first.workspace_id,
     ),
   );
-  await herdr.call("workspace.create", { cwd: home, focus: true });
+  if (!(await panes()).length)
+    await herdr.call("workspace.create", { cwd: home, focus: true });
   const [survivor] = await panes();
   await herdr.call("pane.split", {
     target_pane_id: survivor.pane_id,
