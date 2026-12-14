@@ -18,6 +18,9 @@ export type BridgeCapability =
   | "terminal_stream_delta_v2"
   | "terminal_stream_chunked"
   | "terminal_binary_frames"
+  | "terminal_binary_brotli"
+  | "terminal_binary_zstd"
+  | "compressed_envelope"
   | "terminal_stream_adaptive"
   | "terminal_attach_host_theme";
 export type RpcParams<M extends RpcMethod> = Methods[M]["params"];

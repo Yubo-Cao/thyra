@@ -2,6 +2,7 @@ import type { BridgeHello } from "../../../shared/protocol/generated";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { isInstanceAdmin, principalView } from "../auth/principal";
 import type { ClientRegistry } from "../bridge/client-registry";
+import { decodeCompressedEnvelope } from "../bridge/compressed-envelope";
 import { decodeBinaryAck } from "../bridge/terminal-binary";
 import {
   createRtcTransport,
@@ -163,6 +164,9 @@ export function createSocketTransports(deps: {
             terminal_stream_delta_v2: true,
             terminal_stream_chunked: true,
             terminal_binary_frames: true,
+            terminal_binary_brotli: true,
+            terminal_binary_zstd: true,
+            compressed_envelope: true,
             terminal_stream_adaptive: true,
             terminal_attach_host_theme: true,
           },
@@ -214,7 +218,22 @@ export function createSocketTransports(deps: {
           lease.runtime.terminalBridge.handleBinaryAck(ws, ack);
         return;
       }
-      const text = typeof message === "string" ? message : message.toString();
+      let text: string;
+      if (typeof message === "string") {
+        text = message;
+      } else if (message.length >= 2 && message[0] === 3) {
+        try {
+          text = decodeCompressedEnvelope(message);
+        } catch (error) {
+          logger.warn("invalid compressed envelope", {
+            client: clientLabel(ws),
+            error: (error as Error).message,
+          });
+          return;
+        }
+      } else {
+        text = message.toString();
+      }
       const parsedMessage = parseRpcMessage(text);
       const { id, method, connectionId, connectionGeneration } =
         parseRpcMeta(parsedMessage);

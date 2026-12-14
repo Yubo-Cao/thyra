@@ -5,11 +5,22 @@
  * `server/src/bridge/terminal-dict-lz.ts`.
  */
 
+import { decompress as zstdDecompress } from "fzstd";
 import { inflateRaw } from "../../shared/inflateRaw";
 import { TERMINAL_DICT_V1_BYTES } from "../../shared/terminalDictV1";
+import {
+  BINARY_EXT_OUTER_MASK,
+  BINARY_EXT_ZSTD,
+  COMPRESSED_ENVELOPE_MAGIC,
+  ENVELOPE_CODEC_DEFLATE,
+  ENVELOPE_CODEC_DICTLZ,
+  ENVELOPE_CODEC_ZSTD,
+  MAX_COMPRESSED_ENVELOPE_BYTES,
+} from "../../shared/wireCodec";
 import { TERMINAL_RESYNC_RETRY_MS } from "./terminalFrameDecoder";
 
 export type TerminalCompression = 0 | 1 | 2 | 3;
+export type TerminalOuterCodec = "none" | "deflate" | "zstd";
 
 export const TERMINAL_HISTORY_BYTES = 16384;
 export const MAX_BINARY_TERMINAL_OUTPUT = 2 * 1024 * 1024;
@@ -37,6 +48,7 @@ export interface DecodedBinaryTerminalFrame {
   mouse_reporting: boolean;
   dict_reset: boolean;
   compression: TerminalCompression;
+  outer_codec?: TerminalOuterCodec;
   frame_seq?: number;
   base_seq?: number;
   chunk_index?: number;
@@ -114,7 +126,19 @@ export function decodeBinaryTerminalFrame(
   if (r.byte() !== 1) throw new Error("Not a binary terminal frame");
   const flags = r.byte();
   const ext = flags & 128 ? r.byte() : 0;
-  if (ext & ~15) throw new Error("Unknown terminal frame extension");
+  if (ext & ~(15 | BINARY_EXT_OUTER_MASK)) {
+    throw new Error("Unknown terminal frame extension");
+  }
+  const outerBits = ext & BINARY_EXT_OUTER_MASK;
+  if (outerBits !== 0 && outerBits !== BINARY_EXT_ZSTD) {
+    throw new Error("Unsupported terminal outer codec");
+  }
+  const compression = ((flags >> 2) & 3) as TerminalCompression;
+  if (outerBits !== 0 && (compression & 1) !== 0) {
+    throw new Error("Conflicting deflate and outer codec flags");
+  }
+  const outer_codec: TerminalOuterCodec | undefined =
+    outerBits === BINARY_EXT_ZSTD ? "zstd" : undefined;
   const width = r.u16();
   const height = r.u16();
   const connection_id = r.text();
@@ -146,7 +170,8 @@ export function decodeBinaryTerminalFrame(
   return {
     full: !!(flags & 1),
     follow: !!(flags & 2),
-    compression: ((flags >> 2) & 3) as TerminalCompression,
+    compression,
+    ...(outer_codec ? { outer_codec } : {}),
     mouse_reporting: !!(ext & 1),
     dict_reset: !!(ext & 4),
     width,
@@ -290,14 +315,194 @@ export function thyraDictLzDecode(
   return out.subarray(0, pos);
 }
 
-/** Decompress a binary terminal frame payload according to mode 0..3. */
+function zstdDecompressBounded(
+  payload: Uint8Array,
+  maxOutput: number,
+): Uint8Array {
+  // Inspect RFC 8878 frame header content size (when declared) before allocating.
+  if (
+    payload.length >= 6 &&
+    payload[0] === 0x28 &&
+    payload[1] === 0xb5 &&
+    payload[2] === 0x2f &&
+    payload[3] === 0xfd
+  ) {
+    const fhd = payload[4]!;
+    const fcsFlag = (fhd >> 6) & 3;
+    const singleSegment = (fhd & 0x20) !== 0;
+    const dictFlag = fhd & 3;
+    const dictBytes = dictFlag === 0 ? 0 : dictFlag === 3 ? 4 : dictFlag;
+    const pos = 5 + (singleSegment ? 0 : 1) + dictBytes;
+    const view = new DataView(
+      payload.buffer,
+      payload.byteOffset,
+      payload.byteLength,
+    );
+    let declared: number | null = null;
+    if (fcsFlag === 0 && singleSegment && pos + 1 <= payload.length) {
+      declared = view.getUint8(pos);
+    } else if (fcsFlag === 1 && pos + 2 <= payload.length) {
+      declared = view.getUint16(pos, true) + 256;
+    } else if (fcsFlag === 2 && pos + 4 <= payload.length) {
+      declared = view.getUint32(pos, true);
+    } else if (fcsFlag === 3 && pos + 8 <= payload.length) {
+      const lo = view.getUint32(pos, true);
+      const hi = view.getUint32(pos + 4, true);
+      declared = hi > 0 ? Number.MAX_SAFE_INTEGER : lo;
+    }
+    if (declared !== null && declared > maxOutput) {
+      throw new Error("Zstd output exceeds limit");
+    }
+  }
+  const decoded = zstdDecompress(payload);
+  if (decoded.length > maxOutput) {
+    throw new Error("Zstd output exceeds limit");
+  }
+  return decoded;
+}
+
+/**
+ * Stateless synchronous ThyraDictLZ encoder for Client->Server compressed
+ * JSON envelopes over WebRTC (preserves strict FIFO send ordering).
+ */
+export function thyraDictLzEncodeStateless(raw: Uint8Array): Uint8Array {
+  const base = TERMINAL_DICT_V1_BYTES.length;
+  const input = new Uint8Array(base + raw.length);
+  input.set(TERMINAL_DICT_V1_BYTES);
+  input.set(raw, base);
+  const end = input.length;
+  const out = new Uint8Array(raw.length + Math.ceil(raw.length / 128));
+  const heads = new Int32Array(8192);
+  const previous = new Int32Array(Math.min(end, 65536));
+  const insert = (i: number) => {
+    const key =
+      ((input[i]! * 251 + input[i + 1]!) * 251 + input[i + 2]!) & 8191;
+    const head = heads[key]!;
+    previous[i & 65535] = head;
+    heads[key] = i + 1;
+    return head - 1;
+  };
+  let written = 0;
+  let literal = base;
+  const flush = (pos: number) => {
+    while (literal < pos) {
+      const len = Math.min(pos - literal, 128);
+      out[written++] = len - 1;
+      out.set(input.subarray(literal, literal + len), written);
+      literal += len;
+      written += len;
+    }
+  };
+  for (let i = 0; i < base && i + 2 < end; i++) insert(i);
+  for (let pos = base; pos + 2 < end; ) {
+    let candidate = insert(pos);
+    let best = 0;
+    let distance = 0;
+    const limit = Math.min(4099, end - pos);
+    const depth = limit >= 192 ? 48 : 24;
+    for (
+      let probes = 0;
+      probes < depth && candidate >= 0 && pos - candidate <= 65536;
+      probes++
+    ) {
+      if (input[candidate + best] === input[pos + best]) {
+        let len = 0;
+        while (len < limit && input[candidate + len] === input[pos + len]) {
+          len++;
+        }
+        if (len > best && len >= (pos - candidate <= 1024 ? 3 : 4)) {
+          best = len;
+          distance = pos - candidate;
+          if (best === limit) break;
+        }
+      }
+      if (pos - candidate === 65536) break;
+      candidate = previous[candidate & 65535]! - 1;
+    }
+    if (!best) {
+      pos++;
+      continue;
+    }
+    flush(pos);
+    const d = distance - 1;
+    if (best <= 18 && distance <= 1024) {
+      out[written++] = 0x80 | ((best - 3) << 2) | (d >> 8);
+    } else {
+      if (best <= 51) out[written++] = 0xc0 + best - 4;
+      else {
+        out[written++] = 0xf0 | ((best - 4) >> 8);
+        out[written++] = (best - 4) & 0xff;
+      }
+      out[written++] = (d >> 8) & 0xff;
+    }
+    out[written++] = d & 0xff;
+    for (let i = pos + 1; i < pos + best && i + 2 < end; i++) insert(i);
+    pos += best;
+    literal = pos;
+  }
+  flush(end);
+  return out.subarray(0, written);
+}
+
+/** Decode a Server->Client 0x03 compressed JSON envelope (deflate, zstd, or dictlz). */
+export function decodeCompressedEnvelope(
+  bytes: Uint8Array,
+  maxOutput = MAX_COMPRESSED_ENVELOPE_BYTES,
+): string {
+  if (bytes.length < 2 || bytes[0] !== COMPRESSED_ENVELOPE_MAGIC) {
+    throw new Error("Not a compressed JSON envelope");
+  }
+  const codec = bytes[1];
+  const payload = bytes.subarray(2);
+  let raw: Uint8Array;
+  if (codec === ENVELOPE_CODEC_DEFLATE) {
+    raw = inflateRaw(payload, maxOutput);
+  } else if (codec === ENVELOPE_CODEC_ZSTD) {
+    raw = zstdDecompressBounded(payload, maxOutput);
+  } else if (codec === ENVELOPE_CODEC_DICTLZ) {
+    raw = thyraDictLzDecode(payload, EMPTY, maxOutput);
+  } else {
+    throw new Error(`Unsupported compressed envelope codec: ${codec}`);
+  }
+  return utf8Strict.decode(raw);
+}
+
+/**
+ * Synchronously wrap a large outgoing JSON RPC (>= 256 B) in a 0x03 envelope
+ * for WebRTC channels (which have no permessage-deflate), returning null when
+ * compression does not strictly save bytes.
+ */
+export function encodeCompressedEnvelopeSync(
+  json: string,
+): Uint8Array<ArrayBuffer> | null {
+  if (json.length < 256) return null;
+  const raw = utf8Encode.encode(json);
+  const compressed = thyraDictLzEncodeStateless(raw);
+  if (compressed.length + 2 >= raw.length) return null;
+  const buffer = new ArrayBuffer(compressed.length + 2);
+  const out = new Uint8Array(buffer);
+  out[0] = COMPRESSED_ENVELOPE_MAGIC;
+  out[1] = ENVELOPE_CODEC_DICTLZ;
+  out.set(compressed, 2);
+  return out;
+}
+
+/** Decompress a binary terminal frame payload according to outer codec and mode 0..3. */
 export function decompressTerminalPayload(
   payload: Uint8Array,
   mode: TerminalCompression,
   history: Uint8Array = EMPTY,
   maxOutput = MAX_BINARY_TERMINAL_OUTPUT,
+  outerCodec?: TerminalOuterCodec,
 ): Uint8Array {
-  const stage1 = mode & 1 ? inflateRaw(payload, maxOutput) : payload;
+  let stage1: Uint8Array;
+  if (outerCodec === "zstd") {
+    stage1 = zstdDecompressBounded(payload, maxOutput);
+  } else if (outerCodec === "deflate" || (!outerCodec && (mode & 1) !== 0)) {
+    stage1 = inflateRaw(payload, maxOutput);
+  } else {
+    stage1 = payload;
+  }
   return mode & 2 ? thyraDictLzDecode(stage1, history, maxOutput) : stage1;
 }
 
@@ -334,6 +539,7 @@ export interface BinaryStreamFrameInput {
   chunk_index?: number;
   chunk_total?: number;
   compression?: TerminalCompression;
+  outer_codec?: TerminalOuterCodec;
   dict_reset?: boolean;
   binary_payload?: Uint8Array;
   bytes?: string;
@@ -377,7 +583,13 @@ export class TerminalBinaryStreamDecoder {
       const mode = frame.compression ?? 0;
       const dictBase = isFullStart || frame.dict_reset ? EMPTY : this.history;
       try {
-        raw = decompressTerminalPayload(frame.binary_payload, mode, dictBase);
+        raw = decompressTerminalPayload(
+          frame.binary_payload,
+          mode,
+          dictBase,
+          MAX_BINARY_TERMINAL_OUTPUT,
+          frame.outer_codec,
+        );
       } catch {
         return this.lost(now);
       }

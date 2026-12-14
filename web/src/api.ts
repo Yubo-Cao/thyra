@@ -34,9 +34,13 @@ import {
   validateRemoteSocketPath,
   validateSshDestination,
 } from "./sshProfileValidation";
+import { COMPRESSED_ENVELOPE_MAGIC } from "../../shared/wireCodec";
 import {
   decodeBinaryTerminalFrame,
+  decodeCompressedEnvelope,
+  encodeCompressedEnvelopeSync,
   type TerminalCompression,
+  type TerminalOuterCodec,
 } from "./terminalBinaryCodec";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
@@ -160,6 +164,7 @@ export type TerminalPush = Scope &
     /** Present for binary 0x01 terminal frames; decoded lazily by the stream. */
     binary_payload?: Uint8Array;
     compression?: TerminalCompression;
+    outer_codec?: TerminalOuterCodec;
     dict_reset?: boolean;
   };
 export type TerminalClipboardPush = Scope & TerminalClipboard;
@@ -284,7 +289,7 @@ const CLIENT_SESSION = Array.from(
 
 function wsUrl(): string {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}/ws?client_session=${CLIENT_SESSION}`;
+  return `${proto}://${location.host}/ws?client_session=${CLIENT_SESSION}&enc=zstd,deflate`;
 }
 
 function scopedPayload<T extends object>(
@@ -801,7 +806,22 @@ export class Bridge {
     };
     old.onmessage = (ev) => {
       // Only replies: pushes now come over the new socket.
-      this.onMessage(ev.data, true);
+      const data = ev.data;
+      if (typeof data === "string") {
+        this.onMessage(data, true);
+      } else if (data instanceof ArrayBuffer) {
+        this.onRetiredBinaryMessage(new Uint8Array(data));
+      } else if (ArrayBuffer.isView(data)) {
+        this.onRetiredBinaryMessage(
+          new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        );
+      } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+        void data.arrayBuffer().then((buf) => {
+          this.onRetiredBinaryMessage(new Uint8Array(buf));
+          check();
+        });
+        return;
+      }
       check();
     };
     old.onclose = () => finish(false);
@@ -1032,7 +1052,27 @@ export class Bridge {
     return () => this.messageBoardHandlers.delete(cb);
   }
 
+  private onRetiredBinaryMessage(bytes: Uint8Array) {
+    if (bytes.length >= 2 && bytes[0] === COMPRESSED_ENVELOPE_MAGIC) {
+      try {
+        this.onMessage(decodeCompressedEnvelope(bytes), true);
+      } catch {
+        // Ignore malformed retired envelope.
+      }
+    }
+  }
+
   private onBinaryMessage(bytes: Uint8Array) {
+    if (bytes.length >= 2 && bytes[0] === COMPRESSED_ENVELOPE_MAGIC) {
+      let json: string;
+      try {
+        json = decodeCompressedEnvelope(bytes);
+      } catch {
+        return;
+      }
+      this.onMessage(json);
+      return;
+    }
     if (!this.helloAcceptedForSocket || bytes.length < 2 || bytes[0] !== 1) {
       return;
     }
@@ -1074,6 +1114,9 @@ export class Bridge {
       ...(decoded.history !== undefined ? { history: decoded.history } : {}),
       binary_payload: decoded.payload,
       compression: decoded.compression,
+      ...(decoded.outer_codec !== undefined
+        ? { outer_codec: decoded.outer_codec }
+        : {}),
       dict_reset: decoded.dict_reset,
     };
     this.terminalHandlers.forEach((handler) => handler(push));
@@ -1407,21 +1450,25 @@ export class Bridge {
         serverRuntimeGeneration,
       });
       try {
-        ws.send(
-          JSON.stringify({
-            id,
-            method,
-            params,
-            ...(connectionId === null
-              ? {}
-              : {
-                  connection_id: connectionId,
-                  ...(serverRuntimeGeneration === null
-                    ? {}
-                    : { connection_generation: serverRuntimeGeneration }),
-                }),
-          }),
-        );
+        const json = JSON.stringify({
+          id,
+          method,
+          params,
+          ...(connectionId === null
+            ? {}
+            : {
+                connection_id: connectionId,
+                ...(serverRuntimeGeneration === null
+                  ? {}
+                  : { connection_generation: serverRuntimeGeneration }),
+              }),
+        });
+        const compressed =
+          this._transport === "p2p" &&
+          this._hello?.capabilities?.compressed_envelope === true
+            ? encodeCompressedEnvelopeSync(json)
+            : null;
+        ws.send(compressed ?? json);
       } catch {
         this.pending.delete(id);
         const failure: BridgeFailure = {

@@ -86,6 +86,9 @@ public static class Capability
     public const string TerminalStreamDeltaV2 = "terminal_stream_delta_v2";
     public const string TerminalStreamChunked = "terminal_stream_chunked";
     public const string TerminalBinaryFrames = "terminal_binary_frames";
+    public const string TerminalBinaryBrotli = "terminal_binary_brotli";
+    public const string TerminalBinaryZstd = "terminal_binary_zstd";
+    public const string CompressedEnvelope = "compressed_envelope";
     public const string TerminalStreamAdaptive = "terminal_stream_adaptive";
     public const string TerminalAttachHostTheme = "terminal_attach_host_theme";
 }
@@ -284,6 +287,18 @@ public sealed record BridgeCapabilities
     [JsonPropertyName("terminal_binary_frames")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TerminalBinaryFrames { get; init; }
+
+    [JsonPropertyName("terminal_binary_brotli")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalBinaryBrotli { get; init; }
+
+    [JsonPropertyName("terminal_binary_zstd")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalBinaryZstd { get; init; }
+
+    [JsonPropertyName("compressed_envelope")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CompressedEnvelope { get; init; }
 
     [JsonPropertyName("terminal_stream_adaptive")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

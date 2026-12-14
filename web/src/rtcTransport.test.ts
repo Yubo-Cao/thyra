@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import {
+  decodeCompressedEnvelope,
+  encodeCompressedEnvelope,
+} from "../../server/src/bridge/compressed-envelope";
+import {
   encodeRtcClose,
   encodeRtcMessage,
   RtcFrameDecoder,
@@ -354,5 +358,83 @@ describe("rtc bridge socket", () => {
     pc.connectionState = "failed";
     pc.onconnectionstatechange?.();
     expect(closes).toEqual([1006]);
+  });
+
+  test("handles bidirectional 0x03 compressed JSON envelopes over WebRTC P2P", async () => {
+    const { bridge, ws } = connectedBridge();
+    const owed = bridge.call("bridge.status");
+    const owedId = ws.lastCall().id;
+
+    const peer = new FakeSocket().open();
+    const sentRaw: Array<string | Uint8Array> = [];
+    (peer as unknown as { send: (d: string | Uint8Array) => void }).send = (
+      data,
+    ) => {
+      sentRaw.push(data);
+    };
+    bridge.adoptSocket(peer as unknown as WebSocket, "p2p");
+
+    // Server sends Zstd-compressed 0x03 hello over WebRTC.
+    const helloWire = encodeCompressedEnvelope(
+      JSON.stringify({
+        hello: true,
+        bridge_protocol_version: 2,
+        default_connection_id: "local",
+        capabilities: {
+          connection_id: true,
+          compressed_envelope: true,
+          terminal_binary_zstd: true,
+        },
+        padding: "x".repeat(200),
+      }),
+      new Set(["zstd", "deflate"]),
+    )!;
+    (peer.onmessage as unknown as (ev: { data: ArrayBuffer }) => void)({
+      data: helloWire.slice().buffer,
+    });
+    expect(bridge.hello?.capabilities.compressed_envelope).toBe(true);
+
+    // Client sends large RPC over WebRTC -> compressed synchronously as 0x03.
+    const bigPrompt =
+      "Analyze server/src/bridge/terminal-frame-stream.ts ".repeat(20);
+    const rpcPromise = bridge.call("terminal.input", {
+      terminal_id: "t1",
+      data: bigPrompt,
+    });
+    const lastSent = sentRaw[sentRaw.length - 1]!;
+    expect(lastSent).toBeInstanceOf(Uint8Array);
+    expect((lastSent as Uint8Array)[0]).toBe(3);
+    const decodedReq = JSON.parse(
+      decodeCompressedEnvelope(lastSent as Uint8Array),
+    ) as { id: string; method: string };
+    expect(decodedReq.method).toBe("terminal.input");
+
+    // Server replies with Zstd-compressed 0x03 envelope.
+    const replyWire = encodeCompressedEnvelope(
+      JSON.stringify({
+        id: decodedReq.id,
+        connection_id: "local",
+        result: { ok: true, echo: "ok ".repeat(80) },
+      }),
+      new Set(["zstd", "deflate"]),
+    )!;
+    (peer.onmessage as unknown as (ev: { data: ArrayBuffer }) => void)({
+      data: replyWire.slice().buffer,
+    });
+    expect(await rpcPromise).toMatchObject({ ok: true });
+
+    // Owed reply on retired WebSocket also decodes 0x03 compressed envelopes.
+    const owedWire = encodeCompressedEnvelope(
+      JSON.stringify({
+        id: owedId,
+        result: { clients: 2, pad: "a".repeat(200) },
+      }),
+      new Set(["zstd", "deflate"]),
+    )!;
+    (ws.onmessage as unknown as (ev: { data: ArrayBuffer }) => void)({
+      data: owedWire.slice().buffer,
+    });
+    expect(await owed).toMatchObject({ clients: 2 });
+    expect(ws.closedWith).toBe(1000);
   });
 });

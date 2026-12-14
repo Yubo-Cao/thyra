@@ -1,9 +1,15 @@
 import type { ByteFrame, FrameAck } from "../../../shared/protocol/generated";
-import type { Compression } from "./terminal-dict-lz";
+import {
+  BINARY_EXT_BROTLI,
+  BINARY_EXT_OUTER_MASK,
+  BINARY_EXT_ZSTD,
+} from "../../../shared/wireCodec";
+import type { Compression, OuterCodec } from "./terminal-dict-lz";
 
 export type BinaryFrame = Omit<ByteFrame, "bytes"> & {
   connection_id: string;
   compression: Compression;
+  outer_codec?: OuterCodec;
   dict_reset?: boolean;
   payload: Uint8Array;
 };
@@ -64,15 +70,25 @@ export function encodeBinaryFrame(frame: BinaryFrame): Uint8Array | null {
     t = Buffer.byteLength(term);
   const l = link === undefined ? 0 : Buffer.byteLength(link);
   if (Math.max(c, t, l) > 255) return null;
+  const outerExt =
+    frame.outer_codec === "br"
+      ? BINARY_EXT_BROTLI
+      : frame.outer_codec === "zstd"
+        ? BINARY_EXT_ZSTD
+        : 0;
+  // Standard Brotli/Zstd outer codecs replace raw-deflate (bit 0 of compression).
+  const compressionBits =
+    outerExt !== 0 ? frame.compression & 2 : frame.compression;
   const ext =
     (frame.mouse_reporting ? 1 : 0) |
     (link !== undefined ? 2 : 0) |
     (frame.dict_reset ? 4 : 0) |
-    (history !== undefined ? 8 : 0);
+    (history !== undefined ? 8 : 0) |
+    outerExt;
   const flags =
     (frame.full ? 1 : 0) |
     (frame.follow ? 2 : 0) |
-    (frame.compression << 2) |
+    (compressionBits << 2) |
     (seq !== undefined ? 16 : 0) |
     (base !== undefined ? 32 : 0) |
     (chunk !== undefined ? 64 : 0) |
@@ -151,11 +167,25 @@ export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame {
   if (r.byte() !== 1) throw new Error("Not a terminal frame");
   const flags = r.byte();
   const ext = flags & 128 ? r.byte() : 0;
-  if (ext & ~15) throw new Error("Unknown terminal frame extension");
+  if (ext & ~(15 | BINARY_EXT_OUTER_MASK))
+    throw new Error("Unknown terminal frame extension");
+  const outerBits = ext & BINARY_EXT_OUTER_MASK;
+  if (outerBits === BINARY_EXT_OUTER_MASK)
+    throw new Error("Invalid terminal outer codec combination");
+  const compression = ((flags >> 2) & 3) as Compression;
+  if (outerBits !== 0 && (compression & 1) !== 0)
+    throw new Error("Conflicting deflate and outer codec flags");
+  const outer_codec: OuterCodec | undefined =
+    outerBits === BINARY_EXT_BROTLI
+      ? "br"
+      : outerBits === BINARY_EXT_ZSTD
+        ? "zstd"
+        : undefined;
   const frame: BinaryFrame = {
     full: !!(flags & 1),
     follow: !!(flags & 2),
-    compression: ((flags >> 2) & 3) as Compression,
+    compression,
+    ...(outer_codec ? { outer_codec } : {}),
     mouse_reporting: !!(ext & 1),
     dict_reset: !!(ext & 4),
     width: r.u16(),

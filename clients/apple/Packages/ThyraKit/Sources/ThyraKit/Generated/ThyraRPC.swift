@@ -234,9 +234,12 @@ public enum ThyraRPC {
         public let `terminal_stream_delta_v2`: Bool?
         public let `terminal_stream_chunked`: Bool?
         public let `terminal_binary_frames`: Bool?
+        public let `terminal_binary_brotli`: Bool?
+        public let `terminal_binary_zstd`: Bool?
+        public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
@@ -251,6 +254,9 @@ public enum ThyraRPC {
             self.`terminal_stream_delta_v2` = `terminal_stream_delta_v2`
             self.`terminal_stream_chunked` = `terminal_stream_chunked`
             self.`terminal_binary_frames` = `terminal_binary_frames`
+            self.`terminal_binary_brotli` = `terminal_binary_brotli`
+            self.`terminal_binary_zstd` = `terminal_binary_zstd`
+            self.`compressed_envelope` = `compressed_envelope`
             self.`terminal_stream_adaptive` = `terminal_stream_adaptive`
             self.`terminal_attach_host_theme` = `terminal_attach_host_theme`
         }

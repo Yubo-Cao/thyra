@@ -218,7 +218,11 @@ public actor ThyraConnection {
         let originHeader = url.string
         url.scheme = scheme == "https" ? "wss" : "ws"
         url.path = "/ws"
-        url.queryItems = [.init(name: "client_session", value: nonce), .init(name: "events", value: "compact")]
+        url.queryItems = [
+            .init(name: "client_session", value: nonce),
+            .init(name: "events", value: "compact"),
+            .init(name: "enc", value: "br,deflate"),
+        ]
         guard let address = url.url else { throw Failure.invalidOrigin }
         // Go straight to the WebSocket upgrade. No HTTP discovery, DNS
         // preflight or speculative QUIC connection on the tailnet path.
@@ -435,7 +439,8 @@ public actor ThyraConnection {
         }
     }
 
-    static func decodeHello(_ data: Data) throws -> ThyraRPC.BridgeHello {
+    static func decodeHello(_ raw: Data) throws -> ThyraRPC.BridgeHello {
+        let data = raw.first == 3 ? try BinaryTerminalCodec.decodeEnvelope(raw) : raw
         do { return try JSONDecoder().decode(ThyraRPC.BridgeHello.self, from: data) }
         catch DecodingError.typeMismatch(_, let problem) where problem.codingPath.map(\.stringValue) == ["principal", "capabilities"] {
             // Older bridges used a dictionary for these informational principal flags.
@@ -618,7 +623,7 @@ public actor ThyraConnection {
         let id = UUID().uuidString
         let request = try ThyraRPC.RpcRequest(id: id, method: method.rawValue, params: convert(params),
                                               connection_id: context?.id, connection_generation: context?.generation)
-        let message = try Self.message(request)
+        let message = try Self.message(request, compress: hello?.capabilities.compressed_envelope == true)
         let (stream, result) = AsyncThrowingStream<Data, any Error>.makeStream()
         let interval = timeout ?? tracker.adaptiveRpcTimeout(options.timeout)
         let deadline = Task { [weak self] in
@@ -693,9 +698,19 @@ public actor ThyraConnection {
             receiveBinary(data)
             return
         }
+        let jsonData: Data
+        if data.first == 3 {
+            do { jsonData = try BinaryTerminalCodec.decodeEnvelope(data) }
+            catch {
+                _ = BridgeDiagnostics.report(error, operation: "compressed envelope")
+                return
+            }
+        } else {
+            jsonData = data
+        }
         let decoder = JSONDecoder()
         let incoming: Incoming
-        do { incoming = try decoder.decode(Incoming.self, from: data) }
+        do { incoming = try decoder.decode(Incoming.self, from: jsonData) }
         catch {
             _ = BridgeDiagnostics.report(error, operation: "server message")
             return
@@ -710,7 +725,7 @@ public actor ThyraConnection {
                 tracker.sample(entry.started.duration(to: now))
                 notifyQuality()
                 if let error = reply.error { complete(reply.id, .failure(error)) }
-                else { complete(reply.id, .success(data)) }
+                else { complete(reply.id, .success(jsonData)) }
             }
         case .push(let push):
             if case .controlMessage(let msg) = push, case .remoteMicControl(let control) = msg.control {
@@ -929,8 +944,12 @@ public actor ThyraConnection {
         retryTask = Task { [weak self] in _ = try? await self?.retryIfNeeded() }
     }
 
-    private static func message(_ value: some Encodable) throws -> URLSessionWebSocketTask.Message {
-        .string(String(decoding: try JSONEncoder().encode(value), as: UTF8.self))
+    private static func message(_ value: some Encodable, compress: Bool = false) throws -> URLSessionWebSocketTask.Message {
+        let json = try JSONEncoder().encode(value)
+        if compress, let envelope = BinaryTerminalCodec.encodeEnvelope(json) {
+            return .data(envelope)
+        }
+        return .string(String(decoding: json, as: UTF8.self))
     }
 
     private static func data(_ message: URLSessionWebSocketTask.Message) throws -> Data {

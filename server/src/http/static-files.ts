@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
+import {
+  brotliCompress,
+  constants as zlibConstants,
+  gzip,
+  zstdCompress,
+} from "node:zlib";
 import {
   archiveBuild,
   archivedAssetPath,
@@ -159,8 +164,10 @@ export async function readStaticText(
 const COMPRESSIBLE = /\.(?:js|mjs|css|html|json|map|svg|wasm|txt|ttf)$/;
 const MIN_COMPRESS_BYTES = 1024;
 const BROTLI_WINDOW_BITS = 24;
-type Encoding = "br" | "gzip";
+const ZSTD_STATIC_LEVEL = 15;
+type Encoding = "br" | "zstd" | "gzip";
 const brotliAsync = promisify(brotliCompress);
+const zstdAsync = promisify(zstdCompress);
 const gzipAsync = promisify(gzip);
 
 interface FileVersion {
@@ -194,6 +201,7 @@ export function negotiateEncoding(header: string | null): Encoding | null {
     return q !== undefined && q > 0;
   };
   if (accepted("br")) return "br";
+  if (accepted("zstd")) return "zstd";
   if (accepted("gzip")) return "gzip";
   return null;
 }
@@ -249,7 +257,15 @@ function encodedBody(
               },
             }),
           )
-        : new Uint8Array(await gzipAsync(raw, { level: 9 })),
+        : encoding === "zstd"
+          ? new Uint8Array(
+              await zstdAsync(raw, {
+                params: {
+                  [zlibConstants.ZSTD_c_compressionLevel]: ZSTD_STATIC_LEVEL,
+                },
+              }),
+            )
+          : new Uint8Array(await gzipAsync(raw, { level: 9 })),
     );
     body.catch(() => {
       if (fileVersions.get(filePath) === entry) delete entry.encoded[encoding];
