@@ -22,6 +22,7 @@ export function createConnectionHttpHandler(deps: {
     url: URL,
     req: Request,
     previewDirectory?: string,
+    input = false,
   ): Promise<Response> {
     if (route.kind === "error") {
       return connectionRoutingErrorResponse(route.error);
@@ -70,15 +71,20 @@ export function createConnectionHttpHandler(deps: {
           route.rawFile,
           req,
           previewDirectory,
+          input,
         );
       } else if (endpoint === "file-download") {
         try {
-          response = await connection.files.downloadWorkspaceFile({
-            workspace_id: url.searchParams.get("workspace_id"),
-            path: url.searchParams.get("path"),
-            scope: url.searchParams.get("scope"),
-            inline: url.searchParams.get("inline") === "1",
-          });
+          response = await connection.files.downloadWorkspaceFile(
+            {
+              workspace_id: url.searchParams.get("workspace_id"),
+              path: url.searchParams.get("path"),
+              scope: url.searchParams.get("scope"),
+              inline: url.searchParams.get("inline") === "1",
+              pane_id: url.searchParams.get("pane_id"),
+            },
+            input,
+          );
         } catch (error) {
           response = new Response((error as Error).message, { status: 400 });
         }

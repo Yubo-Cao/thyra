@@ -1,3 +1,7 @@
+import { fileTargets } from "./file-targets";
+import { sourceLocation } from "../../../shared/sourceLocation";
+import { FILE_WRITE_MAX_BYTES } from "./file-constants";
+import type { FileStat, SavedFile } from "../../../shared/protocol/generated";
 import { homedir } from "node:os";
 import { posix } from "node:path";
 import type { RawFileRoute } from "../connections/http-routing";
@@ -27,7 +31,6 @@ import {
   downloadLocalFile,
   listLocalFiles,
   readLocalFile,
-  resolveLocalFilePaths,
   uploadLocalFile,
   writeLocalFile,
 } from "./local-files";
@@ -38,7 +41,6 @@ import {
   listRemoteFiles,
   readRemoteFile,
   readRemoteHome,
-  resolveRemoteFilePaths,
   uploadRemoteFile,
   writeRemoteFile,
 } from "./remote-files";
@@ -88,6 +90,24 @@ export const FILE_UPLOAD_MAX_BYTES = 128 * 1024 * 1024;
 const MAX_FILE_RESOLUTION_CANDIDATES = 32;
 const MAX_FILE_RESOLUTION_PATH_LENGTH = 4096;
 
+// Serialize compare-and-replace across connections to the same host file.
+const pendingWrites = new Map<string, Promise<void>>();
+async function serializeWrite<T>(key: string, write: () => Promise<T>) {
+  const previous = pendingWrites.get(key);
+  let release!: () => void;
+  const current = new Promise<void>((done) => {
+    release = done;
+  });
+  pendingWrites.set(key, current);
+  try {
+    await previous;
+    return await write();
+  } finally {
+    release();
+    if (pendingWrites.get(key) === current) pendingWrites.delete(key);
+  }
+}
+
 export function createFileHandlers({
   herdr,
   sshHost,
@@ -130,26 +150,6 @@ export function createFileHandlers({
       : path;
   }
 
-  async function explorerRoot(
-    workspaceId: string,
-    workspace: any,
-  ): Promise<string> {
-    const checkoutPath = getCheckoutPath(workspace);
-    if (checkoutPath) return checkoutPath;
-    const paneResult = await herdr.call("pane.list");
-    const panes = Array.isArray((paneResult as any)?.panes)
-      ? (paneResult as any).panes
-      : [];
-    const pane =
-      panes.find((p: any) => p?.workspace_id === workspaceId && p?.focused) ??
-      panes.find((p: any) => p?.workspace_id === workspaceId);
-    return (
-      (typeof pane?.foreground_cwd === "string" && pane.foreground_cwd) ||
-      (typeof pane?.cwd === "string" && pane.cwd) ||
-      ""
-    );
-  }
-
   async function getWorkspace(workspaceId: string) {
     const result = await herdr.call("workspace.get", {
       workspace_id: workspaceId,
@@ -157,63 +157,102 @@ export function createFileHandlers({
     return (result as any)?.workspace ?? result;
   }
 
-  const previewRoots = new Map<
-    string,
-    {
-      expires: number;
-      result: Promise<Awaited<ReturnType<typeof workspaceDirectory>>>;
-    }
-  >();
-
-  async function workspaceDirectory(workspaceId: string) {
-    const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = await explorerRoot(workspaceId, workspace);
-    if (!checkoutPath) throw new Error("workspace has no directory path");
-    return { workspace, checkoutPath };
+  // Coalesce asset requests, but never reuse a completed lookup after a cd.
+  let pendingPanes: Promise<unknown> | undefined;
+  function filePanes() {
+    return (pendingPanes ??= herdr.call("pane.list").finally(() => {
+      pendingPanes = undefined;
+    }));
   }
 
-  // A page's assets re-use one workspace lookup, including when requests fan out.
-  function previewDirectory(workspaceId: string) {
-    const now = Date.now();
-    const cached = previewRoots.get(workspaceId);
-    if (cached && cached.expires > now) return cached.result;
-    if (previewRoots.size >= 32)
-      previewRoots.delete(previewRoots.keys().next().value!);
-    const result = workspaceDirectory(workspaceId);
-    previewRoots.set(workspaceId, { result, expires: now + 500 });
-    void result.catch(() => {
-      if (previewRoots.get(workspaceId)?.result === result)
-        previewRoots.delete(workspaceId);
-    });
-    return result;
-  }
-
-  async function fileTarget(params: Record<string, unknown>, method: string) {
+  async function fileSearch(
+    params: Record<string, unknown>,
+    method: string,
+    input: boolean,
+  ) {
     const workspaceId = optionalString(params, "workspace_id") ?? "";
     if (!workspaceId) throw new Error(`${method} requires workspace_id`);
-    const path =
-      params.scope === "filesystem"
-        ? await filesystemPath(params.path, sshHost())
-        : sanitizePreviewPath(params.path);
-    if (!path) throw new Error(`${method} requires path`);
-    const { workspace, checkoutPath } = await (params.inspector === true
-      ? previewDirectory(workspaceId)
-      : workspaceDirectory(workspaceId));
-    return { workspaceId, workspace, checkoutPath, path };
+    const workspace = await getWorkspace(workspaceId);
+    const paneId = optionalString(params, "pane_id");
+    let directories: string[] = [];
+    if (paneId) {
+      const result = (await filePanes()) as {
+        panes?: {
+          pane_id: string;
+          workspace_id: string;
+          foreground_cwd?: string;
+          cwd?: string;
+        }[];
+      };
+      const pane = result.panes?.find(
+        (p) => p.pane_id === paneId && p.workspace_id === workspaceId,
+      );
+      if (!pane) throw new Error("pane is not in workspace");
+      directories = [pane.foreground_cwd, pane.cwd].filter(
+        (v): v is string => !!v && posix.isAbsolute(v),
+      );
+    }
+    const checkout = getCheckoutPath(workspace);
+    const filesystem = params.scope === "filesystem";
+    const host = sshHost();
+    const checkoutPath =
+      checkout || (input && directories[0]) || (filesystem ? "/" : "");
+    if (!checkoutPath) throw new Error("workspace has no directory path");
+    return {
+      workspace,
+      workspaceId,
+      checkoutPath,
+      filesystem,
+      host,
+      paneId,
+      async path(value: unknown) {
+        if (filesystem) return filesystemPath(value, host);
+        const path = sanitizePreviewPath(value);
+        return isHomeRelativePath(path)
+          ? expandHomePath(path, await hostHome(host))
+          : path;
+      },
+      find: (paths: string[], create = false) =>
+        fileTargets({
+          paths,
+          create,
+          checkout,
+          directories,
+          filesystem,
+          host,
+          widen: input,
+          shQuote,
+          runProcessWithCodeTimeout,
+        }),
+    };
   }
 
-  async function downloadTarget(params: Record<string, unknown>, raw = false) {
-    const workspaceId = optionalString(params, "workspace_id") ?? "";
-    if (!workspaceId) throw new Error("file.download requires workspace_id");
-    const path =
-      params.scope === "filesystem"
-        ? await filesystemPath(params.path, sshHost())
-        : sanitizeExplorerPath(params.path);
-    if (!path) throw new Error("file.download requires path");
-    const { checkoutPath } = await (raw
-      ? previewDirectory(workspaceId)
-      : workspaceDirectory(workspaceId));
-    return { checkoutPath, path };
+  async function fileTarget(
+    params: Record<string, unknown>,
+    method: string,
+    input = false,
+  ) {
+    const search = await fileSearch(params, method, input);
+    const path = await search.path(
+      method === "file.list" && !params.path
+        ? search.checkoutPath
+        : params.path,
+    );
+    if (!path) throw new Error(`${method} requires path`);
+    const [target] = await search.find([path], method === "file.write");
+    if (!target) throw new Error("file unavailable or outside the workspace");
+    const { root, ...metadata } = target;
+    const info: FileStat = {
+      ...metadata,
+      workspace_id: search.workspaceId,
+      path: search.paneId || search.filesystem ? target.absolute_path : path,
+      writable: input && metadata.writable,
+    };
+    return { ...search, root, info };
+  }
+
+  async function statFile(params: Record<string, unknown>, input = false) {
+    return (await fileTarget(params, "file.stat", input)).info;
   }
 
   /**
@@ -230,12 +269,17 @@ export function createFileHandlers({
     const workspaceId = optionalString(params, "workspace_id") ?? "";
     if (!workspaceId) throw new Error(`${method} requires workspace_id`);
     const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = await explorerRoot(workspaceId, workspace);
+    const checkoutPath = getCheckoutPath(workspace);
     if (!checkoutPath) throw new Error("workspace has no directory path");
     if (params.scope !== "filesystem") {
       const path = sanitizeExplorerPath(params[pathKey]);
       if (!path && pathKey === "path")
         throw new Error(`${method} requires path`);
+      const parent = pathKey === "directory" ? path : posix.dirname(path);
+      await fileTarget(
+        { workspace_id: workspaceId, path: parent || "." },
+        method,
+      );
       return { workspaceId, rootPath: checkoutPath, path, filesystem: false };
     }
     const absolute = await filesystemPath(params[pathKey], sshHost());
@@ -257,10 +301,7 @@ export function createFileHandlers({
     const workspaceId = optionalString(params, "workspace_id") ?? "";
     if (!workspaceId) throw new Error(`${method} requires workspace_id`);
     const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = (await explorerRoot(workspaceId, workspace)).replace(
-      /(.)\/+$/,
-      "$1",
-    );
+    const checkoutPath = getCheckoutPath(workspace).replace(/(.)\/+$/, "$1");
     if (!checkoutPath) throw new Error("workspace has no directory path");
     const host = sshHost();
     const filesystem = params.scope === "filesystem";
@@ -283,6 +324,7 @@ export function createFileHandlers({
         const relative = sanitizeExplorerPath(value);
         if (!relative && !allowRoot) throw new Error(`${method} requires path`);
         if (!relative) return checkoutPath;
+        await fileTarget({ workspace_id: workspaceId, path: relative }, method);
         return `${checkoutPath === "/" ? "" : checkoutPath}/${relative}`;
       },
       toScope(path: string) {
@@ -295,8 +337,10 @@ export function createFileHandlers({
   }
 
   async function thumbnailFile(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.thumbnail");
-    const path = await scope.toHost(params.path);
+    if (params.scope !== "filesystem") sanitizeExplorerPath(params.path);
+    const scope = await fileTarget(params, "file.thumbnail").catch(() => null);
+    if (!scope) return new Response(null, { status: 204 });
+    const path = scope.info.absolute_path;
     const bytes = thumbnailKind(path)
       ? await thumbnails.thumbnail({
           host: scope.host,
@@ -527,18 +571,23 @@ export function createFileHandlers({
     return `${root.replace(/\/+$/, "")}/${name}`;
   }
 
-  async function listFiles(params: Record<string, unknown>) {
-    const workspaceId = optionalString(params, "workspace_id") ?? "";
-    if (!workspaceId) throw new Error("file.list requires workspace_id");
-    const { workspace, checkoutPath } = await (params.preview === true
-      ? previewDirectory(workspaceId)
-      : workspaceDirectory(workspaceId));
-    const filesystem = params.scope === "filesystem";
-    const host = sshHost();
-    const rootPath = filesystem
-      ? await filesystemPath(params.path || checkoutPath, host)
-      : checkoutPath;
-    const relativePath = filesystem ? "" : sanitizeExplorerPath(params.path);
+  async function listFiles(params: Record<string, unknown>, input = false) {
+    const {
+      workspace,
+      workspaceId,
+      checkoutPath,
+      filesystem,
+      host,
+      info,
+      root,
+      paneId,
+    } = await fileTarget(params, "file.list", input);
+    const absolute =
+      filesystem || !!paneId || (info.path.startsWith("/") && !!params.path);
+    const rootPath = absolute ? info.absolute_path : root;
+    const relativePath = absolute
+      ? ""
+      : posix.relative(root, info.absolute_path);
     const showHidden = params.show_hidden === true;
     const list = host
       ? await listRemoteFiles({
@@ -564,7 +613,8 @@ export function createFileHandlers({
         );
       }
     }
-    if (filesystem) {
+    if (absolute) {
+      list.path = info.absolute_path;
       const directory = list.root.replace(/\\/g, "/").replace(/\/+$/, "");
       list.entries = list.entries.map((entry) => ({
         ...entry,
@@ -580,92 +630,88 @@ export function createFileHandlers({
     };
   }
 
-  async function readFile(params: Record<string, unknown>) {
-    const { workspaceId, workspace, checkoutPath, path } = await fileTarget(
-      params,
-      "file.read",
-    );
-    const host = sshHost();
+  async function readFile(params: Record<string, unknown>, input = false) {
+    const { workspace, checkoutPath, info, root, host, paneId, filesystem } =
+      await fileTarget(params, "file.read", input);
     const preview = host
       ? await readRemoteFile({
           host,
-          rootPath: checkoutPath,
-          requestedPath: path,
+          rootPath: root,
+          requestedPath: info.absolute_path,
           preview: params.inspector === true,
           runProcessWithCodeTimeout,
           shQuote,
         })
-      : await readLocalFile(checkoutPath, path);
+      : await readLocalFile(root, info.absolute_path, info.etag);
     return {
       ...preview,
+      ...info,
       ...(params.inspector === true && preview.type === "directory"
         ? {
-            listing: await listFiles({
-              ...params,
-              preview: true,
-              show_hidden: true,
-            }),
+            listing: await listFiles(
+              { ...params, preview: true, show_hidden: true },
+              input,
+            ),
           }
         : {}),
-      workspace_id: workspaceId,
+      scope: filesystem ? ("filesystem" as const) : ("workspace" as const),
+      pane_id: paneId,
+      editable:
+        info.writable &&
+        !preview.binary &&
+        !preview.truncated &&
+        preview.text != null &&
+        info.size <= FILE_WRITE_MAX_BYTES,
+      resource_revision: Bun.hash.crc32(info.etag),
       repo_name: workspace?.worktree?.repo_name ?? workspace?.label ?? "",
       checkout_path: checkoutPath,
     };
   }
 
-  async function resolveFiles(params: Record<string, unknown>) {
-    const workspaceId = optionalString(params, "workspace_id") ?? "";
-    if (!workspaceId) throw new Error("file.resolve requires workspace_id");
-    const rawPaths = Array.isArray(params.paths) ? params.paths : [];
+  async function resolveFiles(params: Record<string, unknown>, input = false) {
+    const search = await fileSearch(params, "file.resolve", input);
+    const raw = Array.isArray(params.paths) ? params.paths : [];
     const candidates: FileResolution[] = [];
     const seen = new Set<string>();
-    for (const value of rawPaths.slice(0, MAX_FILE_RESOLUTION_CANDIDATES)) {
+    for (const value of raw.slice(0, MAX_FILE_RESOLUTION_CANDIDATES)) {
       if (typeof value !== "string") continue;
       const candidate = value.trim();
       if (
         !candidate ||
         candidate.length > MAX_FILE_RESOLUTION_PATH_LENGTH ||
         seen.has(candidate)
-      ) {
+      )
         continue;
-      }
+      seen.add(candidate);
       try {
-        const sanitized = sanitizePreviewPath(candidate);
-        const path = sanitized.startsWith("/")
-          ? sanitized
-          : sanitized
-              .split("/")
-              .filter((part) => part && part !== ".")
-              .join("/");
-        if (!path) continue;
-        candidates.push({ candidate, path });
-        seen.add(candidate);
+        const { path, ...location } = sourceLocation(candidate);
+        const normalized = await search.path(path);
+        if (normalized)
+          candidates.push({
+            candidate,
+            path: posix.normalize(normalized),
+            ...location,
+          });
       } catch {
-        // Invalid candidates are unresolved rather than failing the whole batch.
+        /* Malformed tokens in terminal output are not links. */
       }
     }
-    if (candidates.length === 0) {
-      return { workspace_id: workspaceId, files: [] };
-    }
-    const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = await explorerRoot(workspaceId, workspace);
-    if (!checkoutPath) throw new Error("workspace has no directory path");
-    const paths = Array.from(new Set(candidates.map((entry) => entry.path)));
-    const host = sshHost();
-    const existing = host
-      ? await resolveRemoteFilePaths({
-          host,
-          rootPath: checkoutPath,
-          requestedPaths: paths,
-          runProcessWithCodeTimeout,
-          shQuote,
-        })
-      : await resolveLocalFilePaths(checkoutPath, paths);
-    const existingPaths = new Set(existing);
+    const targets = await search.find(candidates.map((c) => c.path));
     return {
-      workspace_id: workspaceId,
-      checkout_path: checkoutPath,
-      files: candidates.filter((entry) => existingPaths.has(entry.path)),
+      workspace_id: search.workspaceId,
+      checkout_path: search.checkoutPath,
+      files: candidates.flatMap((entry, i) => {
+        const target = targets[i];
+        return target
+          ? [
+              {
+                ...entry,
+                absolute_path: target.absolute_path,
+                type: target.type,
+              },
+            ]
+          : [];
+      }),
     };
   }
 
@@ -673,22 +719,25 @@ export function createFileHandlers({
     route: RawFileRoute,
     request: Request,
     directory?: string,
+    input = false,
   ) {
-    const { checkoutPath, path } = await downloadTarget(
+    const target = await fileTarget(
       {
         workspace_id: route.workspaceId,
         path: route.path,
         scope: route.scope,
+        pane_id:
+          route.paneId ?? new URL(request.url).searchParams.get("pane_id"),
       },
-      true,
-    );
+      "file.raw",
+      input,
+    ).catch(() => null);
+    if (!target) return new Response("File unavailable", { status: 404 });
     const root =
-      route.scope === "workspace"
-        ? checkoutPath
-        : directory || splitFilesystemPath(path).parent;
+      route.scope === "filesystem" && directory ? directory : target.root;
     return rawWorkspaceResponse({
       root,
-      path: route.scope === "workspace" ? path : posix.relative(root, path),
+      path: posix.relative(root, target.info.absolute_path),
       request,
       grant: !!directory || route.grant !== "-",
       host: sshHost(),
@@ -697,8 +746,21 @@ export function createFileHandlers({
     });
   }
 
-  async function downloadFile(params: Record<string, unknown>) {
-    const { checkoutPath, path } = await downloadTarget(params);
+  async function downloadFile(params: Record<string, unknown>, input = false) {
+    const target = await fileTarget(params, "file.download", input).catch(
+      (e) => {
+        if (
+          params.inline === true &&
+          typeof params.path === "string" &&
+          isHtmlPath(params.path)
+        )
+          return null;
+        throw e;
+      },
+    );
+    if (!target) return new Response("Unable to render HTML", { status: 400 });
+    const { root: checkoutPath, info } = target;
+    const path = posix.relative(checkoutPath, info.absolute_path) || ".";
     const host = sshHost();
     if (params.inline === true && isHtmlPath(path)) {
       const headers = {
@@ -739,11 +801,11 @@ export function createFileHandlers({
       ? await downloadRemoteFile({
           host,
           rootPath: checkoutPath,
-          requestedPath: path,
+          requestedPath: info.absolute_path,
           runProcessWithCodeTimeout,
           shQuote,
         })
-      : await downloadLocalFile(checkoutPath, path);
+      : await downloadLocalFile(checkoutPath, info.absolute_path, info.etag);
     const inlineMime =
       params.inline === true ? inlinePreviewMimeForPath(download.path) : null;
     const headers: Record<string, string> = {
@@ -752,7 +814,8 @@ export function createFileHandlers({
       "content-disposition": inlineMime
         ? inlineContentDisposition(download.filename)
         : downloadContentDisposition(download.filename),
-      "x-file-path": encodeURIComponent(download.path),
+      "x-file-path": encodeURIComponent(info.path),
+      etag: `"${info.etag}"`,
     };
     if (inlineMime) {
       headers["cache-control"] = "private, no-store";
@@ -880,42 +943,48 @@ export function createFileHandlers({
     };
   }
 
-  async function writeFile(params: Record<string, unknown>) {
-    const workspaceId = optionalString(params, "workspace_id") ?? "";
-    if (!workspaceId) throw new Error("file.write requires workspace_id");
-    const absolute = params.scope === "filesystem";
-    const path = absolute
-      ? sanitizeFilesystemPath(params.path)
-      : sanitizeExplorerPath(params.path);
-    if (!path) throw new Error("file.write requires path");
-    if (typeof params.content !== "string") {
-      throw new Error("file.write requires string content");
-    }
-    const expectedMtimeMs =
-      typeof params.expected_mtime_ms === "number" &&
-      Number.isFinite(params.expected_mtime_ms)
-        ? params.expected_mtime_ms
-        : undefined;
-    const options = { absolute, expectedMtimeMs, force: params.force === true };
+  async function writeFile(params: Record<string, unknown>, input = false) {
+    if (!input) throw new Error("file.write requires input rights");
+    const { info, root, host, checkoutPath, filesystem } = await fileTarget(
+      params,
+      "file.write",
+      input,
+    );
+    if (
+      typeof params.content !== "string" ||
+      typeof params.expected_etag !== "string"
+    )
+      throw new Error("file.write requires content and expected_etag");
+    const options = {
+      absolute: true,
+      expectedEtag: params.expected_etag,
+      force: params.force === true,
+      canonical: true,
+    };
     const body = Buffer.from(params.content, "utf8");
-    const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = await explorerRoot(workspaceId, workspace);
-    if (!checkoutPath) throw new Error("workspace has no directory path");
-    const host = sshHost();
-    const written = host
-      ? await writeRemoteFile({
-          host,
-          rootPath: checkoutPath,
-          requestedPath: path,
-          body,
-          options,
-          shQuote,
-        })
-      : await writeLocalFile(checkoutPath, path, body, options);
-    return {
+    const written = await serializeWrite(
+      JSON.stringify([host, info.absolute_path]),
+      () =>
+        host
+          ? writeRemoteFile({
+              host,
+              rootPath: root,
+              requestedPath: info.absolute_path,
+              body,
+              options,
+              shQuote,
+            })
+          : writeLocalFile(root, info.absolute_path, body, options),
+    );
+    const saved: SavedFile = {
+      ...info,
       ...written,
-      ...(absolute ? { scope: "filesystem" as const } : {}),
-      workspace_id: workspaceId,
+      path: info.path,
+      etag: written.etag!,
+    };
+    return {
+      ...saved,
+      ...(filesystem ? { scope: "filesystem" as const } : {}),
       checkout_path: checkoutPath,
     };
   }
@@ -1042,6 +1111,7 @@ export function createFileHandlers({
     uploadWorkspaceFile: uploadFile,
     deleteWorkspaceFile: deleteFile,
     writeWorkspaceFile: writeFile,
+    statWorkspaceFile: statFile,
     createWorkspaceEntry: createEntry,
     readGitDiffSummary,
     readGitDiffFile,

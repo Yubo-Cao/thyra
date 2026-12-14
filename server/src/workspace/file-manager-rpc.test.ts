@@ -68,6 +68,8 @@ test("workspace-scope file-manager calls cannot leave the checkout", async () =>
   const { fileRpc } = handlers();
   const call = (method: string, params: Record<string, unknown>) =>
     fileRpc[method]!({ workspace_id: "w1", ...params });
+  // With canonical target checks the archive must exist to test its destination.
+  await writeFile(join(workspace, "a.zip"), "");
   for (const path of traversals) {
     for (const [method, params] of [
       ["file.rename", { path, name: "x" }],
@@ -200,9 +202,9 @@ test("thumbnails come from the bridge codec and the disk cache", async () => {
     new Uint8Array(await response.arrayBuffer()),
   ).metadata();
   expect(meta).toEqual({ width: 128, height: 85, format: "webp" });
-  // Cached by path, mtime and size: deleting the source keeps serving it.
+  // Even a cache hit must still have a source inside the current grant.
   await rm(join(workspace, "src/photo.png"));
-  expect((await thumbnailWorkspaceFile(params)).status).toBe(200);
+  expect((await thumbnailWorkspaceFile(params)).status).toBe(204);
   expect((await thumbnailWorkspaceFile({ ...params, mtime: "2" })).status).toBe(
     204,
   );

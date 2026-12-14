@@ -40,6 +40,7 @@ export type FileUploadResult = {
 };
 
 export type FileWriteResult = {
+  etag?: string;
   path: string;
   size: number;
   mtime_ms: number;
@@ -47,6 +48,8 @@ export type FileWriteResult = {
 };
 
 export type FileWriteOptions = {
+  expectedEtag?: string;
+  canonical?: boolean;
   /** Reject the write unless the file still has this modification time. */
   expectedMtimeMs?: number;
   /** Overwrite regardless of `expectedMtimeMs`. */

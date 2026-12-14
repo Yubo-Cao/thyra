@@ -15,6 +15,8 @@ import type {
   EndpointWelcome,
   FileExplorerList,
   FilePreview,
+  FileStat,
+  SavedFile,
   FrameAck,
   HostTheme,
   Integer,
@@ -52,6 +54,7 @@ export type DeviceHints = {
   standalone?: boolean;
 };
 type FileLocation = {
+  pane_id?: string;
   workspace_id: string;
   path: string;
   scope?: "filesystem" | "workspace";
@@ -508,6 +511,7 @@ export interface Methods {
       workspace_id: string;
       path?: string;
       scope?: "filesystem" | "workspace";
+      pane_id?: string;
       show_hidden?: boolean;
       preview?: boolean;
     };
@@ -520,11 +524,41 @@ export interface Methods {
     params: FileLocation & { inspector?: boolean };
     result: FilePreview;
   };
+  /** Inspect the current file version without downloading its contents.
+   * @throws The requested path is unavailable.
+   */
+  "file.stat": {
+    params: FileLocation;
+    result: FileStat;
+  };
+  /** Save UTF-8 text with an optimistic version check.
+   * @throws file_conflict includes current_etag when the target still exists.
+   */
+  "file.write": {
+    params: FileLocation & {
+      content: string;
+      expected_etag: string;
+      force?: boolean;
+    };
+    result: SavedFile;
+  };
+  /** Store a bounded PNG or JPEG on the pane host.
+   * @throws Invalid image, missing pane or denied input.
+   */
+  "pane.attach_image": {
+    params: PaneId & { image_base64: string };
+    result: { path: string };
+  };
   /** Resolve candidate paths from terminal output to existing files.
    * @throws The workspace directory is unavailable.
    */
   "file.resolve": {
-    params: { workspace_id: string; paths: string[] };
+    params: {
+      workspace_id: string;
+      paths: string[];
+      pane_id?: string;
+      scope?: "workspace" | "filesystem";
+    };
     result: {
       workspace_id: string;
       checkout_path?: string;

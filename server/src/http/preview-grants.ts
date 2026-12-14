@@ -45,6 +45,7 @@ export function createPreviewGrants(
         grant.raw.workspaceId !== raw.workspaceId ||
         grant.raw.generation !== raw.generation ||
         grant.raw.scope !== raw.scope ||
+        grant.raw.paneId !== raw.paneId ||
         (raw.scope === "filesystem" && !raw.path.startsWith(grant.directory))
       )
         return null;

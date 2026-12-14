@@ -64,6 +64,9 @@ public static class RpcMethod
     public const string CollaborationRelease = "collaboration.release";
     public const string FileList = "file.list";
     public const string FileRead = "file.read";
+    public const string FileStat = "file.stat";
+    public const string FileWrite = "file.write";
+    public const string PaneAttachImage = "pane.attach_image";
     public const string FileResolve = "file.resolve";
 }
 
@@ -1199,6 +1202,87 @@ public sealed record FilePreview
     [JsonPropertyName("resource_revision")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? ResourceRevision { get; init; }
+
+    [JsonPropertyName("absolute_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AbsolutePath { get; init; }
+
+    [JsonPropertyName("etag")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Etag { get; init; }
+
+    [JsonPropertyName("editable")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Editable { get; init; }
+
+    [JsonPropertyName("writable")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Writable { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+
+    [JsonPropertyName("scope")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scope { get; init; }
+}
+
+public sealed record FileStat
+{
+    [JsonPropertyName("workspace_id")]
+    public required string WorkspaceId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("absolute_path")]
+    public required string AbsolutePath { get; init; }
+
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("size")]
+    public required long Size { get; init; }
+
+    [JsonPropertyName("mtime_ms")]
+    public required double MtimeMs { get; init; }
+
+    [JsonPropertyName("etag")]
+    public required string Etag { get; init; }
+
+    [JsonPropertyName("writable")]
+    public required bool Writable { get; init; }
+}
+
+public sealed record SavedFile
+{
+    [JsonPropertyName("workspace_id")]
+    public required string WorkspaceId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("absolute_path")]
+    public required string AbsolutePath { get; init; }
+
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("size")]
+    public required long Size { get; init; }
+
+    [JsonPropertyName("mtime_ms")]
+    public required double MtimeMs { get; init; }
+
+    [JsonPropertyName("etag")]
+    public required string Etag { get; init; }
+
+    [JsonPropertyName("writable")]
+    public required bool Writable { get; init; }
+
+    [JsonPropertyName("created")]
+    public required bool Created { get; init; }
 }
 
 public sealed record CollaborationParticipant
@@ -1526,6 +1610,14 @@ public sealed record RpcSuccess
 
 public sealed record RpcError
 {
+    [JsonPropertyName("code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Code { get; init; }
+
+    [JsonPropertyName("current_etag")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CurrentEtag { get; init; }
+
     [JsonPropertyName("message")]
     public required string Message { get; init; }
 }
@@ -2127,6 +2219,30 @@ public sealed record TerminalHistoryData
 
 public sealed record ResolvedWorkspaceFile
 {
+    [JsonPropertyName("absolute_path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AbsolutePath { get; init; }
+
+    [JsonPropertyName("type")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("line")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Line { get; init; }
+
+    [JsonPropertyName("col")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Col { get; init; }
+
+    [JsonPropertyName("end_line")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? EndLine { get; init; }
+
+    [JsonPropertyName("end_col")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? EndCol { get; init; }
+
     [JsonPropertyName("candidate")]
     public required string Candidate { get; init; }
 
@@ -3918,6 +4034,10 @@ public sealed record FileListParams
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Scope { get; init; }
 
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+
     [JsonPropertyName("show_hidden")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? ShowHidden { get; init; }
@@ -3933,6 +4053,10 @@ public sealed record FileReadParams
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Inspector { get; init; }
 
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+
     [JsonPropertyName("workspace_id")]
     public required string WorkspaceId { get; init; }
 
@@ -3944,6 +4068,65 @@ public sealed record FileReadParams
     public string? Scope { get; init; }
 }
 
+public sealed record FileStatParams
+{
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+
+    [JsonPropertyName("workspace_id")]
+    public required string WorkspaceId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("scope")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scope { get; init; }
+}
+
+public sealed record FileWriteParams
+{
+    [JsonPropertyName("content")]
+    public required string Content { get; init; }
+
+    [JsonPropertyName("expected_etag")]
+    public required string ExpectedEtag { get; init; }
+
+    [JsonPropertyName("force")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Force { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+
+    [JsonPropertyName("workspace_id")]
+    public required string WorkspaceId { get; init; }
+
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("scope")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scope { get; init; }
+}
+
+public sealed record PaneAttachImageParams
+{
+    [JsonPropertyName("image_base64")]
+    public required string ImageBase64 { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+}
+
+public sealed record PaneAttachImageResult
+{
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+}
+
 public sealed record FileResolveParams
 {
     [JsonPropertyName("workspace_id")]
@@ -3951,6 +4134,14 @@ public sealed record FileResolveParams
 
     [JsonPropertyName("paths")]
     public required IReadOnlyList<string> Paths { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+
+    [JsonPropertyName("scope")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Scope { get; init; }
 }
 
 public sealed record FileResolveResult

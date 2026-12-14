@@ -56,6 +56,7 @@ export type AuthenticatedRoute = {
   identityPeer: string | null | undefined;
   /** Public listener: no identity device cookie (it is not `__Host-`). */
   publicListener: boolean;
+  fileInput?: boolean;
   previewDirectory?: string;
 };
 
@@ -80,6 +81,7 @@ export function createAuthenticatedRouter(
       url: URL,
       req: Request,
       previewDirectory?: string,
+      fileInput?: boolean,
     ) => Promise<Response>;
   } & ReturnType<typeof createUpdateHandlers> &
     ReturnType<typeof createHerdrSetupHandlers>,
@@ -359,6 +361,7 @@ export function createAuthenticatedRouter(
         url,
         req,
         route.previewDirectory,
+        route.fileInput,
       );
     }
     // Everything else: serve the built frontend (embedded or on-disk).

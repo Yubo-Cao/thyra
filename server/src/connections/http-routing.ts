@@ -94,6 +94,7 @@ export type ParsedConnectionHttpRoute =
     };
 
 export type RawFileRoute = {
+  paneId?: string;
   generation: string;
   workspaceId: string;
   scope: "workspace" | "filesystem";
@@ -102,8 +103,11 @@ export type RawFileRoute = {
 };
 
 function parseRawFile(suffix: string): RawFileRoute | undefined {
-  const [, , , generation, workspace, scope, grant, ...encoded] =
+  const [, , , generation, workspace, segment, grant, ...encoded] =
     suffix.split("/");
+  // Encode a pane anchor in the scope segment so relative HTML assets retain it.
+  const anchored = segment?.startsWith("pane-");
+  const scope = anchored ? "workspace" : segment;
   if (
     !/^(?:-|0|[1-9]\d*)$/.test(generation ?? "") ||
     !workspace ||
@@ -124,11 +128,13 @@ function parseRawFile(suffix: string): RawFileRoute | undefined {
     return {
       generation,
       workspaceId: decodeURIComponent(workspace),
+      ...(anchored ? { paneId: decodeURIComponent(segment.slice(5)) } : {}),
       scope,
       grant,
       path:
-        (scope === "filesystem" && !/^[a-z]:$/i.test(parts[0]) ? "/" : "") +
-        parts.join("/"),
+        ((scope === "filesystem" || anchored) && !/^[a-z]:$/i.test(parts[0])
+          ? "/"
+          : "") + parts.join("/"),
     };
   } catch {
     return;

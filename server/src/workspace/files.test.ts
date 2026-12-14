@@ -15,7 +15,7 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>) {
 }
 
 describe("workspace file handlers", () => {
-  test("falls back to focused pane cwd when workspace has no checkout path", async () => {
+  test("requires the named input pane when workspace has no checkout path", async () => {
     await withTempDir(async (root) => {
       await mkdir(join(root, "src"));
       await writeFile(join(root, "README.md"), "hello");
@@ -32,6 +32,7 @@ describe("workspace file handlers", () => {
                 panes: [
                   {
                     workspace_id: "w1",
+                    pane_id: "w1:p1",
                     focused: true,
                     foreground_cwd: root,
                   },
@@ -50,7 +51,10 @@ describe("workspace file handlers", () => {
         shQuote,
       });
 
-      const list = await handlers.listWorkspaceFiles({ workspace_id: "w1" });
+      const list = await handlers.listWorkspaceFiles(
+        { workspace_id: "w1", pane_id: "w1:p1" },
+        true,
+      );
       expect(list).toMatchObject({
         workspace_id: "w1",
         repo_name: "Repo",
@@ -257,13 +261,10 @@ test("an upload over the size limit is refused before its body is read", async (
     const handlers = createFileHandlers({
       herdr: {
         call: async (method: string) => {
+          // Uploads without a named pane can only use the checkout root.
           if (method === "workspace.get")
-            return { workspace: { workspace_id: "w1", label: "Repo" } };
-          if (method === "pane.list")
             return {
-              panes: [
-                { workspace_id: "w1", focused: true, foreground_cwd: root },
-              ],
+              workspace: { workspace_id: "w1", label: "Repo", cwd: root },
             };
           throw new Error(`unexpected call ${method}`);
         },

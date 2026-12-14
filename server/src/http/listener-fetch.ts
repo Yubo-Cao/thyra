@@ -1,3 +1,4 @@
+import { canUsePaneDirectory } from "../authz/authorize";
 import type { Server } from "bun";
 import { isHtmlPath } from "../../../shared/filePreview";
 import { createPreviewGrants } from "./preview-grants";
@@ -187,6 +188,12 @@ export function createListenerFetch(deps: {
     },
     principal: Principal | null,
   ): Promise<Response | null> {
+    if (
+      ["workspace_id", "scope", "pane_id"].some(
+        (name) => url.searchParams.getAll(name).length > 1,
+      )
+    )
+      return new Response("ambiguous target", { status: 400 });
     const decision = await authorizeHttp({
       route: route.routeId,
       principal,
@@ -195,6 +202,7 @@ export function createListenerFetch(deps: {
         ? new URLSearchParams({
             workspace_id: route.raw.workspaceId,
             scope: route.raw.scope,
+            pane_id: route.raw.paneId ?? url.searchParams.get("pane_id") ?? "",
           })
         : url.searchParams,
       deps: authzDeps,
@@ -410,6 +418,13 @@ export function createListenerFetch(deps: {
     if (redirect) return withSessionCookie(redirect, auth.setCookie);
     return withSessionCookie(
       await routeAuthenticated(req, server, {
+        fileInput: canUsePaneDirectory(
+          authzDeps,
+          principal,
+          route.connectionId,
+          route.raw?.workspaceId ?? url.searchParams.get("workspace_id") ?? "",
+          route.raw?.paneId ?? url.searchParams.get("pane_id"),
+        ),
         previewDirectory: grant?.directory,
         url,
         requestPathname,
@@ -561,6 +576,13 @@ export function createListenerFetch(deps: {
     if (redirect) return withSessionCookie(redirect, auth.setCookie);
     return withSessionCookie(
       await routeAuthenticated(req, server, {
+        fileInput: canUsePaneDirectory(
+          authzDeps,
+          principal,
+          route.connectionId,
+          route.raw?.workspaceId ?? url.searchParams.get("workspace_id") ?? "",
+          route.raw?.paneId ?? url.searchParams.get("pane_id"),
+        ),
         previewDirectory: grant?.directory,
         url,
         requestPathname,

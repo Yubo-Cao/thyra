@@ -82,6 +82,8 @@ const RPC_MATRIX: Record<string, string> = {
   "file.tools": "admin owner editor viewer guest",
   "file.read": "admin owner editor viewer guest",
   "file.resolve": "admin owner editor viewer guest",
+  "file.stat": "admin owner editor viewer guest",
+  "pane.attach_image": "admin owner editor",
   "file.write": "admin owner editor",
   "git.diff_file": "admin owner editor viewer guest",
   "git.diff_summary": "admin owner editor viewer guest",
@@ -336,6 +338,7 @@ const request = (
 describe("authorize", () => {
   test("host-wide file scopes need an admin", async () => {
     for (const method of [
+      "file.stat",
       "file.read",
       "file.list",
       "file.write",
