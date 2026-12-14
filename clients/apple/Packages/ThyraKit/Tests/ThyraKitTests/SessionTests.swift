@@ -248,7 +248,7 @@ extension SessionTests {
         #expect(await session.resolveLink(row: 0, column: 1)?.url == "https://example.invalid")
         #expect(await session.resolveFile("main.swift") == "/root/main.swift")
         #expect(try await session.uploadImage(Data([1,2,3]), to: "p") == "/tmp/test.png")
-        let files = try await WorkspaceFiles(connection: connection, scope: connection.context(), workspace: "w", pane: "p")
+        let files = try await WorkspaceFiles(connection: connection, scope: connection.context(), workspace: "w", currentPane: { "p" })
         let stat = try await files.stat("/root/main.swift")
         do {
             _ = try await files.write(stat.path, text: "test", etag: stat.etag, force: false)

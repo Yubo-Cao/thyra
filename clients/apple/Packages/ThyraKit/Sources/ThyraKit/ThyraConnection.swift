@@ -498,9 +498,9 @@ public actor ThyraConnection {
         return request
     }
 
-    func downloadRequest(_ file: ThyraRPC.FilePreview, in scope: Context) throws -> URLRequest {
+    func downloadRequest(_ file: ThyraRPC.FilePreview, pane: String?, in scope: Context) throws -> URLRequest {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
-        return try WorkspaceFiles.request(file, upgrade: upgrade, scope: scope)
+        return try WorkspaceFiles.request(file, pane: pane, upgrade: upgrade, scope: scope)
     }
 
     func voice(for terminal: String, in scope: Context) throws -> ThyraVoice {

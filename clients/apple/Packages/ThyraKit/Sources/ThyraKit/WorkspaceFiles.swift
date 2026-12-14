@@ -4,7 +4,7 @@ public struct WorkspaceFiles: Sendable {
     let connection: ThyraConnection
     let scope: ThyraConnection.Context
     let workspace: String
-    var pane: String? = nil
+    let currentPane: @Sendable () async throws -> String?
 
     private func host(_ path: String) async -> Bool {
         guard Self.absolute(path) else { return false }
@@ -18,23 +18,23 @@ public struct WorkspaceFiles: Sendable {
 
     public func list(_ path: String) async throws -> ThyraRPC.FileExplorerList {
         let params = ThyraRPC.FileListParams(workspace_id: workspace, path: path,
-            scope: await host(path) ? .filesystem : nil, pane_id: pane, show_hidden: true, preview: true)
+            scope: await host(path) ? .filesystem : nil, pane_id: try await currentPane(), show_hidden: true, preview: true)
         return try await connection.call(.fileList, params, as: ThyraRPC.FileExplorerList.self, in: scope)
     }
 
     public func preview(_ path: String) async throws -> ThyraRPC.FilePreview {
-        let params = ThyraRPC.FileReadParams(inspector: true, pane_id: pane, workspace_id: workspace, path: path,
+        let params = ThyraRPC.FileReadParams(inspector: true, pane_id: try await currentPane(), workspace_id: workspace, path: path,
             scope: await host(path) ? .filesystem : nil)
         return try await connection.call(.fileRead, params, as: ThyraRPC.FilePreview.self, in: scope)
     }
 
     public func stat(_ path: String) async throws -> ThyraRPC.FileStat {
-        let params = ThyraRPC.FileStatParams(pane_id: pane, workspace_id: workspace, path: path, scope: await host(path) ? .filesystem : nil)
+        let params = ThyraRPC.FileStatParams(pane_id: try await currentPane(), workspace_id: workspace, path: path, scope: await host(path) ? .filesystem : nil)
         return try await connection.call(.fileStat, params, as: ThyraRPC.FileStat.self, in: scope)
     }
 
     public func write(_ path: String, text: String, etag: String, force: Bool) async throws -> ThyraRPC.SavedFile {
-        let params = ThyraRPC.FileWriteParams(content: text, expected_etag: etag, force: force, pane_id: pane,
+        let params = ThyraRPC.FileWriteParams(content: text, expected_etag: etag, force: force, pane_id: try await currentPane(),
             workspace_id: workspace, path: path, scope: await host(path) ? .filesystem : nil)
         return try await connection.call(.fileWrite, params, as: ThyraRPC.SavedFile.self, in: scope)
     }
@@ -54,10 +54,15 @@ public struct WorkspaceFiles: Sendable {
         return request
     }
 
+    func downloadRequest(_ preview: ThyraRPC.FilePreview) async throws -> URLRequest {
+        // A retained preview can predate a pane move.
+        try await connection.downloadRequest(preview, pane: currentPane() ?? preview.pane_id, in: scope)
+    }
+
     public func download(_ preview: ThyraRPC.FilePreview, to destination: URL) async throws {
         guard preview.workspace_id == workspace else { throw ThyraClient.Failure.unknownConnection }
         guard (0...64 * 1024 * 1024).contains(preview.size) else { throw URLError(.dataLengthExceedsMaximum) }
-        let request = try await connection.downloadRequest(preview, in: scope)
+        let request = try await downloadRequest(preview)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         let (file, response) = try await session.download(for: request, delegate: DownloadPolicy())
@@ -75,7 +80,7 @@ public struct WorkspaceFiles: Sendable {
         return try Data(contentsOf: file, options: .mappedIfSafe)
     }
 
-    static func request(_ preview: ThyraRPC.FilePreview, upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {
+    static func request(_ preview: ThyraRPC.FilePreview, pane: String?, upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {
         guard let origin = upgrade.value(forHTTPHeaderField: "Origin"), var parts = URLComponents(string: origin),
               !scope.id.isEmpty, ![".", ".."].contains(scope.id),
               let id = scope.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
@@ -83,7 +88,7 @@ public struct WorkspaceFiles: Sendable {
         parts.percentEncodedPath = "/api/connections/" + id + "/file/download"
         var query = [URLQueryItem(name: "workspace_id", value: preview.workspace_id), .init(name: "path", value: preview.path)]
         if let generation = scope.generation { query.append(.init(name: "connection_generation", value: String(generation))) }
-        if let pane = preview.pane_id { query.append(.init(name: "pane_id", value: pane)) }
+        if let pane { query.append(.init(name: "pane_id", value: pane)) }
         if preview.scope == .filesystem || (preview.scope == nil && absolute(preview.path)) { query.append(.init(name: "scope", value: "filesystem")) }
         if let revision = preview.resource_revision { query.append(.init(name: "resource_revision", value: String(revision))) }
         parts.queryItems = query
@@ -104,6 +109,10 @@ private final class DownloadPolicy: NSObject, URLSessionTaskDelegate {
 
 extension ThyraWorkspaceModel {
     public func files(in workspace: String, pane: String? = nil) async throws -> WorkspaceFiles {
-        try await WorkspaceFiles(connection: connection, scope: connection.context(), workspace: workspace, pane: pane)
+        try await files(in: workspace) { pane }
+    }
+
+    public func files(in workspace: String, currentPane: @escaping @Sendable () async throws -> String?) async throws -> WorkspaceFiles {
+        try await WorkspaceFiles(connection: connection, scope: connection.context(), workspace: workspace, currentPane: currentPane)
     }
 }
