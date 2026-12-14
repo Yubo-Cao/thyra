@@ -29,6 +29,8 @@ final class TabStage {
     @ObservationIgnored private var pendingResize: Task<Void, Never>?
     @ObservationIgnored private var intervals: [UUID: Int] = [:]
     @ObservationIgnored private var previousLead: OpenTerminal?
+    @ObservationIgnored private var sizingLead: String?
+    @ObservationIgnored private var peerDisplays = Set<String>()
     @ObservationIgnored private var committedGrid: TerminalSize?
     @ObservationIgnored private var layoutRead: Task<Void, Never>?
 
@@ -60,7 +62,15 @@ final class TabStage {
                     guard case .paneClosed(let id, _) = closure, let self, tab?.stage === self else { return }
                     self.memberClosed(paneID: id)
                 }
-                await pane.setFollowHandler { [weak tab] follows in tab?.frameFollows = follows }
+                await pane.setFollowHandler { [weak self, weak tab] follows in
+                    tab?.frameFollows = follows
+                    self?.ownershipChanged(tab)
+                }
+                await pane.setPeerDisplayHandler { [weak self, weak tab] peers in
+                    guard let self, self.current === tab else { return }
+                    self.peerDisplays = peers
+                    self.ownershipChanged(tab)
+                }
             }
         }
         #if DEBUG
@@ -69,6 +79,15 @@ final class TabStage {
                 requestRepaint: { [weak fake] in fake?.repaint() })
         }
         #endif
+    }
+
+    // Remember the last real controller through the closing pane's final
+    // mirrored frame and the removal of its ownership record. A peer taking
+    // any sibling revokes the handoff, even if it later leaves the tab.
+    func ownershipChanged(_ tab: OpenTerminal?) {
+        guard let tab, tab === current, tab.presented else { return }
+        if !follows { sizingLead = active }
+        else if !peerDisplays.isDisjoint(with: members.keys) { sizingLead = nil }
     }
 
     func identityChanged() {
@@ -174,9 +193,12 @@ final class TabStage {
             synchronize()
         } else {
             pendingResize?.cancel()
+            recording?.recorder.cancel()
             for member in members.values { member.present(false, from: host) }
             intervals.removeAll()
             previousLead = nil
+            sizingLead = nil
+            peerDisplays.removeAll()
         }
     }
 
@@ -204,7 +226,7 @@ final class TabStage {
             if old !== lead { await old?.pane?.setRole(.follower) }
             stage.previousLead = lead
             let pane = lead.pane
-            await pane?.setSurface(projection.surface)
+            await pane?.setSurface(projection.surface, members: Set(stage.members.keys))
             let promoted = old != nil && old !== lead
             if promoted, let size = await pane?.frameSize { await pane?.adoptRequest(size: size) }
             await pane?.setRole(.lead)
@@ -274,6 +296,7 @@ final class TabStage {
 
     private func selectLocal(_ tab: OpenTerminal, id: String) {
         guard let model, let index = model.tabs.firstIndex(where: { $0.id == self.id }) else { return }
+        sizingLead = nil
         active = id
         tab.lastSelected = .now
         model.tabs[index] = tab
@@ -293,7 +316,7 @@ final class TabStage {
     @discardableResult
     func memberClosed(paneID: String) -> Bool {
         guard let dead = members[paneID], members.count > 1 else { return false }
-        let controlled = !follows
+        let retake = sizingLead == paneID && dead.presented && dead.paneMode == .control
         removed.insert(paneID)
         if let controller = model?.paneController, model?.current?.stage === self {
             controller.closeQuietly(dead.session)
@@ -306,7 +329,6 @@ final class TabStage {
             if let next, let survivor = members[next] { selectLocal(survivor, id: next) }
         }
         retire(dead, id: paneID)
-        let retake = controlled && previousLead === dead
         if members.count == 1, let survivor = current {
             finish(with: survivor, controlled: retake)
         } else if let fresh = tree?.layout(forTab: key.tab), !fresh.panes.contains(where: { $0.pane_id == paneID }) {
@@ -333,6 +355,7 @@ final class TabStage {
             guard let pane = survivor.pane else { return }
             await pane.setClosureHandler(nil)
             await pane.setFollowHandler(nil)
+            await pane.setPeerDisplayHandler(nil)
             await pane.setSurface(nil)
             await pane.setRole(.lead)
             try? await pane.setMinimumFrameInterval(milliseconds: 0)

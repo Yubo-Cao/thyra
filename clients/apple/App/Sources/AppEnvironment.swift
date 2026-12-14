@@ -126,6 +126,7 @@ final class OpenTerminal: Identifiable {
                 await pane.setControlHandler { [weak self] controls in
                     guard let self else { return }
                     controlsPane = controls && presenter != nil && self.paneMode == .control
+                    self.stage?.ownershipChanged(self)
                 }
             }
         }

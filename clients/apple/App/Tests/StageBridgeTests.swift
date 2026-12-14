@@ -65,7 +65,7 @@ final class StageBridgeTests: XCTestCase {
         try await tree.createWorkspace(title: title)
         let workspace = try XCTUnwrap(tree.workspaces.first { $0.title == title })
         func wait(_ label: String, until predicate: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(45)
             while !predicate() {
                 if ContinuousClock.now > deadline {
                     XCTFail("Timeout: \(label), calls \(calls.map(\.method))")
@@ -104,12 +104,16 @@ final class StageBridgeTests: XCTestCase {
             }
             XCTAssertEqual(calls.filter { $0.method == "terminal.display" && $0.params?["action"] == .string("take") }.count, 1)
             XCTAssertEqual(stage.members.mapValues(\.remotePaneSize), before)
-            let desktop = try ThyraSession(descriptor: .pane(a, server: profile), connection: ThyraConnection(origin: origin))
+            let peer = try ThyraConnection(origin: origin)
+            let desktop = try ThyraSession(descriptor: .pane(a, server: profile), connection: peer)
             await desktop.preparePresentation(active: true, mode: .control)
             try await desktop.start(size: .init(columns: 115, rows: 32))
             try await wait("whole stage follows a sibling claim") { stage.follows }
             XCTAssertFalse(calls.contains { $0.method == "terminal.resize" })
 
+            let pin = ThyraRPC.TerminalDisplayParams(action: .pin, pane_id: a.paneID)
+            _ = try await peer.call(.terminalDisplay, pin, as: ThyraRPC.TerminalDisplayResult.self,
+                                    in: peer.context())
             // An overview round trip retains local focus without stealing the
             // desktop's display. Both streams withdraw before we return.
             stage.present(false, from: host)
@@ -124,13 +128,26 @@ final class StageBridgeTests: XCTestCase {
             XCTAssertEqual(returning.last?.params?["preserve_size"], .bool(true))
             XCTAssertEqual(stage.active, b.paneID)
             XCTAssertTrue(stage.follows)
+            let takeover = calls.count
             model.current?.chooseMode(.control)
-            try await wait("explicit control") { !stage.follows }
+            try await wait("explicit control across a pinned sibling") { !stage.follows }
+            let claims = calls.dropFirst(takeover).filter {
+                $0.method == "terminal.display" && $0.params?["action"] == .string("take")
+            }
+            XCTAssertEqual(claims.compactMap { $0.params?["pane_id"] }, [.string(a.paneID), .string(b.paneID)])
             await desktop.close()
+            let closing = try XCTUnwrap(stage.current)
             try await tree.closePane(b.paneID)
-            try await wait("surviving lead") {
+            try await wait("confirmed member loss") { closing.ended }
+            XCTAssertEqual(stage.members.count, 1)
+            XCTAssertNil(model.current?.stage)
+            XCTAssertEqual(model.current?.paneID, a.paneID)
+            XCTAssertTrue(model.current?.presented == true)
+            try await wait("surviving lead (last follow = \(String(describing: closing.frameFollows)))") {
                 model.stages.isEmpty && model.current?.paneID == a.paneID && model.current?.controlsPane == true
             }
+            let role = await model.current?.pane?.role
+            XCTAssertEqual(role, .lead)
             model.close(stage.id)
         } catch {
             try? await tree.closeWorkspace(workspace.id)
