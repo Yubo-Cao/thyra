@@ -234,6 +234,22 @@ private final class NotificationInbox {
         return event.priority == .low ? [.banner, .list] : [.banner, .list, .sound]
     }
 
+    func forget(_ key: PaneKey) {
+        Task {
+            let center = UNUserNotificationCenter.current()
+            let delivered = await center.deliveredNotifications()
+            let ids = delivered.compactMap { notification -> String? in
+                let request = notification.request
+                guard let (push, _) = NotificationResponse.verified(request.content,
+                    remote: request.trigger is UNPushNotificationTrigger),
+                    UUID(uuidString: push.profile_id) == key.server,
+                    push.notification?.target?.pane_id == key.pane else { return nil }
+                return request.identifier
+            }
+            center.removeDeliveredNotifications(withIdentifiers: ids)
+        }
+    }
+
     func receive(_ response: NotificationResponse) {
         responses.append(response)
         drain()
@@ -259,7 +275,9 @@ private final class NotificationInbox {
                         model.panel = nil
                         if let target = event.target, let profile = model.settings.value.servers.first(where: { $0.id == server }) {
                             if let pane = try? await tree.notificationPane(target) { model.showPane(pane, on: profile) }
-                            else if event.kind != .message { throw ThyraClient.Failure.invalidTerminal }
+                            else {
+                                model.routeMissingNotification(server: server, workspace: target.workspace_id)
+                            }
                         }
                         if let id = event.message_id {
                             message = InboxItem(id: id, model: model, tree: tree, value: try await tree.openMessage(id))
@@ -272,6 +290,15 @@ private final class NotificationInbox {
                 } catch { model.error = "Notification action failed. " + error.localizedDescription }
             }
         }
+    }
+}
+
+extension AppEnvironment {
+    func forgetNotifications(_ key: PaneKey) { NotificationInbox.shared.forget(key) }
+
+    func routeMissingNotification(server: UUID, workspace: String) {
+        if navigation.enqueueIfMoving({ $0.routeMissingNotification(server: server, workspace: workspace) }) { return }
+        land(in: destinations.first { $0.server.id == server && $0.workspace.id == workspace })
     }
 }
 

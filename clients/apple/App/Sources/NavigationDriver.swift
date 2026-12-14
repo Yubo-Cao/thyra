@@ -14,12 +14,44 @@ final class NavigationDriver: NSObject {
     private weak var grid: UIView?
     private weak var home: UIView?
     private weak var destination: UIView?
+    private weak var heldController: TerminalViewController?
     private weak var slot: PreviewSlot?
     private struct Reference { weak var view: PreviewSlot? }
     private var anchors: [Route: [AnchorKey: Reference]] = [:]
     private var anchorKey: AnchorKey?
     private var windowSize = CGSize.zero
     private var overlay: UIView?
+    private var dissolve: PaneDissolve?
+
+    var hasPresentation: Bool {
+        (surface ?? placeholder)?.window?.rootViewController?.presentedViewController != nil
+    }
+
+    func resignKeyboard() {
+        (model?.current?.controller as? TerminalViewController)?.resignKeyboard()
+        surface?.window?.endEditing(true)
+    }
+
+    func dismissPane(landing: () -> Void, completion: @escaping () -> Void) {
+        guard let window = surface?.window else { landing(); completion(); return }
+        let painted = model?.current?.binding?.hasRepaint != false
+        let image = painted ? window.snapshotView(afterScreenUpdates: false)
+            : model?.previews.snapshot(model?.selected, route: .overview)
+        guard let image else { landing(); completion(); return }
+        var reduced = UIAccessibility.isReduceMotionEnabled
+        #if DEBUG
+        reduced = reduced || ProcessInfo.processInfo.arguments.contains("--reduce-motion")
+        #endif
+        let effect = PaneDissolve(window: window, image: image, reduced: reduced, painted: painted)
+        dissolve = effect
+        window.addSubview(effect)
+        landing()
+        effect.play(clock: clock) { [weak self] in
+            self?.dissolve = nil
+            completion()
+        }
+    }
+
     private let cover = UIView()
     private var page = UIView()
     private var crop = PreviewSlot()
@@ -111,9 +143,10 @@ final class NavigationDriver: NSObject {
             subset.tabs = [.init(id: pane.id, title: pane.title, panes: [pane])]
             return SessionPreview(.init(server: item.server, workspace: subset), model: model)
         }
-        guard let index = model.tabs.firstIndex(where: { $0.id == model.selected }),
-              model.tabs.indices.contains(index - direction) else { return nil }
-        return SessionPreview(model.tabs[index - direction], model: model)
+        let tabs = model.tabs.filter { !$0.ended }
+        guard let index = tabs.firstIndex(where: { $0.id == model.selected }),
+              tabs.indices.contains(index - direction) else { return nil }
+        return SessionPreview(tabs[index - direction], model: model)
     }
 
     private func thumbnail(_ preview: SessionPreview, frame: CGRect, caption: Bool) -> UIView {
@@ -207,12 +240,14 @@ final class NavigationDriver: NSObject {
             let next = key ?? .workspace(item.id)
             if anchorKey != next {
                 let old = page.frame
-                restoreFace()
+                let oldFace = crop.content
+                let origin = slot
                 preview = selection
                 anchorKey = next
                 slot = anchor(next, route: route)
                 let face = slot?.content ?? thumbnail(selection, frame: geometry?.pane ?? stage.bounds, caption: false)
-                crop.mount(face, animated: true)
+                crop.mount(face, animated: !reduced)
+                if let oldFace { origin?.mount(oldFace) }
                 startBridge(at: old, alpha: destination?.alpha ?? 0)
             }
             settle(to: 0)
@@ -274,8 +309,10 @@ final class NavigationDriver: NSObject {
               let window = pane.window, window.rootViewController?.presentedViewController == nil, !pane.bounds.isEmpty else { return false }
         let frame = pane.convert(pane.bounds, to: window)
         windowSize = window.bounds.size
-        let stage = existing ?? UIView(frame: value == .sessions ? frame : window.bounds)
-        (model.current?.controller as? TerminalViewController)?.cancelScroll()
+        let stage = existing ?? NavigationStage(frame: value == .sessions ? frame : window.bounds)
+        heldController = model.current?.controller as? TerminalViewController
+        heldController?.transitioning = true
+        heldController?.cancelScroll()
         stage.accessibilityElementsHidden = !clock.manual
         stage.clipsToBounds = true
         source = model.selected
@@ -354,6 +391,11 @@ final class NavigationDriver: NSObject {
         if existing == nil {
             recognize(on: stage, reversing: value)
             window.addSubview(stage)
+            if let host = stage as? NavigationStage, model.current?.composerEditing != true,
+               (model.current?.controller as? TerminalViewController)?.hasKeyboardFocus != true {
+                host.driver = self
+                host.becomeFirstResponder()
+            }
         } else {
             (stage.gestureRecognizers?.first as? NavigationGesture)?.reversing = value
         }
@@ -365,8 +407,12 @@ final class NavigationDriver: NSObject {
             button.accessibilityIdentifier = "navigation.advance"
             button.addAction(UIAction { [weak self] _ in self?.clock.advance(6) }, for: .touchUpInside)
             stage.addSubview(button)
-        } else if clock.manual, let step = stage.subviews.first(where: { $0.accessibilityIdentifier == "navigation.advance" }) {
-            stage.bringSubviewToFront(step)
+            let end = UIButton(frame: button.frame.offsetBy(dx: -60, dy: 0))
+            end.accessibilityIdentifier = "navigation.finish"
+            end.addAction(UIAction { [weak self] _ in self?.clock.advance(120) }, for: .touchUpInside)
+            stage.addSubview(end)
+        } else if clock.manual {
+            for button in stage.subviews where button is UIButton { stage.bringSubviewToFront(button) }
         }
         #endif
         model.switching = true
@@ -382,6 +428,18 @@ final class NavigationDriver: NSObject {
             crop.isAccessibilityElement = true
             crop.accessibilityIdentifier = "navigation.page"
             crop.accessibilityValue = "\(route.rawValue) \(target) \(machine.phase)"
+            if let overlay, let window = overlay.window {
+                for (key, reference) in anchors[route] ?? [:] {
+                    guard case .workspace(let id) = key, let slot = reference.view else { continue }
+                    let name = "navigation.card." + id.workspace
+                    let marker = overlay.subviews.first { $0.accessibilityIdentifier == name } ?? UIView()
+                    marker.accessibilityIdentifier = name
+                    marker.isAccessibilityElement = true
+                    marker.isUserInteractionEnabled = false
+                    marker.frame = slot.convert(slot.bounds, to: window)
+                    overlay.addSubview(marker)
+                }
+            }
         }
         #endif
         let mix = bridge?.progress.value ?? 1
@@ -569,6 +627,7 @@ final class NavigationDriver: NSObject {
 
     private func handoff() {
         machine.handoff()
+        if clock.manual { clear(); return }
         clock.stop()
         cover.removeFromSuperview()
         overlay?.isUserInteractionEnabled = false
@@ -599,6 +658,7 @@ final class NavigationDriver: NSObject {
     }
 
     func finishImmediately() {
+        if let dissolve { dissolve.finish(); return }
         guard overlay != nil else { return }
         if machine.phase == .handoff || machine.phase == .tracking { clear() }
         else { complete(animated: false) }
@@ -641,8 +701,14 @@ final class NavigationDriver: NSObject {
         preview = nil
         geometry = nil
         overlay = nil
+        heldController?.transitioning = false
+        heldController = nil
+        if let controller = model?.current?.controller as? TerminalViewController {
+            controller.inputSuspended = model?.covered == true
+            controller.transitioning = false
+        }
         model?.switching = false
         let command = machine.finish()
-        if runCommand, let model { command?(model) }
+        if runCommand, let model { command?(model); model.drainClosures() }
     }
 }

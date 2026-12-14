@@ -23,7 +23,7 @@ struct HomeIndex {
         func matches(_ text: String) -> Bool { query.isEmpty || text.localizedCaseInsensitiveContains(query) }
         groups = model.settings.value.servers.compactMap { server in
             let all = matches(server.name + " " + (server.origin.host ?? ""))
-            let items = (model.workspaces[server.id]?.workspaces ?? []).filter { workspace in
+            let items = model.visibleWorkspaces(on: server, includeGhost: true).filter { workspace in
                 all || matches(workspace.title) || workspace.tabs.contains { tab in
                     matches(tab.title) || tab.panes.contains { matches($0.title + " " + $0.agentDescription) }
                 }
@@ -119,11 +119,13 @@ struct HomeWorkspace: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Close Workspace", role: .destructive) { change { try await tree.closeWorkspace(workspace.id) } }
             } message: { Text("This closes the workspace on \(item.server.name) for everyone.") }
-            if expanded {
+            if layout.cards && expanded {
                 WorkspaceSessions(model: model, item: item, route: .home)
                     .padding(.vertical, 6)
             }
         }
+        .disabled(model.ghost?.workspace?.id == item.id)
+        .opacity(model.ghost?.workspace?.id == item.id ? 0.5 : 1)
     }
 
     private func disclosure(_ title: String) -> some View {

@@ -62,15 +62,26 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
     public var toggleMicrophone: (() -> Void)?
     /// Preserve the input context while a modal workspace picker covers the grid.
-    public var inputSuspended = false {
-        didSet {
-            guard inputSuspended != oldValue else { return }
-            if inputSuspended {
-                grid?.cancelRepeat()
-                grid?.cancelPredictions()
-            }
+    private var covered = false
+    public var inputSuspended: Bool {
+        get { covered || transitioning }
+        set {
+            guard covered != newValue else { return }
+            covered = newValue
+            if covered { interruptInput() }
             UIMenuSystem.main.setNeedsRebuild()
         }
+    }
+
+    /// The gesture lock must take effect before the next SwiftUI update.
+    /// No menu rebuild for a temporary hold.
+    public var transitioning = false {
+        didSet { if transitioning && !oldValue { interruptInput() } }
+    }
+
+    private func interruptInput() {
+        grid?.cancelRepeat()
+        grid?.cancelPredictions()
     }
     public var onCancelSuspension: () -> Void = {}
     public var hapticBell = false
@@ -94,6 +105,18 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private var phoneSizing = PaneKeyboardSizing()
     private var keyboardTask: Task<Void, Never>?
     private var exited = false
+    var undelivered: ((String) -> Void)?
+    public func resignKeyboard() { _ = grid?.resignFirstResponder() }
+
+    public func stopPaneInput(_ collect: @escaping (String) -> Void) {
+        undelivered = collect
+        exited = true
+        grid?.cancelRepeat()
+        grid?.cancelPredictions()
+        cancelScroll()
+        resizeTask?.cancel()
+        badge.isHidden = true
+    }
     private var surfaceAppearance: TerminalAppearance?
     private var lastBell: TimeInterval = -.infinity
     private var summaryTask: Task<Void, Never>?
@@ -421,6 +444,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         paneBinding = binding
         binding.host = self
         session = binding.session
+        undelivered = nil
         exited = false
         badge.isHidden = true
         viewIfLoaded?.setNeedsLayout()
@@ -499,6 +523,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func send(_ key: TerminalKey) {
+        if let undelivered, key.modifiers.isSubset(of: [.shift]), key.key.count == 1 {
+            undelivered(key.key)
+            return
+        }
         if inputSuspended {
             // Raw hardware presses and the accessory bar both arrive here.
             if (key.key == "Escape" && key.modifiers.isEmpty) || (key.key == "." && key.modifiers == .command) {
@@ -662,6 +690,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var pasteToPane: (@Sendable (String) async -> Void)?
 
     open func paste(_ text: String) {
+        if let undelivered { undelivered(text); return }
         guard !inputSuspended, !exited else { return }
         grid?.cancelPredictions()
         cancelScroll()
@@ -697,7 +726,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         case .title(let title): self.title = title
         case .status(let message):
             if !exited {
-                status.text = message
+                status.text = message?.hasPrefix("Reconnecting.") == true ? "Reconnecting" : message
                 reconnect.isHidden = true
                 showBadge(message?.isEmpty == false)
             }
@@ -712,6 +741,12 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             grid?.resetMousePointerShapes()
             let exit = SessionExit(kind: session.descriptor.kind, code: code, reason: reason)
             exit.log()
+            // The app knows whether silent retries were exhausted, including
+            // for parked sessions that had no controller when the stream ended.
+            if session.descriptor.kind == .thyra {
+                badge.isHidden = true
+                break
+            }
             status.text = "[exited] " + exit.message
             showBadge(true)
             reconnect.isHidden = false

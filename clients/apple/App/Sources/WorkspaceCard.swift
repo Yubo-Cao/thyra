@@ -25,13 +25,21 @@ struct WorkspaceCard: View {
         let active = preview.tab != nil && preview.tab == model.selected
         let live = model.fake || model.workspaces[item.server.id]?.state == .connected
         let pane = preview.pane
+        var faceText: String {
+            #if DEBUG
+            if model.fake, let session = model.tabs.first(where: { $0.id == preview.tab })?.session.backend as? FakeSession {
+                return session.history.joined(separator: "\n")
+            }
+            #endif
+            return loadedPane == pane?.paneID ? text : ""
+        }
         let read = Read(pane: pane?.paneID, activity: pane?.lastActivity, ready: showing && live)
         VStack(alignment: .leading, spacing: 8) {
             Rectangle().fill(Color.terminalPaper)
                 .aspectRatio(model.paneAspect, contentMode: .fit)
                 .overlay {
                     ZoomAnchor(driver: model.navigation, id: item.id, route: route, preview: preview,
-                               text: loadedPane == read.pane ? text : "")
+                               text: faceText)
                 }
                 .clipShape(.rect(cornerRadius: ZoomGeometry.radius))
                 .shadow(color: .black.opacity(0.12), radius: 6, y: 3)

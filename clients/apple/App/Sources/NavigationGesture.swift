@@ -195,7 +195,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
 
     #if DEBUG
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.view?.accessibilityIdentifier != "navigation.advance"
+        !["navigation.advance", "navigation.finish"].contains(touch.view?.accessibilityIdentifier ?? "")
     }
     #endif
 

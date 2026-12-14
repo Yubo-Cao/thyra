@@ -66,7 +66,8 @@ enum Logger {
             }
         case .exited(let code, let reason):
             log("session.exited", level: reason == nil && code == 0 ? .info : .warning, session: session,
-                code: code.map(Int.init), reason: reason != nil ? "backend error" : code != nil ? "process exit" : "closed")
+                code: code.map(Int.init), reason: reason == "terminal_gone" ? "terminal_gone" :
+                    reason == "stream_closed" ? "stream_closed" : reason != nil ? "backend error" : code != nil ? "process exit" : "closed")
         default: break
         }
     }

@@ -7,7 +7,11 @@ extension AppEnvironment {
     }
 
     func disclose(_ item: WorkspaceDestination, on route: NavigationMotion.Route) {
-        withAnimation(SpringParameters.chrome) {
+        var spring = SpringParameters.chrome
+        #if DEBUG
+        if fake && ProcessInfo.processInfo.arguments.contains("--expand-strip") { spring = spring.speed(0.2) }
+        #endif
+        withAnimation(spring) {
             if expanded(item, on: route) { expandedWorkspaces[route]?.remove(item.id) }
             else { expandedWorkspaces[route, default: []].insert(item.id) }
         }
@@ -37,7 +41,7 @@ struct WorkspaceSessions: View {
                     let entry = item.session(tab, pane: pane)
                     PaneRow(model: model, server: item.server, tree: tree, pane: pane,
                             tabTitle: sidebarText(tab.title), single: true, entry: entry, route: route)
-                        .transition(reduced ? .opacity : .opacity.combined(with: .move(edge: .top)))
+                        .transition(.opacity)
                 }
             }
         }

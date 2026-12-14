@@ -237,6 +237,7 @@ final class TerminalGridView: TerminalView {
     }
 
     override func insertText(_ text: String) {
+        if let undelivered = host?.undelivered, text != "\u{1b}" { undelivered(text); return }
         if let host, host.inputSuspended {
             if text == "\u{1b}" { host.onCancelSuspension() }
             return

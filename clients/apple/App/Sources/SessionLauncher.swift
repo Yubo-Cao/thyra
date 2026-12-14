@@ -23,7 +23,7 @@ enum LaunchKind: String, CaseIterable {
 
 extension AppEnvironment {
     var recent: [OpenTerminal] {
-        tabs.sorted { $0.lastSelected > $1.lastSelected }
+        tabs.filter { !$0.gone }.sorted { $0.lastSelected > $1.lastSelected }
     }
 
     // A live handoff can assign a new terminal id to an existing Herdr pane.

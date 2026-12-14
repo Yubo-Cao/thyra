@@ -61,6 +61,29 @@ private final class NavigationHost<Content: View>: UIHostingController<Content> 
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 }
 
+/// When no text input owns focus the moving stage is the responder.
+/// A focused terminal keeps its IME and routes cancellation via ShortcutHost.
+final class NavigationStage: UIView {
+    weak var driver: NavigationDriver?
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(reverse)),
+         UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(reverse))].map {
+            $0.wantsPriorityOverSystemBehavior = true
+            $0.repeatBehavior = .nonRepeatable
+            return $0
+        }
+    }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        for press in presses {
+            if press.key?.keyCode == .keyboardEscape {
+                driver?.reverse()
+            } else { super.pressesBegan([press], with: event) }
+        }
+    }
+    @objc private func reverse() { driver?.reverse() }
+}
+
 struct ZoomGeometry {
     static let radius: CGFloat = 10
     let pane: CGRect

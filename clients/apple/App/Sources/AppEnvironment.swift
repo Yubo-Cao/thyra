@@ -49,7 +49,14 @@ final class OpenTerminal: Identifiable {
     let id: UUID
     var lastSelected = ContinuousClock.now
     let session: WindowSession
+    weak var owner: AppEnvironment?
     var paneID: String?
+    var terminalID: String?
+    var workspaceID: String?
+    @ObservationIgnored var lastWorkspace: WorkspaceDestination?
+    @ObservationIgnored var workspaceIndex = 0
+    private(set) var gone = false
+    private(set) var closure: ThyraSession.Closure?
     var title: String
     var status: String?
     var ended = false
@@ -84,6 +91,7 @@ final class OpenTerminal: Identifiable {
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
          settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false, paneID: String? = nil) {
         self.paneID = paneID
+        terminalID = backend.descriptor.target
         self.settings = settings ?? recorder?.settings
         self.recorder = recorder ?? PaneRecorder(settings: settings)
         self.paneMode = paneMode
@@ -99,7 +107,14 @@ final class OpenTerminal: Identifiable {
                                   requestRepaint: { Task { await pane.requestRepaint() } })
             updateBandwidthMode()
             Task { [weak self] in
-                await pane.setIdentityHandler { [weak self] id, _, _ in self?.paneID = id }
+                await pane.setIdentityHandler { [weak self] id, terminal, workspace in
+                    guard let self, !gone else { return }
+                    self.paneID = id
+                    terminalID = terminal
+                    workspaceID = workspace
+                    owner?.rememberWorkspace(self)
+                }
+                await pane.setClosureHandler { [weak self] in self?.closed($0) }
                 await pane.setLinkQualityHandler { [weak self] quality in
                     guard let self else { return }
                     let recovered = !linkQuality.connected && quality.connected
@@ -122,6 +137,33 @@ final class OpenTerminal: Identifiable {
                 }
             }
         }
+    }
+
+    func closed(_ fate: ThyraSession.Closure) {
+        guard !gone, closure == nil else { return }
+        closure = fate
+        switch fate {
+        case .paneClosed(let pane, let workspace):
+            owner?.paneClosed(self, pane: pane, workspace: workspace ?? workspaceID, reason: "server")
+        case .streamEnded:
+            ended = true
+            controlsPane = false
+            status = "Disconnected"
+        }
+    }
+
+    func markGone() {
+        gone = true
+        ended = true
+        controlsPane = false
+        awaitingControl = false
+        status = "Pane closed"
+    }
+
+    var archiveDescriptor: SessionDescriptor {
+        var descriptor = session.descriptor
+        if let terminalID { descriptor.target = terminalID }
+        return descriptor
     }
 
     func updateBandwidthMode() {
@@ -156,7 +198,7 @@ final class OpenTerminal: Identifiable {
     // During a window transfer UIKit can dismantle the old host after
     // the new one has appeared. Only the current presenter can resign.
     func present(_ visible: Bool, from host: UUID) {
-        guard session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
+        guard !visible || !ended, session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
         presenter = visible ? host : nil
         applyPresentation()
     }
@@ -171,7 +213,7 @@ final class OpenTerminal: Identifiable {
     }
 
     func focusPane(explicit: Bool = false) {
-        guard presenter != nil, paneMode == .control, !controlsPane, let pane = session.backend as? ThyraSession else { return }
+        guard !ended, presenter != nil, paneMode == .control, !controlsPane, let pane = session.backend as? ThyraSession else { return }
         Task { await pane.focus(explicit: explicit) }
     }
 
@@ -193,16 +235,25 @@ final class OpenTerminal: Identifiable {
         if !(session.backend is ThyraSession) || event == TerminalViewController.reconnectRequested {
             Logger.receive(event, session: session.id)
         }
+        guard !gone else { return }
+        if event == TerminalViewController.reconnectRequested {
+            owner?.reopen(self)
+            return
+        }
         switch event {
         case .title(let text): if !text.isEmpty { title = text }
         case .status(let text):
-            status = text
+            status = text?.hasPrefix("Reconnecting.") == true ? "Reconnecting" : text
             // A parked pane can reattach without a socket transition.
             if text == nil { outbox.connectionRecovered() }
         case .output: if status == "Connecting" { status = nil }
         case .agentState(let text): agent = text
         case .exited(let code, let reason):
             ended = true
+            if session.descriptor.kind == .thyra {
+                status = reason == "terminal_gone" ? "Pane closed" : "Disconnected"
+                return
+            }
             status = reason ?? code.map { "Exited (\($0))" } ?? "Disconnected"
         default: break
         }
@@ -326,6 +377,7 @@ final class WindowDirectory {
         guard let source = windows.allObjects.first(where: { $0.tabs.contains { $0.id == id } }),
             source !== destination, let tab = source.take(id)
         else { return }
+        tab.owner = destination
         destination.tabs.append(tab)
         destination.select(tab.id)
     }
@@ -408,7 +460,15 @@ final class AppEnvironment {
     var sidebarPinned = false
     var docked: Bool { sidebarShown && sidebarPinned && layout.canPinSidebar }
     var sidebarOverlay: Bool { sidebarShown && !docked }
-    var inputSuspended: Bool { overview || sidebarOverlay || switching }
+    var covered: Bool { overview || sidebarOverlay || closing || current?.gone == true }
+    var inputSuspended: Bool { covered || switching }
+    var closedPanes: Set<PaneKey> = []
+    var departures: [PaneDeparture] = []
+    @ObservationIgnored var closureTask: Task<Void, Never>?
+    var closuresReady = false
+    var closing = false
+    var ghost: PaneDeparture?
+    var unsent: [UnsentText] = []
     var homeSearchRequest = 0
     var sceneActive = false
     var paneSize = CGSize.zero
@@ -419,7 +479,8 @@ final class AppEnvironment {
     }
 
     func cancelSuspension() {
-        if switching { navigation.reverse() }
+        if closing { navigation.finishImmediately() }
+        else if switching { navigation.reverse() }
         else if sidebarOverlay { sidebarShown = false }
         else if overview { navigation.dismissOverview() }
     }
@@ -435,10 +496,10 @@ final class AppEnvironment {
     private var connectedProfiles: [UUID: ThyraServerProfile] = [:]
     var current: OpenTerminal? { tabs.first { $0.id == selected } }
     var archive: WindowArchive {
-        WindowArchive(tabs: tabs.map {
-            .init(descriptor: $0.session.descriptor, id: $0.id,
+        WindowArchive(tabs: tabs.filter { !$0.gone }.map {
+            .init(descriptor: $0.archiveDescriptor, id: $0.id,
                   paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil, paneID: $0.paneID)
-        }, selected: selected)
+        }, selected: current?.gone == true ? nil : selected)
     }
 
     init(settings: SettingsStore, fake: Bool = false, portPool: PortPool = PortPool()) {
@@ -475,6 +536,7 @@ final class AppEnvironment {
         model.onSnapshot = { [weak self, weak model] tree in
             guard let self, let model, self.workspaces[server.id] === model else { return }
             self.identifyRestoredTabs(in: tree, server: server.id)
+            self.reconcilePanes(model)
             cache?.save(tree)
         }
         if let cache {
@@ -518,13 +580,18 @@ final class AppEnvironment {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    settings: settings, restored: !prepare, paneID: identity)
+            tab.owner = self
             tabs.append(tab)
+            rememberWorkspace(tab)
+            #if DEBUG
+            if fake { installExit(on: tab) }
+            #endif
             select(tab.id, prepare: prepare)
             panel = nil
         } catch { self.error = error.localizedDescription }
     }
     func select(_ id: UUID, prepare: Bool = false) {
-        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        guard let tab = tabs.first(where: { $0.id == id }), !tab.gone else { return }
         if let pane = tab.session.backend as? ThyraSession {
             Task { [viewerTheme] in
                 if let viewerTheme { await pane.setViewerTheme(viewerTheme) }
@@ -541,7 +608,7 @@ final class AppEnvironment {
         showTerminal = true
     }
     func take(_ id: UUID) -> OpenTerminal? {
-        guard let i = tabs.firstIndex(where: { $0.id == id }) else { return nil }
+        guard let i = tabs.firstIndex(where: { $0.id == id && !$0.gone }) else { return nil }
         let old = tabs.remove(at: i)
         previews.forget(id)
         if selected == id {
@@ -570,8 +637,10 @@ final class AppEnvironment {
             open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode, paneID: entry.paneID)
         }
         if let selected = archive.selected { select(selected) }
+        else { selected = nil; showTerminal = false }
     }
     func perform(_ command: String) {
+        if closing { navigation.finishImmediately() }
         if command == "overview" { navigation.toggleOverview(); return }
         if command == "home" { navigation.showHome(); return }
         if navigation.enqueueIfMoving({ $0.perform(command) }) { return }
@@ -614,6 +683,7 @@ final class AppEnvironment {
                     command == "reset" ? 14 : min(48, max(8, s.appearance.fontSize + (command == "larger" ? 1 : -1)))
             }
         case "previous", "next":
+            let tabs = tabs.filter { !$0.ended }
             if let i = tabs.firstIndex(where: { $0.id == selected }) {
                 select(tabs[(i + (command == "next" ? 1 : -1) + tabs.count) % tabs.count].id)
             }

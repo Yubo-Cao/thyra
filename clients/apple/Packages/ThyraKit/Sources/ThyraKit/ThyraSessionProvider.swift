@@ -160,6 +160,15 @@ public final class ThyraWorkspaceModel {
         self.connection = Connections.get(serverID, source: source)
     }
 
+    #if DEBUG
+    public func replaceSnapshotForTesting(_ tree: [Workspace]) {
+        guard state == .idle else { return }
+        workspaces = tree
+        refreshRevision += 1
+        onSnapshot?(tree)
+    }
+    #endif
+
     public func restoreSnapshot(_ tree: [Workspace]) {
         guard state != .connected, workspaces.isEmpty else { return }
         workspaces = tree

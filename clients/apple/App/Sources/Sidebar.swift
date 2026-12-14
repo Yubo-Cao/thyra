@@ -249,7 +249,8 @@ private struct ServerRows: View {
                 LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 20, alignment: .top),
                                          count: columns), spacing: 24) {
                     ForEach(items) { item in
-                        VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }.transition(.workspace())
+                        VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }
+                            .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
                     }
                     if canCreate && !separate {
                         Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
@@ -267,7 +268,17 @@ private struct ServerRows: View {
                     }.buttonStyle(.plain)
                 }
             } else if let items {
-                ForEach(items) { HomeWorkspace(model: model, item: $0, tree: tree).transition(.workspace()) }
+                ForEach(items) { item in
+                    HomeWorkspace(model: model, item: item, tree: tree)
+                        .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
+                    // A separate List row keeps the header pinned while the
+                    // disclosure animates. Resizing the header centers it over
+                    // the first session during the list's height change.
+                    if model.expanded(item, on: .home) {
+                        WorkspaceSessions(model: model, item: item, route: .home)
+                            .padding(.bottom, 6)
+                    }
+                }
                     .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                 if items.isEmpty && tree.state == .connected {
                     Button("New Workspace", systemImage: "folder.badge.plus") {
