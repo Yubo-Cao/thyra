@@ -13,12 +13,8 @@ enum LaunchKind: String, CaseIterable {
         switch self { case .shell: nil; case .claude: .claude; case .codex: .codex; case .cursor: .cursor }
     }
 
-    var view: ThyraRPC.LauncherLaunchParamsView {
-        switch self {
-        case .shell, .cursor: .terminal
-        case .claude, .codex: .gui
-        }
-    }
+    // New sessions open in the terminal; the conversation view stays one tap away on the pane.
+    var view: ThyraRPC.LauncherLaunchParamsView { .terminal }
 }
 
 extension AppEnvironment {
@@ -169,9 +165,6 @@ struct SessionLauncher: View {
                 UISelectionFeedbackGenerator().selectionChanged()
                 model.showPane(result.pane, on: server)
                 if let warning = result.warning { model.error = "The shell opened. " + warning }
-                else if kind.view == .gui {
-                    model.panel = .conversation(server.id, result.pane.paneID)
-                }
             } catch { model.error = error.localizedDescription }
         }
     }
