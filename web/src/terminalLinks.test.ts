@@ -3,6 +3,7 @@ import {
   findTerminalHttpLinks,
   sanitizeTerminalHttpUrl,
   terminalFileUriPath,
+  terminalFileTarget,
   terminalHyperlinkUrl,
 } from "./terminalLinks";
 
@@ -123,7 +124,7 @@ describe("terminal OSC 8 local file URIs", () => {
     "file:/tmp/docs",
     "javascript:alert(1)",
     "data:text/html,hello",
-    "vscode://file/tmp/docs",
+    "vscode://extension/run",
   ])("rejects unsupported or unsafe target %s", (uri) => {
     expect(terminalFileUriPath(uri)).toBeNull();
   });
@@ -165,5 +166,29 @@ describe("terminal OSC 8 web links", () => {
     expect(terminalFileUriPath("file:///home/O'Brien/notes.md")).toBe(
       "/home/O'Brien/notes.md",
     );
+  });
+});
+
+test("local OSC targets preserve positions and never open editor commands", () => {
+  for (const scheme of ["vscode", "vscode-insiders", "cursor", "windsurf"]) {
+    expect(
+      terminalFileTarget(`${scheme}://file/tmp/a%20b.ts:42:5-44:10`),
+    ).toEqual({
+      path: "/tmp/a b.ts",
+      line: 42,
+      col: 5,
+      end_line: 44,
+      end_col: 10,
+    });
+    expect(terminalFileTarget(`${scheme}://extension/run`)).toBeNull();
+  }
+  expect(terminalFileTarget("file:///tmp/a#L12C3")).toMatchObject({
+    path: "/tmp/a",
+    line: 12,
+    col: 3,
+  });
+  expect(terminalFileTarget("file:///tmp/a#L12-L20")).toMatchObject({
+    line: 12,
+    end_line: 20,
   });
 });

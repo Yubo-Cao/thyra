@@ -1,3 +1,7 @@
+import { FileConflict, fileVersion } from "./file-version";
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { Readable } from "node:stream";
 import {
   chmod,
   lstat,
@@ -149,9 +153,29 @@ export async function resolveLocalFilePaths(
   return resolved.filter((path): path is string => !!path);
 }
 
+export async function openVersion(path: string, expected?: string) {
+  const file = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const info = await file.stat();
+    if (
+      !info.isFile() ||
+      (expected !== undefined && fileVersion(info) !== expected)
+    )
+      throw new Error("file changed while opening");
+    return file;
+  } catch (e) {
+    await file.close();
+    throw e;
+  }
+}
+
 export async function readLocalFile(
   rootPath: string,
   requestedPath: string,
+  expected?: string,
 ): Promise<FilePreviewResult> {
   const rootReal = await realpath(rootPath);
   const requestedAbsolute = isAbsolute(requestedPath);
@@ -179,11 +203,10 @@ export async function readLocalFile(
     throw new Error("only regular files can be previewed");
   }
   const previewLimit = previewLimitForPath(displayPath, info.size);
-  const raw = Buffer.from(
-    await Bun.file(targetReal)
-      .slice(0, previewLimit + 1)
-      .arrayBuffer(),
-  );
+  const handle = await openVersion(targetReal, expected);
+  const data = Buffer.alloc(Math.min(info.size, previewLimit + 1));
+  const { bytesRead } = await handle.read(data).finally(() => handle.close());
+  const raw = data.subarray(0, bytesRead);
   const truncated = info.size > previewLimit || raw.length > previewLimit;
   const bytes = truncated ? raw.subarray(0, previewLimit) : raw;
   const decoded = decodePreviewBuffer(bytes, truncated, displayPath);
@@ -200,6 +223,7 @@ export async function readLocalFile(
 export async function downloadLocalFile(
   rootPath: string,
   requestedPath: string,
+  expected?: string,
 ): Promise<FileDownloadResult> {
   const rootReal = await realpath(rootPath);
   const requestedAbsolute = isAbsolute(requestedPath);
@@ -245,7 +269,9 @@ export async function downloadLocalFile(
     filename: basename(targetReal) || "download",
     path: displayPath,
     size: info.size,
-    body: Bun.file(targetReal),
+    body: Readable.toWeb(
+      (await openVersion(targetReal, expected)).createReadStream(),
+    ) as unknown as ReadableStream<Uint8Array>,
     contentType: "application/octet-stream",
   };
 }
@@ -352,6 +378,8 @@ export async function writeLocalFile(
   const writeTarget = existing
     ? await realpath(targetPath)
     : join(await realpath(dirname(targetPath)), basename(targetPath));
+  if (options.canonical && writeTarget !== requestedPath)
+    throw new Error("file target changed");
   if (!existing) {
     const parent = await stat(dirname(writeTarget));
     if (!parent.isDirectory()) {
@@ -365,6 +393,23 @@ export async function writeLocalFile(
   try {
     await writeFile(temporary, body, { flag: "wx" });
     if (existing) await chmod(temporary, existing.mode & 0o7777);
+    if (
+      options.canonical &&
+      (writeTarget !== requestedPath ||
+        (await realpath(dirname(writeTarget))) !== dirname(writeTarget))
+    )
+      throw new Error("file target changed");
+    if (options.expectedEtag !== undefined && !options.force) {
+      const current = await stat(writeTarget).then(
+        fileVersion,
+        (e: NodeJS.ErrnoException) => {
+          if (e.code !== "ENOENT") throw e;
+          return "";
+        },
+      );
+      if (current !== options.expectedEtag)
+        throw new FileConflict(current || undefined);
+    }
     await rename(temporary, writeTarget);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
@@ -375,6 +420,7 @@ export async function writeLocalFile(
     path: options.absolute
       ? requestedPath
       : relativePreviewPath(rootReal, targetPath),
+    etag: fileVersion(saved),
     size: saved.size,
     mtime_ms: saved.mtimeMs,
     created: !existing,

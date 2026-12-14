@@ -1,3 +1,4 @@
+import { isInstanceAdmin } from "../../principal";
 import { useEffect, useState } from "react";
 import type { TerminalEngine } from "../../terminalEngine";
 import type { ConnectionClient } from "../../api";
@@ -8,13 +9,13 @@ export function TerminalImagePreviews({
   term,
   client,
   workspaceId,
-  cwd,
+  paneId,
   onOpen,
 }: {
   term: TerminalEngine;
   client: ConnectionClient;
   workspaceId: string;
-  cwd?: string;
+  paneId?: string;
   onOpen: (path: string) => void;
 }) {
   const [images, setImages] = useState<{ path: string; src: string }[]>([]);
@@ -39,11 +40,7 @@ export function TerminalImagePreviews({
           rows.flatMap((row) =>
             findTerminalFileLinkCandidates(row)
               .filter((c) => /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(c.path))
-              .map((c) =>
-                c.absolute || !cwd
-                  ? c.path
-                  : `${cwd}/${c.path.replace(/^\.\//, "")}`,
-              ),
+              .map((c) => c.path),
           ),
         ),
       ].slice(-3);
@@ -61,9 +58,17 @@ export function TerminalImagePreviews({
             const preview = (await client.call("file.read", {
               workspace_id: workspaceId,
               path,
+              pane_id: paneId,
+              scope:
+                isInstanceAdmin() && /^(?:~?\/)/.test(path)
+                  ? "filesystem"
+                  : undefined,
             })) as FilePreview;
             if (preview.image_data_url) {
-              image = { path, src: preview.image_data_url };
+              image = {
+                path: preview.absolute_path ?? path,
+                src: preview.image_data_url,
+              };
               if (cache.size >= 12) cache.delete(cache.keys().next().value!);
               cache.set(path, image);
             }
@@ -87,7 +92,7 @@ export function TerminalImagePreviews({
       parsed.dispose();
       scroll.dispose();
     };
-  }, [term, client, workspaceId, cwd]);
+  }, [term, client, workspaceId, paneId]);
   if (!images.length) return null;
   return (
     <div className="terminal-image-previews">

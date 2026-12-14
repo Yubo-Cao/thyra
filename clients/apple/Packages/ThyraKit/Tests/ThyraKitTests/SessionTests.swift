@@ -212,9 +212,26 @@ extension SessionTests {
                 case .fileResolve:
                     #expect(frames == ["old", "fresh"])
                     let params: ThyraRPC.FileResolveParams = try convert(rpc.params)
-                    #expect(params.paths == ["/root/main.swift", "main.swift"])
+                    #expect(params.paths == ["main.swift"] && params.pane_id == "p")
                     try await peer.reply(rpc, result: ThyraRPC.FileResolveResult(workspace_id: "w", checkout_path: "/root",
-                        files: [.init(candidate: "main.swift", path: "main.swift")]))
+                        files: [.init(absolute_path: "/root/main.swift", candidate: "main.swift", path: "main.swift")]))
+                case .paneAttachImage:
+                    let params: ThyraRPC.PaneAttachImageParams = try convert(rpc.params)
+                    #expect(params.pane_id == "p" && params.image_base64 == "AQID")
+                    try await peer.reply(rpc, result: ThyraRPC.PaneAttachImageResult(path: "/tmp/test.png"))
+                case .fileStat:
+                    let params: ThyraRPC.FileStatParams = try convert(rpc.params)
+                    #expect(params.pane_id == "p" && params.scope == nil)
+                    try await peer.reply(rpc, result: ThyraRPC.FileStat(workspace_id: "w", path: params.path, absolute_path: "/root/main.swift", type: .file, size: 4, mtime_ms: 1, etag: "old", writable: true))
+                case .fileWrite:
+                    let params: ThyraRPC.FileWriteParams = try convert(rpc.params)
+                    #expect(params.pane_id == "p" && params.expected_etag == "old" && params.content == "test")
+                    if params.force == true {
+                        try await peer.reply(rpc, result: ThyraRPC.SavedFile(workspace_id: "w", path: params.path, absolute_path: "/root/main.swift", type: .file, size: 4, mtime_ms: 2, etag: "new", writable: true, created: false))
+                    } else {
+                        try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: rpc.id,
+                            error: .init(code: "file_conflict", current_etag: "other", message: "file changed on disk")))
+                    }
                 case .terminalDetach:
                     try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
                     return
@@ -230,6 +247,16 @@ extension SessionTests {
         }
         #expect(await session.resolveLink(row: 0, column: 1)?.url == "https://example.invalid")
         #expect(await session.resolveFile("main.swift") == "/root/main.swift")
+        #expect(try await session.uploadImage(Data([1,2,3]), to: "p") == "/tmp/test.png")
+        let files = try await WorkspaceFiles(connection: connection, scope: connection.context(), workspace: "w", pane: "p")
+        let stat = try await files.stat("/root/main.swift")
+        do {
+            _ = try await files.write(stat.path, text: "test", etag: stat.etag, force: false)
+            Issue.record("Expected a conflict")
+        } catch let error as ThyraRPC.RpcError {
+            #expect(error.code == "file_conflict" && error.current_etag == "other")
+        }
+        #expect(try await files.write(stat.path, text: "test", etag: stat.etag, force: true).etag == "new")
         await session.close()
         try await host.value
     }

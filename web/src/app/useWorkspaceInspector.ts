@@ -28,6 +28,9 @@ type OpenInspectorOptions = {
   /** Open this file (checkout-relative or absolute) in the editor. */
   path?: string;
   line?: number;
+  col?: number;
+  end_line?: number;
+  end_col?: number;
   originPaneId?: string;
 };
 
@@ -153,6 +156,10 @@ export function useWorkspaceInspector({
           ? {
               path: options.path,
               line: options.line,
+              col: options.col,
+              end_line: options.end_line,
+              end_col: options.end_col,
+              paneId: options.originPaneId,
               nonce: ++fileNonceRef.current,
             }
           : sameOwner
@@ -236,6 +243,9 @@ export function useWorkspaceInspector({
       open(request.workspaceId, {
         path: request.path,
         line: request.line,
+        col: request.col,
+        end_line: request.end_line,
+        end_col: request.end_col,
         originPaneId: request.paneId,
       });
     },

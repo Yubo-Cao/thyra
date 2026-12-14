@@ -483,6 +483,16 @@ public actor ThyraConnection {
         epoch == token && (id.map { pending[$0] != nil } ?? true)
     }
 
+    func editorRequest(in scope: Context) throws -> URLRequest {
+        guard try context(scope.id) == scope, let upgrade = socket?.originalRequest,
+              let origin = upgrade.value(forHTTPHeaderField: "Origin"),
+              let url = URL(string: origin + "/api/vscode") else { throw Failure.disconnected }
+        var request = URLRequest(url: url)
+        request.httpShouldHandleCookies = false
+        request.setValue(upgrade.value(forHTTPHeaderField: "Cookie"), forHTTPHeaderField: "Cookie")
+        return request
+    }
+
     func downloadRequest(_ file: ThyraRPC.FilePreview, in scope: Context) throws -> URLRequest {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
         return try WorkspaceFiles.request(file, upgrade: upgrade, scope: scope)

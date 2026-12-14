@@ -1,3 +1,4 @@
+import { isInstanceAdmin } from "../principal";
 import { ArrowUp, File, Folder } from "lucide-react";
 import {
   useCallback,
@@ -37,7 +38,15 @@ function samePaths(a: string[], b: string[]) {
   return a.length === b.length && a.every((path, index) => path === b[index]);
 }
 
-function TextPreview({ text, line }: { text: string; line?: number }) {
+function TextPreview({
+  text,
+  line,
+  end,
+}: {
+  text: string;
+  line?: number;
+  end?: number;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const { numbers, count } = useMemo(() => {
     const lines = text.split("\n");
@@ -60,7 +69,10 @@ function TextPreview({ text, line }: { text: string; line?: number }) {
         <span
           aria-hidden="true"
           data-line={selected}
-          style={{ top: `calc(0.5rem + ${selected - 1} * 1lh)` }}
+          style={{
+            height: `${Math.max(1, Math.min(count, end ?? selected) - selected + 1)}lh`,
+            top: `calc(0.5rem + ${selected - 1} * 1lh)`,
+          }}
         />
       ) : null}
       <pre aria-hidden="true">{numbers}</pre>
@@ -189,8 +201,14 @@ export function WorkspaceInspectorPreview({
   const markdownRoot = useRef<HTMLDivElement>(null);
   const rawUrl = useCallback(
     (path: string, version?: number) =>
-      workspaceRawFileUrl(client, workspaceId, path, version),
-    [client, workspaceId],
+      workspaceRawFileUrl(
+        client,
+        workspaceId,
+        path,
+        version,
+        isInstanceAdmin() ? undefined : target.paneId,
+      ),
+    [client, workspaceId, target.paneId],
   );
   const kind = previewKind(target.path);
   const defaultHtmlPaths = useMemo(
@@ -232,7 +250,7 @@ export function WorkspaceInspectorPreview({
     observed?: number;
     url?: number;
   }>(undefined);
-  const stamp = versions.get(target.path);
+  const stamp = file?.resource_revision ?? versions.get(target.path);
   if (initialStamp.current?.target !== target) {
     initialStamp.current = { target, observed: stamp, url: stamp };
   } else if (stamp !== initialStamp.current.observed) {
@@ -396,7 +414,12 @@ export function WorkspaceInspectorPreview({
       />
     </div>
   ) : (
-    <TextPreview key={target.nonce} text={file.text} line={target.line} />
+    <TextPreview
+      key={target.nonce}
+      text={file.text}
+      line={target.line}
+      end={target.end_line}
+    />
   );
 
   return (

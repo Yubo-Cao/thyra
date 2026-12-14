@@ -324,7 +324,9 @@ struct PanelContent: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { model.panel = nil } }
+            if !model.inspecting {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { model.panel = nil } }
+            }
         }
     }
 }

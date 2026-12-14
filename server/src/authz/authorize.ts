@@ -245,7 +245,11 @@ export async function authorizeTarget(args: {
           : `this needs the ${args.minimum} role on the workspace`,
     };
   const pane = args.narrow === false ? null : scopedPane(args.principal);
-  if (pane && !(await withinPane(args.connectionId, resolved, pane, args.deps)))
+  if (
+    pane &&
+    (args.target.workspaceWide ||
+      !(await withinPane(args.connectionId, resolved, pane, args.deps)))
+  )
     return { ok: false, message: "this share link shows one pane only" };
   return { ok: true, resolved };
 }
@@ -409,3 +413,43 @@ export async function authorize(
   }
   return { allowed: true, entry, params, ...(paneId ? { paneId } : {}) };
 }
+
+/** Files never claim a pane. The caller must already be eligible for input. */
+export function canUsePaneDirectory(
+  deps: AuthzDeps,
+  principal: Principal,
+  connection: string | null,
+  workspace: string,
+  pane?: string | null,
+) {
+  if (
+    !connection ||
+    !workspace ||
+    !workspaceRoleAtLeast(
+      deps.roleOn(principal, connection, workspace),
+      "editor",
+    )
+  )
+    return false;
+  const claim = pane && deps.claimOf(connection, pane);
+  return (
+    !claim || deps.principalOfParticipant(claim.participantId) === principal.key
+  );
+}
+
+/** Evaluate claims against the actual pane, including a focused-pane fallback
+ * selected only after Herdr supplies the workspace and pane list. */
+export function workspaceFileAccess(
+  deps: AuthzDeps,
+  principal: Principal,
+  connection: string | null,
+  workspace: string,
+) {
+  return {
+    admin: isInstanceAdmin(principal),
+    write: canUsePaneDirectory(deps, principal, connection, workspace),
+    canUsePane: (pane: string) =>
+      canUsePaneDirectory(deps, principal, connection, workspace, pane),
+  };
+}
+export type FileAccess = ReturnType<typeof workspaceFileAccess>;

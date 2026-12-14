@@ -1,3 +1,4 @@
+import type { FileAccess } from "../authz/authorize";
 import {
   connectionRoutingErrorResponse,
   type ParsedConnectionHttpRoute,
@@ -22,6 +23,7 @@ export function createConnectionHttpHandler(deps: {
     url: URL,
     req: Request,
     previewDirectory?: string,
+    input?: FileAccess,
   ): Promise<Response> {
     if (route.kind === "error") {
       return connectionRoutingErrorResponse(route.error);
@@ -70,15 +72,20 @@ export function createConnectionHttpHandler(deps: {
           route.rawFile,
           req,
           previewDirectory,
+          input,
         );
       } else if (endpoint === "file-download") {
         try {
-          response = await connection.files.downloadWorkspaceFile({
-            workspace_id: url.searchParams.get("workspace_id"),
-            path: url.searchParams.get("path"),
-            scope: url.searchParams.get("scope"),
-            inline: url.searchParams.get("inline") === "1",
-          });
+          response = await connection.files.downloadWorkspaceFile(
+            {
+              workspace_id: url.searchParams.get("workspace_id"),
+              path: url.searchParams.get("path"),
+              scope: url.searchParams.get("scope"),
+              inline: url.searchParams.get("inline") === "1",
+              pane_id: url.searchParams.get("pane_id"),
+            },
+            input,
+          );
         } catch (error) {
           response = new Response((error as Error).message, { status: 400 });
         }
@@ -86,6 +93,7 @@ export function createConnectionHttpHandler(deps: {
         try {
           response = await connection.files.thumbnailWorkspaceFile(
             Object.fromEntries(url.searchParams),
+            input,
           );
         } catch (error) {
           response = new Response((error as Error).message, { status: 400 });
@@ -100,6 +108,7 @@ export function createConnectionHttpHandler(deps: {
               scope: url.searchParams.get("scope"),
             },
             req,
+            input,
           );
           response = Response.json(result);
         } catch (error) {
@@ -114,11 +123,14 @@ export function createConnectionHttpHandler(deps: {
         }
       } else {
         try {
-          const result = await connection.files.deleteWorkspaceFile({
-            workspace_id: url.searchParams.get("workspace_id"),
-            path: url.searchParams.get("path"),
-            scope: url.searchParams.get("scope"),
-          });
+          const result = await connection.files.deleteWorkspaceFile(
+            {
+              workspace_id: url.searchParams.get("workspace_id"),
+              path: url.searchParams.get("path"),
+              scope: url.searchParams.get("scope"),
+            },
+            input,
+          );
           response = Response.json(result);
         } catch (error) {
           response = Response.json(

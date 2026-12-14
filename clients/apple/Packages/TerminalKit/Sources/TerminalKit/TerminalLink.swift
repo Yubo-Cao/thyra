@@ -21,13 +21,15 @@ public enum TerminalLink {
         switch parts.scheme?.lowercased() {
         case "https", "http":
             guard let host = parts.host, !host.isEmpty, (1...65535).contains(parts.port ?? 80) else { return nil }
-        case "file":
-            guard address.lowercased().hasPrefix("file://"), parts.port == nil,
-                  ["", "localhost"].contains(parts.host?.lowercased() ?? ""),
-                  parts.fragment.map({ $0.range(of: #"^L[1-9][0-9]*$"#, options: .regularExpression) != nil }) ?? true, parts.query == nil,
+        case "file", "vscode", "vscode-insiders", "cursor", "windsurf":
+            let local = parts.scheme?.lowercased() == "file"
+            guard address.contains("://"), parts.port == nil, parts.query == nil,
+                  (local ? ["", "localhost"].contains(parts.host?.lowercased() ?? "") : parts.host?.lowercased() == "file"),
+                  parts.fragment.map({ $0.range(of: #"^L[1-9]\d*(?:C[1-9]\d*)?(?:[-\x{2013}]L?[1-9]\d*(?:C[1-9]\d*)?)?$"#, options: .regularExpression) != nil }) ?? true,
                   let decoded = parts.percentEncodedPath.removingPercentEncoding,
-                  decoded.hasPrefix("/"), !decoded.hasPrefix("//"), !decoded.contains("\\"),
-                  decoded.rangeOfCharacter(from: .controlCharacters) == nil, !decoded.utf8.contains(0) else { return nil }
+                  decoded.hasPrefix("/"), !decoded.hasPrefix("//"),
+                  let path = TerminalPath(decoded + (parts.fragment.map { "#" + $0 } ?? "")) else { return nil }
+            return path.url(resolved: path.path)
         default: return nil
         }
         return url
@@ -58,6 +60,9 @@ extension TerminalViewController {
         sheet.addAction(UIAlertAction(title: "Open", style: .default) { [weak self] _ in self?.onOpenURL(url) })
         if !url.isFileURL {
             sheet.addAction(UIAlertAction(title: "Open in Safari", style: .default) { _ in UIApplication.shared.open(url) })
+        }
+        if url.isFileURL {
+            sheet.addAction(UIAlertAction(title: "Copy Path", style: .default) { _ in UIPasteboard.general.string = url.path })
         }
         sheet.addAction(UIAlertAction(title: "Copy Link", style: .default) { _ in UIPasteboard.general.string = url.absoluteString })
         sheet.addAction(UIAlertAction(title: "Share", style: .default) { [weak self, weak source] _ in

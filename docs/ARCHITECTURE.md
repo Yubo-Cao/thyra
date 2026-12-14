@@ -506,12 +506,17 @@ referenced assets while previews are visible.
 
 ## Filesystem browsing
 
-Workspace scope is checkout-relative and lexically confined: `..` escapes are
-rejected, while explicit symlinks inside the checkout may be followed.
-`file.read` and `file.resolve` are the exception: in workspace scope they also
-take an absolute host path (file references in terminal output and Markdown
-open this way), for every role that may read the workspace's files, share-link
-guests included ([trust model](../SECURITY.md#trust-model)). Each
+Workspace file previews, listings, resolution, stat, download, raw assets and
+editor saves check the canonical target against the checkout. This includes
+absolute and home-relative paths, symlinks, and the parent of a new file.
+A named `pane_id` must belong to the workspace. Relative paths try the foreground
+working directory, then the pane working directory, then the checkout.
+Only callers eligible for input can use pane directories outside the checkout.
+The runtime home and its ancestors never become extra roots. A raw URL may
+encode the pane in its scope segment so relative HTML resources retain it.
+Whole-workspace guests and viewers have read-only checkout access. A pane-only
+link grants no workspace file access. See the [trust model](../SECURITY.md#trust-model).
+Each admin host
 filesystem request explicitly sends `scope: "filesystem"` with an absolute host
 path or `~`/`~/...`; the bridge expands `~` with the runtime host's home (the
 bridge user locally, the remote shell's `$HOME` over SSH, cached per host), and
@@ -596,7 +601,7 @@ fetched per icon on first display. Its name, extension and folder-name rules
 are the lazy `virtual:file-icons` chunk (about 16 KiB gzip), loaded when a file
 manager first renders; rows show a generic icon until it arrives.
 
-Absolute previews use `scope=filesystem` download URLs; relative Markdown links
+Downloads retain the preview scope and pane. Relative Markdown links
 and images resolve beside their source. Explorer caches are separate from lazy
 UI code. Mermaid previews share a lazy
 renderer, strip wrappers/metadata only for detection, and retain original source.
@@ -641,18 +646,19 @@ links and deliberate copy/drag into other controls remain untrusted user actions
 
 ## File editing
 
-`file.write` saves UTF-8 editor content: `{ workspace_id, path, content,
-expected_mtime_ms?, force?, scope? }` returns `{ path, size, mtime_ms, created }`.
-Workspace scope takes checkout-relative paths with the same lexical confinement
-as other file operations; `scope: "filesystem"` takes an absolute host path.
-Writes replace an existing regular file (resolving symlinks to their target) or
-create one in an existing directory, never a directory. Content lands in a
-sibling temporary file that keeps the original mode and is renamed into place.
-`expected_mtime_ms` must match the current modification time unless `force` is
-set; a mismatch fails with "file changed on disk". SSH runs the check, temporary
-write, and rename in one remote script with one-second mtime resolution, matching
-previews. Bodies are limited to 5 MiB. Clean drafts follow reloads; saves
-invalidate the preview cache and refresh rendered previews.
+`file.stat` reports size, modification time, kind, write eligibility and the
+same metadata etag as `file.read`. Preview URLs use a numeric `resource_revision`
+derived from this etag. `file.write` takes UTF-8 content up to 5 MiB and
+`expected_etag` (empty for a new file). It writes beside the canonical target,
+preserves the mode and checks the version before renaming the temporary file.
+A mismatch returns `file_conflict` and the current etag if the file exists.
+Explicit overwrite sends `force: true`. The version check and rename are separate
+operations, so an external process can still race a save.
+
+`pane.attach_image` requires pane input rights. It accepts base64 PNG or JPEG
+bytes up to the prompt image limit and returns a private path on the pane host.
+Uploads live under `~/.cache/thyra/uploads` and old files are pruned on upload.
+The client sends the quoted paths through ordinary pane paste.
 
 ## Agent activity
 

@@ -1,3 +1,4 @@
+import { FileConflict, remoteVersion } from "./file-version";
 import { IMAGE_MIME_TYPES } from "../../../shared/filePreview";
 import { sshCommandArgv } from "../bridge/ssh-command";
 import {
@@ -325,6 +326,7 @@ case "$request" in
     ;;
 esac
 target_real="$(realpath "$target")"
+if [ "$requested_absolute" = 1 ] && [ "$target_real" != "$target" ]; then exit 13; fi
 if [ "$requested_absolute" = "1" ]; then
   rel="$target_real"
 else
@@ -424,6 +426,7 @@ case "$request" in
     ;;
 esac
 target_real="$(realpath "$target")"
+if [ "$requested_absolute" = 1 ] && [ "$target_real" != "$target" ]; then exit 13; fi
 if [ ! -f "$target_real" ] && [ ! -d "$target_real" ]; then
   echo "only regular files and directories can be downloaded" >&2
   exit 14
@@ -610,7 +613,7 @@ export function parseRemoteFileWrite(
   stdout: string,
   requestedPath: string,
 ): FileWriteResult {
-  const [kind, rawSize, rawMtime, created] = stdout.trim().split("\t");
+  const [kind, rawSize, rawMtime, created, etag] = stdout.trim().split("\t");
   if (kind !== "META") {
     throw new Error(
       (stdout || "invalid file write response").trim().slice(0, 1000),
@@ -621,6 +624,7 @@ export function parseRemoteFileWrite(
     size: Number(rawSize) || 0,
     mtime_ms: (Number(rawMtime) || 0) * 1000,
     created: created === "1",
+    ...(etag ? { etag } : {}),
   };
 }
 
@@ -688,6 +692,8 @@ if [ -n "$expected" ]; then
   current="$(stat -c %Y "$target_real" 2>/dev/null || stat -f %m "$target_real")"
   if [ "$((current * 1000))" != "$expected" ]; then echo "${FILE_WRITE_CONFLICT_MESSAGE} since it was opened" >&2; exit 16; fi
 fi
+${remoteVersion}
+${options.canonical ? '[ "$target_real" = "$request" ] || exit 13' : ""}
 dir="\${target_real%/*}"
 name="\${target_real##*/}"
 tmp="$(mktemp "$dir/.$name.thyra-XXXXXX")"
@@ -700,16 +706,25 @@ if [ "$created" = "1" ]; then
 else
   chmod "$(stat -c %a "$target_real" 2>/dev/null || stat -f %Lp "$target_real")" "$tmp"
 fi
+if [ ${options.expectedEtag !== undefined && !options.force ? 1 : 0} = 1 ]; then
+ current=""
+ if [ -f "$target_real" ]; then current="$(version_of "$target_real")"; fi
+ if [ "$current" != ${shQuote(options.expectedEtag ?? "")} ]; then echo "CONFLICT:$current" >&2; exit 16; fi
+fi
 mv -f "$tmp" "$target_real"
 trap - EXIT
 mtime="$(stat -c %Y "$target_real" 2>/dev/null || stat -f %m "$target_real")"
-printf 'META\\t%s\\t%s\\t%s\\n' "$size" "$mtime" "$created"
+printf 'META\\t%s\\t%s\\t%s\\t%s\\n' "$size" "$mtime" "$created" "$(version_of "$target_real")"
 `;
   const result = await runProcessWithInputTimeoutImpl(
     sshCommandArgv(host, `bash -lc ${shQuote(command)}`),
     body.toString("base64"),
     WRITE_TIMEOUT_MS,
   );
+  if (result.code === 16 && result.stderr.includes("CONFLICT:"))
+    throw new FileConflict(
+      result.stderr.trim().split("CONFLICT:").pop() || undefined,
+    );
   if (result.code !== 0) {
     throw new Error(
       (result.stderr || result.stdout || `file write exited ${result.code}`)

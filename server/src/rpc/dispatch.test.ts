@@ -1,15 +1,26 @@
+import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { PRINCIPALS } from "../../test-support/authz/principals";
+import type { HerdrClient } from "../bridge/herdr-client";
+import { createFileHandlers } from "../workspace/files";
+import { shQuote } from "../utils/process-utils";
 import { MIC_OP, micPacket } from "../../../shared/remoteMic";
 import { createMicChannels } from "../voice/mic-channels";
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { LOCAL_PRINCIPAL } from "../auth/principal";
+import { LOCAL_PRINCIPAL, type Principal } from "../auth/principal";
 import type { RpcServices } from "./context";
 import { createRpcDispatcher } from "./dispatch";
 
 type Ws = ServerWebSocket<unknown>;
 
 /** A dispatcher over one ready connection with scripted collaborators. */
-function harness() {
+function harness(
+  principal: Principal = LOCAL_PRINCIPAL,
+  role = "owner",
+  claimed = false,
+) {
   const sent: any[] = [];
   const acks: unknown[][] = [];
   const terminalRpcs: unknown[][] = [];
@@ -30,6 +41,7 @@ function harness() {
     claims: { observeResult: () => undefined, get: () => null },
     presenceContext: {},
     files: { fileRpc: {}, fileManagerRpc: {} },
+    status: { invalidateGitStatus: () => undefined },
     terminalBridge: {
       currentTerminalId: () => "t-current",
       acknowledgeFrame: (...args: unknown[]) => {
@@ -62,7 +74,7 @@ function harness() {
       },
     },
     clients,
-    socketPrincipals: new WeakMap([[ws, LOCAL_PRINCIPAL]]),
+    socketPrincipals: new WeakMap([[ws, principal]]),
     participantIds: new WeakMap([[ws, "web-1"]]),
     socketPresence,
     safeSend: (_ws: Ws, payload: string) => {
@@ -71,9 +83,9 @@ function harness() {
     },
     markRpcError: () => undefined,
     authzDeps: {
-      roleOn: () => "owner",
+      roleOn: () => role,
       locate: async () => ({ workspace: "w1", pane: "w1:p1" }),
-      claimOf: () => null,
+      claimOf: () => (claimed ? { participantId: "other" } : null),
       principalOfParticipant: () => null,
     },
     connectionManager: {
@@ -100,6 +112,7 @@ function harness() {
   const handleRpc = createRpcDispatcher(services);
   return {
     ws,
+    runtime,
     sent,
     micChannels,
     micEvents,
@@ -302,4 +315,96 @@ test("a confirmed mic request consumes its own authorized grant without a second
   h.micChannels.receive(h.ws, micPacket(channel, MIC_OP.start));
   h.micChannels.receive(h.ws, micPacket(channel, MIC_OP.close));
   expect(h.micEvents).toEqual([{ dictate: false }, "close"]);
+});
+
+test("dispatch resolves viewer links inside checkout and returns typed conflicts even on claimed panes", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "files-dispatch-")));
+  try {
+    const checkout = join(root, "repo"),
+      cwd = join(checkout, "module");
+    await mkdir(cwd, { recursive: true });
+    const file = join(cwd, "App.swift");
+    await writeFile(file, "original");
+    const outside = join(root, "outside.txt");
+    await writeFile(outside, "outside");
+    const location = { workspace_id: "w1", pane_id: "w1:p1" };
+    let foreground_cwd = cwd;
+    const files = createFileHandlers({
+      herdr: {
+        call: async (method: string) =>
+          method === "pane.list"
+            ? { panes: [{ ...location, foreground_cwd, focused: true }] }
+            : { workspace: { worktree: { checkout_path: checkout } } },
+      } as unknown as HerdrClient,
+      sshHost: () => undefined,
+      shQuote,
+      runProcessWithCodeTimeout: async () => {
+        throw Error("unexpected remote call");
+      },
+    });
+    for (const role of ["viewer", "editor", "owner", "admin"] as const) {
+      const h = harness(
+        PRINCIPALS[role],
+        role === "admin" ? "owner" : role,
+        true,
+      );
+      Object.assign(h.runtime.files, files);
+      async function call(method: string, params: Record<string, unknown>) {
+        await h.send({
+          id: "file",
+          connection_id: "local",
+          connection_generation: 1,
+          method,
+          params: { ...location, ...params },
+        });
+        return h.sent.pop();
+      }
+      foreground_cwd = cwd;
+      const resolved = await call("file.resolve", {
+        paths: ["App.swift:12:5"],
+      });
+      expect(resolved.error).toBeUndefined();
+      expect(resolved.result.files).toMatchObject([
+        { absolute_path: file, line: 12, col: 5 },
+      ]);
+      foreground_cwd = root;
+      expect(
+        (await call("file.resolve", { paths: ["outside.txt"] })).result.files,
+      ).toEqual([]);
+      const preview = await call("file.read", { path: file, inspector: true });
+      expect(preview.result.editable).toBe(role !== "viewer");
+      const save = {
+        path: file,
+        expected_etag: preview.result.etag,
+        content: role,
+      };
+      if (role === "viewer") {
+        expect((await call("file.write", save)).error).toBeDefined();
+        continue;
+      }
+      const saved = await call("file.write", save);
+      expect(saved.result.etag).toBeString();
+      expect((await call("file.write", save)).error).toMatchObject({
+        code: "file_conflict",
+        current_etag: saved.result.etag,
+      });
+      expect(
+        (await call("file.write", { ...save, path: outside, force: true }))
+          .error,
+      ).toBeDefined();
+      if (role === "admin")
+        expect(
+          (
+            await call("file.write", {
+              ...save,
+              path: outside,
+              scope: "filesystem",
+              force: true,
+            })
+          ).result.writable,
+        ).toBe(true);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

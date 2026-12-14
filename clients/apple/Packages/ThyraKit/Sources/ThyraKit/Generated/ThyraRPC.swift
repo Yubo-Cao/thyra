@@ -60,6 +60,9 @@ public enum ThyraRPC {
         public static let `collaborationRelease` = Self(rawValue: "collaboration.release")
         public static let `fileList` = Self(rawValue: "file.list")
         public static let `fileRead` = Self(rawValue: "file.read")
+        public static let `fileStat` = Self(rawValue: "file.stat")
+        public static let `fileWrite` = Self(rawValue: "file.write")
+        public static let `paneAttachImage` = Self(rawValue: "pane.attach_image")
         public static let `fileResolve` = Self(rawValue: "file.resolve")
     }
 
@@ -939,6 +942,13 @@ public enum ThyraRPC {
         public static let `directory` = Self(rawValue: "directory")
     }
 
+    public struct FilePreviewScope: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `workspace` = Self(rawValue: "workspace")
+        public static let `filesystem` = Self(rawValue: "filesystem")
+    }
+
     public struct FilePreview: Codable, Sendable {
         public let `workspace_id`: String
         public let `repo_name`: String?
@@ -954,7 +964,13 @@ public enum ThyraRPC {
         public let `image_data_url`: String?
         public let `truncated`: Bool
         public let `resource_revision`: Int?
-        public init(`workspace_id`: String, `repo_name`: String? = nil, `checkout_path`: String, `root`: String, `path`: String, `type`: FilePreviewType? = nil, `size`: Int, `mtime_ms`: Double, `text`: String?, `binary`: Bool, `mime_type`: String? = nil, `image_data_url`: String? = nil, `truncated`: Bool, `resource_revision`: Int? = nil) {
+        public let `absolute_path`: String?
+        public let `etag`: String?
+        public let `editable`: Bool?
+        public let `writable`: Bool?
+        public let `pane_id`: String?
+        public let `scope`: FilePreviewScope?
+        public init(`workspace_id`: String, `repo_name`: String? = nil, `checkout_path`: String, `root`: String, `path`: String, `type`: FilePreviewType? = nil, `size`: Int, `mtime_ms`: Double, `text`: String?, `binary`: Bool, `mime_type`: String? = nil, `image_data_url`: String? = nil, `truncated`: Bool, `resource_revision`: Int? = nil, `absolute_path`: String? = nil, `etag`: String? = nil, `editable`: Bool? = nil, `writable`: Bool? = nil, `pane_id`: String? = nil, `scope`: FilePreviewScope? = nil) {
             self.`workspace_id` = `workspace_id`
             self.`repo_name` = `repo_name`
             self.`checkout_path` = `checkout_path`
@@ -969,6 +985,12 @@ public enum ThyraRPC {
             self.`image_data_url` = `image_data_url`
             self.`truncated` = `truncated`
             self.`resource_revision` = `resource_revision`
+            self.`absolute_path` = `absolute_path`
+            self.`etag` = `etag`
+            self.`editable` = `editable`
+            self.`writable` = `writable`
+            self.`pane_id` = `pane_id`
+            self.`scope` = `scope`
         }
         public func encode(to encoder: any Encoder) throws {
             var values = encoder.container(keyedBy: CodingKeys.self)
@@ -986,6 +1008,70 @@ public enum ThyraRPC {
             try values.encodeIfPresent(self.`image_data_url`, forKey: .`image_data_url`)
             try values.encode(self.`truncated`, forKey: .`truncated`)
             try values.encodeIfPresent(self.`resource_revision`, forKey: .`resource_revision`)
+            try values.encodeIfPresent(self.`absolute_path`, forKey: .`absolute_path`)
+            try values.encodeIfPresent(self.`etag`, forKey: .`etag`)
+            try values.encodeIfPresent(self.`editable`, forKey: .`editable`)
+            try values.encodeIfPresent(self.`writable`, forKey: .`writable`)
+            try values.encodeIfPresent(self.`pane_id`, forKey: .`pane_id`)
+            try values.encodeIfPresent(self.`scope`, forKey: .`scope`)
+        }
+    }
+
+    public struct FileStatType: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `file` = Self(rawValue: "file")
+        public static let `directory` = Self(rawValue: "directory")
+    }
+
+    public struct FileStat: Codable, Sendable {
+        public let `workspace_id`: String
+        public let `path`: String
+        public let `absolute_path`: String
+        public let `type`: FileStatType
+        public let `size`: Int
+        public let `mtime_ms`: Double
+        public let `etag`: String
+        public let `writable`: Bool
+        public init(`workspace_id`: String, `path`: String, `absolute_path`: String, `type`: FileStatType, `size`: Int, `mtime_ms`: Double, `etag`: String, `writable`: Bool) {
+            self.`workspace_id` = `workspace_id`
+            self.`path` = `path`
+            self.`absolute_path` = `absolute_path`
+            self.`type` = `type`
+            self.`size` = `size`
+            self.`mtime_ms` = `mtime_ms`
+            self.`etag` = `etag`
+            self.`writable` = `writable`
+        }
+    }
+
+    public struct SavedFileType: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `file` = Self(rawValue: "file")
+        public static let `directory` = Self(rawValue: "directory")
+    }
+
+    public struct SavedFile: Codable, Sendable {
+        public let `workspace_id`: String
+        public let `path`: String
+        public let `absolute_path`: String
+        public let `type`: SavedFileType
+        public let `size`: Int
+        public let `mtime_ms`: Double
+        public let `etag`: String
+        public let `writable`: Bool
+        public let `created`: Bool
+        public init(`workspace_id`: String, `path`: String, `absolute_path`: String, `type`: SavedFileType, `size`: Int, `mtime_ms`: Double, `etag`: String, `writable`: Bool, `created`: Bool) {
+            self.`workspace_id` = `workspace_id`
+            self.`path` = `path`
+            self.`absolute_path` = `absolute_path`
+            self.`type` = `type`
+            self.`size` = `size`
+            self.`mtime_ms` = `mtime_ms`
+            self.`etag` = `etag`
+            self.`writable` = `writable`
+            self.`created` = `created`
         }
     }
 
@@ -1301,8 +1387,12 @@ public enum ThyraRPC {
     }
 
     public struct RpcError: Codable, Sendable {
+        public let `code`: String?
+        public let `current_etag`: String?
         public let `message`: String
-        public init(`message`: String) {
+        public init(`code`: String? = nil, `current_etag`: String? = nil, `message`: String) {
+            self.`code` = `code`
+            self.`current_etag` = `current_etag`
             self.`message` = `message`
         }
     }
@@ -1762,10 +1852,29 @@ public enum ThyraRPC {
         }
     }
 
+    public struct ResolvedWorkspaceFileType: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `file` = Self(rawValue: "file")
+        public static let `directory` = Self(rawValue: "directory")
+    }
+
     public struct ResolvedWorkspaceFile: Codable, Sendable {
+        public let `absolute_path`: String?
+        public let `type`: ResolvedWorkspaceFileType?
+        public let `line`: Int?
+        public let `col`: Int?
+        public let `end_line`: Int?
+        public let `end_col`: Int?
         public let `candidate`: String
         public let `path`: String
-        public init(`candidate`: String, `path`: String) {
+        public init(`absolute_path`: String? = nil, `type`: ResolvedWorkspaceFileType? = nil, `line`: Int? = nil, `col`: Int? = nil, `end_line`: Int? = nil, `end_col`: Int? = nil, `candidate`: String, `path`: String) {
+            self.`absolute_path` = `absolute_path`
+            self.`type` = `type`
+            self.`line` = `line`
+            self.`col` = `col`
+            self.`end_line` = `end_line`
+            self.`end_col` = `end_col`
             self.`candidate` = `candidate`
             self.`path` = `path`
         }
@@ -3406,12 +3515,14 @@ public enum ThyraRPC {
         public let `workspace_id`: String
         public let `path`: String?
         public let `scope`: FileListParamsScope?
+        public let `pane_id`: String?
         public let `show_hidden`: Bool?
         public let `preview`: Bool?
-        public init(`workspace_id`: String, `path`: String? = nil, `scope`: FileListParamsScope? = nil, `show_hidden`: Bool? = nil, `preview`: Bool? = nil) {
+        public init(`workspace_id`: String, `path`: String? = nil, `scope`: FileListParamsScope? = nil, `pane_id`: String? = nil, `show_hidden`: Bool? = nil, `preview`: Bool? = nil) {
             self.`workspace_id` = `workspace_id`
             self.`path` = `path`
             self.`scope` = `scope`
+            self.`pane_id` = `pane_id`
             self.`show_hidden` = `show_hidden`
             self.`preview` = `preview`
         }
@@ -3426,23 +3537,98 @@ public enum ThyraRPC {
 
     public struct FileReadParams: Codable, Sendable {
         public let `inspector`: Bool?
+        public let `pane_id`: String?
         public let `workspace_id`: String
         public let `path`: String
         public let `scope`: FileReadParamsScope?
-        public init(`inspector`: Bool? = nil, `workspace_id`: String, `path`: String, `scope`: FileReadParamsScope? = nil) {
+        public init(`inspector`: Bool? = nil, `pane_id`: String? = nil, `workspace_id`: String, `path`: String, `scope`: FileReadParamsScope? = nil) {
             self.`inspector` = `inspector`
+            self.`pane_id` = `pane_id`
             self.`workspace_id` = `workspace_id`
             self.`path` = `path`
             self.`scope` = `scope`
         }
     }
 
+    public struct FileStatParamsScope: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `filesystem` = Self(rawValue: "filesystem")
+        public static let `workspace` = Self(rawValue: "workspace")
+    }
+
+    public struct FileStatParams: Codable, Sendable {
+        public let `pane_id`: String?
+        public let `workspace_id`: String
+        public let `path`: String
+        public let `scope`: FileStatParamsScope?
+        public init(`pane_id`: String? = nil, `workspace_id`: String, `path`: String, `scope`: FileStatParamsScope? = nil) {
+            self.`pane_id` = `pane_id`
+            self.`workspace_id` = `workspace_id`
+            self.`path` = `path`
+            self.`scope` = `scope`
+        }
+    }
+
+    public struct FileWriteParamsScope: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `filesystem` = Self(rawValue: "filesystem")
+        public static let `workspace` = Self(rawValue: "workspace")
+    }
+
+    public struct FileWriteParams: Codable, Sendable {
+        public let `content`: String
+        public let `expected_etag`: String
+        public let `force`: Bool?
+        public let `pane_id`: String?
+        public let `workspace_id`: String
+        public let `path`: String
+        public let `scope`: FileWriteParamsScope?
+        public init(`content`: String, `expected_etag`: String, `force`: Bool? = nil, `pane_id`: String? = nil, `workspace_id`: String, `path`: String, `scope`: FileWriteParamsScope? = nil) {
+            self.`content` = `content`
+            self.`expected_etag` = `expected_etag`
+            self.`force` = `force`
+            self.`pane_id` = `pane_id`
+            self.`workspace_id` = `workspace_id`
+            self.`path` = `path`
+            self.`scope` = `scope`
+        }
+    }
+
+    public struct PaneAttachImageParams: Codable, Sendable {
+        public let `image_base64`: String
+        public let `pane_id`: String
+        public init(`image_base64`: String, `pane_id`: String) {
+            self.`image_base64` = `image_base64`
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct PaneAttachImageResult: Codable, Sendable {
+        public let `path`: String
+        public init(`path`: String) {
+            self.`path` = `path`
+        }
+    }
+
+    public struct FileResolveParamsScope: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `workspace` = Self(rawValue: "workspace")
+        public static let `filesystem` = Self(rawValue: "filesystem")
+    }
+
     public struct FileResolveParams: Codable, Sendable {
         public let `workspace_id`: String
         public let `paths`: [String]
-        public init(`workspace_id`: String, `paths`: [String]) {
+        public let `pane_id`: String?
+        public let `scope`: FileResolveParamsScope?
+        public init(`workspace_id`: String, `paths`: [String], `pane_id`: String? = nil, `scope`: FileResolveParamsScope? = nil) {
             self.`workspace_id` = `workspace_id`
             self.`paths` = `paths`
+            self.`pane_id` = `pane_id`
+            self.`scope` = `scope`
         }
     }
 

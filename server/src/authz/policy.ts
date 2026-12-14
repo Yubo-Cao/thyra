@@ -44,6 +44,8 @@ export type RpcTarget = {
   sameTab?: boolean;
   /** The request reaches outside any workspace (host filesystem, repo). */
   host?: boolean;
+  /** A cwd hint never turns a workspace operation into pane-only access. */
+  workspaceWide?: boolean;
 };
 
 export type RpcPolicyEntry = {
@@ -116,7 +118,11 @@ export const targetResolvers = {
   files: (p: Record<string, unknown>): RpcTarget =>
     p.scope === "filesystem"
       ? { host: true }
-      : { workspace: id(p.workspace_id) },
+      : {
+          workspace: id(p.workspace_id),
+          pane: id(p.pane_id),
+          workspaceWide: true,
+        },
   /** A workspace-scoped listing, or the host when no workspace is named. */
   workspaceOrHost: (p: Record<string, unknown>): RpcTarget =>
     id(p.workspace_id) ? { workspace: id(p.workspace_id) } : { host: true },
@@ -250,6 +256,8 @@ export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   "file.list": read(r.files),
   "file.resolve": read(r.files),
   "file.read": read(r.files),
+  "file.stat": read(r.files),
+  "pane.attach_image": write(r.pane, { writer: "input" }),
   "file.write": write(r.files),
   "file.mkdir": write(r.files),
   // File manager: workspace scope confines every path to the checkout; the

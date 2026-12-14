@@ -66,8 +66,12 @@ export type ResourceScope =
 
 /** A file the editor should open; `nonce` repeats a request for the same file. */
 export interface InspectorFileRequest {
+  paneId?: string;
   path: string;
   line?: number;
+  col?: number;
+  end_line?: number;
+  end_col?: number;
   nonce: number;
 }
 

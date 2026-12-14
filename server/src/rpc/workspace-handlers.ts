@@ -1,3 +1,7 @@
+import { workspaceFileAccess } from "../authz/authorize";
+import { FileConflict } from "../workspace/file-version";
+import { storePaneImage } from "../workspace/pane-image";
+import { dirname } from "node:path";
 import { filterListResult } from "../authz/filters";
 import { sanitizeConnectionError } from "../connections/manager";
 import type { LegacyConnectionRuntime } from "../connections/runtime";
@@ -29,11 +33,60 @@ async function listAgents(ctx: ConnectionRpcContext) {
   }
 }
 
+function fileInput(ctx: ConnectionRpcContext) {
+  return workspaceFileAccess(
+    ctx.services.authzDeps,
+    ctx.principal,
+    ctx.connectionId,
+    ctx.params.workspace_id,
+  );
+}
+
+async function statFile(ctx: ConnectionRpcContext) {
+  try {
+    ctx.sendReply(
+      {
+        id: ctx.id,
+        result: await ctx.connection.files.statWorkspaceFile(
+          ctx.params,
+          fileInput(ctx),
+        ),
+      },
+      "file-stat",
+    );
+  } catch (e) {
+    ctx.sendError("file-stat-error", e);
+  }
+}
+
+async function attachImage(ctx: ConnectionRpcContext) {
+  try {
+    const pane = ctx.params.pane_id;
+    const result = (await ctx.connection.herdr.call("pane.list")) as {
+      panes?: { pane_id: string }[];
+    };
+    if (!pane || !result.panes?.some((p) => p.pane_id === pane))
+      throw new Error("missing pane");
+    ctx.sendReply(
+      {
+        id: ctx.id,
+        result: await storePaneImage(
+          ctx.params.image_base64,
+          ctx.connection.sshHost(),
+        ),
+      },
+      "pane-image",
+    );
+  } catch (e) {
+    ctx.sendError("pane-image-error", e);
+  }
+}
+
 async function listFiles(ctx: ConnectionRpcContext) {
   const { id, params, sendReply, sendError } = ctx;
   const { listWorkspaceFiles } = ctx.connection.files;
   try {
-    const result = await listWorkspaceFiles(params ?? {});
+    const result = await listWorkspaceFiles(params ?? {}, fileInput(ctx));
     sendReply({ id, result }, "file-list");
   } catch (e) {
     sendError("file-list-error", e);
@@ -44,7 +97,7 @@ async function resolveFiles(ctx: ConnectionRpcContext) {
   const { id, params, sendReply, sendError } = ctx;
   const { resolveWorkspaceFiles } = ctx.connection.files;
   try {
-    const result = await resolveWorkspaceFiles(params ?? {});
+    const result = await resolveWorkspaceFiles(params ?? {}, fileInput(ctx));
     sendReply({ id, result }, "file-resolve");
   } catch (e) {
     sendError("file-resolve-error", e);
@@ -55,7 +108,7 @@ async function readFile(ctx: ConnectionRpcContext) {
   const { id, params, sendReply, sendError } = ctx;
   const { readWorkspaceFile } = ctx.connection.files;
   try {
-    const result = await readWorkspaceFile(params ?? {});
+    const result = await readWorkspaceFile(params ?? {}, fileInput(ctx));
     sendReply({ id, result }, "file-read");
   } catch (e) {
     sendError("file-read-error", e);
@@ -67,10 +120,25 @@ async function writeFile(ctx: ConnectionRpcContext) {
   const { writeWorkspaceFile } = ctx.connection.files;
   const { invalidateGitStatus } = ctx.connection.status;
   try {
-    const result = await writeWorkspaceFile(params ?? {});
+    const result = await writeWorkspaceFile(params ?? {}, fileInput(ctx));
     if (!result.scope) invalidateGitStatus(result.checkout_path);
+    invalidateGitStatus(dirname(result.absolute_path));
     sendReply({ id, result }, "file-write");
   } catch (e) {
+    if (e instanceof FileConflict) {
+      sendReply(
+        {
+          id,
+          error: {
+            code: "file_conflict",
+            message: e.message,
+            current_etag: e.current_etag,
+          },
+        },
+        "file-conflict",
+      );
+      return;
+    }
     sendError("file-write-error", e);
   }
 }
@@ -79,7 +147,7 @@ async function makeDirectory(ctx: ConnectionRpcContext) {
   const { id, params, sendReply, sendError } = ctx;
   const { createWorkspaceEntry } = ctx.connection.files;
   try {
-    const result = await createWorkspaceEntry(params ?? {});
+    const result = await createWorkspaceEntry(params ?? {}, fileInput(ctx));
     sendReply({ id, result }, "file-mkdir");
   } catch (e) {
     sendError("file-mkdir-error", e);
@@ -102,7 +170,7 @@ export function fileManagerRpcHandler(
     const { id, params, sendReply, sendError } = ctx;
     const { invalidateGitStatus } = ctx.connection.status;
     try {
-      const result = (await fileRpc(params ?? {})) as {
+      const result = (await fileRpc(params ?? {}, fileInput(ctx))) as {
         scope?: string;
         checkout_path: string;
       };
@@ -276,6 +344,8 @@ export const workspaceRpcMethods: Record<
   "file.list": listFiles,
   "file.resolve": resolveFiles,
   "file.read": readFile,
+  "file.stat": statFile,
+  "pane.attach_image": attachImage,
   "file.write": writeFile,
   "file.mkdir": makeDirectory,
   "git.diff_summary": gitDiffSummary,

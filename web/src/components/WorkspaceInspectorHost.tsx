@@ -284,7 +284,8 @@ export function WorkspaceInspectorHost({
     const path = state.file.path.replace(/\\/g, "/");
     const relative = relativePathWithinCheckout(root, path);
     const normalized =
-      relative ?? path.replace(/^\.\//, "").replace(/(?!^)\/+$/, "");
+      (state.file.paneId ? undefined : relative) ??
+      path.replace(/^\.\//, "").replace(/(?!^)\/+$/, "");
     return {
       ...state.file,
       path: normalized,
@@ -354,7 +355,13 @@ export function WorkspaceInspectorHost({
     setSelection({
       source: initialTarget,
       workspace: workspaceKey,
-      target: { path, directory, fragment, nonce: --nextNonce.current },
+      target: {
+        path,
+        directory,
+        fragment,
+        paneId: initialTarget.paneId,
+        nonce: --nextNonce.current,
+      },
     });
   };
 

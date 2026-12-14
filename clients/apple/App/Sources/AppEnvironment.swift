@@ -427,6 +427,7 @@ final class AppEnvironment {
     var overview = false
     var switching = false
     var showTerminal = false
+    let imageInsertion = ImageInsertion()
     var panel: Panel?
     var error: String?
     var active = false

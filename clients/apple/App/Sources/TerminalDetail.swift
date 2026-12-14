@@ -26,6 +26,7 @@ struct TerminalDetail: View {
                     if paneBar && !fullScreenTyping { paneBarView(current) }
                     if showTabs { strip.frame(height: PaneBar.tabsHeight) }
                     TerminalPage(tab: current, model: model, scheme: scheme)
+                        .modifier(ImageInsertionHost(model: model))
                 }
                 .background(paper.ignoresSafeArea())
                 .toolbarBackground(paper, for: .navigationBar)
@@ -134,6 +135,7 @@ struct TerminalDetail: View {
             .foregroundStyle(.tint).glassEffect(.regular.interactive())
             status(current).onDrag { current.dragItem() }.frame(maxWidth: .infinity)
             HStack(spacing: 0) {
+                imageButton.frame(width: 42, height: 44)
                 Button { model.perform("inspector") } label: {
                     Label("File Inspector", systemImage: "folder")
                         .frame(width: 42, height: 44).contentShape(Rectangle())
@@ -153,6 +155,11 @@ struct TerminalDetail: View {
             .foregroundStyle(.tint).glassEffect(.regular.interactive())
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
+    }
+
+    private var imageButton: some View {
+        Button("Insert Image", systemImage: "photo.badge.plus") { model.imageInsertion.start(model) }
+            .disabled(model.imageInsertion.progress != nil).accessibilityIdentifier("terminal.insertImage")
     }
 
     private func sessionMenu(_ current: OpenTerminal) -> some View {
@@ -296,6 +303,13 @@ private struct TerminalPage: View {
                 .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
                 .accessibilityAction(named: "Connections") { model.perform("home") }
                 .overlay(alignment: .top) { overlays }
+                #if DEBUG
+                .overlay(alignment: .bottomLeading) {
+                    if let fake = tab.session.backend as? FakeSession, fake.inspectorTest {
+                        VStack { Text(fake.history.last ?? ""); Text(fake.input) }.allowsHitTesting(false)
+                    }
+                }
+                #endif
                 .overlay(alignment: .bottomTrailing) { ComposerLauncher(tab: tab) }
             AgentPromptComposer(tab: tab).id(tab.id).layoutPriority(1)
                 .disabled(model.inputSuspended)
@@ -391,12 +405,12 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         parent.windowModel = model
         model.navigation.install(on: parent.view, model: model)
 
-        parent.configure(tab, eligible: model.active && model.panel == nil
+        parent.configure(tab, eligible: model.active && (model.panel == nil || model.inspecting)
                          && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
         let appearance = model.settings.value.appearance
         let host: UIViewController
         #if DEBUG
-            if let fake = tab.session.backend as? FakeSession {
+            if let fake = tab.session.backend as? FakeSession, !fake.inspectorTest {
                 let content = AnyView(
                     FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
                         tab?.receive(.status(nil))
@@ -458,14 +472,14 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         }
         let controller: TerminalViewController
         if let binding = tab.binding {
-            controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
+            controller = model.paneController ?? PaneImageController(session: tab.session, appearance: appearance)
             model.paneController = controller
             let start: ContinuousClock.Instant? = controller.session !== tab.session ? .now : nil
             controller.showPane(binding)
             if let start { Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now)) }
         } else {
             controller = tab.controller as? TerminalViewController
-                ?? TerminalViewController(session: tab.session, appearance: appearance)
+                ?? PaneImageController(session: tab.session, appearance: appearance)
         }
         controller.onFocusChange = { [id = tab.session.id] focused in
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
@@ -474,11 +488,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         controller.inputSuspended = inputSuspended
         controller.onCancelSuspension = { [weak model] in model?.cancelSuspension() }
         surface.configure(controller)
-        if let pane = tab.session.backend as? ThyraSession {
-            controller.remotePaneSize = tab.remotePaneSize
-            controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
-            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
-            controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
+        if tab.session.descriptor.kind == .thyra {
             let voice = VoiceButton(tab: tab)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
@@ -486,6 +496,22 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 controller.accessoryLeadingButton = button
             }
             if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
+            controller.loadViewIfNeeded()
+            (controller as? PaneImageController)?.model = model
+            model.installImageButton(on: controller)
+        }
+        #if DEBUG
+        if let fake = tab.session.backend as? FakeSession, fake.inspectorTest {
+            controller.resolvePaneLink = { _, _ in nil }
+            controller.resolvePaneFile = { [weak fake] path in await fake?.resolveFile(path) }
+            controller.pasteToPane = { [weak fake] text in await fake?.send(Data(text.utf8)) }
+        }
+        #endif
+        if let pane = tab.session.backend as? ThyraSession {
+            controller.remotePaneSize = tab.remotePaneSize
+            controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
+            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
+            controller.holdPaneSize = model.inspecting || tab.recorder.phase != .idle || tab.recorder.error != nil
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
             controller.resolvePaneLink = { [weak pane] row, col in

@@ -83,7 +83,13 @@ export function useInspectorPreview(
   useEffect(() => {
     if (!active || !read) return;
     let alive = true;
-    void readWorkspaceFile(client, workspaceId, target.path, true).then(
+    void readWorkspaceFile(
+      client,
+      workspaceId,
+      target.path,
+      true,
+      target.paneId,
+    ).then(
       (result) => {
         if (!alive) return;
         setLoaded({ target, file: result });
@@ -115,7 +121,7 @@ export function useInspectorPreview(
     const refresh = async () => {
       const results = await Promise.allSettled(
         [...watched].map((path) =>
-          listWorkspacePreview(client, workspaceId, path),
+          listWorkspacePreview(client, workspaceId, path, target.paneId),
         ),
       );
       if (!alive) return;
@@ -164,6 +170,7 @@ export function useInspectorPreview(
             workspaceId,
             target.path,
             true,
+            target.paneId,
           );
           if (alive) setLoaded({ target, file: result });
         } catch (error) {

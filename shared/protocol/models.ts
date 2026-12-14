@@ -375,6 +375,25 @@ export interface FilePreview {
   image_data_url?: string;
   truncated: boolean;
   resource_revision?: Integer;
+  absolute_path?: string;
+  etag?: string;
+  editable?: boolean;
+  writable?: boolean;
+  pane_id?: string;
+  scope?: "workspace" | "filesystem";
+}
+export interface FileStat {
+  workspace_id: string;
+  path: string;
+  absolute_path: string;
+  type: "file" | "directory";
+  size: Integer;
+  mtime_ms: number;
+  etag: string;
+  writable: boolean;
+}
+export interface SavedFile extends FileStat {
+  created: boolean;
 }
 
 export type CollaborationParticipant = {
@@ -590,6 +609,8 @@ export interface RpcSuccess extends Partial<Scope> {
   result: unknown;
 }
 export interface RpcError {
+  code?: "file_conflict";
+  current_etag?: string;
   message: string;
 }
 /** @not {"required":["result"]} */
@@ -744,6 +765,12 @@ export interface TerminalHistoryData {
 }
 /** The original candidate and the path of an existing file. */
 export interface ResolvedWorkspaceFile {
+  absolute_path?: string;
+  type?: "file" | "directory";
+  line?: Integer;
+  col?: Integer;
+  end_line?: Integer;
+  end_col?: Integer;
   candidate: string;
   path: string;
 }

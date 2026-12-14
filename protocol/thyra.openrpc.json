@@ -2640,6 +2640,13 @@
           "required": false
         },
         {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
           "name": "show_hidden",
           "schema": {
             "type": "boolean"
@@ -2698,6 +2705,13 @@
           "required": false
         },
         {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
           "name": "scope",
           "schema": {
             "type": "string",
@@ -2724,6 +2738,168 @@
       "x-scope": "connection"
     },
     {
+      "name": "file.stat",
+      "description": "Inspect the current file version without downloading its contents.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "scope",
+          "schema": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileStatResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/FileStatParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The requested path is unavailable."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "file.write",
+      "description": "Save UTF-8 text with an optimistic version check.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "content",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "expected_etag",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "path",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "force",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "scope",
+          "schema": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/FileWriteResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/FileWriteParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. file_conflict includes current_etag when the target still exists."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "pane.attach_image",
+      "description": "Store a bounded PNG or JPEG on the pane host.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "image_base64",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneAttachImageResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneAttachImageParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Invalid image, missing pane or denied input."
+      },
+      "x-scope": "connection"
+    },
+    {
       "name": "file.resolve",
       "description": "Resolve candidate paths from terminal output to existing files.",
       "paramStructure": "by-name",
@@ -2744,6 +2920,21 @@
             }
           },
           "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "scope",
+          "schema": {
+            "type": "string",
+            "enum": ["workspace", "filesystem"]
+          },
+          "required": false
         }
       ],
       "result": {
@@ -4029,6 +4220,25 @@
           },
           "resource_revision": {
             "$ref": "#/components/schemas/Integer"
+          },
+          "absolute_path": {
+            "type": "string"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "editable": {
+            "type": "boolean"
+          },
+          "writable": {
+            "type": "boolean"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["workspace", "filesystem"]
           }
         },
         "required": [
@@ -4041,6 +4251,90 @@
           "text",
           "binary",
           "truncated"
+        ]
+      },
+      "FileStat": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "absolute_path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "directory"]
+          },
+          "size": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "mtime_ms": {
+            "type": "number"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "writable": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "path",
+          "absolute_path",
+          "type",
+          "size",
+          "mtime_ms",
+          "etag",
+          "writable"
+        ]
+      },
+      "SavedFile": {
+        "type": "object",
+        "properties": {
+          "workspace_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "absolute_path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "directory"]
+          },
+          "size": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "mtime_ms": {
+            "type": "number"
+          },
+          "etag": {
+            "type": "string"
+          },
+          "writable": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "absolute_path",
+          "created",
+          "etag",
+          "mtime_ms",
+          "path",
+          "size",
+          "type",
+          "workspace_id",
+          "writable"
         ]
       },
       "CollaborationParticipant": {
@@ -4488,6 +4782,13 @@
       "RpcError": {
         "type": "object",
         "properties": {
+          "code": {
+            "type": "string",
+            "const": "file_conflict"
+          },
+          "current_etag": {
+            "type": "string"
+          },
           "message": {
             "type": "string"
           }
@@ -5203,6 +5504,25 @@
       "ResolvedWorkspaceFile": {
         "type": "object",
         "properties": {
+          "absolute_path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "directory"]
+          },
+          "line": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "col": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "end_line": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "end_col": {
+            "$ref": "#/components/schemas/Integer"
+          },
           "candidate": {
             "type": "string"
           },
@@ -7423,6 +7743,9 @@
             "type": "string",
             "enum": ["filesystem", "workspace"]
           },
+          "pane_id": {
+            "type": "string"
+          },
           "show_hidden": {
             "type": "boolean"
           },
@@ -7441,6 +7764,9 @@
           "inspector": {
             "type": "boolean"
           },
+          "pane_id": {
+            "type": "string"
+          },
           "workspace_id": {
             "type": "string"
           },
@@ -7457,6 +7783,80 @@
       "FileReadResult": {
         "$ref": "#/components/schemas/FilePreview"
       },
+      "FileStatParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          }
+        },
+        "required": ["workspace_id", "path"]
+      },
+      "FileStatResult": {
+        "$ref": "#/components/schemas/FileStat"
+      },
+      "FileWriteParams": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "expected_etag": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["filesystem", "workspace"]
+          }
+        },
+        "required": ["content", "expected_etag", "path", "workspace_id"]
+      },
+      "FileWriteResult": {
+        "$ref": "#/components/schemas/SavedFile"
+      },
+      "PaneAttachImageParams": {
+        "type": "object",
+        "properties": {
+          "image_base64": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["image_base64", "pane_id"]
+      },
+      "PaneAttachImageResult": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": ["path"]
+      },
       "FileResolveParams": {
         "type": "object",
         "properties": {
@@ -7468,6 +7868,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string",
+            "enum": ["workspace", "filesystem"]
           }
         },
         "required": ["workspace_id", "paths"]

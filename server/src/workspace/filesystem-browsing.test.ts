@@ -98,14 +98,9 @@ test("workspace listings stay lexically confined; opt-in browsing can leave the 
       "external",
       "workspace.md",
     ]);
-    // Explicit symlinks inside the checkout may be followed; lexical escapes
-    // and absolute paths still require filesystem scope.
-    const followed = await files.listWorkspaceFiles({
-      workspace_id: "w1",
-      path: "external",
-    });
-    expect(followed.entries.map((e) => e.path)).toEqual(["external/readme.md"]);
+    // Workspace previews are available to guests. A link must not widen a grant.
     for (const params of [
+      { path: "external" },
       { path: "../reference materials" },
       { path: refs, scope: "workspace" },
     ]) {
@@ -155,8 +150,16 @@ test("external references preview and download only with filesystem scope", asyn
   await fixture(async (_root, workspace, refs) => {
     const files = handlers(workspace);
     const path = join(refs, "readme.md");
+    // Even an absolute path in terminal output needs explicit host authority.
+    await expect(
+      files.readWorkspaceFile({ workspace_id: "w1", path }),
+    ).rejects.toThrow();
     expect(
-      await files.readWorkspaceFile({ workspace_id: "w1", path }),
+      await files.readWorkspaceFile({
+        workspace_id: "w1",
+        path,
+        scope: "filesystem",
+      }),
     ).toMatchObject({ path, text: "reference" });
     const response = await files.downloadWorkspaceFile({
       workspace_id: "w1",
@@ -361,3 +364,143 @@ test.each(["quoted external directories", "filesystem root"])(
     });
   },
 );
+
+test("pane-relative preview and write require a matching pane and editor role", async () => {
+  await fixture(async (_root, workspace, refs) => {
+    const files = createFileHandlers({
+      herdr: {
+        call: async (method: string) =>
+          method === "pane.list"
+            ? {
+                panes: [
+                  {
+                    pane_id: "p",
+                    workspace_id: "w1",
+                    foreground_cwd: refs,
+                    cwd: workspace,
+                  },
+                ],
+              }
+            : { workspace: { cwd: workspace } },
+      } as unknown as HerdrClient,
+      sshHost: () => undefined,
+      shQuote,
+      runProcessWithCodeTimeout: async () => {
+        throw Error("no remote");
+      },
+    });
+    const input = { admin: false, write: true, canUsePane: () => true };
+    const location = { workspace_id: "w1", pane_id: "p", path: "readme.md" };
+    const path = join(refs, "readme.md");
+    await symlink(path, join(workspace, "escape"));
+    const paths = [
+      "readme.md:42:5-44:10",
+      path,
+      "escape",
+      "external/readme.md",
+    ];
+    expect(
+      (await files.resolveWorkspaceFiles({ ...location, paths })).files,
+    ).toEqual([]);
+    for (const bad of paths.slice(1)) {
+      const request = { ...location, path: bad };
+      await expect(files.readWorkspaceFile(request)).rejects.toThrow();
+      await expect(files.statWorkspaceFile(request)).rejects.toThrow();
+      await expect(files.downloadWorkspaceFile(request)).rejects.toThrow();
+      await expect(
+        files.writeWorkspaceFile(
+          {
+            ...request,
+            pane_id: undefined,
+            content: "no",
+            expected_etag: "",
+            force: true,
+          },
+          input,
+        ),
+      ).rejects.toThrow();
+    }
+    await expect(
+      files.writeWorkspaceFile(
+        {
+          workspace_id: "w1",
+          path: "external/new",
+          content: "no",
+          expected_etag: "",
+        },
+        input,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      files.readWorkspaceFile({ ...location, workspace_id: "w2" }, input),
+    ).rejects.toThrow("pane");
+    expect(
+      (await files.resolveWorkspaceFiles({ ...location, paths }, input))
+        .files[0],
+    ).toMatchObject({
+      absolute_path: path,
+      line: 42,
+      col: 5,
+      end_line: 44,
+      end_col: 10,
+    });
+    expect(
+      (
+        await files.readWorkspaceFile({
+          ...location,
+          path: join(workspace, "workspace.md"),
+        })
+      ).editable,
+    ).toBe(false);
+    const preview = await files.readWorkspaceFile(location, input);
+    expect(preview).toMatchObject({
+      absolute_path: path,
+      editable: true,
+      text: "reference",
+    });
+    expect(preview.resource_revision).toBeNumber();
+    const stat = await files.statWorkspaceFile(location, input);
+    expect(stat.etag).toBe(preview.etag);
+    const route = {
+      generation: "-",
+      workspaceId: "w1",
+      scope: "workspace" as const,
+      grant: "-",
+      path,
+      paneId: "p",
+    };
+    const request = new Request(
+      "http://localhost/file/raw?v=" + preview.resource_revision,
+    );
+    expect((await files.rawWorkspaceFile(route, request)).status).toBe(404);
+    for (const response of [
+      await files.rawWorkspaceFile(route, request, undefined, input),
+      await files.downloadWorkspaceFile(
+        { ...location, path, resource_revision: preview.resource_revision },
+        input,
+      ),
+    ]) {
+      expect(response.headers.get("etag")).toBe('"' + stat.etag + '"');
+      expect(await response.text()).toBe("reference");
+    }
+    const save = { ...location, content: "saved", expected_etag: stat.etag };
+    const results = await Promise.allSettled([
+      files.writeWorkspaceFile(save, input),
+      files.writeWorkspaceFile(save, input),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const saved = results.find((r) => r.status === "fulfilled")!.value;
+    expect(results.find((r) => r.status === "rejected")?.reason).toMatchObject({
+      current_etag: saved.etag,
+    });
+    expect(saved.etag).not.toBe(stat.etag);
+    await expect(files.writeWorkspaceFile(save, input)).rejects.toMatchObject({
+      current_etag: saved.etag,
+    });
+    await files.writeWorkspaceFile(
+      { ...save, force: true, content: "again" },
+      input,
+    );
+    expect(await readFile(path, "utf8")).toBe("again");
+  });
+});

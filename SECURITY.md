@@ -14,9 +14,9 @@ If unavailable, use the maintainer's GitHub-profile contact address.
 Thyra runs as one operating-system user and drives that user's Herdr.
 **A terminal is that user's shell:** anyone who may type into a pane can run any command the Thyra user can, read any file it can, and reach anything on its network.
 Workspace grants decide which terminals, files and events a person sees and whether they may type; they are not a sandbox.
-**Reading files is not confined to the checkout:** `file.read` and `file.resolve` accept an absolute host path in workspace scope, so every role with file access, a viewer and a whole-workspace share-link guest included, can preview any file the Thyra user can read and test whether a path exists.
-Listing, downloading and every change take checkout-relative paths; absolute paths there need an instance admin's `scope: "filesystem"`.
-Grant any role, and hand out a whole-workspace link, only to people you trust with the host's readable files; grant **editor** only to people you would give a shell account on the host.
+**Workspace file previews are read-only for viewers and whole-workspace guests.** They can read files inside the checkout, including by absolute path. The bridge checks resolved paths, including symlink targets. A pane link alone gives no file access.
+An owner or editor eligible for input on a named pane can also open files under its working directories. Instance admins can explicitly request host filesystem scope.
+Grant **editor** only to people you would give a shell account on the host.
 
 ### Who is logged in
 
@@ -54,7 +54,7 @@ Grant any role, and hand out a whole-workspace link, only to people you trust wi
   Redeeming it creates a guest session (a random 256-bit cookie, `thyra_guest` or `__Host-thyra_guest` on the public listener, stored as a digest) that is the viewer of that one workspace, or of one pane of it, until the link expires (24 hours by default, 30 days at most) or is revoked; both disconnect the guest within a second.
   Links may be limited to a number of uses; failed redemptions count toward the same per-address limit as passkey attempts; creating, redeeming and revoking are audited, never with a secret.
   **Anyone holding the link can watch** the shared terminals, their scrollback and agent status, and for a whole-workspace link its files and Git changes, until it ends; share it privately and keep it short-lived.
-  A whole-workspace guest has a viewer's file reads, including host files outside the checkout by absolute path; a pane link gives no file access.
+  A whole-workspace guest has a viewer's file reads, confined to the checkout; a pane link gives no file access.
   An account (direct local use, a session cookie or tailnet login) always wins over a guest cookie in the same browser: a signed-in visitor keeps its own account and grants, and the landing page offers **Open with my account** or **Open as guest**; only that explicit choice (an extra `thyra_as_guest` cookie) makes the guest session win until the guest leaves.
   **Leave shared view** in the guest badge ends the guest session on the server, clears its cookies and returns to the login page.
 
@@ -86,7 +86,7 @@ Instance **admins** (and direct local use) may do everything, including host-wid
 
 | Workspace role | May |
 | --- | --- |
-| viewer | list and watch its terminals, browse their history, read its files (and, by absolute path, other host files; see [trust model](#trust-model)), Git state and agent status |
+| viewer | list and watch its terminals, browse their history, read its checkout files, Git state and agent status |
 | editor | also type (single writer, below), change layout, edit files, run Git actions, use voice input |
 | owner | also rename, close and share the workspace, and take control of a pane at any time |
 

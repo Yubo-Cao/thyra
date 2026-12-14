@@ -6,7 +6,10 @@ import {
 import { copyTextFromUserGesture } from "../../terminalClipboard";
 import { terminalSelectionContent } from "../../terminalRichCopy";
 import { terminalClipboardRoot } from "./terminalSession";
-import { uploadTerminalImage } from "../../terminalImageUpload";
+import {
+  uploadPaneImage,
+  uploadTerminalImage,
+} from "../../terminalImageUpload";
 import { terminalShortcutKey } from "../../terminalKeys";
 import { isMouseWheelReport } from "../../terminalSmoothScroll";
 import type { TerminalKey } from "../../../../shared/terminalKey";
@@ -163,19 +166,26 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   const { run: runPasteOperation, dispose: disposePasteOperations } =
     createTerminalPasteRunner(() => client.isCurrent(), ui.setPasteLoading);
   const pasteImage = async (
-    blob: Blob,
+    blob: Blob | File[],
     destinationPaneId: string | null,
     inputSession = refs.inputSession.current,
   ) => {
     session.assertInputAllowed();
-    const file =
-      blob instanceof File
-        ? blob
-        : new File([blob], "clipboard-image.png", {
-            type: blob.type || "image/png",
-          });
-    const path = await uploadTerminalImage(client, file);
-    await pasteText(path, destinationPaneId, inputSession);
+    const paths: string[] = [];
+    for (const image of Array.isArray(blob) ? blob : [blob]) {
+      const file =
+        image instanceof File
+          ? image
+          : new File([image], "clipboard-image.png", {
+              type: image.type || "image/png",
+            });
+      const path =
+        destinationPaneId && /^(image\/(png|jpeg))$/.test(file.type)
+          ? await uploadPaneImage(client, destinationPaneId, file)
+          : await uploadTerminalImage(client, file);
+      paths.push(path);
+    }
+    await pasteText(paths.join(" "), destinationPaneId, inputSession);
   };
   let clipboardPasteInFlight = false;
   const pasteFromBrowserClipboard = async () => {
@@ -449,6 +459,35 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
         );
     }
   };
+  container.addEventListener(
+    "dragover",
+    (e) => {
+      if (
+        Array.from(e.dataTransfer?.items ?? []).some((i) =>
+          i.type.startsWith("image/"),
+        )
+      )
+        e.preventDefault();
+    },
+    { signal },
+  );
+  container.addEventListener(
+    "drop",
+    (e) => {
+      const images = Array.from(e.dataTransfer?.files ?? []).filter((file) =>
+        file.type.startsWith("image/"),
+      );
+      if (!images.length) return;
+      e.preventDefault();
+      if (!acceptsInput()) return;
+      const pane = refs.paneId.current ?? null;
+      const input = refs.inputSession.current;
+      void runPasteOperation(async () => {
+        await pasteImage(images, pane, input);
+      }).catch((e) => ui.setUploadError(String(e)));
+    },
+    { signal },
+  );
   container.addEventListener("paste", onPaste, { signal });
   document.addEventListener("paste", onPaste, capture);
 

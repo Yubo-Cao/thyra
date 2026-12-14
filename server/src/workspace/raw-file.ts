@@ -1,3 +1,6 @@
+import { Readable } from "node:stream";
+import { openVersion } from "./local-files";
+import { fileVersion, remoteVersion } from "./file-version";
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { imageMimeForPath, isHtmlPath } from "../../../shared/filePreview";
@@ -84,6 +87,7 @@ export async function rawWorkspaceResponse({
       (Object.hasOwn(MIME_TYPES, ext) ? MIME_TYPES[ext] : "text/plain"));
   const head = request.method === "HEAD";
   let file: Blob | undefined;
+  let localPath: string | undefined;
   let mtime: number;
   let size: number;
   let etag: string;
@@ -105,8 +109,8 @@ case "$root_real" in /) ;; *) case "$target" in "$root_real"/*) ;; *) exit 13 ;;
 [ -f "$target" ] || exit 14
 set -- $(stat -c '%s %Y' "$target" 2>/dev/null || stat -f '%z %m' "$target")
 size="$1"; modified="$2"
-version="$(stat -c '%i:%y:%z' "$target" 2>/dev/null || stat -f '%i:%m:%c' "$target")"
-etag="\\"$(printf '%s' "$version:$size" | cksum | cut -d ' ' -f1)\\""
+${remoteVersion}
+etag="\\"$(version_of "$target")\\""
 printf '%s %s %s\\n' "$size" "$modified" "$etag"
 ${head ? "exit 0" : ""}
 case ${shQuote(`,${validators},`)} in *,"$etag",*) exit 0 ;; esac
@@ -140,8 +144,8 @@ base64 < "$target" | tr -d '\n'
       if (!info.isFile()) throw new Error("unreadable preview");
       size = info.size;
       mtime = info.mtimeMs;
-      etag = `"${info.ino}-${size}-${mtime}-${info.ctimeMs}"`;
-      file = Bun.file(target);
+      etag = '"' + fileVersion(info) + '"';
+      localPath = target;
     }
   } catch {
     return new Response("File unavailable", {
@@ -173,8 +177,26 @@ base64 < "$target" | tr -d '\n'
   }
   if (fresh(request, etag, mtime))
     return new Response(null, { status: 304, headers });
+  async function respond(range?: { start: number; end: number }) {
+    const init = { status: range ? 206 : 200, headers };
+    if (head) return new Response(null, init);
+    if (!localPath)
+      return new Response(
+        range ? file?.slice(range.start, range.end + 1) : file,
+        init,
+      );
+    try {
+      const handle = await openVersion(localPath, etag.slice(1, -1));
+      const stream = Readable.toWeb(
+        handle.createReadStream(range),
+      ) as unknown as ReadableStream<Uint8Array>;
+      return new Response(stream, init);
+    } catch {
+      return new Response("File unavailable", { status: 404 });
+    }
+  }
   if (html) {
-    const response = new Response(head ? null : file, { headers });
+    const response = await respond();
     return grant && !head
       ? new HTMLRewriter()
           .onDocument({
@@ -200,11 +222,8 @@ base64 < "$target" | tr -d '\n'
     }
     headers.set("content-range", `bytes ${start}-${end}/${size}`);
     headers.set("content-length", String(end - start + 1));
-    return new Response(head ? null : file?.slice(start, end + 1), {
-      status: 206,
-      headers,
-    });
+    return respond(range);
   }
   headers.set("content-length", String(size));
-  return new Response(head ? null : file, { headers });
+  return respond();
 }

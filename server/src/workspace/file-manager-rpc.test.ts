@@ -3,6 +3,8 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
+  symlink,
   readdir,
   realpath,
   rm,
@@ -68,6 +70,8 @@ test("workspace-scope file-manager calls cannot leave the checkout", async () =>
   const { fileRpc } = handlers();
   const call = (method: string, params: Record<string, unknown>) =>
     fileRpc[method]!({ workspace_id: "w1", ...params });
+  // With canonical target checks the archive must exist to test its destination.
+  await writeFile(join(workspace, "a.zip"), "");
   for (const path of traversals) {
     for (const [method, params] of [
       ["file.rename", { path, name: "x" }],
@@ -106,6 +110,45 @@ test("workspace-scope file-manager calls cannot leave the checkout", async () =>
   expect(await readdir(outside)).toEqual(["secret.txt"]);
 });
 
+test("file manager operates on links but confines parents, archives and destinations", async () => {
+  const { fileRpc } = handlers();
+  const call = (method: string, params: Record<string, unknown>) =>
+    fileRpc[method]!({ workspace_id: "w1", ...params });
+  await symlink(outside, join(workspace, "external"));
+  for (const [name, target] of [
+    ["broken", "missing"],
+    ["external.zip", join(outside, "secret.txt")],
+  ] as const) {
+    await symlink(target, join(workspace, name));
+    if (name.endsWith(".zip"))
+      await expect(call("file.extract", { path: name })).rejects.toThrow(
+        "outside",
+      );
+    await call("file.rename", { path: name, name: name + ".moved" });
+    await call("file.transfer", {
+      paths: [name + ".moved"],
+      destination: "src",
+      mode: "copy",
+    });
+    expect(await readlink(join(workspace, "src", name + ".moved"))).toBe(
+      target,
+    );
+    await call("file.trash", { paths: [name + ".moved"] });
+  }
+  await expect(
+    call("file.rename", { path: "external/secret.txt", name: "moved" }),
+  ).rejects.toThrow("outside");
+  await expect(
+    call("file.transfer", {
+      paths: ["src/a.txt"],
+      destination: "external",
+      mode: "copy",
+    }),
+  ).rejects.toThrow("outside");
+  expect(await readdir(outside)).toEqual(["secret.txt"]);
+  expect(await readFile(join(outside, "secret.txt"), "utf8")).toBe("secret");
+});
+
 test("trash returns tokens that undo only in the same workspace", async () => {
   const { fileRpc } = handlers();
   const trashed = (await fileRpc["file.trash"]!({
@@ -140,9 +183,11 @@ test("archive jobs are found only through their workspace", async () => {
     compress: Record<string, true | string>;
   };
   expect(tools.compress["tar.gz"]).toBe(true);
+  await symlink("missing", join(workspace, "dangling"));
   const { job_id } = (await fileRpc["file.compress"]!({
     workspace_id: "w1",
-    paths: ["src"],
+    paths: ["src", "dangling"],
+    name: "src",
     format: "tar.gz",
   })) as { job_id: string };
   await expect(
@@ -200,9 +245,9 @@ test("thumbnails come from the bridge codec and the disk cache", async () => {
     new Uint8Array(await response.arrayBuffer()),
   ).metadata();
   expect(meta).toEqual({ width: 128, height: 85, format: "webp" });
-  // Cached by path, mtime and size: deleting the source keeps serving it.
+  // Even a cache hit must still have a source inside the current grant.
   await rm(join(workspace, "src/photo.png"));
-  expect((await thumbnailWorkspaceFile(params)).status).toBe(200);
+  expect((await thumbnailWorkspaceFile(params)).status).toBe(204);
   expect((await thumbnailWorkspaceFile({ ...params, mtime: "2" })).status).toBe(
     204,
   );

@@ -4,28 +4,45 @@ import Foundation
 public struct TerminalPath: Equatable, Sendable {
     public let path: String
     public let line: Int?
+    public let col: Int?
+    public let endLine: Int?
+    public let endCol: Int?
 
     public init?(_ token: String) {
         guard !token.isEmpty, token.utf8.count <= 4096, !token.hasPrefix("//"),
               !token.contains("\\"), token.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         var path = token
-        var line: Int?
-        if let range = path.range(of: #"(?:#L|:)[0-9]+(?::[0-9]+)?$"#, options: .regularExpression) {
-            let suffix = path[range].drop { $0 == "#" || $0 == "L" || $0 == ":" }
-            line = suffix.split(separator: ":").first.flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+        var values = [Int?](repeating: nil, count: 4)
+        if let range = path.range(of: #"(?:#L[1-9]\d*(?:C[1-9]\d*)?(?:[-\x{2013}]L?[1-9]\d*(?:C[1-9]\d*)?)?|:[1-9]\d*(?::[1-9]\d*)?(?:[-\x{2013}][1-9]\d*(?::[1-9]\d*)?)?)$"#, options: .regularExpression) {
+            let suffix = path[range].dropFirst()
+            for (i, pair) in suffix.split(whereSeparator: { $0 == "-" || $0 == "\u{2013}" }).enumerated() {
+                for (j, string) in pair.split(whereSeparator: { !$0.isNumber }).enumerated() {
+                    guard let n = Int(string), n <= Int32.max else { return nil }
+                    values[i * 2 + j] = n
+                }
+            }
             path.removeSubrange(range)
         }
         guard !path.isEmpty, path != ".", path != "..", !path.contains("://"),
-              path.hasPrefix("/") || (!path.contains(":") && (path.contains("/") || path.contains("."))) else { return nil }
+              path.hasPrefix("/") || (!path.contains(":") && (path.contains("/") || path.contains(".") || (values[0] != nil && path != "localhost"))) else { return nil }
         self.path = path
-        self.line = line
+        line = values[0]
+        col = values[1]
+        endLine = values[2]
+        endCol = values[3]
     }
 
     public func url(resolved: String) -> URL? {
         guard resolved.hasPrefix("/"), !resolved.hasPrefix("//"), !resolved.contains("\\"),
               resolved.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
         var parts = URLComponents(url: URL(filePath: resolved, directoryHint: .notDirectory), resolvingAgainstBaseURL: false)
-        if let line { parts?.fragment = "L" + String(line) }
+        if let line {
+            var fragment = "L\(line)"
+            if let col { fragment += "C\(col)" }
+            if let endLine { fragment += "-L\(endLine)" }
+            if let endCol { fragment += "C\(endCol)" }
+            parts?.fragment = fragment
+        }
         return parts?.url
     }
 

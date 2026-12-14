@@ -56,7 +56,7 @@ final class PolishUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         app.staticTexts["Sources"].tap()
         app.staticTexts["App.swift"].tap()
-        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["swift"].firstMatch.waitForExistence(timeout: 4))
         shot("Source")
         app.buttons["inspector.done"].tap()
         XCTAssertTrue(overview.wait(for: \.isHittable, toEqual: true, timeout: 5))

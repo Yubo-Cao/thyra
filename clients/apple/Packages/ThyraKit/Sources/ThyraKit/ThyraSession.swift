@@ -71,7 +71,6 @@ public actor ThyraSession: TerminalSession {
               known == scope || (known.generation != nil && known.generation == scope.generation) else { return nil }
         return workspace
     }
-    private var directory: String?
     private var linkFrame: String?
     private var lowBandwidth = false
     private var streamContext: ThyraConnection.Context?
@@ -556,7 +555,6 @@ public actor ThyraSession: TerminalSession {
     private func emit(_ record: ThyraRPC.Pane) async {
         workspace = record.workspace_id
         await identityHandler?(record.pane_id, terminal, workspace)
-        directory = record.foreground_cwd ?? record.cwd
         updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
         output.yield(.agentState(record.agent_status))
@@ -876,23 +874,35 @@ extension ThyraSession {
 
     public func resolveFile(_ path: String) async -> String? {
         guard let context, attached, let workspace, !path.isEmpty else { return nil }
-        var paths = [path]
-        if let directory, directory.hasPrefix("/"), !path.hasPrefix("/") {
-            paths.insert((directory as NSString).appendingPathComponent(path), at: 0)
+        let admin = await connection.hello?.principal?.role == .admin
+        let resolved = await Self.resolveFile(path, workspace: workspace, pane: pane, admin: admin) { [connection] params in
+            try await connection.call(.fileResolve, params, as: ThyraRPC.FileResolveResult.self, in: context)
         }
-        let params = ThyraRPC.FileResolveParams(workspace_id: workspace, paths: paths)
-        guard let result = try? await connection.call(.fileResolve, params, as: ThyraRPC.FileResolveResult.self, in: context),
-              self.context == context, self.workspace == workspace, attached, result.workspace_id == workspace,
-              let match = result.files.first(where: { paths.contains($0.candidate) }) else { return nil }
-        if match.path.hasPrefix("/") { return match.path }
-        guard let root = result.checkout_path, root.hasPrefix("/") else { return nil }
-        return (root as NSString).appendingPathComponent(match.path)
+        guard self.context == context, self.workspace == workspace, attached else { return nil }
+        return resolved
+    }
+
+    public static func resolveFile(_ path: String, workspace: String, pane: String?, admin: Bool,
+        call: @Sendable (ThyraRPC.FileResolveParams) async throws -> ThyraRPC.FileResolveResult
+    ) async -> String? {
+        let params = ThyraRPC.FileResolveParams(workspace_id: workspace, paths: [path], pane_id: pane,
+            scope: admin && WorkspaceFiles.absolute(path) ? .filesystem : nil)
+        guard let result = try? await call(params), result.workspace_id == workspace else { return nil }
+        return result.files.first(where: { $0.candidate == path })?.absolute_path
     }
 
     public func previewFile(_ path: String) async throws -> ThyraRPC.FilePreview {
         guard let context, attached, let workspace else { throw ThyraClient.Failure.disconnected }
-        let params = ThyraRPC.FileReadParams(workspace_id: workspace, path: path, scope: .filesystem)
-        return try await connection.call(.fileRead, params, as: ThyraRPC.FilePreview.self, in: context)
+        return try await WorkspaceFiles(connection: connection, scope: context, workspace: workspace, pane: pane).preview(path)
+    }
+
+    public func uploadImage(_ data: Data, to paneID: String) async throws -> String {
+        guard attached, let context, pane == paneID else { throw ThyraClient.Failure.disconnected }
+        let params = ThyraRPC.PaneAttachImageParams(image_base64: data.base64EncodedString(), pane_id: paneID)
+        let image = try await connection.call(.paneAttachImage, params, as: ThyraRPC.PaneAttachImageResult.self, in: context)
+        guard self.context == context, attached, pane == paneID, image.path.hasPrefix("/"),
+              image.path.rangeOfCharacter(from: .controlCharacters) == nil else { throw ThyraClient.Failure.unexpectedResponse }
+        return image.path
     }
 
     public func history() async throws -> ThyraRPC.TerminalHistoryData {
