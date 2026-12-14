@@ -144,7 +144,7 @@ struct ZoomAnchor: UIViewRepresentable {
     func updateUIView(_ slot: PreviewSlot, context: Context) {
         driver.register(slot, id: id, route: route, key: key)
         guard let preview, let model = driver.model, !model.switching else { return }
-        if let saved = model.previews.snapshot(preview.tab, route: route),
+        if key == nil, let saved = model.previews.snapshot(preview.tab, route: route),
            preview.tab == model.selected || text.isEmpty {
             slot.terminal = preview.pane?.paneID
             slot.text = nil

@@ -217,7 +217,7 @@ private struct ServerRows: View {
     var body: some View {
         let tree = model.workspaces[server.id]
         Button {
-            collapsed.toggle()
+            withAnimation(SpringParameters.chrome) { collapsed.toggle() }
         } label: {
             HStack(spacing: 6) {
                 SourceIcon(symbol: "server.rack")

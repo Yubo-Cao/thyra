@@ -87,12 +87,17 @@ struct WorkspaceOverview: View {
                         LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: spacing, alignment: .top), count: columns),
                                   spacing: 24) {
                             ForEach(items) { item in
-                                Button { model.navigation.zoom(item) } label: {
-                                    WorkspaceCard(model: model, item: item, route: .overview)
+                                VStack(spacing: 10) {
+                                    Button { model.tapWorkspace(item, on: .overview) } label: {
+                                        WorkspaceCard(model: model, item: item, route: .overview)
+                                    }
+                                    .disabled(item.panes.isEmpty)
+                                    .accessibilityIdentifier("overview." + item.workspace.id)
+                                    if model.expanded(item, on: .overview) {
+                                        WorkspaceSessions(model: model, item: item, route: .overview)
+                                    }
                                 }
-                                .disabled(item.panes.isEmpty)
                                 .transition(.workspace())
-                                .accessibilityIdentifier("overview." + item.workspace.id)
                             }
                             Button { model.start(nil) } label: {
                                 NewWorkspaceTile(aspect: model.paneAspect)

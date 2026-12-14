@@ -424,6 +424,7 @@ final class AppEnvironment {
         else if overview { navigation.dismissOverview() }
     }
 
+    var expandedWorkspaces: [NavigationMotion.Route: Set<WorkspaceDestination.ID>] = [:]
     var overview = false
     var switching = false
     var showTerminal = false

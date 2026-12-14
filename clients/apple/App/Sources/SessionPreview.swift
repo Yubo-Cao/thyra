@@ -16,8 +16,8 @@ struct SessionPreview {
         self.tab = tab.id
     }
 
-    init(_ item: WorkspaceDestination, model: AppEnvironment) {
-        let pane = item.destination(recent: model.recent.map(model.routingDescriptor))
+    init(_ item: WorkspaceDestination, model: AppEnvironment, pane requested: ThyraWorkspaceModel.Pane? = nil) {
+        let pane = requested ?? item.destination(recent: model.recent.map(model.routingDescriptor))
         self.pane = pane
         workspace = item
         tab = pane.flatMap { model.openSession(for: $0, on: item.server)?.id }

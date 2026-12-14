@@ -47,7 +47,7 @@ struct HomeWorkspace: View {
     let item: WorkspaceDestination
     let tree: ThyraWorkspaceModel
     @Environment(\.windowLayout) private var layout
-    @State private var expanded = false
+    private var expanded: Bool { model.expanded(item, on: .home) }
     @State private var draft = ""
     @State private var rename = false
     @State private var close = false
@@ -56,76 +56,78 @@ struct HomeWorkspace: View {
         let workspace = item.workspace
         let panes = item.panes
         let title = sidebarText(workspace.title)
-        Group {
-            if layout.cards {
-                ZStack(alignment: .bottomTrailing) {
-                    Button { model.navigation.zoom(item) } label: {
-                        WorkspaceCard(model: model, item: item, route: .home)
-                    }
-                    .disabled(panes.isEmpty)
-                    .accessibilityIdentifier("home." + workspace.id)
-                    .hoverEffect(.lift)
-                    .focusable()
-                    disclosure(title)
-                }
-            } else {
-                HStack(spacing: 4) {
-                    Button { model.navigation.zoom(item) } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(title).font(.body.weight(.semibold))
-                                WorkspaceStatus(workspace: workspace, live: tree.state == .connected || model.fake).font(.caption)
-                            }
-                            Spacer(minLength: 0)
-                            HStack(spacing: 4) {
-                                ForEach(panes.prefix(3)) { pane in
-                                    AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
-                                }
-                                if panes.count > 3 { Text("+\(panes.count - 3)").font(.caption) }
-                            }
+        VStack(spacing: 0) {
+            Group {
+                if layout.cards {
+                    ZStack(alignment: .bottomTrailing) {
+                        Button { model.tapWorkspace(item, on: .home) } label: {
+                            WorkspaceCard(model: model, item: item, route: .home)
                         }
-                        .lineLimit(1)
-                        .padding(.vertical, 10)
-                        .contentShape(Rectangle())
-                        .background(ZoomAnchor(driver: model.navigation, id: item.id, route: .home))
+                        .disabled(panes.isEmpty)
+                        .accessibilityIdentifier("home." + workspace.id)
+                        .hoverEffect(.lift)
+                        .focusable()
+                        disclosure(title)
                     }
-                    .disabled(panes.isEmpty)
-                    .accessibilityIdentifier("home." + workspace.id)
-                    disclosure(title)
+                } else {
+                    HStack(spacing: 4) {
+                        Button { model.tapWorkspace(item, on: .home) } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(title).font(.body.weight(.semibold))
+                                    WorkspaceStatus(workspace: workspace, live: tree.state == .connected || model.fake).font(.caption)
+                                }
+                                Spacer(minLength: 0)
+                                HStack(spacing: 4) {
+                                    ForEach(panes.prefix(3)) { pane in
+                                        AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
+                                    }
+                                    if panes.count > 3 { Text("+\(panes.count - 3)").font(.caption) }
+                                }
+                            }
+                            .lineLimit(1)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                            .background(ZoomAnchor(driver: model.navigation, id: item.id, route: .home))
+                        }
+                        .disabled(panes.isEmpty)
+                        .accessibilityIdentifier("home." + workspace.id)
+                        disclosure(title)
+                    }
                 }
             }
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("New Tab", systemImage: "plus.rectangle") { model.start(.shell, in: item) }
-            Button("Rename Workspace", systemImage: "pencil") { draft = title; rename = true }
-            Button("Close Workspace", systemImage: "xmark", role: .destructive) { close = true }
-        }
-        .swipeActions(allowsFullSwipe: false) {
-            Button("Close", role: .destructive) { close = true }
-            Button("Rename") { draft = title; rename = true }.tint(.terminalAccent)
-        }
-        .swipeActions(edge: .leading) {
-            Button("New Tab", systemImage: "plus") { model.start(.shell, in: item) }.tint(.terminalAccent)
-        }
-        .alert("Rename Workspace", isPresented: $rename) {
-            TextField("Workspace name", text: $draft)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") { change { try await tree.renameWorkspace(workspace.id, title: sidebarText(draft)) } }
-                .disabled(sidebarText(draft).isEmpty)
-        }
-        .alert("Close \(title)?", isPresented: $close) {
-            Button("Cancel", role: .cancel) {}
-            Button("Close Workspace", role: .destructive) { change { try await tree.closeWorkspace(workspace.id) } }
-        } message: { Text("This closes the workspace on \(item.server.name) for everyone.") }
-        if expanded {
-            WorkspacePanes(model: model, server: item.server, tree: tree, workspace: workspace)
-                .buttonStyle(.plain)
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("New Tab", systemImage: "plus.rectangle") { model.start(.shell, in: item) }
+                Button("Rename Workspace", systemImage: "pencil") { draft = title; rename = true }
+                Button("Close Workspace", systemImage: "xmark", role: .destructive) { close = true }
+            }
+            .swipeActions(allowsFullSwipe: false) {
+                Button("Close", role: .destructive) { close = true }
+                Button("Rename") { draft = title; rename = true }.tint(.terminalAccent)
+            }
+            .swipeActions(edge: .leading) {
+                Button("New Tab", systemImage: "plus") { model.start(.shell, in: item) }.tint(.terminalAccent)
+            }
+            .alert("Rename Workspace", isPresented: $rename) {
+                TextField("Workspace name", text: $draft)
+                Button("Cancel", role: .cancel) {}
+                Button("Save") { change { try await tree.renameWorkspace(workspace.id, title: sidebarText(draft)) } }
+                    .disabled(sidebarText(draft).isEmpty)
+            }
+            .alert("Close \(title)?", isPresented: $close) {
+                Button("Cancel", role: .cancel) {}
+                Button("Close Workspace", role: .destructive) { change { try await tree.closeWorkspace(workspace.id) } }
+            } message: { Text("This closes the workspace on \(item.server.name) for everyone.") }
+            if expanded {
+                WorkspaceSessions(model: model, item: item, route: .home)
+                    .padding(.vertical, 6)
+            }
         }
     }
 
     private func disclosure(_ title: String) -> some View {
-        Button { expanded.toggle() } label: {
+        Button { model.disclose(item, on: .home) } label: {
             TreeChevron(collapsed: !expanded).frame(width: 44, height: 48).contentShape(Rectangle())
         }
         .accessibilityLabel("Tabs in " + title)
@@ -165,6 +167,8 @@ struct WorkspaceStatus: View {
             }
         }
         .foregroundStyle(.secondary)
+        .contentTransition(.opacity)
+        .animation(SpringParameters.chrome, value: workspace)
     }
 
     private var separator: some View {

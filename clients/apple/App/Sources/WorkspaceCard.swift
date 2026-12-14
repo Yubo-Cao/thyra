@@ -55,24 +55,18 @@ struct WorkspaceCard: View {
             } else {
                 Text(sidebarText(item.server.name)).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(item.workspace.tabs) { tab in
+            if route == .overview {
                 HStack(spacing: 4) {
-                    ForEach(tab.panes) { pane in
-                        AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
-                    }
-                    let title = sidebarText(tab.title)
-                    Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline)
-                    Spacer(minLength: 0)
-                    if live {
-                        ForEach(tab.panes) { pane in
-                            let activity = PaneActivity.classify(pane.state ?? item.workspace.state)
-                            if activity != .unknown { ActivityMark(activity: activity) }
-                        }
+                    ForEach(item.panes.prefix(3)) { pane in AgentMark(brand: pane.brand) }
+                    Text("\(item.workspace.tabs.count) \(item.workspace.tabs.count == 1 ? "session" : "sessions")")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if item.workspace.tabs.count > 1 && !active {
+                        TreeChevron(collapsed: !model.expanded(item, on: route))
                     }
                 }
-                .padding(.trailing, route == .home ? 42 : 0)
             }
         }
+        .animation(SpringParameters.chrome, value: item.workspace)
         .lineLimit(1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

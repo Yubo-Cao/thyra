@@ -1,3 +1,4 @@
+import ThyraKit
 import SessionKit
 import SwiftUI
 import TerminalKit
@@ -198,7 +199,10 @@ final class NavigationDriver: NSObject {
 
     func zoom(_ item: WorkspaceDestination, from key: AnchorKey? = nil) {
         guard let model else { return }
-        let selection = SessionPreview(item, model: model)
+        let requested: ThyraWorkspaceModel.Pane?
+        if case .pane(_, let pane) = key { requested = item.panes.first { $0.paneID == pane } }
+        else { requested = nil }
+        let selection = SessionPreview(item, model: model, pane: requested)
         if let stage = overlay, route != .sessions, machine.phase != .handoff {
             let next = key ?? .workspace(item.id)
             if anchorKey != next {
@@ -226,7 +230,17 @@ final class NavigationDriver: NSObject {
             guard let view = ref.view, view.window === window,
                   view.convert(view.bounds, to: window).contains(point) else { continue }
             if case .workspace(let id) = key, let item = model.destinations.first(where: { $0.id == id }) {
-                zoom(item)
+                if item.workspace.tabs.count == 1 || (route == .overview && model.destination(for: model.current)?.id == id) {
+                    zoom(item)
+                } else {
+                    model.disclose(item, on: route)
+                    settle(to: 1)
+                }
+                return
+            }
+            if case .pane(let server, let pane) = key,
+               let item = model.destinations.first(where: { $0.server.id == server && $0.panes.contains { $0.paneID == pane } }) {
+                zoom(item, from: key)
                 return
             }
         }
