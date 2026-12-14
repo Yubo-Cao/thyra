@@ -104,6 +104,16 @@ struct TerminalDetail: View {
     // picker and all three trailing actions are present. Keep the same inline
     // bar height as the measured placeholder and let the title use the gap.
     private func paneBarView(_ current: OpenTerminal) -> some View {
+        GeometryReader { geometry in
+            let corners = geometry.containerCornerInsets
+            paneBarContents(current)
+                .padding(.leading, layout.phone ? 16 : max(layout.margin, corners.topLeading.width))
+                .padding(.trailing, layout.phone ? 16 : max(layout.margin, corners.topTrailing.width))
+        }
+        .frame(height: PaneBar.height)
+    }
+
+    private func paneBarContents(_ current: OpenTerminal) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 0) {
                 Button { model.perform("home") } label: {
@@ -135,7 +145,6 @@ struct TerminalDetail: View {
             .foregroundStyle(.tint).glassEffect(.regular.interactive())
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
-        .padding(.horizontal, layout.phone ? 16 : layout.margin).frame(height: PaneBar.height, alignment: .top)
     }
 
     private func sessionMenu(_ current: OpenTerminal) -> some View {

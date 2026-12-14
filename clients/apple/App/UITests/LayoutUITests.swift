@@ -9,7 +9,8 @@ final class LayoutUITests: XCTestCase {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["--fake-sessions", "--navigation-test", "--home", "--measure-frame", "--settings-json", studio]
+        let settings = #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}],"hosts":[{"name":"Build Mac","host":"test.invalid","user":"dev"}]}"#
+        app.launchArguments = ["--fake-sessions", "--navigation-test", "--home", "--measure-frame", "--settings-json", settings]
         app.launch()
         func frame(_ id: String) -> CGRect {
             let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
@@ -39,6 +40,32 @@ final class LayoutUITests: XCTestCase {
         verify("terminal.placeholder")
         app.buttons["home.w0"].tap()
         verify()
+        if pad {
+            app.buttons["Connections"].firstMatch.tap()
+            verify("terminal.placeholder")
+            let ssh = app.buttons.containing(.staticText, identifier: "Build Mac").firstMatch
+            for (entry, title) in [(app.buttons["open.local"], "Local Shell"), (ssh, "Build Mac")] {
+                if !entry.isHittable { app.swipeUp() }
+                entry.tap()
+                XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 6))
+                verify()
+                app.buttons["Connections"].firstMatch.tap()
+                verify("terminal.placeholder")
+            }
+        } else {
+            let device = XCUIDevice.shared
+            defer { device.orientation = .portrait }
+            let overview = app.buttons["workspace.overview"]
+            XCTAssertTrue(overview.exists)
+            app.textFields.firstMatch.tap()
+            if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+            device.orientation = .landscapeLeft
+            XCTAssertTrue(overview.waitForNonExistence(timeout: 6))
+            XCTAssertTrue(app.keyboards.firstMatch.exists)
+            device.orientation = .portrait
+            XCTAssertTrue(overview.waitForExistence(timeout: 6))
+        }
     }
 
     func testLayoutMatrix() {
