@@ -10,8 +10,13 @@ test("workspaces share one lockfile and root development tooling", () => {
   const lock = Bun.JSONC.parse(
     readFileSync(new URL("bun.lock", root), "utf8"),
   ) as { workspaces: Record<string, unknown> };
-  expect(manifest.workspaces).toEqual(["web", "server"]);
-  expect(Object.keys(lock.workspaces).sort()).toEqual(["", "server", "web"]);
+  expect(manifest.workspaces).toEqual(["web", "server", "services/push-relay"]);
+  expect(Object.keys(lock.workspaces).sort()).toEqual([
+    "",
+    "server",
+    "services/push-relay",
+    "web",
+  ]);
   for (const workspace of manifest.workspaces) {
     const requireWorkspace = createRequire(
       new URL(`${workspace}/package.json`, root),

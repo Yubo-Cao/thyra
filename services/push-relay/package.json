@@ -1,0 +1,10 @@
+{
+  "name": "push-relay",
+  "private": true,
+  "bin": {
+    "push-relay": "./cli.ts"
+  },
+  "dependencies": {
+    "web-push": "^3.6.7"
+  }
+}
