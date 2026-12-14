@@ -186,6 +186,15 @@ final class WindowGridTests: XCTestCase {
             try await settle()
             let frame = try XCTUnwrap(model.navigation.surface?.bounds)
             XCTAssertEqual(frame.width, width, accuracy: 0.5)
+            XCTAssertEqual(model.paneSize, frame.size)
+            tab.composerOpen = true
+            try await settle()
+            let reduced = try XCTUnwrap(model.navigation.surface?.bounds)
+            XCTAssertLessThan(reduced.height, frame.height)
+            XCTAssertEqual(model.paneSize, frame.size)
+            tab.composerOpen = false
+            try await settle()
+            XCTAssertEqual(model.paneSize, frame.size)
             if regular {
                 for _ in 0..<3 {
                     model.perform("sidebar")

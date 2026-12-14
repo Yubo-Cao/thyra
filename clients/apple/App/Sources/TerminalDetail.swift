@@ -292,7 +292,6 @@ private struct TerminalPage: View {
             PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
                               inputSuspended: model.inputSuspended)
                 .accessibilityIdentifier("terminal.surface")
-                .onGeometryChange(for: CGSize.self) { $0.size } action: { model.paneSize = $0 }
                 .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
                 .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
                 .accessibilityAction(named: "Connections") { model.perform("home") }
@@ -300,6 +299,13 @@ private struct TerminalPage: View {
                 .overlay(alignment: .bottomTrailing) { ComposerLauncher(tab: tab) }
             AgentPromptComposer(tab: tab).id(tab.id).layoutPriority(1)
                 .disabled(model.inputSuspended)
+        }
+        // Cards and zooms use the whole pane below the bar. Only the
+        // measurement extends behind the keyboard, leaving input visible.
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { model.paneSize = $0 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
     }
 
