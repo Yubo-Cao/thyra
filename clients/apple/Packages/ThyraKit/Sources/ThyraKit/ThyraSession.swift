@@ -53,7 +53,7 @@ public actor ThyraSession: TerminalSession {
     public enum DisplayMode: String, Codable, Sendable { case control, view }
     private var mode = DisplayMode.control
     private var controlsDisplay = false
-    private var takeOnAttach = true
+    private var openedControl = false
     private var controlHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var presentation = Presentation.watching
     private var frameSize: TerminalSize?
@@ -84,13 +84,23 @@ public actor ThyraSession: TerminalSession {
         }
     }
 
+    /// Warm only the transport. The first terminal request needs a mounted grid.
+    public func prepareViewer() async { _ = try? await connection.connect() }
+
+    public func preparePresentation(active: Bool, mode: DisplayMode, restored: Bool = false) {
+        guard !started else { return }
+        openedControl = restored
+        self.mode = mode
+        presentation = active ? .active : .parked
+    }
+
     public func start(size: TerminalSize) async throws {
         guard !started, !closed else { throw ThyraClient.Failure.alreadyAttached }
         started = true
         self.size = size.clamped
         report(.init("session.connecting", "start"))
         output.yield(.status("Connecting"))
-        let updates = await connection.subscribe(id, frames: true, terminal: terminal, report: report)
+        let updates = await connection.subscribe(id, frames: false, terminal: terminal, report: report)
         do {
             try await connection.connect()
             let context = try await connection.context()
@@ -133,20 +143,28 @@ public actor ThyraSession: TerminalSession {
                     terminal = record.terminal_id
                     emit(record)
                 }
-                await connection.routeFrames(for: id, to: terminal)
                 if let viewerTheme { await connection.reportTheme(viewerTheme, viewer: id, in: next) }
-                let requested = size
-                try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: requested, context: next)
+                if presentation == .parked {
+                    attaching = nil
+                    return
+                }
+                let controlling = presentation == .active && mode == .control
+                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (openedControl ? .join : .take) : nil
+                let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size, context: next, display: intent)
                 guard context == next, !closed else { throw CancellationError() }
+                if controlling { openedControl = true }
                 attached = true
                 report(.init("session.connected", previouslyAttached ? "reattached" : "attached"))
                 previouslyAttached = true
                 retry = ThyraConnection.Retry()
                 output.yield(.status(nil))
                 if presentation == .active && mode == .control {
-                    await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: takeOnAttach, in: next)
+                    await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: !negotiated && intent != .join, in: next)
+                    openedControl = true
                 } else if presentation == .parked {
                     await park(in: next)
+                } else if controlling && mode == .view {
+                    await connection.releaseDisplay(viewer: id, terminal: terminal, in: next)
                 }
             } catch {
                 if !closed, context == next {
@@ -188,7 +206,6 @@ public actor ThyraSession: TerminalSession {
                 await updateControl(controls)
             }
         case .offline(let status):
-            if previouslyAttached { takeOnAttach = false }
             context = nil
             attached = false
             resync?.cancel()
@@ -368,8 +385,7 @@ public actor ThyraSession: TerminalSession {
         }
     }
 
-    /// Sessions start as preserve-size viewers. Resigning an active display
-    /// parks the attachment until the window presents this pane again.
+    /// Resigning parks the stream without changing the display owner.
     public func setActive(_ active: Bool) async {
         await setActive(active, mode: mode)
     }
@@ -379,17 +395,20 @@ public actor ThyraSession: TerminalSession {
     public func setActive(_ active: Bool, mode: DisplayMode) async {
         guard !closed, (presentation == .active) != active || self.mode != mode else { return }
         let leavingControl = presentation == .active && self.mode == .control
+        let explicit = presentation == .active && self.mode == .view && mode == .control
         self.mode = mode
         presentation = active ? .active : .parked
-        takeOnAttach = active && mode == .control
         guard let context else { return }
         if attached && (!active || leavingControl) {
+            if active && mode == .view {
+                await connection.releaseDisplay(viewer: id, terminal: terminal, in: context)
+            }
             await park(in: context)
             await updateControl(false)
         }
         guard !closed, presentation == .active, self.context == context else { return }
         if attached && self.mode == .control {
-            await focus()
+            await focus(explicit: explicit)
         } else if attaching == nil {
             try? await activate(context).value
         }
@@ -407,10 +426,11 @@ public actor ThyraSession: TerminalSession {
         await controlHandler?(controls)
     }
 
-    // Releasing the unpinned display alone leaves this socket as sticky
-    // sizer. Detach to trigger the server's handoff to a remaining viewer.
+    // Park the stream without surrendering its display. The next binding
+    // needs a complete base, even when every row is unchanged.
     private func park(in context: ThyraConnection.Context) async {
         attached = false
+        assembler = TerminalStream()
         attaching = nil
         retryTask?.cancel()
         resync?.cancel()
@@ -420,15 +440,16 @@ public actor ThyraSession: TerminalSession {
     /// The window reused its renderer for another pane. A delta against
     /// this session's old grid can no longer establish its screen.
     public func requestRepaint() {
+        guard presentation == .active else { return }
         if let data = assembler.repaint {
             output.yield(.reset)
             output.yield(.output(data))
             output.yield(.scrollPosition(scrollPosition))
             return
         }
+        guard attached, let context else { return }
         assembler = TerminalStream()
         scrollPosition = nil
-        guard presentation == .active, attached, let context else { return }
         resync?.cancel()
         resync = retryFullFrame(connection, terminal: terminal, context: context)
     }
@@ -447,14 +468,17 @@ public actor ThyraSession: TerminalSession {
 
     public func voice() async throws -> ThyraVoice {
         guard attached, let context else { throw ThyraClient.Failure.disconnected }
-        return try await connection.voice(for: terminal, in: context)
+        var voice = try await connection.voice(for: terminal, in: context)
+        voice.onRecord = { [weak self] in await self?.focus() }
+        return voice
     }
 
     /// Explicit interaction only. Layout, recorder traffic and reconnect
     /// notifications must not be mistaken for keyboard focus.
-    public func focus() async {
+    public func focus(explicit: Bool = false) async {
         guard let context, attached, presentation == .active, mode == .control else { return }
-        await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, in: context)
+        openedControl = true
+        await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit, in: context)
     }
 
     public func resume() async { await connection.resume() }

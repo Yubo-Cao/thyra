@@ -56,6 +56,7 @@ struct PaneDisplayTests {
         try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
                                              participant_id: "pad", capabilities: .init()))
         var trace: [String] = []
+        var attaches = 0
         let owner = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "pad", pinned: false, since_unix_ms: 1)
         let pin = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "desktop", pinned: true, since_unix_ms: 1)
         while true {
@@ -67,6 +68,13 @@ struct PaneDisplayTests {
                           focused: true, agent_status: "idle", revision: 1)
                 ]))
             case .terminalAttach:
+                attaches += 1
+                if attaches == 2 {
+                    #expect(outcome == .quietReturn)
+                    #expect(rpc.params?["display"] == .string("join"))
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: true))
+                    continue
+                }
                 #expect(rpc.params?["preserve_size"] == .bool(true))
                 if outcome == .sameGrid {
                     let frame = ThyraRPC.ByteFrame(terminal_id: "t", width: 99, height: 32, full: true, follow: true, bytes: "")
@@ -108,7 +116,7 @@ struct PaneDisplayTests {
                 try await peer.reply(rpc, result: ThyraRPC.CollaborationReleaseResult(released: true))
             case .terminalDetach:
                 try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
-                if outcome == .quietReturn, trace.filter({ $0 == "release" }).count == 1 { continue }
+                if outcome == .quietReturn, attaches == 1 { continue }
                 try await exercise
                 var expected = ["presence"]
                 if outcome != .pinned {
@@ -118,10 +126,9 @@ struct PaneDisplayTests {
                     if [.accepted, .retake, .handoff, .sameGrid, .concurrentRelease, .quietReturn].contains(outcome) {
                         expected.append("84x30")
                     }
-                    if outcome == .quietReturn { expected += ["release", "presence", "take", "focus"] }
+                    if outcome == .quietReturn { expected.append("presence") }
                     if outcome == .retake { expected.append("key") }
                 } else { expected.append("join") }
-                expected.append("release")
                 #expect(trace == expected)
                 let logged = decisions.withLock { $0 }
                 switch outcome {
@@ -207,5 +214,76 @@ extension PaneDisplayTests {
             default: throw ThyraClient.Failure.unexpectedResponse
             }
         }
+    }
+}
+
+extension PaneDisplayTests {
+    @Test(arguments: [true, false])
+    func atomicOpenAndReturn(granted: Bool) async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(2), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
+        let grid = TerminalSize(columns: 82, rows: 67)
+        async let exercise: Void = {
+            await session.preparePresentation(active: true, mode: .control)
+            try await session.start(size: grid)
+            await session.resize(.init(columns: 82, rows: 67, pixelHeight: 800))
+            await session.setActive(false)
+            await session.setActive(true)
+            await session.resize(.init(columns: 82, rows: 37))
+            await session.resize(.init(columns: 82, rows: 37, pixelWidth: 390))
+            await session.setActive(true, mode: .view)
+            await session.close()
+        }()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
+                                                participant_id: "phone", capabilities: .init()))
+        var trace: [String] = []
+        var detaches = 0
+        while detaches < 3 {
+            let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+            switch ThyraRPC.Method(rawValue: rpc.method) {
+            case .paneList:
+                try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                    .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "a",
+                          focused: true, agent_status: "idle", revision: 1)
+                ]))
+            case .terminalAttach:
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
+                trace.append(params.display?.rawValue ?? "view")
+                if detaches < 2 {
+                    #expect(params.cols == 82 && params.rows == 67 && params.preserve_size == false)
+                    let frame = ThyraRPC.ByteFrame(terminal_id: "t", width: granted ? 82 : 219, height: granted ? 67 : 51,
+                                                   full: true, follow: !granted, bytes: "eA==")
+                    try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(frame)))
+                } else { #expect(params.preserve_size == true) }
+                try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil,
+                                                                              controls_display: detaches < 2 ? granted : nil))
+            case .collaborationUpdate:
+                try await peer.reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                    participants: [], pane_claims: [], display_owners: [], lease_ttl_ms: 45000)))
+            case .terminalResize:
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalResizeParams.self)
+                trace.append("\(params.cols ?? 0)x\(params.rows ?? 0)")
+                try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true))
+            case .terminalDisplay:
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalDisplayParams.self)
+                #expect(params.action == .release && params.automatic == nil)
+                trace.append("release")
+                try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: []))
+            case .terminalDetach:
+                trace.append("detach")
+                detaches += 1
+                try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+            default: throw ThyraClient.Failure.unexpectedResponse
+            }
+        }
+        try await exercise
+        let resize = granted ? ["82x37"] : []
+        #expect(trace == ["take", "detach", "join"] + resize + ["release", "detach", "view", "detach"])
     }
 }

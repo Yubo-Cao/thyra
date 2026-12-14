@@ -13,39 +13,74 @@ extension ThyraConnection {
         }
     }
 
-    func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, refreshForNewViewer: Bool = true) async throws {
+    @discardableResult
+    func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, display: ThyraRPC.TerminalAttachParamsDisplay? = nil,
+                refreshForNewViewer: Bool = true) async throws -> Bool {
         guard try self.context() == context else { throw Failure.disconnected }
+        let intent = hello?.participant_id == nil ? nil : display
+        if let intent {
+            report(.init(intent == .take ? "display.take" : "display.join", "attach", size: size), to: viewer)
+        }
+        let params = ThyraRPC.TerminalAttachParams(terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
+                                                   preserve_size: intent == nil, display: intent, frame_delta: true,
+                                                   encoding: hello?.capabilities.terminal_stream_ansi == true ? .ansi : nil)
+        func applyGrant(_ result: ThyraRPC.TerminalAttachResult, to state: PaneDisplay) -> Bool {
+            guard let granted = result.controls_display, intent != nil else { return false }
+            state.registered = true
+            state.tookDisplay = granted
+            state.canResize = granted
+            state.foreignOwner = !granted
+            if granted { state.lastSize = size }
+            report(.init("display.attach", granted ? "controlled" : "follow", size: size), to: viewer)
+            return true
+        }
         if let existing = attachments[terminal] {
             if let retiring = existing.retiring {
                 await retiring.value
                 return try await attach(viewer: viewer, terminal: terminal, pane: pane, size: size,
-                                        context: context, refreshForNewViewer: refreshForNewViewer)
+                                        context: context, display: display, refreshForNewViewer: refreshForNewViewer)
             }
             existing.viewers.insert(viewer)
             try await existing.attach.value
-            // A new local window needs its own complete base even when the server already has a viewer.
+            // Other scenes keep receiving their stream. Gate this scene's first
+            // base until a fresh take has established the new geometry.
+            guard attachments[terminal] === existing else { throw Failure.disconnected }
+            let state = existing.display
+            var negotiated = false
+            if intent == .take || (intent == .join && state.windows.isEmpty) {
+                let result = try await call(.terminalAttach, params, as: ThyraRPC.TerminalAttachResult.self, in: context)
+                guard result.ok, attachments[terminal] === existing else { throw Failure.disconnected }
+                negotiated = applyGrant(result, to: state)
+                if negotiated && intent == .take {
+                    state.windows.removeAll { $0 == viewer }
+                    state.windows.append(viewer)
+                }
+            }
+            routeFrames(for: viewer, to: terminal)
             if refreshForNewViewer { try await acknowledge(.init(resyncTerminalID: terminal), in: context) }
-            return
+            return negotiated
         }
-        let params = ThyraRPC.TerminalAttachParams(terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
-                                                   preserve_size: true, frame_delta: true,
-                                                   encoding: hello?.capabilities.terminal_stream_ansi == true ? .ansi : nil)
+        routeFrames(for: viewer, to: terminal)
         let reply = try begin(.terminalAttach, params, in: context)
         let ready = Task {
-            guard try await reply.value(ThyraRPC.TerminalAttachResult.self).ok else { throw Failure.unexpectedResponse }
+            let result = try await reply.value(ThyraRPC.TerminalAttachResult.self)
+            guard result.ok, let current = attachments[terminal] else { throw Failure.unexpectedResponse }
+            _ = applyGrant(result, to: current.display)
         }
         let shared = SharedAttachment(viewer: viewer, attach: ready)
         shared.display.pane = pane
-        shared.display.lastSize = parkedGrid(for: viewer, terminal: terminal, in: context)
-        shared.display.provisionalGrid = shared.display.lastSize != nil
         attachments[terminal] = shared
         try await ready.value
+        if intent != nil, let pane, attachments[terminal] === shared {
+            _ = try? await updatePresence(pane, in: context)
+        }
+        return shared.display.registered
     }
 
     func detach(viewer: UUID, terminal: String, context: Context) async {
         guard (try? self.context()) == context, let shared = attachments[terminal],
               shared.viewers.remove(viewer) != nil else { return }
-        rememberGrid(shared.display.canResize ? shared.display.lastSize : nil, for: viewer, in: context)
+        routeFrames(for: viewer, to: nil)
         guard shared.viewers.isEmpty else {
             await withdraw(viewer, from: shared, terminal: terminal, scope: context)
             return
