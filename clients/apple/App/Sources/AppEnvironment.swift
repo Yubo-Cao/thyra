@@ -387,16 +387,34 @@ final class AppEnvironment {
         let model = ThyraWorkspaceModel(serverID: server.id, source: credentials)
         workspaces[server.id] = model
         connectedProfiles[server.id] = server
-        if !fake {
-            let cache = WorkspaceCache(server: server)
-            model.onSnapshot = { tree in cache.save(tree) }
-            Task { [weak model] in
-                if let saved = await cache.load() { model?.restoreSnapshot(saved) }
+        let cache = fake ? nil : WorkspaceCache(server: server)
+        model.onSnapshot = { [weak self, weak model] tree in
+            guard let self, let model, self.workspaces[server.id] === model else { return }
+            self.identifyRestoredTabs(in: tree, server: server.id)
+            cache?.save(tree)
+        }
+        if let cache {
+            Task { [weak self, weak model] in
+                guard let saved = await cache.load(), let model, self?.workspaces[server.id] === model else { return }
+                model.restoreSnapshot(saved)
+                // A live tree may already have won the race with the cache.
+                self?.identifyRestoredTabs(in: model.workspaces, server: server.id)
             }
             Task { [weak model] in await model?.connect() }
         }
         return model
     }
+
+    // Older archives only carried the terminal number. Bind it once, before
+    // a live handoff can reassign that number to another pane.
+    private func identifyRestoredTabs(in tree: WorkspaceCache.Tree, server: UUID) {
+        for tab in tabs where tab.paneID == nil {
+            let descriptor = tab.session.descriptor
+            guard descriptor.kind == .thyra, descriptor.profileID == server, let target = descriptor.target else { continue }
+            tab.paneID = tree.lazy.flatMap(\.tabs).flatMap(\.panes).first { $0.id == target }?.paneID
+        }
+    }
+
     func reconcileServers() {
         for (id, old) in connectedProfiles where !settings.value.servers.contains(old) {
             workspaces.removeValue(forKey: id)?.invalidateConnection()
