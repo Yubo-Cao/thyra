@@ -576,12 +576,22 @@ public actor ThyraConnection {
         return try await task.value
     }
 
-    func resolve(terminal: String, pane: String?, in scope: Context) async throws -> ThyraRPC.Pane? {
+    func resolve(terminal: String, pane: String?, movedFrom: String? = nil, in scope: Context) async throws -> ThyraRPC.Pane? {
         guard try context() == scope else { throw Failure.disconnected }
         if let cached = paneIndex[terminal], pane == nil || cached.pane_id == pane { return cached }
         // Restored windows, pane aliases, and runtime replacements need a fresh lookup.
         let records = try await panes(in: scope)
-        if let pane { return records.first { $0.pane_id == pane } }
+        return Self.match(records, terminal: terminal, pane: pane, movedFrom: movedFrom)
+    }
+
+    static func match(_ records: [ThyraRPC.Pane], terminal: String, pane: String?, movedFrom: String?) -> ThyraRPC.Pane? {
+        if let pane {
+            if let exact = records.first(where: { $0.pane_id == pane }) { return exact }
+            // Moving between workspaces changes the public pane ID. Only
+            // trust a terminal learned in this runtime, and only for a move.
+            guard let movedFrom else { return nil }
+            return records.first { $0.terminal_id == terminal && $0.workspace_id != movedFrom }
+        }
         return records.first { $0.terminal_id == terminal } ?? records.first { $0.pane_id == terminal }
     }
 

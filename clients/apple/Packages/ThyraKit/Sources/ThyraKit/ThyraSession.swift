@@ -61,6 +61,13 @@ public actor ThyraSession: TerminalSession {
     private var terminal: String
     private var pane: String?
     private var workspace: String?
+    private var identityContext: ThyraConnection.Context?
+
+    private func moveOrigin(in scope: ThyraConnection.Context) -> String? {
+        guard let known = identityContext, known.id == scope.id,
+              known == scope || (known.generation != nil && known.generation == scope.generation) else { return nil }
+        return workspace
+    }
     private var directory: String?
     private var linkFrame: String?
     private var lowBandwidth = false
@@ -249,9 +256,11 @@ public actor ThyraSession: TerminalSession {
         let task = Task {
             do {
                 // pane_id and terminal_id can differ, and a replacement terminal keeps its pane.
-                let record = resolve ? (try? await connection.resolve(terminal: terminal, pane: pane, in: next)) : nil
+                let record = resolve ? (try? await connection.resolve(
+                    terminal: terminal, pane: pane, movedFrom: moveOrigin(in: next), in: next)) : nil
                 guard context == next, !closed, !Task.isCancelled else { return }
                 if let record {
+                    identityContext = next
                     pane = record.pane_id
                     if terminal != record.terminal_id { assembler = TerminalStream() }
                     terminal = record.terminal_id
@@ -485,6 +494,7 @@ public actor ThyraSession: TerminalSession {
     private func follow(_ replacement: String, paneID: String?, in scope: ThyraConnection.Context) async {
         await retireStream(in: scope)
         guard context == scope, !closed else { return }
+        identityContext = scope
         terminal = replacement
         pane = paneID
         retryReason = nil
@@ -508,10 +518,8 @@ public actor ThyraSession: TerminalSession {
             return
         }
         guard !closed, context == scope, (try? await connection.context()) == scope else { return }
-        let live = records.first { record in
-            if let identity = pane ?? hint { return record.pane_id == identity }
-            return record.terminal_id == terminal
-        }
+        let live = ThyraConnection.match(records, terminal: terminal, pane: pane ?? hint,
+                                         movedFrom: moveOrigin(in: scope))
         guard let live else {
             await finish(reason: "terminal_gone", cause: "terminal_gone",
                          classification: .paneClosed(pane: pane ?? hint ?? terminal, workspace: workspace))
@@ -521,6 +529,7 @@ public actor ThyraSession: TerminalSession {
             workspace = live.workspace_id
             await follow(live.terminal_id, paneID: live.pane_id, in: scope)
         } else {
+            identityContext = scope
             pane = live.pane_id
             await emit(live)
             if streamEnded {

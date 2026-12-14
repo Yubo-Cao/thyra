@@ -220,6 +220,33 @@ struct ClosureTests {
         await close
     }
 
+    @Test func followsWorkspaceMoveMissedWhileDisconnected() async throws {
+        let viewer = try await Viewer(generation: 1)
+        defer { viewer.stop() }
+        viewer.peer.close()
+        let peer = try await viewer.server.accept()
+        defer { peer.close() }
+        try await peer.hello(generation: 1)
+        try await peer.list([stagePane("next:p1", workspace: "next")])
+        try await peer.attach("t", pane: "next:p1", display: .join)
+        try await viewer.verifyRecovery(on: peer)
+        #expect(viewer.identities == ["w/a/t", "next/next:p1/t"])
+    }
+
+    @Test(arguments: [1, 2])
+    func rejectsTerminalReuseWithoutEvidenceOfAMove(generation: Int) async throws {
+        let viewer = try await Viewer(generation: 1)
+        defer { viewer.stop() }
+        viewer.peer.close()
+        let peer = try await viewer.server.accept()
+        defer { peer.close() }
+        try await peer.hello(generation: generation)
+        let reused = stagePane("b", workspace: generation == 1 ? "w" : "other")
+        try await peer.list([reused])
+        try await peer.list([reused])
+        await viewer.verifyExit(reason: "terminal_gone", closure: .paneClosed(pane: "a", workspace: "w"))
+    }
+
     @Test func socketLossDuringConfirmationRejoinsNewGeneration() async throws {
         let viewer = try await Viewer(generation: 1)
         defer { viewer.stop() }
