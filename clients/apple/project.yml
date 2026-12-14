@@ -89,7 +89,7 @@ targets:
   ThyraAppTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [App/Tests]
+    sources: [App/Tests, Packages/ThyraKit/Tests/ThyraKitTests/LoopbackWebSocket.swift]
     dependencies: [{ target: Thyra }]
     settings:
       base:

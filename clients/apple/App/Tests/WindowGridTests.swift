@@ -6,6 +6,91 @@ import TerminalKit
 @testable import ThyraKit
 
 final class WindowGridTests: XCTestCase {
+    // Relay only the test window's socket. Observe the actual wire methods
+    // without adding a logging hook to the shared production transport.
+    @MainActor func testHomeReadsOnlyPassivePreviews() async throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let relay = try LoopbackWebSocket { _ in true }
+        let local = try await relay.start()
+        defer { relay.stop() }
+        let origin = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+        let request = try ThyraConnection.upgrade(origin: origin, cookie: nil, nonce: UUID().uuidString)
+        let socket = URLSession.shared.webSocketTask(with: request)
+        socket.resume()
+        defer { socket.cancel() }
+        var methods: [String] = []
+        let forwarding = Task { @MainActor in
+            let peer = try await relay.accept()
+            defer { peer.close() }
+            let replies = Task {
+                while !Task.isCancelled {
+                    let bytes = try await socket.receive()
+                    let data: Data
+                    switch bytes {
+                    case .string(let text): data = Data(text.utf8)
+                    case .data(let body): data = body
+                    @unknown default: throw ThyraClient.Failure.unexpectedResponse
+                    }
+                    try await peer.send(JSONDecoder().decode(ThyraProtocol.Value.self, from: data))
+                }
+            }
+            defer { replies.cancel() }
+            struct Method: Decodable { let method: String }
+            while !Task.isCancelled {
+                let data = try await peer.bytes()
+                methods.append(try JSONDecoder().decode(Method.self, from: data).method)
+                try await socket.send(.string(String(decoding: data, as: UTF8.self)))
+            }
+        }
+        defer { forwarding.cancel() }
+
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let server = ThyraServerProfile(name: "Glance", origin: URL(string: "http://127.0.0.1:\(local)")!)
+        let store = SettingsStore(file: file, seed: Data(#"{"servers":[]}"#.utf8))
+        XCTAssertTrue(store.edit { $0.servers = [server] })
+        let model = AppEnvironment(settings: store)
+        let tree = model.workspace(server)
+        await tree.connect()
+        defer { tree.disconnect() }
+        XCTAssertEqual(tree.state, .connected)
+        let title = "Glance-\(UUID())"
+        try await tree.createWorkspace(title: title)
+        let workspace = try XCTUnwrap(tree.workspaces.first { $0.title == title })
+        let pane = try XCTUnwrap(workspace.tabs.first?.panes.first)
+        do {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
+            model.layout = WindowLayout(width: 834, horizontal: .regular, vertical: .regular)
+            window.rootViewController = UIHostingController(rootView: TerminalLayers(model: model)
+                .environment(\.windowLayout, model.layout).frame(width: 834, height: 1100))
+            window.makeKeyAndVisible()
+            // Mount the home grid before enabling reads. Let the workspace
+            // creation notifications and enrichment finish on the same socket.
+            try await Task.sleep(for: .seconds(1))
+            methods.removeAll()
+            model.sceneActive = true
+            func rendered(_ view: UIView) -> Bool {
+                if let slot = view as? PreviewSlot, slot.terminal == pane.paneID,
+                   slot.hasPreview, slot.text?.isEmpty == false, !slot.bounds.isEmpty { return true }
+                return view.subviews.contains { rendered($0) }
+            }
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !rendered(window), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(rendered(window), "No text for \(pane.paneID), calls \(methods)")
+            XCTAssertEqual(Set(methods), [ThyraRPC.Method.terminalPreviewText.rawValue])
+            XCTAssertTrue(model.tabs.isEmpty)
+        } catch {
+            try? await tree.closeWorkspace(workspace.id)
+            throw error
+        }
+        try await tree.closeWorkspace(workspace.id)
+    }
+
     @MainActor func testSceneKeepsDisplayUntilView() async throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
