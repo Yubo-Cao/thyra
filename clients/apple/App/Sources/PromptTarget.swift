@@ -27,7 +27,7 @@ struct PromptScan: Equatable {
             if occupied { return (.hidden, true) }
             return (.overlay, blocked && menu)
         }
-        if supported || seen { return (.hidden, blocked || menu || seen) }
+        if supported { return (.hidden, blocked || menu || seen) }
         if blocked || menu { return (.hidden, true) }
         return (.dock, false)
     }
@@ -41,7 +41,8 @@ extension OpenTerminal {
 
     var promptDecision: (placement: PromptScan.Placement, selection: Bool) {
         let supported = ["claude", "claude-code", "codex", "cursor", "cursor-agent"].contains(voiceAgent?.lowercased() ?? "")
-        return prompt.decision(supported: supported, blocked: agent == "blocked")
+        // During attach the screen may identify a TUI before pane metadata arrives.
+        return prompt.decision(supported: supported || (voiceAgent == nil && prompt.seen), blocked: agent == "blocked")
     }
 
     var canCompose: Bool { !ended && composerMode != .off && promptDecision.placement != .hidden }
@@ -89,10 +90,15 @@ extension OpenTerminal {
         if transient {
             guard promptSettle == nil else { return }
             var until = ContinuousClock.now + .milliseconds(250)
+            if !occupied, let keyboardTransitionUntil { until = max(until, keyboardTransitionUntil) }
             if occupied, let lastSubmission { until = max(until, lastSubmission + .milliseconds(1500)) }
             promptSettle = Task { [weak self] in
                 do { try await Task.sleep(until: until, clock: .continuous) } catch { return }
-                self?.commitPrompt()
+                guard let self else { return }
+                if screenSummary?.promptBox == nil, let keyboardTransitionUntil, keyboardTransitionUntil > .now {
+                    promptSettle = nil
+                    scanPrompt()
+                } else { commitPrompt() }
             }
         } else { commitPrompt() }
     }

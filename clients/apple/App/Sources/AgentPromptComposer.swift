@@ -19,7 +19,9 @@ struct AgentPromptComposer: View {
             let height = frame.height / CGFloat(inputRows)
             let extra = height * CGFloat(max(0, lines - inputRows))
             let rect = CGRect(x: frame.minX, y: frame.minY - extra, width: frame.width, height: frame.height + extra)
-            let visible = tab.isComposerVisible && frame.intersects(surface)
+            // Keep the first responder mounted while the keyboard guide
+            // moves ahead of the terminal's next painted frame.
+            let visible = tab.isComposerVisible && (tab.composerEditing || frame.intersects(surface))
             if visible {
                 PromptField(tab: tab, model: model, lineHeight: height, lines: $lines, preview: $preview)
                     .frame(width: rect.width, height: rect.height)
@@ -75,6 +77,10 @@ struct AgentPromptComposer: View {
             .offset(x: surface.minX, y: surface.minY)
         }
         .clipped()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+            tab.keyboardTransitionUntil = .now + .seconds(duration) + .milliseconds(500)
+        }
         .transaction { $0.animation = nil }
     }
 }

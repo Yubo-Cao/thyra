@@ -212,6 +212,13 @@ final class ComposerUITests: XCTestCase {
             let name = orientation == .portrait ? "portrait" : "landscape"
             align(name + "-down")
             focusField()
+            // A simulator may initially present just the hardware accessory.
+            // Exercise the field and clear the draft before measuring the box.
+            app.typeText("a\nb")
+            XCTAssertEqual(field.value as? String, "a\nb")
+            app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
+            XCTAssertEqual(field.value as? String ?? "", "")
+            print("COMPOSER_KEYBOARD \(name) \(app.keyboards.firstMatch.frame)")
             align(name + "-up")
             focusGrid()
             compose()

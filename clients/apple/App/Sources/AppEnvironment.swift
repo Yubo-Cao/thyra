@@ -69,6 +69,7 @@ final class OpenTerminal: Identifiable {
     }
     var prompt = PromptScan()
     @ObservationIgnored var promptSettle: Task<Void, Never>?
+    @ObservationIgnored var keyboardTransitionUntil: ContinuousClock.Instant?
     @ObservationIgnored var lastSubmission: ContinuousClock.Instant?
     var composerDraft = "" {
         didSet { thumbnails.removeAll { !composerDraft.contains($0.path) } }

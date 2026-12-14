@@ -79,6 +79,8 @@ import UIKit
     #expect(!tab.isComposerVisible)
     #expect(tab.composerDraft == "kept")
     #expect(tab.promptDecision.selection)
+    tab.voiceAgent = "shell"
+    #expect(tab.promptDecision.placement == .dock)
     tab.prompt = PromptScan()
     tab.voiceAgent = nil
     #expect(tab.promptDecision.placement == .dock)
