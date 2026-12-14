@@ -47,7 +47,7 @@ extension AppEnvironment {
         overview = false
         let recent = tabs.filter { !$0.ended }.sorted { $0.lastSelected > $1.lastSelected }
         guard let pane = destination.destination(recent: recent.map({ $0.session.descriptor })) else { return }
-        if let current, openSession(for: pane, on: destination.server) === current { showTerminal = true }
+        if let current, openSession(for: pane, on: destination.server) === current { home = false; showTerminal = true }
         else { showPane(pane, on: destination.server) }
     }
 }
@@ -89,6 +89,10 @@ struct WorkspaceOverview: View {
                     }
                     .contentShape(Rectangle())
                     .simultaneousGesture(dismissSwipe(inCards: false))
+                    HStack {
+                        Button("New Workspace", systemImage: "folder.badge.plus") { model.start(nil) }
+                        Button("New Session", systemImage: "plus") { model.start(.shell) }
+                    }.font(.subheadline).buttonStyle(.bordered).controlSize(.regular)
                     if destinations.isEmpty {
                         ContentUnavailableView("No Workspaces", systemImage: "square.grid.2x2",
                                                description: Text("Connect to a Thyra server to see its workspaces."))
@@ -115,7 +119,7 @@ struct WorkspaceOverview: View {
                 }
                 .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 16)
                 .frame(maxWidth: 880)
-                .frame(maxHeight: min(geometry.size.height * 0.86, (contentHeight ?? geometry.size.height) + 102))
+                .frame(maxHeight: min(geometry.size.height * 0.86, (contentHeight ?? geometry.size.height) + 156))
                 .background(.regularMaterial, in: .rect(cornerRadius: 26))
                 .padding(.horizontal, 12)
                 .accessibilityAction(.escape) { model.overview = false }

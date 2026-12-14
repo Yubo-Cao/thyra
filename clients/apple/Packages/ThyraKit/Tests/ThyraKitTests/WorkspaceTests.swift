@@ -177,3 +177,19 @@ extension WorkspaceTests {
         #expect(tree.applyAgentEvent(event))
     }
 }
+
+extension WorkspaceTests {
+    @MainActor @Test func conversationIgnoresOverlapAndRequestsMissingBaseline() throws {
+        let source = TestServerSource(profile: .init(name: "Offline", origin: try #require(URL(string: "http://127.0.0.1"))))
+        let chat = Conversation(tree: .init(serverID: source.profile.id, source: source), pane: "p")
+        chat.replace(.init(info: .init(pane_id: "p", kind: "codex", status: "running"),
+                           items: [.init(id: "a", type: "assistant", text: "Hi")], approvals: [], seq: 2))
+        let delta = ThyraRPC.AgentSessionEventEvent(pane_id: "p", seq: 3, type: "delta", id: "a", text: "!")
+        #expect(chat.apply(delta))
+        #expect(chat.apply(delta))
+        #expect(chat.items.first?.text == "Hi!")
+        #expect(!chat.apply(.init(pane_id: "p", seq: 5, type: "reset", items: [])))
+        #expect(chat.apply(.init(pane_id: "p", seq: 4, type: "reset", items: [])))
+        #expect(chat.items.isEmpty)
+    }
+}

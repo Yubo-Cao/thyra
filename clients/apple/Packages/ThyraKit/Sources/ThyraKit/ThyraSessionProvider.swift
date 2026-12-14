@@ -59,6 +59,7 @@ public final class ThyraWorkspaceModel {
         public var agent: String?       // agent name when herdr knows it ("claude", "codex"...)
         /// The stable agent identity can differ from the customized display name.
         public var agentID: String?
+        public var cwd: String?
         public var label: String?
         public var state: String?       // idle / working / blocked / done ...
         public var focused: Bool
@@ -341,6 +342,7 @@ public final class ThyraWorkspaceModel {
                     pane.paneID = p.pane_id
                     pane.label = p.label
                     pane.agentID = agent?.agent ?? p.agent
+                    pane.cwd = p.foreground_cwd ?? p.cwd
                     return pane
                 })
             })
@@ -365,6 +367,34 @@ public final class ThyraWorkspaceModel {
             }
         }
         return nil
+    }
+
+    /// Only the caller that still owns navigation should select the returned pane.
+    public func launch(workspaceID: String?, title: String? = nil, path: String? = nil,
+                       agent: ThyraRPC.LauncherLaunchParamsAgent? = nil) async throws -> (pane: Pane, warning: String?) {
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        let created: String
+        var warning: String?
+        if let agent {
+            let params = ThyraRPC.LauncherLaunchParams(path: path ?? "~", agent: agent, view: .gui, workspace_id: workspaceID)
+            let reply = try await connection.begin(.launcherLaunch, params, in: context, timeout: .seconds(45))
+            let result = try await reply.value(ThyraRPC.LauncherLaunchResult.self)
+            created = result.pane_id
+            warning = result.start_error
+        } else if let workspaceID {
+            let params = ThyraRPC.TabCreateParams(workspace_id: workspaceID, focus: false)
+            created = try await connection.call(.tabCreate, params, as: ThyraRPC.TabCreateResult.self, in: context).root_pane.pane_id
+        } else {
+            let params = ThyraRPC.WorkspaceCreateParams(cwd: path, label: title, focus: false)
+            created = try await connection.call(.workspaceCreate, params, as: ThyraRPC.WorkspaceCreateResult.self, in: context).root_pane.pane_id
+        }
+        if let refresh { _ = try? await refresh.value }
+        guard self.context == context else { throw ThyraClient.Failure.disconnected }
+        try await reload(in: context)
+        guard let match = workspaces.lazy.flatMap(\.tabs).flatMap(\.panes).first(where: { $0.paneID == created }) else {
+            throw ThyraClient.Failure.invalidTerminal
+        }
+        return (match, warning)
     }
 
     public func createWorkspace(title: String?) async throws {

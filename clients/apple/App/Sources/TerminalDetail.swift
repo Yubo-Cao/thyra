@@ -72,6 +72,12 @@ struct TerminalDetail: View {
                         }
                         Menu {
                             if compact { Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette } }
+                            Button("Connections", systemImage: "house") { model.perform("home") }
+                            if let pane = model.pane(for: current), let server = current.session.descriptor.profileID {
+                                Button("Conversation", systemImage: "bubble.left.and.bubble.right") {
+                                    model.panel = .conversation(server, pane.paneID)
+                                }
+                            }
                             PaneModeActions(model: model, tab: current)
                             Button("New Session", systemImage: "plus") { model.panel = .picker }
                             Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }

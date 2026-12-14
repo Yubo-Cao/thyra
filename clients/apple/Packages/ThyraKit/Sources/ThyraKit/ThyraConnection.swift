@@ -5,6 +5,7 @@ import SessionKit
 
 /// One ordered WebSocket transport. A Context binds calls to both a socket and a Herdr runtime.
 public actor ThyraConnection {
+    var conversations: [UUID: String] = [:]
     typealias Failure = ThyraClient.Failure
     struct Context: Equatable, Sendable {
         let epoch: UUID

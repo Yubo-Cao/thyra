@@ -10,6 +10,8 @@ import ThyraKit
 
 enum Panel: Identifiable, Equatable {
     case settings, picker, palette
+    case launch(LaunchKind?, WorkspaceDestination.ID?)
+    case conversation(UUID, String)
     case server(ThyraServerProfile)
     case host(SSHHostProfile)
     case importHosts
@@ -17,6 +19,8 @@ enum Panel: Identifiable, Equatable {
     var id: String {
         switch self {
         case .settings: "settings"
+        case .launch: "launch"
+        case .conversation(let server, let pane): "conversation-\(server)-\(pane)"
         case .picker: "picker"
         case .palette: "palette"
         case .server(let s): "server-\(s.id)"
@@ -309,6 +313,7 @@ final class AppEnvironment {
     var selected: UUID?
     var overview = false
     var showTerminal = false
+    var home = false
     var panel: Panel?
     var error: String?
     var active = false
@@ -391,6 +396,8 @@ final class AppEnvironment {
         }
         if selected == id { current?.focusPane() }
         else { Logger.log("tab.select", session: tab.session.id) }
+        home = false
+        overview = false
         tab.lastSelected = .now
         selected = id
         showTerminal = true
@@ -431,6 +438,9 @@ final class AppEnvironment {
                                                         forward: command == "workspaceNext") {
                 enter(next)
             }
+        case "home":
+            home = true
+            showTerminal = false
         case "new": panel = .picker
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()

@@ -19,6 +19,32 @@ struct Sidebar: View {
 
     var body: some View {
         List {
+            if !model.settings.value.servers.isEmpty {
+                QuickStart(model: model).listRowSeparator(.hidden)
+            }
+            if !model.tabs.isEmpty {
+                Section("Recent Sessions") {
+                    ForEach(model.recent) { tab in
+                        Button {
+                            model.select(tab.id)
+                        } label: {
+                            HStack {
+                                AgentMark(brand: model.pane(for: tab)?.brand ?? .shell)
+                                Text(tab.title).lineLimit(1)
+                                Spacer()
+                                if model.selected == tab.id {
+                                    Image(systemName: "checkmark").font(.caption.weight(.bold))
+                                }
+                            }
+                        }
+                        .foregroundStyle(model.selected == tab.id ? Color.terminalAccent : .primary)
+                        .contextMenu { PaneModeActions(model: model, tab: tab) }
+                        .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
+                    }
+                }
+                .listRowSeparator(.hidden)
+            }
+
             ForEach(model.settings.value.servers) { server in
                 ServerRows(model: model, server: server)
                     .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
@@ -72,28 +98,7 @@ struct Sidebar: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("open.local")
             }
             .listRowSeparator(.hidden)
-            if !model.tabs.isEmpty {
-                Section("Open Sessions") {
-                    ForEach(model.tabs) { tab in
-                        Button {
-                            model.select(tab.id)
-                        } label: {
-                            HStack {
-                                Image(systemName: "rectangle.on.rectangle")
-                                Text(tab.title).lineLimit(1)
-                                Spacer()
-                                if model.selected == tab.id {
-                                    Image(systemName: "checkmark").font(.caption.weight(.bold))
-                                }
-                            }
-                        }
-                        .foregroundStyle(model.selected == tab.id ? Color.terminalAccent : .primary)
-                        .contextMenu { PaneModeActions(model: model, tab: tab) }
-                        .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
-                    }
-                }
-                .listRowSeparator(.hidden)
-            }
+
         }
         .environment(\.defaultMinListRowHeight, sidebarRowHeight)
         .font(.subheadline)
@@ -207,6 +212,10 @@ struct SessionPicker: View {
                         }
                     }
                 }
+            }
+            if !palette && !model.settings.value.servers.isEmpty {
+                QuickStart(model: model)
+                Button("New Workspace", systemImage: "folder.badge.plus") { model.start(nil) }
             }
             Section("Destinations") {
                 if matches("Local Shell") {

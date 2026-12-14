@@ -74,7 +74,7 @@ struct TerminalWindow: View {
     var body: some View {
         @Bindable var window = model
         Group {
-            if UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
+            if model.home || UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
                 NavigationStack {
                     Sidebar(model: model)
                         .navigationDestination(isPresented: $window.showTerminal) {
@@ -191,6 +191,9 @@ struct PanelContent: View {
     var body: some View {
         Group {
             switch panel {
+            case .launch(let kind, let target): SessionLauncher(model: model, kind: kind, target: target)
+            case .conversation(let server, let pane):
+                if let tree = model.workspaces[server] { ConversationView(tree: tree, pane: pane) }
             case .settings: SettingsView(model: model).toolbar { DebugSettingsLink() }
             case .picker, .palette: SessionPicker(model: model, palette: panel == .palette)
             case .server(let value): ServerEditor(model: model, server: value)
