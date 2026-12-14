@@ -101,8 +101,8 @@ struct WorkspaceOverview: View {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 290 : 150),
                                                          spacing: 12, alignment: .top)], spacing: 12) {
                                 ForEach(destinations) { item in
-                                    Button { model.enter(item) } label: {
-                                        WorkspaceCard(item: item, active: item.contains(model.current?.session.descriptor))
+                                    Button { model.navigation.zoom(item) } label: {
+                                        WorkspaceCard(model: model, item: item, active: item.contains(model.current?.session.descriptor))
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(item.panes.isEmpty)
@@ -130,6 +130,7 @@ struct WorkspaceOverview: View {
 }
 
 private struct WorkspaceCard: View {
+    let model: AppEnvironment
     let item: WorkspaceDestination
     let active: Bool
 
@@ -141,7 +142,11 @@ private struct WorkspaceCard: View {
                 if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.terminalAccent) }
             }
             Text(sidebarText(item.workspace.title)).font(.headline)
-            Divider()
+            PreviewImage(model: model, preview: SessionPreview(item, model: model))
+                .frame(height: 92)
+                .clipShape(.rect(cornerRadius: 9))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.navigation.cardFrames[item.id] = $0 }
+                .onDisappear { model.navigation.cardFrames[item.id] = nil }
             ForEach(item.workspace.tabs) { tab in
                 VStack(alignment: .leading, spacing: 5) {
                     let title = sidebarText(tab.title)

@@ -439,3 +439,12 @@ public final class ThyraWorkspaceModel {
         try await mutate(.workspaceClose, ThyraRPC.WorkspaceCloseParams(workspace_id: id, close_group: closeGroup), ThyraRPC.WorkspaceCloseResult.self)
     }
 }
+
+extension ThyraWorkspaceModel {
+    /// A read-only projection. No terminal attachment, resize, or presence update.
+    public func thumbnail(_ pane: Pane) async throws -> String {
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        let params = ThyraRPC.TerminalPreviewTextParams(lines: 28, pane_id: pane.paneID)
+        return try await connection.call(.terminalPreviewText, params, as: ThyraRPC.TerminalHistoryData.self, in: context).text
+    }
+}

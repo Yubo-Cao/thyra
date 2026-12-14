@@ -1,0 +1,45 @@
+import XCTest
+
+@MainActor
+final class PolishUITests: XCTestCase {
+    func testNavigation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-sessions", "--navigation-test", "--settings-json",
+            #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#]
+        app.launch()
+        let surface = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        let overview = app.buttons["workspace.overview"]
+        XCTAssertTrue(overview.waitForExistence(timeout: 10))
+        func drag(_ x: CGFloat, _ y: CGFloat, _ dx: CGFloat, _ dy: CGFloat) {
+            let start = surface.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+            let end = start.withOffset(CGVector(dx: dx * surface.frame.width, dy: dy * surface.frame.height))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.12)
+        }
+        func shot(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = (UIDevice.current.userInterfaceIdiom == .pad ? "iPad-" : "iPhone-") + name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTAssertTrue(surface.waitForExistence(timeout: 5))
+        drag(0.8, 0.6, -0.58, 0)
+        let card = app.buttons["overview.w1"]
+        drag(0.7, 0.36, 0, -0.3)
+        XCTAssertTrue(card.waitForExistence(timeout: 4))
+        XCTAssertTrue(card.isSelected)
+        shot("Overview")
+        card.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 4))
+        overview.tap()
+        app.buttons["New Session"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["New Session"].waitForExistence(timeout: 5))
+        shot("NewSession")
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(overview.waitForExistence(timeout: 4))
+        drag(0.3, 0.34, 0, -0.25)
+        XCTAssertTrue(overview.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["launch.claude"].exists)
+        shot("Home")
+    }
+}

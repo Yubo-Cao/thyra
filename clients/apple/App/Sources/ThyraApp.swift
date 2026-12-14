@@ -1,3 +1,4 @@
+import SessionKit
 import SwiftUI
 import TerminalKit
 import ThyraKit
@@ -112,6 +113,18 @@ struct TerminalWindow: View {
             }
             if let incoming { WindowDirectory.shared.move(incoming, into: model) }
             #if DEBUG
+                if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test"),
+                   let server = model.settings.value.servers.first {
+                    let samples = ["Atlas", "Borealis", "Cedar"].enumerated().map { i, title in
+                        let pane = ThyraWorkspaceModel.Pane(id: "p" + String(i), title: title,
+                            agent: ["claude", "codex", "shell"][i], state: ["working", "done", "idle"][i])
+                        return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: [
+                            .init(id: "t" + String(i), title: ["Review", "Tests", "Server"][i], panes: [pane])
+                        ])
+                    }
+                    model.workspace(server).restoreSnapshot(samples)
+                    for item in samples.reversed() { model.showPane(item.tabs[0].panes[0], on: server) }
+                }
                 if model.fake, model.tabs.isEmpty, ProcessInfo.processInfo.arguments.contains("--preview-local") {
                     model.open(.localShell)
                 }

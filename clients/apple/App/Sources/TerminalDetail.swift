@@ -195,6 +195,9 @@ private struct TerminalPage: View {
         PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
                           inputSuspended: model.overview)
             .accessibilityIdentifier("terminal.surface")
+            .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
+            .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
+            .accessibilityAction(named: "Connections") { model.perform("home") }
             .overlay(alignment: .top) {
                 if tab.session.backend is ThyraSession {
                     VStack(spacing: 4) {
@@ -228,6 +231,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
         parent.windowModel = model
+        model.navigation.install(on: parent.view, model: model)
         parent.compact = UIDevice.current.userInterfaceIdiom == .phone || context.environment.horizontalSizeClass == .compact
         parent.configure(tab, eligible: model.active && model.panel == nil
                          && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
@@ -387,17 +391,7 @@ private final class ShortcutHost: UIViewController {
         }
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
             swipe(direction, touches: 1, action: #selector(switchTab(_:)))
-            swipe(direction, touches: 3, action: #selector(switchWorkspace(_:)))
-        }
-        swipe(.up, touches: 4, action: #selector(switchWorkspace(_:)))
-    }
 
-    @objc private func switchWorkspace(_ swipe: UISwipeGestureRecognizer) {
-        switch swipe.direction {
-        case .left: windowModel?.perform("workspacePrevious")
-        case .right: windowModel?.perform("workspaceNext")
-        case .up: windowModel?.perform("overview")
-        default: break
         }
     }
 
@@ -420,6 +414,7 @@ private final class ShortcutHost: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         visible = false
+        if windowModel?.navigation.surface === view { windowModel?.navigation.abort() }
         for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }

@@ -33,6 +33,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         let zoom = UIPinchGestureRecognizer(target: self, action: #selector(pinch(_:)))
         // A mostly blank repaint may cover only a few columns of the pane.
         let surface: UIView = grid.host?.viewport ?? grid
+        zoom.delegate = self
         surface.addGestureRecognizer(zoom)
         hold.minimumPressDuration = 0.45
         grid.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
@@ -94,6 +95,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPinchGestureRecognizer { return gestureRecognizer.numberOfTouches == 2 }
         if gestureRecognizer === primaryTap {
             return focusOnly || actionableLink(at: primaryTap.location(in: grid)) != nil
         }
@@ -101,7 +103,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             guard let viewport = grid.host?.viewport, grid.host?.session.prefersSemanticKeys == true else { return false }
             let velocity = scroll.velocity(in: viewport)
             // Keep horizontal pans and the navigation edge swipe available.
-            return abs(velocity.y) >= abs(velocity.x)
+            return abs(velocity.y) * (scroll.numberOfTouches == 2 ? 1.45 : 1) >= abs(velocity.x)
         }
         if gestureRecognizer === hold {
             return grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off

@@ -309,6 +309,8 @@ final class AppEnvironment {
         }
     }
 
+    let previews = PreviewCache()
+    let navigation = NavigationDriver()
     var tabs: [OpenTerminal] = []
     var selected: UUID?
     var overview = false
@@ -394,6 +396,7 @@ final class AppEnvironment {
                 if prepare { await tab.session.prepareViewer() }
             }
         }
+        if selected != id { previews.remember(current) }
         if selected == id { current?.focusPane() }
         else { Logger.log("tab.select", session: tab.session.id) }
         home = false
@@ -430,7 +433,11 @@ final class AppEnvironment {
         if let selected = archive.selected { select(selected) }
     }
     func perform(_ command: String) {
-        if command == "overview" { overview.toggle(); return }
+        if command == "overview" {
+            if !overview { previews.remember(current) }
+            overview.toggle()
+            return
+        }
         overview = false
         switch command {
         case "workspacePrevious", "workspaceNext":
