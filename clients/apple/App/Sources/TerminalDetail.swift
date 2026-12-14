@@ -21,7 +21,9 @@ struct TerminalDetail: View {
         let paper = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark).paper
         Group {
             if model.showTerminal, let current = model.current {
+                let paneBar = compact && current.session.descriptor.kind == .thyra
                 VStack(spacing: 0) {
+                    if paneBar && !fullScreenTyping { compactPaneBar(current) }
                     if !compact { strip }
                     TerminalPage(tab: current, model: model, scheme: windowScheme)
                 }
@@ -29,7 +31,7 @@ struct TerminalDetail: View {
                 .toolbarBackground(paper, for: .navigationBar)
                 .navigationTitle(compact ? current.title : "Terminal")
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar(fullScreenTyping ? .hidden : .automatic, for: .navigationBar)
+                .toolbar(fullScreenTyping || paneBar ? .hidden : .automatic, for: .navigationBar)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                     Logger.log("keyboard.show")
                     keyboardVisible = true
@@ -39,72 +41,27 @@ struct TerminalDetail: View {
                     keyboardVisible = false
                 }
                 .toolbar {
-                    if compact {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("Connections", systemImage: "chevron.backward") { model.perform("home") }
-                        }
-                        if current.session.backend is ThyraSession {
-                            ToolbarItem(placement: .topBarLeading) { VoiceToolbarButton(tab: current).id(current.id) }
-                        }
-                    }
-                    ToolbarItem(placement: .principal) {
-                        VStack(spacing: 0) {
-                            if compact {
-                                Text(current.title).font(.subheadline.weight(.semibold))
+                    if !paneBar {
+                        if compact {
+                            ToolbarItem(placement: .topBarLeading) {
+                                Button("Connections", systemImage: "chevron.backward") { model.perform("home") }
                             }
-                            HStack(spacing: 5) {
-                                Circle().fill(
-                                    current.ended
-                                        ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
-                                )
-                                .frame(width: 7, height: 7)
-                                Text(current.status ?? (current.controlsPane ? "Controlled here" : "Connected"))
-                                    .fontWeight(.medium).layoutPriority(1)
-                                if !compact || current.session.descriptor.kind != .thyra {
-                                    Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
-                                }
-                                if let activity = current.agent, activity != "unknown" { Text(activity) }
+                        }
+                        ToolbarItem(placement: .principal) { status(current) }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            if current.session.backend is ThyraSession {
+                                VoiceToolbarButton(tab: current).id(current.id)
                             }
-                            .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        if !compact && current.session.backend is ThyraSession {
-                            VoiceToolbarButton(tab: current).id(current.id)
-                        }
-                        if current.session.descriptor.kind == .thyra {
-                            Button("File Inspector", systemImage: "folder") { model.perform("inspector") }
-                                .accessibilityIdentifier("terminal.files")
-                        }
-                        Button("Workspace Overview", systemImage: "square.grid.2x2") { model.perform("overview") }
-                            .accessibilityIdentifier("workspace.overview")
-                        if !compact {
-                            Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
-                        }
-                        Menu {
-                            if compact { Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette } }
-                            Button("Connections", systemImage: "house") { model.perform("home") }
-                            if let pane = model.pane(for: current), let server = current.session.descriptor.profileID {
-                                Button("Conversation", systemImage: "bubble.left.and.bubble.right") {
-                                    model.panel = .conversation(server, pane.paneID)
-                                }
+                            if current.session.descriptor.kind == .thyra {
+                                Button("File Inspector", systemImage: "folder") { model.perform("inspector") }
+                                    .accessibilityIdentifier("terminal.files")
                             }
-                            PaneModeActions(model: model, tab: current)
-                            Button("New Session", systemImage: "plus") { model.panel = .picker }
-                            Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
-                            Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
+                            Button("Workspace Overview", systemImage: "square.grid.2x2") { model.perform("overview") }
+                                .accessibilityIdentifier("workspace.overview")
                             if !compact {
-                                Button("Move to New Window", systemImage: "macwindow.badge.plus") {
-                                    openWindow(value: current.id)
-                                }
+                                Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                             }
-                            Button("Settings", systemImage: "gearshape") { model.panel = .settings }
-                            Button("Close Session", systemImage: "xmark", role: .destructive) {
-                                model.close(current.id)
-                            }
-                        } label: {
-                            Label("Session Actions", systemImage: "ellipsis")
+                            sessionMenu(current)
                         }
                     }
                 }
@@ -117,6 +74,90 @@ struct TerminalDetail: View {
                 .navigationTitle("Terminal")
                 .navigationBarTitleDisplayMode(.inline)
             }
+        }
+    }
+
+    private func status(_ current: OpenTerminal) -> some View {
+        VStack(spacing: 0) {
+            if compact {
+                Text(current.title).font(.subheadline.weight(.semibold))
+            }
+            HStack(spacing: 5) {
+                Circle().fill(
+                    current.ended
+                        ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
+                )
+                .frame(width: 7, height: 7)
+                Text(current.status ?? (current.controlsPane ? "Controlled here" : "Connected"))
+                    .fontWeight(.medium).layoutPriority(1)
+                if !compact || current.session.descriptor.kind != .thyra {
+                    Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
+                }
+                if let activity = current.agent, activity != "unknown" { Text(activity) }
+            }
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        .lineLimit(1).minimumScaleFactor(0.72)
+    }
+
+    // A native bar can drop its principal item completely when the microphone
+    // picker and all three trailing actions are present. Keep the same inline
+    // bar height as the measured placeholder and let the title use the gap.
+    private func compactPaneBar(_ current: OpenTerminal) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 0) {
+                Button { model.perform("home") } label: {
+                    Label("Connections", systemImage: "chevron.backward")
+                        .frame(width: 42, height: 44).contentShape(Rectangle())
+                }
+                if current.session.backend is ThyraSession {
+                    VoiceToolbarButton(tab: current).id(current.id)
+                }
+            }
+            .foregroundStyle(.tint).glassEffect()
+            status(current).frame(maxWidth: .infinity)
+            HStack(spacing: 0) {
+                Button { model.perform("inspector") } label: {
+                    Label("File Inspector", systemImage: "folder")
+                        .frame(width: 42, height: 44).contentShape(Rectangle())
+                }.accessibilityIdentifier("terminal.files")
+                Button { model.perform("overview") } label: {
+                    Label("Workspace Overview", systemImage: "square.grid.2x2")
+                        .frame(width: 42, height: 44).contentShape(Rectangle())
+                }.accessibilityIdentifier("workspace.overview")
+                sessionMenu(current)
+            }
+            .foregroundStyle(.tint).glassEffect()
+        }
+        .buttonStyle(.plain).labelStyle(.iconOnly)
+        .padding(.horizontal, 16).frame(height: 54, alignment: .top)
+    }
+
+    private func sessionMenu(_ current: OpenTerminal) -> some View {
+        Menu {
+            if compact { Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette } }
+            Button("Connections", systemImage: "house") { model.perform("home") }
+            if let pane = model.pane(for: current), let server = current.session.descriptor.profileID {
+                Button("Conversation", systemImage: "bubble.left.and.bubble.right") {
+                    model.panel = .conversation(server, pane.paneID)
+                }
+            }
+            PaneModeActions(model: model, tab: current)
+            Button("New Session", systemImage: "plus") { model.panel = .picker }
+            Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
+            Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
+            if !compact {
+                Button("Move to New Window", systemImage: "macwindow.badge.plus") {
+                    openWindow(value: current.id)
+                }
+            }
+            Button("Settings", systemImage: "gearshape") { model.panel = .settings }
+            Button("Close Session", systemImage: "xmark", role: .destructive) {
+                model.close(current.id)
+            }
+        } label: {
+            Label("Session Actions", systemImage: "ellipsis")
+                .frame(width: 42, height: 44).contentShape(Rectangle())
         }
     }
 
