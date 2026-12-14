@@ -18,6 +18,7 @@ private final class Viewer {
     let peer: LoopbackWebSocket.Peer
     var identities: [String] = []
     var closures: [ThyraSession.Closure] = []
+    var reconnecting: [Bool] = []
 
     init(role: ThyraSession.Role = .lead, generation: Int? = nil, heartbeat: Duration = .seconds(60)) async throws {
         let server = try LoopbackWebSocket { _ in true }
@@ -40,6 +41,7 @@ private final class Viewer {
         await session.setIdentityHandler { [weak self] pane, terminal, workspace in
             self?.identities.append("\(workspace ?? "")/\(pane)/\(terminal)")
         }
+        await session.setReconnectingHandler { [weak self] in self?.reconnecting.append($0) }
         await session.setClosureHandler { [weak self] in self?.closures.append($0) }
     }
 
@@ -59,16 +61,15 @@ private final class Viewer {
         #expect(await session.closure == closure)
     }
 
-    func verifyRecovery(on peer: LoopbackWebSocket.Peer, terminal: String = "t", reconnect: Bool = false) async throws {
-        var connected = 0, reconnecting = false
+    func verifyRecovery(on peer: LoopbackWebSocket.Peer, terminal: String = "t") async throws {
+        var connected = 0
         for await event in session.events {
             if case .exited = event { Issue.record("Premature exit"); break }
-            if case .status(let status?) = event, status.hasPrefix("Reconnecting") { reconnecting = true }
             if event == .status(nil) { connected += 1 }
             if connected == 2 { break }
         }
         #expect(connected == 2 && closures.isEmpty)
-        #expect(!reconnect || reconnecting)
+        #expect(reconnecting == [false, true, false])
         #expect(await !session.isReconnecting)
         async let close: Void = session.close()
         try await peer.detach(terminal)
@@ -155,7 +156,40 @@ struct ClosureTests {
         try await peer.detach("t")
         try await peer.list([stagePane()])
         try await peer.attach("t", pane: "a", display: .join)
-        try await viewer.verifyRecovery(on: peer, reconnect: true)
+        try await viewer.verifyRecovery(on: peer)
+    }
+
+    @Test(arguments: [false, true])
+    func parkedSocketRecoveryPreservesFirstControlIntent(restored: Bool) async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")),
+            options: .init(initialRetry: .milliseconds(10), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        await session.preparePresentation(active: false, mode: .control, restored: restored)
+        let (states, changes) = AsyncStream<Bool>.makeStream()
+        await session.setReconnectingHandler { changes.yield($0) }
+        var iterator = states.makeAsyncIterator()
+        #expect(await iterator.next() == false)
+        async let started: Void = session.start(size: .default)
+        let first = try await server.accept()
+        try await first.hello()
+        try await started
+        first.close()
+        #expect(await iterator.next() == true)
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        #expect(await iterator.next() == false)
+        #expect(await !session.isReconnecting)
+        async let active: Void = session.setActive(true, mode: .control)
+        try await peer.list([stagePane()])
+        try await peer.attach("t", pane: "a", display: restored ? .join : .take)
+        await active
+        async let close: Void = session.close()
+        try await peer.detach("t")
+        await close
     }
 
     @Test func socketLossDuringConfirmationRejoinsNewGeneration() async throws {
@@ -169,7 +203,7 @@ struct ClosureTests {
         try await peer.hello(generation: 2)
         try await peer.list([stagePane(terminal: "u")])
         try await peer.attach("u", pane: "a", display: .join)
-        try await viewer.verifyRecovery(on: peer, terminal: "u", reconnect: true)
+        try await viewer.verifyRecovery(on: peer, terminal: "u")
         #expect(viewer.identities.last == "w/a/u")
     }
 

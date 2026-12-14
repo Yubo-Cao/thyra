@@ -17,11 +17,26 @@ public actor ThyraSession: TerminalSession {
     /// Nil during transport loss and join retries. Only a final remote
     /// classification is retained here.
     public private(set) var closure: Closure?
+    /// True during transport loss or stream recovery. A parked session
+    /// recovers on socket readiness without attaching a terminal.
     public private(set) var isReconnecting = false
+    private var reconnectingHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var closureHandler: (@MainActor @Sendable (Closure) -> Void)?
     private var identityHandler: (@MainActor @Sendable (String, String, String?) -> Void)?
     private var streamRetries: [ContinuousClock.Instant] = []
     private var retryReason: String?
+
+    /// Delivers the current state immediately, then each transition.
+    public func setReconnectingHandler(_ handler: (@MainActor @Sendable (Bool) -> Void)?) async {
+        reconnectingHandler = handler
+        await handler?(isReconnecting)
+    }
+
+    private func updateReconnecting(_ value: Bool) async {
+        guard isReconnecting != value else { return }
+        isReconnecting = value
+        await reconnectingHandler?(value)
+    }
 
     /// Late subscribers also receive the final classification. Local close
     /// does not produce a remote closure.
@@ -128,7 +143,6 @@ public actor ThyraSession: TerminalSession {
         guard !closed, self.role != role else { return }
         self.role = role
         if role == .follower {
-            openedControl = true
             if let context { await connection.demote(viewer: id, terminal: terminal, in: context) }
             await updateControl(false)
         }
@@ -165,7 +179,7 @@ public actor ThyraSession: TerminalSession {
             try await connection.connect()
             let context = try await connection.context()
             guard !closed else { throw CancellationError() }
-            let initial = activate(context)
+            let initial = await activate(context)
             listener = Task { [weak self] in
                 for await update in updates {
                     guard let self else { return }
@@ -180,11 +194,12 @@ public actor ThyraSession: TerminalSession {
         }
     }
 
-    private func activate(_ next: ThyraConnection.Context, resolve: Bool = true) -> Task<Void, any Error> {
+    private func activate(_ next: ThyraConnection.Context, resolve: Bool = true) async -> Task<Void, any Error> {
         if next == context, let attaching { return attaching }
         if presentation == .parked {
             context = next
             attaching = nil
+            await updateReconnecting(false)
             return Task {}
         }
         context = next
@@ -207,10 +222,12 @@ public actor ThyraSession: TerminalSession {
                 guard context == next, !closed, !Task.isCancelled else { return }
                 if presentation == .parked {
                     attaching = nil
+                    await updateReconnecting(false)
                     return
                 }
                 let controlling = role == .lead && presentation == .active && mode == .control
-                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (openedControl ? .join : .take) : nil
+                let rejoining = openedControl || retryReason != nil
+                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (rejoining ? .join : .take) : nil
                 let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,
                                                              context: next, display: intent, surface: controlling ? surface : nil)
                 guard context == next, !closed, !Task.isCancelled else { return }
@@ -218,9 +235,10 @@ public actor ThyraSession: TerminalSession {
                 attached = true
                 report(.init("session.connected", previouslyAttached ? "reattached" : "attached"))
                 previouslyAttached = true
-                isReconnecting = false
                 retryReason = nil
                 retry = ThyraConnection.Retry()
+                await updateReconnecting(false)
+                guard context == next, !closed, !Task.isCancelled else { return }
                 output.yield(.status(nil))
                 if presentation == .parked {
                     await park(in: next)
@@ -241,18 +259,16 @@ public actor ThyraSession: TerminalSession {
                 guard previouslyAttached || isReconnecting else { throw error }
                 await connection.detach(viewer: id, terminal: terminal, context: next)
                 if let retryReason { await retryStream(reason: retryReason, in: next) }
-                else { scheduleRetry(in: next) }
+                else { await scheduleRetry(in: next) }
             }
         }
         attaching = task
         return task
     }
 
-    private func scheduleRetry(in failed: ThyraConnection.Context) {
+    private func scheduleRetry(in failed: ThyraConnection.Context) async {
         guard context == failed, !closed else { return }
         retryTask?.cancel()
-        openedControl = true
-        isReconnecting = true
         // Stream-only retries stay silent until the rolling budget is spent.
         if retryReason == nil { output.yield(.status("Reconnecting")) }
         let delay = retry.next(initial: .milliseconds(250))
@@ -261,13 +277,14 @@ public actor ThyraSession: TerminalSession {
             do { try await Task.sleep(for: delay) } catch { return }
             await self?.retryAttach(in: failed)
         }
+        await updateReconnecting(true)
     }
 
-    private func retryAttach(in failed: ThyraConnection.Context) {
+    private func retryAttach(in failed: ThyraConnection.Context) async {
         guard context == failed, !closed else { return }
         attaching = nil
         retryTask = nil
-        _ = activate(failed)
+        _ = await activate(failed)
     }
 
     private func receive(_ update: ThyraConnection.Update) async {
@@ -284,15 +301,14 @@ public actor ThyraSession: TerminalSession {
             retryTask = nil
             retryReason = nil
             streamRetries.removeAll()
-            isReconnecting = true
-            openedControl = true
             context = nil
             attached = false
             resync?.cancel()
             output.yield(.status(status))
+            await updateReconnecting(true)
             await updateControl(false)
         case .ready(let context, _):
-            _ = activate(context)
+            _ = await activate(context)
         case .push(let push):
             if case .controlMessage(let message) = push, case .pauseConnectionControl(let pause) = message.control {
                 report(.init("session.status", "pause_connection"))
@@ -360,7 +376,6 @@ public actor ThyraSession: TerminalSession {
         retryTask?.cancel()
         retryTask = nil
         resync?.cancel()
-        openedControl = true
         attached = false
         await updateControl(false)
         await connection.detach(viewer: id, terminal: terminal, context: scope)
@@ -376,7 +391,7 @@ public actor ThyraSession: TerminalSession {
         }
         streamRetries.append(now)
         retryReason = reason
-        scheduleRetry(in: scope)
+        await scheduleRetry(in: scope)
     }
 
     private func follow(_ replacement: String, paneID: String?, in scope: ThyraConnection.Context) async {
@@ -384,11 +399,11 @@ public actor ThyraSession: TerminalSession {
         guard context == scope, !closed else { return }
         terminal = replacement
         pane = paneID
-        isReconnecting = true
         retryReason = nil
+        await updateReconnecting(true)
         if let pane { await identityHandler?(pane, terminal, workspace) }
         guard context == scope, !closed else { return }
-        _ = activate(scope, resolve: false)
+        _ = await activate(scope, resolve: false)
     }
 
     /// An event is a hint, including terminal_gone. Only a successful,
@@ -401,7 +416,7 @@ public actor ThyraSession: TerminalSession {
             guard !closed, context == scope else { return }
             await retireStream(in: scope)
             retryReason = nil
-            scheduleRetry(in: scope)
+            await scheduleRetry(in: scope)
             return
         }
         guard !closed, context == scope, (try? await connection.context()) == scope else { return }
@@ -421,7 +436,7 @@ public actor ThyraSession: TerminalSession {
             await emit(live)
             if streamEnded {
                 await retireStream(in: scope)
-                scheduleRetry(in: scope)
+                await scheduleRetry(in: scope)
             }
         }
     }
@@ -661,8 +676,8 @@ public actor ThyraSession: TerminalSession {
         guard !closed else { return }
         closed = true
         attached = false
-        isReconnecting = false
         closure = classification
+        await updateReconnecting(false)
         if let classification { await closureHandler?(classification) }
         attaching?.cancel()
         retryTask?.cancel()
