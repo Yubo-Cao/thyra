@@ -1,3 +1,4 @@
+import type { NotificationEvent } from "../../../shared/protocol/models";
 import { createECDH, ECDH, randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -40,6 +41,7 @@ interface Registry {
   devices: Device[];
 }
 export interface PushTask extends TaskEvent {
+  notification?: NotificationEvent;
   connectionId: string;
   connectionLabel?: string;
   runtimeGeneration: number;
@@ -197,7 +199,7 @@ export function createWebPushService(
     device: Device;
     task: PushTask;
     isCurrent: () => boolean;
-    sees: (owner: string | undefined) => boolean;
+    sees: (owner: string | undefined, endpoint: string) => boolean;
   }> = [];
   let active = 0;
 
@@ -273,7 +275,7 @@ export function createWebPushService(
       !isCurrent() ||
       !device.preferences[preferenceOf(task.kind)] ||
       // Grants may have changed while the notification was queued.
-      !item.sees(device.owner)
+      !item.sees(device.owner, device.subscription.endpoint)
     )
       return;
     const target = {
@@ -287,12 +289,18 @@ export function createWebPushService(
       await send(
         device.subscription,
         JSON.stringify({
+          ...(task.notification?.kind === "message" ? { inbox: true } : {}),
           title:
-            task.kind === "review"
-              ? "Agent browser ready for review"
-              : task.kind === "blocked"
-                ? "Thyra agent needs input"
-                : "Thyra task completed",
+            task.notification?.kind === "message"
+              ? "New Thyra message"
+              : task.notification?.kind === "agent_needs_approval"
+                ? "Thyra agent needs approval"
+                : task.kind === "review"
+                  ? "Agent browser ready for review"
+                  : task.kind === "blocked"
+                    ? "Thyra agent needs input"
+                    : "Thyra task completed",
+          // Existing Web Push subscriptions opted into routing metadata only.
           body: [
             task.message?.trim(),
             task.agent,
@@ -303,12 +311,14 @@ export function createWebPushService(
             .filter((part): part is string => !!part)
             .map((part) => part.slice(0, 80))
             .join(" · "),
-          tag: JSON.stringify([
-            "thyra-task",
-            task.connectionId,
-            task.runtimeGeneration,
-            task.paneId,
-          ]),
+          tag:
+            task.notification?.message_id ??
+            JSON.stringify([
+              "thyra-task",
+              task.connectionId,
+              task.runtimeGeneration,
+              task.paneId,
+            ]),
           target,
           ...(device.twin && options.launchOrigin?.()
             ? { launchOrigin: options.launchOrigin() }
@@ -466,11 +476,15 @@ export function createWebPushService(
     notify(
       task: PushTask,
       isCurrent: () => boolean,
-      sees: (owner: string | undefined) => boolean = () => true,
+      sees: (owner: string | undefined, endpoint: string) => boolean = () =>
+        true,
     ) {
       if (!registry || stopped || !isCurrent()) return;
       for (const device of registry.devices) {
-        if (!device.preferences[preferenceOf(task.kind)] || !sees(device.owner))
+        if (
+          !device.preferences[preferenceOf(task.kind)] ||
+          !sees(device.owner, device.subscription.endpoint)
+        )
           continue;
         if (queue.length >= 256) {
           warn("Web Push queue is full; notification dropped.");

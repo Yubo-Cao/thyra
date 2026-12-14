@@ -548,15 +548,18 @@ self.addEventListener("push", (event) => {
               : "Open Thyra to check your agents.",
           tag: typeof message?.tag === "string" ? message.tag : "thyra-task",
           timestamp: Date.now(),
-          data: valid
-            ? {
-                type: "thyra:task-notification-activate",
-                target,
-                ...(typeof message.launchOrigin === "string"
-                  ? { launchOrigin: message.launchOrigin }
-                  : {}),
-              }
-            : null,
+          data:
+            message?.inbox === true
+              ? { type: "thyra:open-inbox", launchOrigin: message.launchOrigin }
+              : valid
+                ? {
+                    type: "thyra:task-notification-activate",
+                    target,
+                    ...(typeof message.launchOrigin === "string"
+                      ? { launchOrigin: message.launchOrigin }
+                      : {}),
+                  }
+                : null,
         },
       );
     })(),
@@ -651,13 +654,15 @@ function launchOriginOf(data) {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data;
-  if (data?.type !== "thyra:task-notification-activate") return;
+  const inbox = data?.type === "thyra:open-inbox";
+  if (!inbox && data?.type !== "thyra:task-notification-activate") return;
   event.waitUntil(
     (async () => {
       const deepLink = (origin) => {
         const url = new URL("/", origin);
-        url.hash =
-          "thyra-task=" + encodeURIComponent(JSON.stringify(data.target));
+        url.hash = inbox
+          ? "thyra-inbox"
+          : "thyra-task=" + encodeURIComponent(JSON.stringify(data.target));
         return url.href;
       };
       const windows = await self.clients.matchAll({

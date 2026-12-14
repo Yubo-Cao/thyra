@@ -161,6 +161,7 @@ export function createLegacyConnectionRuntime(args: {
   clientLabel: (ws: ServerWebSocket<unknown>) => string;
   markRpcError: MarkRpcError;
   onEvent: (event: unknown, identity: ConnectionIdentity) => void;
+  onTaskInvalidated?: (paneId: string) => void;
   onTaskEvent?: (event: TaskEvent) => void;
   onError?: (error: unknown, identity: ConnectionIdentity) => void;
   onTransportExit?: (error: SshTunnelError) => void;
@@ -461,36 +462,42 @@ export function createLegacyConnectionRuntime(args: {
     recoveryMessage: "agent status subscription recovered",
   });
   const pendingTaskEvents = new Map<string, TaskEvent>();
-  const taskEvents = createTaskEventTracker(async (event) => {
-    if (!args.onTaskEvent || disposed) return;
-    pendingTaskEvents.set(event.paneId, event);
-    // Resolve labels on demand so push works without a browser and after renames.
-    const [workspaceResult, tabResult] = await Promise.all([
-      herdr
-        .call("workspace.get", { workspace_id: event.workspaceId }, 5000)
-        .catch(() => null),
-      herdr
-        .call("tab.list", { workspace_id: event.workspaceId }, 5000)
-        .catch(() => null),
-    ]);
-    // An older lookup must not publish over a newer notification for this pane.
-    if (disposed || pendingTaskEvents.get(event.paneId) !== event) return;
-    pendingTaskEvents.delete(event.paneId);
-    const workspaceLabel = workspaceResult?.workspace?.label;
-    const tab = Array.isArray(tabResult?.tabs)
-      ? tabResult.tabs.find(
-          (tab: { tab_id?: unknown; workspace_id?: unknown } | null) =>
-            tab?.tab_id === event.tabId &&
-            tab?.workspace_id === event.workspaceId,
-        )
-      : undefined;
-    args.onTaskEvent({
-      ...event,
-      workspaceLabel:
-        typeof workspaceLabel === "string" ? workspaceLabel : undefined,
-      tabLabel: typeof tab?.label === "string" ? tab.label : undefined,
-    });
-  });
+  const taskEvents = createTaskEventTracker(
+    async (event) => {
+      if (!args.onTaskEvent || disposed) return;
+      pendingTaskEvents.set(event.paneId, event);
+      // Resolve labels on demand so push works without a browser and after renames.
+      const [workspaceResult, tabResult] = await Promise.all([
+        herdr
+          .call("workspace.get", { workspace_id: event.workspaceId }, 5000)
+          .catch(() => null),
+        herdr
+          .call("tab.list", { workspace_id: event.workspaceId }, 5000)
+          .catch(() => null),
+      ]);
+      // An older lookup must not publish over a newer notification for this pane.
+      if (disposed || pendingTaskEvents.get(event.paneId) !== event) return;
+      pendingTaskEvents.delete(event.paneId);
+      const workspaceLabel = workspaceResult?.workspace?.label;
+      const tab = Array.isArray(tabResult?.tabs)
+        ? tabResult.tabs.find(
+            (tab: { tab_id?: unknown; workspace_id?: unknown } | null) =>
+              tab?.tab_id === event.tabId &&
+              tab?.workspace_id === event.workspaceId,
+          )
+        : undefined;
+      args.onTaskEvent({
+        ...event,
+        workspaceLabel:
+          typeof workspaceLabel === "string" ? workspaceLabel : undefined,
+        tabLabel: typeof tab?.label === "string" ? tab.label : undefined,
+      });
+    },
+    (paneId) => {
+      pendingTaskEvents.delete(paneId);
+      args.onTaskInvalidated?.(paneId);
+    },
+  );
   let taskListRevision = 0;
   const agentStatusSubscriptions = createAgentStatusSubscriptionLoop({
     herdr,

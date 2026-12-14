@@ -41,6 +41,39 @@ export function handleMessageBoardRpc(ctx: RpcRequestContext) {
   }
 }
 
+function notifications({
+  ws,
+  principal,
+  id,
+  params,
+  services,
+  method,
+  sendReply,
+  sendError,
+}: RpcCallContext) {
+  if (!services.clients.has(ws)) return;
+  try {
+    const result =
+      method === "bridge.message_open"
+        ? services.messageBoard.execute(principal.key, "browser", "update", {
+            id: params.message_id,
+            read: true,
+          })
+        : method === "bridge.message_reply"
+          ? services.messageBoard.reply(
+              principal.key,
+              params.message_id,
+              params.reply,
+            )
+          : method === "bridge.notifications_view"
+            ? services.notifications.view(ws, params)
+            : services.notifications.register(ws, principal.key, params);
+    sendReply({ id, result }, "notifications");
+  } catch (error) {
+    sendError("notifications", error);
+  }
+}
+
 function ping({ id, sendReply }: RpcCallContext) {
   sendReply(
     { id, result: { ok: true } satisfies BridgePingResult },
@@ -224,6 +257,10 @@ function pauseOthers(ctx: RpcCallContext) {
 /** Bridge-global methods: they act on this process, not on one connection. */
 export const bridgeRpcHandlers: RpcHandlerTable<RpcCallContext> = {
   methods: {
+    "bridge.message_open": notifications,
+    "bridge.message_reply": notifications,
+    "bridge.notifications_register": notifications,
+    "bridge.notifications_view": notifications,
     "bridge.ping": ping,
     "bridge.rtc_offer": rtcOffer,
     "bridge.identity": identity,

@@ -1,3 +1,5 @@
+import { configuredApns } from "../notifications/apns";
+import { createNotifications } from "../notifications/pipeline";
 import type { ServerWebSocket } from "bun";
 import { dirname, join } from "node:path";
 import { createAvatarFiles } from "../accounts/avatars";
@@ -66,13 +68,19 @@ export function createAccountServices(deps: {
       "THYRA_PASSWORD is no longer used: log in with a passkey (`thyra user add`) or through tailnet login",
     );
 
+  let accountDatabase: ReturnType<typeof openAccountDatabase>;
   let messageBoard: ReturnType<typeof createMessageBoard>;
   let accountStore: AccountStore;
   let shareLinks: ShareLinkStore;
   try {
-    const accountDatabase = openAccountDatabase(defaultDatabasePath());
+    accountDatabase = openAccountDatabase(defaultDatabasePath());
     accountStore = createAccountStore(accountDatabase);
     messageBoard = createMessageBoard(accountDatabase, (owner, id, event) => {
+      notifications.message(
+        owner,
+        messageBoard.get(owner, id),
+        event === "created",
+      );
       for (const client of clients)
         if (socketPrincipals.get(client)?.key === owner)
           safeSend(
@@ -124,6 +132,33 @@ export function createAccountServices(deps: {
     logger: logger.child("auth"),
   });
   const accessControl = createAccessControl(accountStore);
+  const warn = (message: string) => logger.warn(message);
+  const apns = configuredApns(warn);
+  const notifications = createNotifications({
+    db: accountDatabase,
+    registry: deps.registry,
+    apns,
+    webPush: deps.bootstrap.webPush,
+    warn,
+    unread: messageBoard.unread,
+    enabled(owner) {
+      if (owner === "local") return true;
+      const user =
+        owner.startsWith("user:") && accountStore.getUser(owner.slice(5));
+      return !!user && !user.disabled;
+    },
+    sees: (owner, target) =>
+      accessControl.subscriberSees(
+        owner,
+        target.connection_id,
+        target.workspace_id,
+      ),
+    defaultId: () => deps.connectionManager().defaultId(),
+    generation: (id) =>
+      deps.connectionManager().has(id)
+        ? deps.connectionManager().status(id).generation
+        : undefined,
+  });
   const authzDeps: AuthzDeps = {
     roleOn: accessControl.roleOn,
     // HTTP routes name the connection in their query: an unknown one is a
@@ -184,6 +219,8 @@ export function createAccountServices(deps: {
     tailnetAuth,
     primaryKind,
     messageBoard,
+    notifications,
+    apns,
     accountStore,
     shareLinks,
     authenticator,

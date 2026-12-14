@@ -1,3 +1,4 @@
+import { waiting } from "./prompt";
 import { herdrEventName } from "../utils/herdr-events";
 
 export interface TaskEvent {
@@ -34,25 +35,39 @@ function paneInfo(value: unknown): Pane | null {
 }
 
 /** One tracker per runtime; initial snapshots seed state without notifying. */
-export function createTaskEventTracker(notify: (event: TaskEvent) => void) {
+export function createTaskEventTracker(
+  notify: (event: TaskEvent) => void,
+  invalidate: (paneId: string) => void = () => {},
+) {
   const panes = new Map<string, Pane>();
   let revision = 0;
   let stopped = false;
-  function observe(pane: Pane) {
+  function remove(id: string) {
+    if (panes.delete(id)) invalidate(id);
+  }
+  function observe(pane: Pane, live = false) {
     const previous = panes.get(pane.pane_id);
     panes.set(pane.pane_id, pane);
-    if (previous?.agent_status !== "working") return;
     const status = pane.agent_status;
-    if (status !== "blocked" && status !== "done" && status !== "idle") return;
+    if (previous?.agent_status === status && previous.agent === pane.agent)
+      return;
+    if (previous) invalidate(pane.pane_id);
+    if (!previous && !live) return;
+    if (
+      !waiting(status) &&
+      (previous?.agent_status !== "working" ||
+        !["done", "idle"].includes(status))
+    )
+      return;
     notify({
-      kind: status === "blocked" ? "blocked" : "completed",
+      kind: waiting(status) ? "blocked" : "completed",
       workspaceId: pane.workspace_id,
       paneId: pane.pane_id,
       tabId: typeof pane.tab_id === "string" ? pane.tab_id : undefined,
       agent:
         typeof pane.agent === "string"
           ? pane.agent
-          : (previous.agent ?? "Agent"),
+          : (previous?.agent ?? "Agent"),
     });
   }
   return {
@@ -68,7 +83,7 @@ export function createTaskEventTracker(notify: (event: TaskEvent) => void) {
         live.add(pane.pane_id);
         observe(pane);
       }
-      for (const id of panes.keys()) if (!live.has(id)) panes.delete(id);
+      for (const id of panes.keys()) if (!live.has(id)) remove(id);
     },
     handleHerdrEvent(event: unknown) {
       if (stopped) return;
@@ -79,10 +94,22 @@ export function createTaskEventTracker(notify: (event: TaskEvent) => void) {
         const pane = paneInfo(data);
         if (!pane) return;
         revision++;
-        observe({ ...panes.get(pane.pane_id), ...pane });
+        observe({ ...panes.get(pane.pane_id), ...pane }, true);
+      } else if (
+        name === "pane.agent.detected" &&
+        typeof data.pane_id === "string"
+      ) {
+        revision++;
+        const previous = panes.get(data.pane_id);
+        if (data.released) {
+          if (previous && data.final_status === "done")
+            observe({ ...previous, agent_status: "done" });
+          else remove(data.pane_id);
+        } else if (previous && previous.agent !== data.agent)
+          remove(data.pane_id);
       } else if (name === "pane.closed" || name === "pane.exited") {
         revision++;
-        panes.delete(String(data.pane_id));
+        remove(String(data.pane_id));
       } else if (name === "workspace.closed" || name === "tab.closed") {
         revision++;
         for (const [id, pane] of panes) {
@@ -91,19 +118,19 @@ export function createTaskEventTracker(notify: (event: TaskEvent) => void) {
               ? pane.workspace_id === data.workspace_id
               : pane.tab_id === data.tab_id
           )
-            panes.delete(id);
+            remove(id);
         }
       } else if (name === "pane.moved") {
         revision++;
         const previous = panes.get(String(data.previous_pane_id));
-        panes.delete(String(data.previous_pane_id));
+        remove(String(data.previous_pane_id));
         const pane = paneInfo(data.pane);
         if (pane) panes.set(pane.pane_id, { ...previous, ...pane });
       }
     },
     stop() {
       stopped = true;
-      panes.clear();
+      for (const id of panes.keys()) remove(id);
     },
   };
 }
