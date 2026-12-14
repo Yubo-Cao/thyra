@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import {
   createDisplayOwnership,
   validDisplayPaneId,
@@ -44,19 +44,39 @@ describe("display ownership", () => {
     expect(changes).toHaveLength(2);
   });
 
-  test("a pin outlives its participant; an unpinned display does not", () => {
-    const { display } = ownership();
-    display.claim("p1", ipad, true);
-    display.claim("p2", phone, false);
-    display.forgetParticipant("web-ipad");
-    display.forgetParticipant("web-phone");
-    expect(display.owner("p1")?.pinned).toBe(true);
-    expect(display.owner("p2")).toBeNull();
-
-    display.claim("p2", phone, false);
-    display.observeParticipants({ participants: [] });
-    expect(display.owner("p2")).toBeNull();
-    expect(display.owner("p1")).not.toBeNull();
+  test("disconnect grace is device-scoped and expiry never promotes a passive viewer", () => {
+    jest.useFakeTimers();
+    const display = createDisplayOwnership({ graceMs: 100 });
+    try {
+      const socket = {};
+      display.claim("p1", phone, false);
+      display.claim("p1", { ...ipad, socket }, false);
+      display.claim("p2", { ...ipad, socket }, true);
+      display.forgetSocket(socket);
+      expect(display.permits("p1", ipad)).toBe(false);
+      jest.advanceTimersByTime(99);
+      display.claim("p1", phone, false, "join");
+      expect(display.owner("p1")?.participant_id).toBe(ipad.participantId);
+      const replacement = {};
+      display.claim(
+        "p1",
+        { ...ipadReloaded, socket: replacement },
+        false,
+        "join",
+      );
+      jest.advanceTimersByTime(100);
+      expect(display.permits("p1", ipadReloaded, replacement)).toBe(true);
+      display.forgetSocket(replacement);
+      jest.advanceTimersByTime(100);
+      expect(display.owner("p1")).toBeNull();
+      expect(display.claim("p1", ipad, false, "join")).toBeNull();
+      expect(display.owner("p2")?.pinned).toBe(true);
+      display.claim("p1", phone, false, "automatic");
+      expect(display.permits("p1", phone)).toBe(true);
+    } finally {
+      display.clear();
+      jest.useRealTimers();
+    }
   });
 
   test("taking the display replaces the pinned device", () => {
@@ -123,7 +143,7 @@ describe("display ownership", () => {
     display.claim("p1", ipadReloaded, false);
     expect(display.permits("p1", ipad)).toBe(false);
     expect(display.release("p1", ipad)).toBe(false);
-    display.forgetParticipant(ipadReloaded.participantId);
+    display.release("p1", ipadReloaded);
     expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
     display.release("p1", phone);
     expect(display.owner("p1")).toBeNull();
@@ -148,19 +168,16 @@ describe("display ownership", () => {
     );
   });
 
-  test("prune all expired candidates before handing off and ignore old sockets", () => {
+  test("late close and legacy automatic release never hand off", () => {
     const { display } = ownership();
     const socket = {};
-    display.claim("p1", { ...phone, socket }, false);
-    display.claim("p1", { ...phone, socket: {} }, false, "join");
-    display.forgetSocket(socket);
-    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
     display.claim("p1", ipad, false);
-    display.claim("p1", ipadReloaded, false);
-    display.observeParticipants({
-      participants: [{ participant_id: phone.participantId }],
-    });
-    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
+    display.claim("p1", { ...phone, socket }, false);
+    const replacement = { ...phone, socket: {} };
+    display.claim("p1", replacement, false, "join");
+    display.forgetSocket(socket);
+    display.release("p1", replacement, true);
+    expect(display.permits("p1", phone, replacement.socket)).toBe(true);
   });
 
   test("passive joins never outrank explicit activity", () => {

@@ -953,10 +953,23 @@ without display claims, the first eligible viewer sizes the stream until it
 leaves. A change of viewer at unchanged dimensions replays the new follow
 flag even on a quiet terminal.
 
-The [wire contract](../shared/protocol/methods.ts) defines `terminal.display`. Register presence before taking a pane. In Control mode (default), use `take` with `automatic: true` on foreground open, explicit focus or typing. Use `join` on a passive reconnect to participate in handoff without displacing the current owner. Keyboard layout, microphone UI, frame arrival and resize events never request control.
-Use `release` on switching to View and `release` with `automatic: true` when hidden. A release withdraws even a non-owner from handoff. Detach, disconnect and lease expiry also withdraw the participant. The most recently active remaining controller inherits the display. If none remain, the grid stays unchanged.
+A fresh Control open sends the measured grid and `display: "take"` in
+`terminal.attach`. The bridge checks edit access, resolves the terminal's
+pane, respects device pins and applies its size before replaying a frame.
+The reply includes `controls_display`. Returning to an open tab or reconnecting
+uses `display: "join"`, which can resume ownership but cannot take a vacant
+pane or displace another active viewer. Focus, taps, typing, paste and mic use
+can take control with automatic `terminal.display`. Layout and visibility
+changes never request a transfer. Explicit **Take control** overrides a pin.
 
-A `pin` ties the display to one device across sleep and reloads. Only its active participant sizes it. Automatic takes and background releases respect pins. An explicit **Take control** sends `take` without the flag and replaces any pin.
+Detaching a terminal or losing presence keeps its owner. On socket close the
+bridge retains the private device identity for ten minutes (set
+`THYRA_DISPLAY_GRACE_MS` in milliseconds). A reconnect on that device can
+resume the same grid silently. Another eligible client can act immediately.
+Expiry clears the owner and leaves the grid untouched until new activity.
+A device pin survives expiry. Only an explicit **View** release offers control
+to the most recently active eligible controller still attached. Legacy
+automatic releases have no effect.
 
 Records live in connection runtime memory. A change broadcasts `collaboration.display` immediately. The event, display RPC results and presence snapshots carry `display_owners` (pane, participant, pin and timestamp). Resolve the participant through the snapshot's device list. Private device keys stay on the bridge.
 

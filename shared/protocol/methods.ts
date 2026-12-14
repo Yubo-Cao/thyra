@@ -300,6 +300,8 @@ export interface Methods {
       surface_rows?: Integer;
       /** Follow the shared grid without claiming geometry until this page takes the display. */
       preserve_size?: boolean;
+      /** Claim on fresh open or resume this device on return, before the first frame. Respects pins and edit access. */
+      display?: "take" | "join";
       follow?: boolean;
       host_theme?: HostTheme;
       frame_delta?: boolean;
@@ -310,7 +312,11 @@ export interface Methods {
       encoding?: StreamEncoding;
       min_frame_interval_ms?: FrameInterval;
     };
-    result: { ok: boolean; endpoint: EndpointWelcome | null };
+    result: {
+      ok: boolean;
+      endpoint: EndpointWelcome | null;
+      controls_display?: boolean;
+    };
   };
   /** Grant a host mic channel. With remote_mic_start, start after authorization in the same request. */
   "terminal.remote_mic": {
@@ -375,13 +381,13 @@ export interface Methods {
   };
   /** Acknowledge frame_seq in seq or request a complete repaint with resync. May omit id when terminal_frame_ack_notify is true. */
   "terminal.frame_ack": { params: FrameAck; result: Ok };
-  /** Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release on View or background, even as a follower. The last remaining active controller inherits the grid. Pin keeps the display on a device across disconnects.
+  /** Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release explicitly on View. Detach and disconnect keep the grid. Pin keeps the display on a device across disconnects.
    * @throws The device, pane or action is unavailable.
    */
   "terminal.display": {
     params: PaneId & {
       action: "pin" | "take" | "join" | "release";
-      /** Automatic take (open/focus/type) and release (background) respect device pins. Omit for a deliberate override. */
+      /** Automatic takes respect pins. Legacy automatic releases are ignored. Omit for a deliberate override. */
       automatic?: boolean;
     };
     result: DisplayOwners;

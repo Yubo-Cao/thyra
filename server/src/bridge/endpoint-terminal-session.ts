@@ -348,7 +348,7 @@ export class EndpointTerminalSession extends EventEmitter {
         this.clientSurfaceSize.rows !== this.lastRequest.rows)
     ) {
       this.clientSurfaceSize = { ...this.lastRequest };
-      this.client.resize(this.lastRequest.cols, this.lastRequest.rows);
+      this.sendResize(this.lastRequest, "adopt split");
     }
   }
 
@@ -608,18 +608,33 @@ export class EndpointTerminalSession extends EventEmitter {
     this.deferredFrame = null;
   }
 
-  resize(cols: number, rows: number) {
+  private sendResize(size: { cols: number; rows: number }, reason: string) {
+    this.client.resize(size.cols, size.rows);
+    this.logger.info("herdr resize", {
+      terminal: this.terminalId,
+      pane: this.paneId,
+      size: `${size.cols}x${size.rows}`,
+      reason,
+    });
+  }
+
+  resize(cols: number, rows: number, reason = "viewport") {
+    if (cols === this.paneSize.cols && rows === this.paneSize.rows) return;
     this.forgetLinkFrames();
     this.clearDeferredFrame();
     this.awaitingInitialSurface = false;
     this.paneSize = { cols, rows };
     this.fitAttempts = SURFACE_FIT_MAX_ATTEMPTS;
     const next = this.requestFor(this.latestSurface());
-    // Explicit viewer requests include same-size repaints for new viewers.
+    if (
+      next.cols === this.clientSurfaceSize.cols &&
+      next.rows === this.clientSurfaceSize.rows
+    )
+      return;
     this.fitResizeInFlight = true;
     this.lastRequest = next;
     this.clientSurfaceSize = next;
-    this.client.resize(next.cols, next.rows);
+    this.sendResize(next, reason);
   }
 
   // The wanted request for the latest observed geometry. The pane ratio
@@ -782,7 +797,7 @@ export class EndpointTerminalSession extends EventEmitter {
     this.fitResizeInFlight = true;
     this.lastRequest = next;
     this.clientSurfaceSize = next;
-    this.client.resize(next.cols, next.rows);
+    this.sendResize(next, "fit pane");
   }
 
   private sendInput(events: PaneInputEvent[], claimsGeometry: boolean) {

@@ -1358,6 +1358,15 @@
           "required": false
         },
         {
+          "name": "display",
+          "schema": {
+            "type": "string",
+            "enum": ["take", "join"],
+            "description": "Claim on fresh open or resume this device on return, before the first frame. Respects pins and edit access."
+          },
+          "required": false
+        },
+        {
           "name": "follow",
           "schema": {
             "type": "boolean"
@@ -1803,7 +1812,7 @@
     },
     {
       "name": "terminal.display",
-      "description": "Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release on View or background, even as a follower. The last remaining active controller inherits the grid. Pin keeps the display on a device across disconnects.",
+      "description": "Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release explicitly on View. Detach and disconnect keep the grid. Pin keeps the display on a device across disconnects.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -1825,7 +1834,7 @@
           "name": "automatic",
           "schema": {
             "type": "boolean",
-            "description": "Automatic take (open/focus/type) and release (background) respect device pins. Omit for a deliberate override."
+            "description": "Automatic takes respect pins. Legacy automatic releases are ignored. Omit for a deliberate override."
           },
           "required": false
         }
@@ -6212,6 +6221,11 @@
             "type": "boolean",
             "description": "Follow the shared grid without claiming geometry until this page takes the display."
           },
+          "display": {
+            "type": "string",
+            "enum": ["take", "join"],
+            "description": "Claim on fresh open or resume this device on return, before the first frame. Respects pins and edit access."
+          },
           "follow": {
             "type": "boolean"
           },
@@ -6255,6 +6269,9 @@
                 "type": "null"
               }
             ]
+          },
+          "controls_display": {
+            "type": "boolean"
           }
         },
         "required": ["ok", "endpoint"]
@@ -6472,7 +6489,7 @@
           },
           "automatic": {
             "type": "boolean",
-            "description": "Automatic take (open/focus/type) and release (background) respect device pins. Omit for a deliberate override."
+            "description": "Automatic takes respect pins. Legacy automatic releases are ignored. Omit for a deliberate override."
           },
           "pane_id": {
             "type": "string"
