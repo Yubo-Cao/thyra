@@ -26,8 +26,10 @@ export class RtcBridgeSocket {
   onopen: ((event: unknown) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
   onclose: ((event: CloseEventLike) => void) | null = null;
-  private messageHandler: ((event: { data: string }) => void) | null = null;
-  private readonly queued: string[] = [];
+  private messageHandler:
+    | ((event: { data: string | ArrayBuffer }) => void)
+    | null = null;
+  private readonly queued: Array<string | ArrayBuffer> = [];
   private readonly decoder = new RtcFrameDecoder();
   private closeEvent: CloseEventLike | null = null;
 
@@ -53,7 +55,9 @@ export class RtcBridgeSocket {
     return this.messageHandler;
   }
 
-  set onmessage(handler: ((event: { data: string }) => void) | null) {
+  set onmessage(handler:
+    | ((event: { data: string | ArrayBuffer }) => void)
+    | null,) {
     this.messageHandler = handler;
     while (handler && this.queued.length && this.messageHandler === handler)
       handler({ data: this.queued.shift()! });
@@ -97,12 +101,12 @@ export class RtcBridgeSocket {
       this.finish(decoded.code, decoded.reason);
       return;
     }
-    const text =
+    const payload: string | ArrayBuffer =
       typeof decoded.data === "string"
         ? decoded.data
-        : new TextDecoder().decode(decoded.data);
-    if (this.messageHandler) this.messageHandler({ data: text });
-    else this.queued.push(text);
+        : new Uint8Array(decoded.data).buffer;
+    if (this.messageHandler) this.messageHandler({ data: payload });
+    else this.queued.push(payload);
   }
 
   /** Close once, then report it like a WebSocket close event. */

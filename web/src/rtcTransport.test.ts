@@ -308,9 +308,21 @@ describe("rtc bridge socket", () => {
     const big = JSON.stringify({ terminal: { bytes: "b".repeat(100_000) } });
     encodeRtcMessage('{"hello":true}').forEach(deliver);
     encodeRtcMessage(big).forEach(deliver);
-    const got: string[] = [];
+    const got: Array<string | ArrayBuffer> = [];
     socket.onmessage = (event) => got.push(event.data);
     expect(got).toEqual(['{"hello":true}', big]);
+  });
+
+  test("preserves binary ArrayBuffer frames end-to-end without UTF-8 corruption", () => {
+    globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+    const { socket, deliver } = fakePeer();
+    const raw = new Uint8Array([0x01, 0xff, 0xfe, 0x00, 0x80, 0xab, 0xcd]);
+    encodeRtcMessage(raw).forEach(deliver);
+    const got: Array<string | ArrayBuffer> = [];
+    socket.onmessage = (event) => got.push(event.data);
+    expect(got).toHaveLength(1);
+    expect(got[0]).toBeInstanceOf(ArrayBuffer);
+    expect(new Uint8Array(got[0] as ArrayBuffer)).toEqual(raw);
   });
 
   test("sends chunks and reports close codes like a WebSocket", () => {

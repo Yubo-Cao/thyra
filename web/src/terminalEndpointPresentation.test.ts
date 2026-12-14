@@ -573,4 +573,114 @@ describe("endpoint row updates", () => {
     // Neither text nor rows is not a frame.
     expect(presentation.update(null, false, size)).toBeNull();
   });
+
+  test("preserves and merges incremental VT delta frames across rAF coalescing and resyncs after screenChanged", () => {
+    const writes: Array<{ text: string; hasSnapshot: boolean }> = [];
+    const scheduled: Array<() => void> = [];
+    let resyncs = 0;
+    const presentation = new TerminalEndpointPresentation(
+      () => false,
+      (text, parsed, _linksChanged, snapshot) => {
+        writes.push({ text, hasSnapshot: Boolean(snapshot) });
+        parsed();
+      },
+      () => ({ cols: 80, rows: 24 }),
+      undefined,
+      (paint) => scheduled.push(paint),
+      () => {
+        resyncs += 1;
+      },
+    );
+    const size = { cols: 80, rows: 24 };
+
+    // Full initial frame paints immediately with snapshot builder.
+    presentation.update(
+      "\x1b[2J\x1b[Hinit",
+      false,
+      size,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    expect(writes).toEqual([
+      { text: "\x1b[?1002l\x1b[?1006l\x1b[2J\x1b[Hinit", hasSnapshot: true },
+    ]);
+
+    // Two identical-or-distinct incremental deltas arriving before rAF merge
+    // in order and never overwrite the startup snapshot.
+    presentation.update(
+      "\x1b[1S",
+      false,
+      size,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    presentation.update(
+      "\x1b[1S",
+      false,
+      size,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(scheduled).toHaveLength(1);
+    scheduled.shift()!();
+    expect(writes[1]).toEqual({ text: "\x1b[1S\x1b[1S", hasSnapshot: false });
+    expect(resyncs).toBe(0);
+
+    // Identical incremental delta on next tick is NOT deduplicated.
+    presentation.update(
+      "\x1b[1S\x1b[1S",
+      false,
+      size,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    scheduled.shift()!();
+    expect(writes[2]).toEqual({ text: "\x1b[1S\x1b[1S", hasSnapshot: false });
+
+    // After screenChanged(), an incremental frame triggers resync instead of
+    // patching an unaligned screen.
+    presentation.screenChanged();
+    presentation.update(
+      "\x1b[2;1Hstale",
+      false,
+      size,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    scheduled.shift()!();
+    expect(writes).toHaveLength(3);
+    expect(resyncs).toBe(1);
+
+    // A full frame clears the resync wait and realigns the screen.
+    presentation.update(
+      "\x1b[2J\x1b[Hrealigned",
+      false,
+      size,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+    );
+    scheduled.shift()!();
+    expect(writes[3]).toEqual({
+      text: "\x1b[2J\x1b[Hrealigned",
+      hasSnapshot: true,
+    });
+  });
 });

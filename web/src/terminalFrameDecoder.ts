@@ -103,11 +103,16 @@ export class TerminalFrameDecoder {
  * `request` sends the resync and returns false once asking is pointless (the
  * terminal was detached or the session disposed), which ends the retries.
  */
+export interface ResyncAwaiter {
+  readonly awaitingResync: boolean;
+  resyncRequested(now?: number): void;
+}
+
 export class TerminalResyncRetry {
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private readonly decoder: TerminalFrameDecoder,
+    private readonly decoder: ResyncAwaiter,
     private readonly request: () => boolean,
     private readonly retryMs = TERMINAL_RESYNC_RETRY_MS,
   ) {}
