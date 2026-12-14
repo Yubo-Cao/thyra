@@ -160,6 +160,14 @@ export function createDisplayOwnership(
   return {
     active: () => panes.size > 0,
     pinned: (id: string) => panes.get(id)?.pinned ?? false,
+    unpin(id: string) {
+      const pane = panes.get(id);
+      if (!pane?.pinned) return;
+      // Disconnected pins have no expiry. Do not leave a permanent owner.
+      if (!pane.controllers.has(pane.owner.participantId)) return remove(id);
+      pane.pinned = false;
+      changed(id);
+    },
     priority: (id: string) => panes.get(id)?.owner.order ?? 0,
     owner(id: string) {
       const pane = panes.get(id);

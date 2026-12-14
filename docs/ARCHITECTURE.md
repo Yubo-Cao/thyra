@@ -987,8 +987,10 @@ passive `pane.read` snapshot.
 
 Herdr selects a geometry controller per tab. Thyra shares one endpoint
 shell per terminal among all browsers. A pin on any visible pane pins the
-split tab. Pinned claims outrank unpinned claims, then the latest display
-choice wins. Without a claim the latest live sizing viewport supplies the size.
+split tab. A pin outranks automatic claims on siblings. Explicit **Take
+control** clears pins on mutually visible siblings without taking ownership
+of those panes. Among equally ranked claims the latest display choice wins.
+Without a claim the latest live sizing viewport supplies the size.
 The bridge verifies shared tab membership on both surfaces and routes cursor
 focus through the sizing shell. Other shells mirror its full surface with
 shell-only resizes that leave input and focus untouched. A follower joining a

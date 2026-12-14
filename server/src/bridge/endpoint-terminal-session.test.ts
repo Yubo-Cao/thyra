@@ -1468,6 +1468,26 @@ test("a split follows its source on first paint, activation and cross-device tra
       follow: true,
     });
     expect(resizes).toHaveLength(5);
+
+    // The web only explicitly takes B. Its deferred grid must now size
+    // the tab even though the other device pinned A.
+    const taken = await call(desktop, "terminal.display", {
+      ...b,
+      action: "take",
+    });
+    expect(taken.display_owners).toMatchObject([
+      { pane_id: "w1:p1", participant_id: "phone", pinned: false },
+      { pane_id: "w1:p2", participant_id: "desktop", pinned: false },
+    ]);
+    expect(focus.at(-1)).toBe("2:w1:p2");
+    await settleUntil(() => resizes.length === 7 && lastB().width === 60);
+    expect(resizes.slice(5).sort()).toEqual(["1:126x42", "2:126x42"]);
+    expect(lastB().follow).toBe(true);
+    const desktopFrame = messages.findLast(
+      (m) => m.ws === desktop && m.terminal?.terminal_id === "b",
+    )?.terminal;
+    expect(desktopFrame).toMatchObject({ width: 60, height: 40 });
+    expect(desktopFrame.follow).toBeUndefined();
   } finally {
     bridge.dispose();
     mirror.mockRestore();
@@ -1562,18 +1582,26 @@ test("split focus follows one sizing shell through pin, resize, release and zoom
     await call(desktop, "terminal.focus", right);
     expect(focus.at(-1)).toBe("1:w1:p2");
     await call(desktop, "terminal.display", { ...right, action: "take" });
-    expect(focus.at(-1)).toBe("1:w1:p2");
+    expect(focus.at(-1)).toBe("2:w1:p2");
     await call(desktop, "terminal.display", { ...right, action: "release" });
     expect(focus.at(-1)).toBe("1:w1:p2");
     // Once Herdr stops showing the sibling, a prior split cannot route
     // selections through a different tab, even with a live pin.
+    await call(desktop, "terminal.display", { ...left, action: "pin" });
     send[0]([panes[0]!]);
     await call(desktop, "terminal.focus", left);
     // A released pane cannot focus again until taken.
     expect(await call(desktop, "terminal.focus", right)).toMatchObject({
       skipped: true,
     });
-    await call(desktop, "terminal.display", { ...right, action: "take" });
+    const owners = await call(desktop, "terminal.display", {
+      ...right,
+      action: "take",
+    });
+    expect(owners.display_owners[0]).toMatchObject({
+      pane_id: "w1:p1",
+      pinned: true,
+    });
     await call(desktop, "terminal.focus", right);
     expect(focus.at(-1)).toBe("2:w1:p2");
   } finally {

@@ -1893,6 +1893,26 @@ export function createTerminalBridge(args: {
                 ? "automatic"
                 : "explicit",
           );
+          // One explicit Take control overrides the visible tab's pins.
+          // Do not claim ownership of another pane on the caller's behalf.
+          if (
+            action === "take" &&
+            !params.automatic &&
+            attached?.sizer === ws &&
+            attached.thin.hasSiblings
+          ) {
+            for (const sibling of sharedTerminals.values()) {
+              const id = sibling.thin.currentPaneId;
+              if (
+                id &&
+                id !== paneId &&
+                display.pinned(id) &&
+                attached.thin.showsPane(id) &&
+                sibling.thin.showsPane(paneId)
+              )
+                display.unpin(id);
+            }
+          }
         } else if (action === "release") {
           if (params.automatic === true)
             return reply({ display_owners: display.list() });

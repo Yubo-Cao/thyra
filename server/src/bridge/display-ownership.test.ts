@@ -79,6 +79,16 @@ describe("display ownership", () => {
     }
   });
 
+  test("overriding a disconnected pin leaves no permanent owner", () => {
+    const { display } = ownership();
+    const socket = {};
+    display.claim("p1", { ...ipad, socket }, true);
+    display.forgetSocket(socket);
+    expect(display.pinned("p1")).toBe(true);
+    display.unpin("p1");
+    expect(display.owner("p1")).toBeNull();
+  });
+
   test("taking the display replaces the pinned device", () => {
     const { display, advance } = ownership();
     display.claim("p1", ipad, true);
