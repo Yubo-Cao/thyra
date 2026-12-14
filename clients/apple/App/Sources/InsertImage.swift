@@ -156,7 +156,7 @@ struct ImageInsertionHost: ViewModifier {
     }
 }
 
-private struct ImageCamera: UIViewControllerRepresentable {
+struct ImageCamera: UIViewControllerRepresentable {
     let finish: (Data?) -> Void
     final class Delegate: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
         let finish: (Data?) -> Void
