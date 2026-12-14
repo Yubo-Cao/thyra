@@ -152,7 +152,7 @@ final class PaneClosureUITests: XCTestCase {
         // A preview TextField cannot deliver terminal keys.
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
-        app.launchArguments = ["--navigation-clock=manual", "--settings-json",
+        app.launchArguments = ["--navigation-clock=manual", "--software-keyboard", "--settings-json",
             #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
         app.launch()
         button("open.local").tap()
