@@ -262,6 +262,12 @@ const MIGRATIONS: readonly Migration[] = [
       preferences TEXT NOT NULL, UNIQUE(owner, device_id)
     )`,
   ],
+  `DROP TABLE IF EXISTS notification_devices;
+   CREATE TABLE IF NOT EXISTS notification_subscriptions (
+     endpoint TEXT PRIMARY KEY, owner TEXT NOT NULL, device_id TEXT NOT NULL,
+     profile_id TEXT NOT NULL, keys TEXT NOT NULL, preferences TEXT NOT NULL,
+     UNIQUE(owner,device_id)
+   );`,
 ];
 
 export function defaultDatabasePath(

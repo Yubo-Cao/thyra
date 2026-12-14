@@ -1,4 +1,8 @@
-import type { NotificationEvent } from "../../../shared/protocol/models";
+import type {
+  RelaySubscription,
+  NotificationPush,
+  NotificationEvent,
+} from "../../../shared/protocol/models";
 import { createECDH, ECDH, randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -95,6 +99,51 @@ function keyBytes(value: unknown, length: number): Buffer {
   return bytes;
 }
 
+function validateKeys(keys: RelaySubscription["keys"]) {
+  const p256dh = keyBytes(keys?.p256dh, 65);
+  if (p256dh[0] !== 4) throw new Error("Invalid push key");
+  ECDH.convertKey(p256dh, "prime256v1");
+  keyBytes(keys?.auth, 16);
+  return { p256dh: keys.p256dh, auth: keys.auth };
+}
+
+// The app publisher controls the relay. Never let a client select an arbitrary host.
+export function validateRelaySubscription(
+  value: RelaySubscription,
+): RelaySubscription {
+  const origin = thyraEnv("PUSH_RELAY_ORIGIN") ?? "https://push.thyra.yubo.fun";
+  const url = new URL(origin);
+  if (
+    url.origin !== origin ||
+    (url.protocol !== "https:" &&
+      !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
+    typeof value?.endpoint !== "string" ||
+    !value.endpoint.startsWith(origin + "/push/") ||
+    !/^[\w-]{43}$/.test(value.endpoint.slice(origin.length + 6))
+  )
+    throw new Error("Unsupported push relay");
+  return { endpoint: value.endpoint, keys: validateKeys(value.keys) };
+}
+
+// Leave room for the RFC 8291 header/tag and base64 inside a 4096-byte APNs envelope.
+export function relayPayload(push: NotificationPush) {
+  const event = push.notification && { ...push.notification };
+  const payload = { ...push, notification: event };
+  for (const length of [600, 240, 80, 0]) {
+    if (!event || Buffer.byteLength(JSON.stringify(payload)) <= 2750) break;
+    event.body = Array.from(event.body).slice(0, length).join("");
+    event.title = Array.from(event.title).slice(0, 100).join("");
+    event.choices = undefined;
+    if (event.target)
+      event.target = {
+        ...event.target,
+        workspace_title: undefined,
+        tab_title: undefined,
+      };
+  }
+  return JSON.stringify(payload);
+}
+
 export function validatePushDevice(value: unknown): Device {
   const input = value as Device | null;
   const subscription = input?.subscription;
@@ -106,15 +155,8 @@ export function validatePushDevice(value: unknown): Device {
   )
     throw new Error("Invalid push preferences");
   const endpoint = validatePushEndpoint(subscription.endpoint);
-  const p256dh = keyBytes(subscription.keys?.p256dh, 65);
-  if (p256dh[0] !== 4) throw new Error("Invalid push key");
-  ECDH.convertKey(p256dh, "prime256v1");
-  keyBytes(subscription.keys?.auth, 16);
   return {
-    subscription: {
-      endpoint,
-      keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth },
-    },
+    subscription: { endpoint, keys: validateKeys(subscription.keys) },
     preferences: {
       completed: preferences.completed,
       blocked: preferences.blocked,
@@ -195,12 +237,7 @@ export function createWebPushService(
   // ponytail: one process owns this file; use a transactional store for shared deployments.
   let registry: Registry | null = null;
   let stopped = false;
-  const queue: Array<{
-    device: Device;
-    task: PushTask;
-    isCurrent: () => boolean;
-    sees: (owner: string | undefined, endpoint: string) => boolean;
-  }> = [];
+  const queue: Array<() => Promise<void>> = [];
   let active = 0;
 
   function save(next: Registry) {
@@ -267,17 +304,7 @@ export function createWebPushService(
     });
   }
 
-  async function deliver(item: (typeof queue)[number]) {
-    const { device, task, isCurrent } = item;
-    if (
-      stopped ||
-      !registry?.devices.includes(device) ||
-      !isCurrent() ||
-      !device.preferences[preferenceOf(task.kind)] ||
-      // Grants may have changed while the notification was queued.
-      !item.sees(device.owner, device.subscription.endpoint)
-    )
-      return;
+  function browserPayload(device: Device, task: PushTask) {
     const target = {
       connectionId: task.connectionId,
       runtimeGeneration: task.runtimeGeneration,
@@ -285,46 +312,61 @@ export function createWebPushService(
       paneId: task.paneId,
       ...(task.kind === "review" ? { view: "browser" } : {}),
     };
-    try {
-      await send(
-        device.subscription,
-        JSON.stringify({
-          ...(task.notification?.kind === "message" ? { inbox: true } : {}),
-          title:
-            task.notification?.kind === "message"
-              ? "New Thyra message"
-              : task.notification?.kind === "agent_needs_approval"
-                ? "Thyra agent needs approval"
-                : task.kind === "review"
-                  ? "Agent browser ready for review"
-                  : task.kind === "blocked"
-                    ? "Thyra agent needs input"
-                    : "Thyra task completed",
-          // Existing Web Push subscriptions opted into routing metadata only.
-          body: [
-            task.message?.trim(),
-            task.agent,
-            task.connectionLabel?.trim(),
-            task.workspaceLabel?.trim() || task.workspaceId,
-            task.tabLabel?.trim() || task.tabId || task.paneId,
-          ]
-            .filter((part): part is string => !!part)
-            .map((part) => part.slice(0, 80))
-            .join(" · "),
-          tag:
-            task.notification?.message_id ??
-            JSON.stringify([
-              "thyra-task",
-              task.connectionId,
-              task.runtimeGeneration,
-              task.paneId,
-            ]),
-          target,
-          ...(device.twin && options.launchOrigin?.()
-            ? { launchOrigin: options.launchOrigin() }
-            : {}),
-        }),
-        {
+    return JSON.stringify({
+      ...(task.notification?.kind === "message" ? { inbox: true } : {}),
+      title:
+        task.notification?.kind === "message"
+          ? "New Thyra message"
+          : task.notification?.kind === "agent_needs_approval"
+            ? "Thyra agent needs approval"
+            : task.kind === "review"
+              ? "Agent browser ready for review"
+              : task.kind === "blocked"
+                ? "Thyra agent needs input"
+                : "Thyra task completed",
+      // Existing Web Push subscriptions opted into routing metadata only.
+      body: [
+        task.message?.trim(),
+        task.agent,
+        task.connectionLabel?.trim(),
+        task.workspaceLabel?.trim() || task.workspaceId,
+        task.tabLabel?.trim() || task.tabId || task.paneId,
+      ]
+        .filter((part): part is string => !!part)
+        .map((part) => part.slice(0, 80))
+        .join(" · "),
+      tag:
+        task.notification?.message_id ??
+        JSON.stringify([
+          "thyra-task",
+          task.connectionId,
+          task.runtimeGeneration,
+          task.paneId,
+        ]),
+      target,
+      ...(device.twin && options.launchOrigin?.()
+        ? { launchOrigin: options.launchOrigin() }
+        : {}),
+    });
+  }
+
+  function enqueue(
+    subscription: RelaySubscription,
+    payload: string,
+    current: () => boolean,
+    expired: () => void,
+    badgeOnly = false,
+  ) {
+    if (!registry || stopped) return;
+    if (queue.length >= 256) {
+      warn("Web Push queue is full; notification dropped.");
+      return;
+    }
+    queue.push(async () => {
+      if (!registry || stopped || !current()) return;
+      try {
+        await send(subscription, payload, {
+          ...(badgeOnly && { headers: { "X-Thyra-Badge": "1" } }),
           // A sleeping phone may wait a while for delivery; an alert this
           // old is still worth seeing.
           TTL: 1800,
@@ -335,28 +377,29 @@ export function createWebPushService(
             publicKey: registry.publicKey,
             privateKey: registry.privateKey,
           },
-        },
-      );
-    } catch (error) {
-      const status = (error as { statusCode?: number } | null)?.statusCode;
-      if (status === 404 || status === 410) {
-        try {
-          forget(device);
-        } catch {
-          warn("Unable to persist expired Web Push subscription removal.");
-        }
-      } else
-        warn(
-          "Web Push delivery failed; check outbound connectivity and VAPID configuration.",
-        );
-    }
+        });
+      } catch (error) {
+        const status = (error as { statusCode?: number } | null)?.statusCode;
+        if (status === 404 || status === 410) {
+          try {
+            expired();
+          } catch {
+            warn("Unable to persist expired Web Push subscription removal.");
+          }
+        } else
+          warn(
+            "Web Push delivery failed; check outbound connectivity and VAPID configuration.",
+          );
+      }
+    });
+    drain();
   }
 
   function drain() {
     while (!stopped && active < 4 && queue.length) {
       const item = queue.shift()!;
       active++;
-      void deliver(item).finally(() => {
+      void item().finally(() => {
         active--;
         drain();
       });
@@ -364,6 +407,21 @@ export function createWebPushService(
   }
 
   return {
+    publicKey: () => registry?.publicKey,
+    relay(
+      subscription: RelaySubscription,
+      push: NotificationPush,
+      current: () => boolean,
+      expired: () => void,
+    ) {
+      enqueue(
+        subscription,
+        relayPayload(push),
+        current,
+        expired,
+        !push.notification,
+      );
+    },
     /** Subscription requests; `owner` is the logged-in principal's key. */
     async handle(req: Request, owner = "local"): Promise<Response> {
       const headers = { "Cache-Control": "no-store" };
@@ -486,13 +544,16 @@ export function createWebPushService(
           !sees(device.owner, device.subscription.endpoint)
         )
           continue;
-        if (queue.length >= 256) {
-          warn("Web Push queue is full; notification dropped.");
-          break;
-        }
-        queue.push({ device, task, isCurrent, sees });
+        enqueue(
+          device.subscription,
+          browserPayload(device, task),
+          () =>
+            !!registry?.devices.includes(device) &&
+            isCurrent() &&
+            sees(device.owner, device.subscription.endpoint),
+          () => forget(device),
+        );
       }
-      drain();
     },
     stop() {
       stopped = true;

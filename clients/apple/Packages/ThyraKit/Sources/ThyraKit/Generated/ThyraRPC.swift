@@ -5,6 +5,7 @@ public enum ThyraRPC {
     public struct Method: RawRepresentable, Codable, Hashable, Sendable {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `bridgeNotificationsKey` = Self(rawValue: "bridge.notifications_key")
         public static let `bridgeNotificationsRegister` = Self(rawValue: "bridge.notifications_register")
         public static let `bridgeNotificationsView` = Self(rawValue: "bridge.notifications_view")
         public static let `bridgeMessageOpen` = Self(rawValue: "bridge.message_open")
@@ -1455,6 +1456,24 @@ public enum ThyraRPC {
         }
     }
 
+    public struct PushSubscriptionKeys: Codable, Sendable {
+        public let `p256dh`: String
+        public let `auth`: String
+        public init(`p256dh`: String, `auth`: String) {
+            self.`p256dh` = `p256dh`
+            self.`auth` = `auth`
+        }
+    }
+
+    public struct RelaySubscription: Codable, Sendable {
+        public let `endpoint`: String
+        public let `keys`: PushSubscriptionKeys
+        public init(`endpoint`: String, `keys`: PushSubscriptionKeys) {
+            self.`endpoint` = `endpoint`
+            self.`keys` = `keys`
+        }
+    }
+
     public struct NotificationPreferences: Codable, Sendable {
         public let `agent_finished`: Bool
         public let `agent_needs_input`: Bool
@@ -2011,28 +2030,29 @@ public enum ThyraRPC {
         }
     }
 
-    public struct BridgeNotificationsRegisterParamsEnvironment: RawRepresentable, Codable, Hashable, Sendable {
-        public let rawValue: String
-        public init(rawValue: String) { self.rawValue = rawValue }
-        public static let `sandbox` = Self(rawValue: "sandbox")
-        public static let `production` = Self(rawValue: "production")
+    public struct BridgeNotificationsKeyParams: Codable, Sendable {
+        public init() {
+        }
+    }
+
+    public struct BridgeNotificationsKeyResult: Codable, Sendable {
+        public let `applicationServerKey`: String?
+        public init(`applicationServerKey`: String? = nil) {
+            self.`applicationServerKey` = `applicationServerKey`
+        }
     }
 
     public struct BridgeNotificationsRegisterParams: Codable, Sendable {
         public let `device_id`: String
         public let `profile_id`: String
-        public let `token`: String?
-        public let `environment`: BridgeNotificationsRegisterParamsEnvironment
-        public let `bundle_id`: String
+        public let `subscription`: RelaySubscription?
         public let `preferences`: NotificationPreferences
         public let `foreground`: Bool
         public let `viewing`: [String]
-        public init(`device_id`: String, `profile_id`: String, `token`: String? = nil, `environment`: BridgeNotificationsRegisterParamsEnvironment, `bundle_id`: String, `preferences`: NotificationPreferences, `foreground`: Bool, `viewing`: [String]) {
+        public init(`device_id`: String, `profile_id`: String, `subscription`: RelaySubscription? = nil, `preferences`: NotificationPreferences, `foreground`: Bool, `viewing`: [String]) {
             self.`device_id` = `device_id`
             self.`profile_id` = `profile_id`
-            self.`token` = `token`
-            self.`environment` = `environment`
-            self.`bundle_id` = `bundle_id`
+            self.`subscription` = `subscription`
             self.`preferences` = `preferences`
             self.`foreground` = `foreground`
             self.`viewing` = `viewing`
@@ -2041,10 +2061,10 @@ public enum ThyraRPC {
 
     public struct BridgeNotificationsRegisterResult: Codable, Sendable {
         public let `badge`: Int
-        public let `apns`: Bool
-        public init(`badge`: Int, `apns`: Bool) {
+        public let `relay`: Bool
+        public init(`badge`: Int, `relay`: Bool) {
             self.`badge` = `badge`
-            self.`apns` = `apns`
+            self.`relay` = `relay`
         }
     }
 

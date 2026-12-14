@@ -625,6 +625,14 @@ export interface MessageBoardPush {
   type: "message_board.created" | "message_board.updated";
   message_id: string;
 }
+export interface PushSubscriptionKeys {
+  p256dh: string;
+  auth: string;
+}
+export interface RelaySubscription {
+  endpoint: string;
+  keys: PushSubscriptionKeys;
+}
 export interface NotificationPreferences {
   agent_finished: boolean;
   agent_needs_input: boolean;
@@ -657,7 +665,7 @@ export interface NotificationEvent {
   message_id?: string;
   reply_requested?: boolean;
 }
-/** Also the custom payload under thyra in APNs. A missing event only refreshes the badge. */
+/** Encrypted as one Web Push record for paired devices. A missing event only refreshes the badge. */
 export interface NotificationPush {
   profile_id: string;
   badge: Integer;

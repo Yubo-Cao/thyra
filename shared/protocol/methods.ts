@@ -16,6 +16,7 @@ import type {
   HostTheme,
   Integer,
   NotificationPreferences,
+  RelaySubscription,
   Pane,
   PaneLayout,
   StreamEncoding,
@@ -63,19 +64,22 @@ type SnapshotResult = {
  * returned as RpcFailure (including authorization, routing and Herdr errors).
  */
 export interface Methods {
-  /** Subscribe this socket and refresh its optional APNs registration. */
+  /** Return this bridge's VAPID public key for notification pairing. */
+  "bridge.notifications_key": {
+    params: Empty;
+    result: { applicationServerKey?: string };
+  };
+  /** Subscribe this socket and refresh its optional Web Push registration. */
   "bridge.notifications_register": {
     params: {
       device_id: string;
       profile_id: string;
-      token?: string;
-      environment: "sandbox" | "production";
-      bundle_id: string;
+      subscription?: RelaySubscription;
       preferences: NotificationPreferences;
       foreground: boolean;
       viewing: string[];
     };
-    result: { badge: Integer; apns: boolean };
+    result: { badge: Integer; relay: boolean };
   };
   /** Report this browser subscription's currently visible pane, if any. */
   "bridge.notifications_view": {

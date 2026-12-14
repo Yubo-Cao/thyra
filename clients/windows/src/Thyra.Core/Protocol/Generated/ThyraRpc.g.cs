@@ -9,6 +9,7 @@ namespace Thyra.Core.Protocol.Generated;
 
 public static class RpcMethod
 {
+    public const string BridgeNotificationsKey = "bridge.notifications_key";
     public const string BridgeNotificationsRegister = "bridge.notifications_register";
     public const string BridgeNotificationsView = "bridge.notifications_view";
     public const string BridgeMessageOpen = "bridge.message_open";
@@ -1727,6 +1728,24 @@ public sealed record MessageBoardPush
     public required string MessageId { get; init; }
 }
 
+public sealed record PushSubscriptionKeys
+{
+    [JsonPropertyName("p256dh")]
+    public required string P256dh { get; init; }
+
+    [JsonPropertyName("auth")]
+    public required string Auth { get; init; }
+}
+
+public sealed record RelaySubscription
+{
+    [JsonPropertyName("endpoint")]
+    public required string Endpoint { get; init; }
+
+    [JsonPropertyName("keys")]
+    public required PushSubscriptionKeys Keys { get; init; }
+}
+
 public sealed record NotificationPreferences
 {
     [JsonPropertyName("agent_finished")]
@@ -2390,6 +2409,17 @@ public sealed record SettingsTerminalTransportUpdatedEvent
     public required bool SurfaceCodecs { get; init; }
 }
 
+public sealed record BridgeNotificationsKeyParams
+{
+}
+
+public sealed record BridgeNotificationsKeyResult
+{
+    [JsonPropertyName("applicationServerKey")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApplicationServerKey { get; init; }
+}
+
 public sealed record BridgeNotificationsRegisterParams
 {
     [JsonPropertyName("device_id")]
@@ -2398,15 +2428,9 @@ public sealed record BridgeNotificationsRegisterParams
     [JsonPropertyName("profile_id")]
     public required string ProfileId { get; init; }
 
-    [JsonPropertyName("token")]
+    [JsonPropertyName("subscription")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Token { get; init; }
-
-    [JsonPropertyName("environment")]
-    public required string Environment { get; init; }
-
-    [JsonPropertyName("bundle_id")]
-    public required string BundleId { get; init; }
+    public RelaySubscription? Subscription { get; init; }
 
     [JsonPropertyName("preferences")]
     public required NotificationPreferences Preferences { get; init; }
@@ -2423,8 +2447,8 @@ public sealed record BridgeNotificationsRegisterResult
     [JsonPropertyName("badge")]
     public required long Badge { get; init; }
 
-    [JsonPropertyName("apns")]
-    public required bool Apns { get; init; }
+    [JsonPropertyName("relay")]
+    public required bool Relay { get; init; }
 }
 
 public sealed record BridgeNotificationsViewParams

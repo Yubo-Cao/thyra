@@ -1,4 +1,3 @@
-import { configuredApns } from "../notifications/apns";
 import { createNotifications } from "../notifications/pipeline";
 import type { ServerWebSocket } from "bun";
 import { dirname, join } from "node:path";
@@ -132,14 +131,10 @@ export function createAccountServices(deps: {
     logger: logger.child("auth"),
   });
   const accessControl = createAccessControl(accountStore);
-  const warn = (message: string) => logger.warn(message);
-  const apns = configuredApns(warn);
   const notifications = createNotifications({
     db: accountDatabase,
     registry: deps.registry,
-    apns,
     webPush: deps.bootstrap.webPush,
-    warn,
     unread: messageBoard.unread,
     enabled(owner) {
       if (owner === "local") return true;
@@ -220,7 +215,6 @@ export function createAccountServices(deps: {
     primaryKind,
     messageBoard,
     notifications,
-    apns,
     accountStore,
     shareLinks,
     authenticator,

@@ -14,6 +14,8 @@ import webpush from "web-push";
 import {
   createWebPushService,
   validatePushDevice,
+  validateRelaySubscription,
+  relayPayload,
   validatePushEndpoint,
   type PushTask,
 } from "./web-push";
@@ -803,4 +805,39 @@ test("device limits are per principal and only the owner removes a subscription"
   } finally {
     f.cleanup();
   }
+});
+
+test("relay registrations are pinned to one origin and preserve action IDs when trimming", () => {
+  const value = device().subscription;
+  const endpoint = "https://push.thyra.yubo.fun/push/" + "Z".repeat(43);
+  const valid = { ...value, endpoint };
+  expect(validateRelaySubscription(valid)).toEqual(valid);
+  for (const bad of [
+    value.endpoint,
+    endpoint + "?",
+    endpoint.replace("fun/", "fun.example/"),
+    endpoint.replace("https", "http"),
+    endpoint.replace("push/", "push/../"),
+  ])
+    expect(() =>
+      validateRelaySubscription({ ...value, endpoint: bad }),
+    ).toThrow();
+  expect(() =>
+    validateRelaySubscription({
+      ...valid,
+      keys: { ...value.keys, auth: "bad" },
+    }),
+  ).toThrow();
+  const body = relayPayload({
+    profile_id: "s",
+    badge: 2,
+    notification: {
+      kind: "agent_needs_approval",
+      id: "challenge",
+      title: "Proceed?",
+      body: "\u{1f680}".repeat(8192),
+    },
+  });
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(2750);
+  expect(JSON.parse(body).notification.id).toBe("challenge");
 });

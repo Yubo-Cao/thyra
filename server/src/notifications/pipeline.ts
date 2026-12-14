@@ -3,6 +3,8 @@ import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import type {
   BridgeNotificationsRegisterParams as Registration,
+  BridgeNotificationsKeyResult,
+  BridgeNotificationsRegisterResult,
   NotificationEvent,
   NotificationPush,
   NotificationTarget,
@@ -10,15 +12,17 @@ import type {
 import type { BoardMessage } from "../../../shared/messageBoard";
 import type { ClientRegistry } from "../bridge/client-registry";
 import type { HerdrClient } from "../bridge/herdr-client";
-import type { createApnsClient } from "./apns";
+import { validateRelaySubscription } from "./web-push";
 import { parseScreen, screen, waiting } from "./prompt";
 import type { createWebPushService, PushTask } from "./web-push";
 
 type Socket = ServerWebSocket<unknown>;
-type Stored = Pick<
-  Registration,
-  "device_id" | "profile_id" | "environment" | "bundle_id"
-> & { owner: string; token: string; preferences: string };
+type Stored = Pick<Registration, "device_id" | "profile_id"> & {
+  owner: string;
+  endpoint: string;
+  keys: string;
+  preferences: string;
+};
 type Pending = {
   event: NotificationEvent;
   fingerprint: string;
@@ -42,12 +46,6 @@ function validate(p: Params): Registration {
   if (
     !uuid(r.device_id) ||
     !uuid(r.profile_id) ||
-    typeof r.bundle_id !== "string" ||
-    !/^[-a-zA-Z0-9.]{1,200}$/.test(r.bundle_id) ||
-    (r.token !== undefined &&
-      (typeof r.token !== "string" ||
-        !/^(?:[a-f0-9]{2}){16,128}$/.test(r.token))) ||
-    !["sandbox", "production"].includes(r.environment) ||
     typeof r.foreground !== "boolean" ||
     !Array.isArray(r.viewing) ||
     r.viewing.length > 32 ||
@@ -57,6 +55,10 @@ function validate(p: Params): Registration {
     throw new Error("Invalid notification registration");
   return {
     ...r,
+    subscription:
+      r.subscription === undefined
+        ? undefined
+        : validateRelaySubscription(r.subscription),
     preferences: {
       agent_finished: r.preferences.agent_finished,
       agent_needs_input: r.preferences.agent_needs_input,
@@ -69,19 +71,17 @@ function validate(p: Params): Registration {
 export function createNotifications(deps: {
   db: Database;
   registry: Pick<ClientRegistry, "clients" | "socketPrincipals" | "safeSend">;
-  apns: Pick<
-    ReturnType<typeof createApnsClient>,
-    "send" | "environment" | "topic"
-  > | null;
-  webPush: Pick<ReturnType<typeof createWebPushService>, "notify">;
+  webPush: Pick<
+    ReturnType<typeof createWebPushService>,
+    "notify" | "publicKey" | "relay"
+  >;
   unread: (owner: string) => number;
   sees: (owner: string, target: NotificationTarget) => boolean;
   enabled: (owner: string) => boolean;
   defaultId: () => string;
   generation: (connection: string) => number | undefined;
-  warn: (message: string) => void;
 }) {
-  const { db, registry, apns } = deps;
+  const { db, registry } = deps;
   const live = new WeakMap<Socket, Registration>();
   const views = new WeakMap<
     Socket,
@@ -90,9 +90,11 @@ export function createNotifications(deps: {
   const pending = new Map<string, Pending>();
   const revisions = new Map<string, string>();
   const recent = new Map<string, number[]>();
-  const devices = db.query<Stored, []>("SELECT * FROM notification_devices");
+  const devices = db.query<Stored, []>(
+    "SELECT * FROM notification_subscriptions",
+  );
   const remove = db.query(
-    "DELETE FROM notification_devices WHERE owner=? AND device_id=? AND token=?",
+    "DELETE FROM notification_subscriptions WHERE owner=? AND device_id=? AND endpoint=?",
   );
   function badge(owner: string) {
     let count = deps.unread(owner);
@@ -107,54 +109,59 @@ export function createNotifications(deps: {
     }
     return count;
   }
-  function register(ws: Socket, owner: string, p: Params) {
+  const stillRegistered = db.query(
+    "SELECT 1 FROM notification_subscriptions WHERE owner=? AND device_id=? AND endpoint=? AND preferences=? AND keys=? AND profile_id=?",
+  );
+  function key(): BridgeNotificationsKeyResult {
+    return { applicationServerKey: deps.webPush.publicKey() };
+  }
+  function register(
+    ws: Socket,
+    owner: string,
+    p: Params,
+  ): BridgeNotificationsRegisterResult {
     const r = validate(p);
-    if (r.token) {
-      db.transaction(() => {
-        db.run(
-          "DELETE FROM notification_devices WHERE token=? OR (owner=? AND device_id=?)",
-          [r.token!, owner, r.device_id],
-        );
-        if (!kinds.some((k) => r.preferences[k])) return;
-        if (
-          (
-            db
-              .query(
-                "SELECT count(*) AS n FROM notification_devices WHERE owner=?",
-              )
-              .get(owner) as { n: number }
-          ).n >= 32
+    const subscription = r.subscription;
+    const relay =
+      !!subscription &&
+      !!deps.webPush.publicKey() &&
+      kinds.some((k) => r.preferences[k]);
+    db.transaction(() => {
+      db.run(
+        "DELETE FROM notification_subscriptions WHERE owner=? AND device_id=?",
+        [owner, r.device_id],
+      );
+      if (!relay || !subscription) return;
+      const keys = JSON.stringify(subscription.keys);
+      const existing = db
+        .query<{ keys: string }, [string]>(
+          "SELECT keys FROM notification_subscriptions WHERE endpoint=?",
         )
-          throw new Error("Device limit reached");
-        db.run("INSERT INTO notification_devices VALUES(?,?,?,?,?,?,?)", [
-          r.token!,
+        .get(subscription.endpoint);
+      if (existing && existing.keys !== keys)
+        throw new Error("Subscription already registered");
+      if (
+        (db
+          .query<{ n: number }, [string]>(
+            "SELECT count(*) AS n FROM notification_subscriptions WHERE owner=?",
+          )
+          .get(owner)?.n ?? 0) >= 32
+      )
+        throw new Error("Device limit reached");
+      db.run(
+        "INSERT OR REPLACE INTO notification_subscriptions VALUES(?,?,?,?,?,?)",
+        [
+          subscription.endpoint,
           owner,
           r.device_id,
           r.profile_id,
-          r.environment,
-          r.bundle_id,
+          keys,
           JSON.stringify(r.preferences),
-        ]);
-      })();
-    } else if (!kinds.some((k) => r.preferences[k])) {
-      db.run("DELETE FROM notification_devices WHERE owner=? AND device_id=?", [
-        owner,
-        r.device_id,
-      ]);
-    } else {
-      db.run(
-        "UPDATE notification_devices SET preferences=? WHERE owner=? AND device_id=?",
-        [JSON.stringify(r.preferences), owner, r.device_id],
+        ],
       );
-    }
+    })();
     live.set(ws, r);
-    return {
-      badge: badge(owner),
-      apns:
-        !!r.token &&
-        apns?.environment === r.environment &&
-        apns.topic === r.bundle_id,
-    };
+    return { badge: badge(owner), relay };
   }
   function view(ws: Socket, p: Params) {
     views.delete(ws);
@@ -239,13 +246,7 @@ export function createNotifications(deps: {
         r.foreground &&
         target?.connection_id === deps.defaultId() &&
         r.viewing.includes(target.pane_id);
-      if (
-        !r.foreground &&
-        r.token &&
-        apns?.environment === r.environment &&
-        apns.topic === r.bundle_id
-      )
-        continue;
+      if (!r.foreground && r.subscription && deps.webPush.publicKey()) continue;
       const push = payload(
         owner,
         r.profile_id,
@@ -254,14 +255,9 @@ export function createNotifications(deps: {
       if (registry.safeSend(ws, JSON.stringify(push), "notification"))
         delivered.add(key);
     }
-    if (!apns) return;
+    if (!deps.webPush.publicKey()) return;
     for (const d of devices.all()) {
-      if (
-        d.environment !== apns.environment ||
-        d.bundle_id !== apns.topic ||
-        delivered.has(d.owner + "/" + d.device_id) ||
-        !sees(d.owner)
-      )
+      if (delivered.has(d.owner + "/" + d.device_id) || !sees(d.owner))
         continue;
       const prefs = JSON.parse(d.preferences);
       if (
@@ -271,17 +267,31 @@ export function createNotifications(deps: {
         event.kind !== "agent_needs_approval"
       )
         continue;
-      const push = payload(d.owner, d.profile_id, !!event && prefs[event.kind]);
-      void apns
-        .send(d.token, push)
-        .then((result) => {
-          if (result === "invalid") remove.run(d.owner, d.device_id, d.token);
-        })
-        .catch(() =>
-          deps.warn(
-            "APNs delivery failed. Check signing credentials and connectivity.",
+      let subscription;
+      try {
+        subscription = validateRelaySubscription({
+          endpoint: d.endpoint,
+          keys: JSON.parse(d.keys),
+        });
+      } catch {
+        continue;
+      }
+      deps.webPush.relay(
+        subscription,
+        payload(d.owner, d.profile_id, !!event && prefs[event.kind]),
+        () =>
+          current() &&
+          sees(d.owner) &&
+          !!stillRegistered.get(
+            d.owner,
+            d.device_id,
+            d.endpoint,
+            d.preferences,
+            d.keys,
+            d.profile_id,
           ),
-        );
+        () => remove.run(d.owner, d.device_id, d.endpoint),
+      );
     }
   }
   function refresh(target: NotificationTarget) {
@@ -469,5 +479,5 @@ export function createNotifications(deps: {
     }
     return { ok: true };
   }
-  return { task, register, view, message, invalidate, respond };
+  return { key, task, register, view, message, invalidate, respond };
 }

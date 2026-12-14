@@ -65,9 +65,11 @@ function notifications({
               params.message_id,
               params.reply,
             )
-          : method === "bridge.notifications_view"
-            ? services.notifications.view(ws, params)
-            : services.notifications.register(ws, principal.key, params);
+          : method === "bridge.notifications_key"
+            ? services.notifications.key()
+            : method === "bridge.notifications_view"
+              ? services.notifications.view(ws, params)
+              : services.notifications.register(ws, principal.key, params);
     sendReply({ id, result }, "notifications");
   } catch (error) {
     sendError("notifications", error);
@@ -259,6 +261,7 @@ export const bridgeRpcHandlers: RpcHandlerTable<RpcCallContext> = {
   methods: {
     "bridge.message_open": notifications,
     "bridge.message_reply": notifications,
+    "bridge.notifications_key": notifications,
     "bridge.notifications_register": notifications,
     "bridge.notifications_view": notifications,
     "bridge.ping": ping,

@@ -196,8 +196,30 @@
   },
   "methods": [
     {
+      "name": "bridge.notifications_key",
+      "description": "Return this bridge's VAPID public key for notification pairing.",
+      "paramStructure": "by-name",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeNotificationsKeyResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeNotificationsKeyParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
       "name": "bridge.notifications_register",
-      "description": "Subscribe this socket and refresh its optional APNs registration.",
+      "description": "Subscribe this socket and refresh its optional Web Push registration.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -209,21 +231,6 @@
         },
         {
           "name": "profile_id",
-          "schema": {
-            "type": "string"
-          },
-          "required": true
-        },
-        {
-          "name": "environment",
-          "schema": {
-            "type": "string",
-            "enum": ["sandbox", "production"]
-          },
-          "required": true
-        },
-        {
-          "name": "bundle_id",
           "schema": {
             "type": "string"
           },
@@ -254,9 +261,9 @@
           "required": true
         },
         {
-          "name": "token",
+          "name": "subscription",
           "schema": {
-            "type": "string"
+            "$ref": "#/components/schemas/RelaySubscription"
           },
           "required": false
         }
@@ -4461,6 +4468,30 @@
         },
         "required": ["type", "message_id"]
       },
+      "PushSubscriptionKeys": {
+        "type": "object",
+        "properties": {
+          "p256dh": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string"
+          }
+        },
+        "required": ["p256dh", "auth"]
+      },
+      "RelaySubscription": {
+        "type": "object",
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "keys": {
+            "$ref": "#/components/schemas/PushSubscriptionKeys"
+          }
+        },
+        "required": ["endpoint", "keys"]
+      },
       "NotificationPreferences": {
         "type": "object",
         "properties": {
@@ -4577,7 +4608,7 @@
           }
         },
         "required": ["profile_id", "badge"],
-        "description": "Also the custom payload under thyra in APNs. A missing event only refreshes the badge."
+        "description": "Encrypted as one Web Push record for paired devices. A missing event only refreshes the badge."
       },
       "ServerPush": {
         "anyOf": [
@@ -5263,6 +5294,21 @@
         },
         "required": ["surface_codecs"]
       },
+      "BridgeNotificationsKeyParams": {
+        "type": "object",
+        "additionalProperties": {
+          "not": {}
+        },
+        "description": "Field names here are the actual JSON keys, including legacy camelCase results."
+      },
+      "BridgeNotificationsKeyResult": {
+        "type": "object",
+        "properties": {
+          "applicationServerKey": {
+            "type": "string"
+          }
+        }
+      },
       "BridgeNotificationsRegisterParams": {
         "type": "object",
         "properties": {
@@ -5272,15 +5318,8 @@
           "profile_id": {
             "type": "string"
           },
-          "token": {
-            "type": "string"
-          },
-          "environment": {
-            "type": "string",
-            "enum": ["sandbox", "production"]
-          },
-          "bundle_id": {
-            "type": "string"
+          "subscription": {
+            "$ref": "#/components/schemas/RelaySubscription"
           },
           "preferences": {
             "$ref": "#/components/schemas/NotificationPreferences"
@@ -5298,8 +5337,6 @@
         "required": [
           "device_id",
           "profile_id",
-          "environment",
-          "bundle_id",
           "preferences",
           "foreground",
           "viewing"
@@ -5311,11 +5348,11 @@
           "badge": {
             "$ref": "#/components/schemas/Integer"
           },
-          "apns": {
+          "relay": {
             "type": "boolean"
           }
         },
-        "required": ["badge", "apns"]
+        "required": ["badge", "relay"]
       },
       "BridgeNotificationsViewParams": {
         "type": "object",

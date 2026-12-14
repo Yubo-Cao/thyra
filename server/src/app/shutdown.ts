@@ -13,7 +13,6 @@ import type { ConnectionWiring } from "./connections";
  * shutdown an installed update asks for.
  */
 export function installShutdown(deps: {
-  apns: { close(): void } | null;
   bootstrap: ServerBootstrap;
   connections: ConnectionWiring;
   agentBrowser: AgentBrowser;
@@ -28,7 +27,6 @@ export function installShutdown(deps: {
   function stopManagerOnce(): Promise<void> {
     rtcTransport.closeAll();
     webPush.stop();
-    deps.apns?.close();
     agentBrowser.stop();
     // Only the links close: the hosts keep their sessions for the next bridge.
     deps.agentSessions.stop();

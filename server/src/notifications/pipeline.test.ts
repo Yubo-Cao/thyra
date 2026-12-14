@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import webpush from "web-push";
 import { randomUUID } from "node:crypto";
 import type { NotificationPush } from "../../../shared/protocol/models";
 import { openAccountDatabase } from "../accounts/database";
@@ -49,15 +50,12 @@ function setup() {
         return true;
       },
     },
-    apns: {
-      topic: "test",
-      environment: "sandbox",
-      async send(_, push) {
-        remote.push(push);
-        return "invalid";
-      },
-    },
     webPush: {
+      publicKey: () => "key",
+      relay(_, push, current, expired) {
+        if (current()) remote.push(push);
+        expired();
+      },
       notify(_, __, sees) {
         if (sees?.("local", "a")) web.push("a");
         if (sees?.("local", "b")) web.push("b");
@@ -68,7 +66,6 @@ function setup() {
     enabled: current,
     defaultId: () => "c",
     generation: () => 1,
-    warn: () => {},
   });
   function device(owner = "local", extra: Record<string, unknown> = {}) {
     const ws = {} as Socket;
@@ -78,8 +75,6 @@ function setup() {
     service.register(ws, owner, {
       device_id: randomUUID(),
       profile_id: randomUUID(),
-      bundle_id: "test",
-      environment: "sandbox",
       preferences: {
         agent_finished: true,
         agent_needs_input: true,
@@ -115,7 +110,7 @@ function setup() {
     },
   };
 }
-test("only the viewed device is muted, replays collapse and expired tokens are pruned", async () => {
+test("only the viewed device is muted, replays collapse and expired endpoints are pruned", async () => {
   const f = setup();
   const watching = f.device("local", { viewing: ["p"] }),
     other = f.device(),
@@ -125,13 +120,22 @@ test("only the viewed device is muted, replays collapse and expired tokens are p
     connection_id: "c",
     pane_id: "p",
   });
-  f.device("local", { foreground: false, token: "ab".repeat(32) });
+  f.device("local", {
+    foreground: false,
+    subscription: {
+      endpoint: "https://push.thyra.yubo.fun/push/" + "a".repeat(43),
+      keys: {
+        auth: "A".repeat(22),
+        p256dh: webpush.generateVAPIDKeys().publicKey,
+      },
+    },
+  });
   await f.service.task(task, f.herdr, current);
   await f.service.task(task, f.herdr, current);
   expect(f.remote).toHaveLength(1);
-  expect(f.db.query("select * from notification_devices").all()).toHaveLength(
-    0,
-  );
+  expect(
+    f.db.query("select * from notification_subscriptions").all(),
+  ).toHaveLength(0);
   expect(watching.events).toEqual([expect.objectContaining({ badge: 3 })]);
   expect(watching.events[0]!.notification).toBeUndefined();
   expect(denied.events).toHaveLength(0);
@@ -211,4 +215,31 @@ test("rate limits alerts and respects each device's preferences", async () => {
   }
   expect(events.filter((p) => p.notification)).toHaveLength(8);
   expect(muted.events.filter((p) => p.notification)).toHaveLength(0);
+});
+
+test("foreground relay device gets only one live alert and approval is bound to the original challenge", async () => {
+  const f = setup();
+  const { events } = f.device("local", {
+    subscription: {
+      endpoint: "https://push.thyra.yubo.fun/push/" + "A".repeat(43),
+      keys: {
+        auth: "A".repeat(22),
+        p256dh: webpush.generateVAPIDKeys().publicKey,
+      },
+    },
+  });
+  await f.service.task(task, f.herdr, current);
+  expect(f.remote).toHaveLength(0);
+  expect(events).toHaveLength(1);
+  const respond = (notification_id: string) =>
+    f.service.respond(
+      "c",
+      f.herdr,
+      { pane_id: "p", notification_id, action: "approve" },
+      current,
+    );
+  await expect(respond("wrong")).rejects.toThrow();
+  expect(f.writes).toHaveLength(0);
+  await respond(events[0]!.notification!.id);
+  expect(f.writes).toEqual([{ pane_id: "p", keys: ["1", "enter"] }]);
 });

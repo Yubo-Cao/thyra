@@ -188,6 +188,7 @@ const herdr = (entry: RpcPolicyEntry): RpcPolicyEntry => ({
 export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   "bridge.message_open": session("write"),
   "bridge.message_reply": session("write"),
+  "bridge.notifications_key": session(),
   "bridge.notifications_register": session("write"),
   "bridge.notifications_view": session("write"),
   "pane.notification_action": write(r.pane, { writer: "input" }),

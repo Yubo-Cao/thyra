@@ -191,7 +191,6 @@ const { primaryFetch, publicFetch } = createListenerFetch({
 });
 
 const shutdown = installShutdown({
-  apns: accounts.apns,
   bootstrap,
   connections,
   agentBrowser,
