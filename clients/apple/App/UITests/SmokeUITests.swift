@@ -239,6 +239,41 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
     }
 
+    func testPaneComposerAndMarkdown() throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
+        else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
+        let app = XCUIApplication()
+        let settings = #"{"promptComposer":"manual","servers":[{"name":"Studio","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["--software-keyboard", "-debug.checkForUpdates", "NO", "--settings-json", settings]
+        app.launch()
+        openWorkspace(app)
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 10))
+        let actions = app.buttons["Session Actions"]
+        actions.tap()
+        app.buttons["Open Composer"].tap()
+        let input = app.descendants(matching: .any).matching(identifier: "composer.input").firstMatch
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
+        input.typeText("Summarize the latest changes")
+        XCTAssertLessThanOrEqual(input.frame.maxY, keyboard.frame.minY)
+        XCTAssertTrue(app.buttons["composer.send"].isHittable)
+        XCTAssertTrue(app.buttons["workspace.overview"].isHittable)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "Terminal-composer"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["composer.togglePreview"].tap()
+        XCTAssertTrue(app.scrollViews["composer.preview"].waitForExistence(timeout: 5))
+        actions.tap()
+        app.buttons["Read Output as Markdown"].tap()
+        XCTAssertTrue(app.navigationBars["Terminal Output"].waitForExistence(timeout: 5))
+        app.navigationBars["Terminal Output"].buttons["Close"].tap()
+        XCTAssertTrue(input.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        XCTAssertEqual(input.value as? String, "Summarize the latest changes")
+    }
+
     func testWorkspaceOverviewPreservesKeyboard() throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
