@@ -1,5 +1,6 @@
 import AVFAudio
 import Combine
+import Foundation
 import SwiftUI
 import TerminalKit
 import ThyraKit
@@ -76,7 +77,7 @@ struct VoiceButton: UIViewRepresentable {
     func updateButton(_ button: UIButton) {
         (button as? MicrophoneControl)?.tab = tab
         let phase = tab.recorder.phase
-        button.isEnabled = tab.status == nil && !tab.ended && [.idle, .starting, .recording].contains(phase)
+        button.isEnabled = tab.recorder.canToggle(tab)
         button.setImage(UIImage(systemName: phase == .idle ? "mic" : "stop.circle.fill"), for: .normal)
         button.tintColor = phase == .idle ? .tintColor : .systemRed
         button.accessibilityValue = tab.recorder.label
@@ -90,7 +91,7 @@ struct VoiceIndicator: View {
 
     var body: some View {
         @Bindable var recorder = recorder
-        ZStack {
+        VStack(spacing: 4) {
             if recorder.phase != .idle {
                 HStack(spacing: 9) {
                     if recorder.phase == .recording {
@@ -104,12 +105,19 @@ struct VoiceIndicator: View {
                     }.labelStyle(.iconOnly).disabled(![.recording, .starting].contains(recorder.phase))
                 }.padding(.horizontal, 16).frame(minHeight: 44).background(.regularMaterial, in: Capsule())
             }
+            if let upload = recorder.pendingUploads.first {
+                uploadStatus(upload)
+            }
         }
         .padding(.top, 8)
         .task(id: Warmup(agent: tab.voiceAgent, online: scene == .active && tab.status == nil && !tab.ended,
                          idle: recorder.phase == .idle)) {
-            if tab.status != nil || tab.ended { recorder.disconnect() }
-            else if scene == .active && recorder.phase == .idle { await recorder.warm(tab) }
+            if tab.ended { recorder.cancel() }
+            else if tab.status != nil { recorder.disconnect() }
+            else if scene == .active && recorder.phase == .idle {
+                recorder.connectionRecovered(tab: tab)
+                await recorder.warm(tab)
+            }
         }
         .onDisappear { recorder.cancel() }
         .onChange(of: scene) { _, phase in recorder.sceneChanged(phase) }
@@ -149,6 +157,32 @@ struct VoiceIndicator: View {
         } message: { Text(recorder.error ?? "") }
     }
 
+    private func uploadStatus(_ upload: PaneRecorder.PendingUpload) -> some View {
+        HStack(spacing: 10) {
+            switch upload.state {
+            case .queued, .uploading:
+                ProgressView().controlSize(.small)
+                Text("Uploading…")
+            case .transcribing:
+                ProgressView().controlSize(.small)
+                Text("Transcribing…")
+            case .retrying:
+                Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
+                Text("Retrying…")
+            case .failed(let message, _):
+                Text(message).lineLimit(2).foregroundStyle(.secondary)
+                Button("Retry") { recorder.retryUpload(upload.id, tab: tab) }
+            }
+            if recorder.pendingUploads.count > 1 {
+                Text("+\(recorder.pendingUploads.count - 1)").monospacedDigit()
+            }
+            Button("Discard", role: .destructive) { recorder.discardUpload(upload.id, tab: tab) }
+        }
+        .font(.caption.weight(.medium)).padding(.horizontal, 14).frame(minHeight: 40)
+        .background(.regularMaterial, in: Capsule()).padding(.horizontal, 8)
+        .accessibilityIdentifier("voice.upload")
+    }
+
     private struct Warmup: Equatable {
         let agent: String?
         let online: Bool
@@ -177,6 +211,20 @@ final class PaneRecorder {
     private var timer: Task<Void, Never>?
     private var capture: UUID?
     private var source: Task<ThyraVoice.Samples, any Error>?
+    private var recordingLocally = false
+    @ObservationIgnored private var stopping: Task<Void, Never>?
+
+    struct PendingUpload: Identifiable {
+        enum State {
+            case queued, uploading, transcribing, retrying, failed(String, recoverable: Bool)
+        }
+        let id = UUID()
+        let pcm: Data
+        let forDraft: Bool
+        var state = State.queued
+    }
+    private(set) var pendingUploads: [PendingUpload] = []
+    @ObservationIgnored private var uploadTask: Task<Void, Never>?
 
     init(settings: SettingsStore? = nil, microphone: VoiceCapture = .shared) {
         self.settings = settings
@@ -220,15 +268,32 @@ final class PaneRecorder {
         switch phase {
         case .idle: "Off"
         case .starting: "Starting microphone..."
-        case .recording: mode == .dictate ? "Dictating to pane" : "Host microphone on"
+        case .recording: recordingLocally ? "Recording locally" : (mode == .dictate ? "Dictating to pane" : "Host microphone on")
         case .tail, .releasing: "Finishing..."
         case .transcribing: "Transcribing..."
         }
     }
 
+    private func usesFastUpload(_ tab: OpenTerminal) -> Bool {
+        switch settings?.value.voiceInputMode ?? .automatic {
+        case .fastUpload: true
+        case .liveStream: false
+        case .automatic: tab.slowLink
+        }
+    }
+
+    func canToggle(_ tab: OpenTerminal) -> Bool {
+        guard !tab.ended else { return false }
+        switch phase {
+        case .idle: return tab.status == nil || usesFastUpload(tab)
+        case .starting, .recording: return true
+        default: return false
+        }
+    }
+
     func warm(_ tab: OpenTerminal) async {
         await microphone.warm()
-        guard let pane = tab.session.backend as? ThyraSession else { return }
+        guard !usesFastUpload(tab), let pane = tab.session.backend as? ThyraSession else { return }
         let agent = tab.voiceAgent
         let warm = MicTrace(session: pane.id)
         guard let voice = try? await pane.voice().tracing(warm.mark), let route = try? await voice.mode(agent: agent),
@@ -245,7 +310,10 @@ final class PaneRecorder {
         switch hold.handle(event, dictate: mode == .dictate) {
         case .start: start(pane, tab: tab)
         case .cancel: trace?.mark("mic.cancel"); cancel()
-        case .sendTail: trace?.mark("mic.release"); schedule(.tailSent, after: VoiceHold.tail, tab: tab)
+        case .sendTail:
+            trace?.mark("mic.release")
+            if recordingLocally { finishLocalCapture() }
+            else { schedule(.tailSent, after: VoiceHold.tail, tab: tab) }
         case .releaseKey, .close, .transcribe: break // The pump waits for buffered audio.
         case nil: break
         }
@@ -273,13 +341,16 @@ final class PaneRecorder {
         let choice = settings?.value.microphone ?? .automatic
         let capture = UUID()
         self.capture = capture
-        let source = Task.detached(priority: .userInitiated) { [self] in
+        recordingLocally = usesFastUpload(tab)
+        let forDraft = tab.isComposerVisible
+        let source = Task.detached(priority: .userInitiated) { [self, stopping] in
             if !granted {
                 guard await AVAudioApplication.requestRecordPermission() else {
                     trace.mark("mic.permission.denied")
                     throw SettingsFailure.invalid("Allow microphone access in Settings to use the host microphone.")
                 }
             }
+            await stopping?.value
             try Task.checkCancellation()
             trace.mark("mic.permission.granted")
             let samples: ThyraVoice.Samples
@@ -306,6 +377,26 @@ final class PaneRecorder {
             return samples
         }
         self.source = source
+        if recordingLocally {
+            operation = Task { [self] in
+                do {
+                    let samples = try await source.value
+                    try Task.checkCancellation()
+                    if self.capture == capture { handle(.ready, tab: tab) }
+                    let pcm = try await FastVoicePCM.collect(samples)
+                    try Task.checkCancellation()
+                    if self.capture == capture { finishLocalCapture() } // Five-minute cap.
+                    guard !pcm.isEmpty else { return }
+                    pendingUploads.append(PendingUpload(pcm: pcm, forDraft: forDraft))
+                    drainUploads(tab)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if self.capture == capture { cancel() }
+                    self.error = error.localizedDescription
+                }
+            }
+            return
+        }
         operation = Task { [self] in
             defer { if !Task.isCancelled { cancel() } }
             do {
@@ -339,10 +430,12 @@ final class PaneRecorder {
                     }
                 })
                 try Task.checkCancellation()
-                if let transcript, phase == .transcribing, !tab.ended, tab.status == nil {
-                    let text = transcript.components(separatedBy: .controlCharacters).joined(separator: " ")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty { await pane.pastePreservingDisplay(text) }
+                if let transcript, phase == .transcribing, !tab.ended {
+                    let text = Self.clean(transcript)
+                    if !text.isEmpty {
+                        if forDraft || tab.isComposerVisible { appendToDraft(text, tab: tab) }
+                        else { await pane.pastePreservingDisplay(text) }
+                    }
                 }
             } catch {
                 if !Task.isCancelled {
@@ -351,6 +444,104 @@ final class PaneRecorder {
                 }
             }
         }
+    }
+
+    // Release the control and the audio device now. The consumer still owns
+    // this take's sample stream and drains its final buffers independently.
+    private func finishLocalCapture() {
+        operation = nil
+        source = nil
+        endCapture(released: true)
+        cancel()
+    }
+
+    private static func clean(_ transcript: String) -> String {
+        transcript.components(separatedBy: .controlCharacters).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func appendToDraft(_ text: String, tab: OpenTerminal) {
+        if tab.composerDraft.last?.isWhitespace == false { tab.composerDraft += " " }
+        tab.composerDraft += text
+    }
+
+    // One request at a time keeps successive takes in spoken order. The PCM
+    // stays on the pane until a transcript has a new owner or the user discards it.
+    private func drainUploads(_ tab: OpenTerminal) {
+        guard uploadTask == nil, let item = pendingUploads.first, case .queued = item.state,
+              let pane = tab.session.backend as? ThyraSession else { return }
+        uploadTask = Task { [weak self, weak tab] in
+            let delays: [Duration] = [.seconds(1), .seconds(3), .seconds(6)]
+            for attempt in 0...delays.count {
+                guard !Task.isCancelled, self?.pendingUploads.first?.id == item.id else { return }
+                do {
+                    self?.pendingUploads[0].state = .uploading
+                    let voice = try await pane.voice()
+                    try Task.checkCancellation()
+                    self?.pendingUploads[0].state = .transcribing
+                    let transcript = try await voice.uploadAudio(pcm: item.pcm)
+                    try Task.checkCancellation()
+                    guard let self, let tab, self.pendingUploads.first?.id == item.id else { return }
+                    let text = Self.clean(transcript)
+                    guard !text.isEmpty else { throw SettingsFailure.invalid("No speech recognized.") }
+                    if item.forDraft || tab.isComposerVisible {
+                        appendToDraft(text, tab: tab)
+                    } else {
+                        tab.outbox.enqueue(text)
+                    }
+                    pendingUploads.removeFirst()
+                    uploadTask = nil
+                    drainUploads(tab)
+                    return
+                } catch {
+                    guard !Task.isCancelled, self?.pendingUploads.first?.id == item.id else { return }
+                    let recoverable = Self.recoverable(error)
+                    guard recoverable, attempt < delays.count else {
+                        self?.pendingUploads[0].state = .failed(error.localizedDescription, recoverable: recoverable)
+                        self?.uploadTask = nil
+                        return
+                    }
+                    self?.pendingUploads[0].state = .retrying
+                    do { try await Task.sleep(for: delays[attempt]) } catch { return }
+                }
+            }
+        }
+    }
+
+    private static func recoverable(_ error: any Error) -> Bool {
+        if let failure = error as? ThyraClient.Failure {
+            return failure == .disconnected || failure == .timedOut
+        }
+        guard let network = error as? URLError else { return false }
+        switch network.code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+             .dnsLookupFailed, .notConnectedToInternet, .dataNotAllowed: return true
+        default: return false
+        }
+    }
+
+    func connectionRecovered(tab: OpenTerminal) {
+        guard let item = pendingUploads.first else { return }
+        switch item.state {
+        case .failed(_, true), .retrying: retryUpload(item.id, tab: tab)
+        default: break
+        }
+    }
+
+    func retryUpload(_ id: UUID, tab: OpenTerminal) {
+        guard pendingUploads.first?.id == id else { return }
+        uploadTask?.cancel()
+        uploadTask = nil
+        pendingUploads[0].state = .queued
+        drainUploads(tab)
+    }
+
+    func discardUpload(_ id: UUID, tab: OpenTerminal) {
+        guard pendingUploads.first?.id == id else { return }
+        uploadTask?.cancel()
+        uploadTask = nil
+        pendingUploads.removeFirst()
+        drainUploads(tab)
     }
 
     private func holdKey(_ voice: ThyraVoice, trace: MicTrace) async throws {
@@ -385,13 +576,13 @@ final class PaneRecorder {
     private func endCapture(released: Bool = false) {
         guard let capture else { return }
         self.capture = nil
-        Task { [microphone] in await microphone.stop(id: capture, released: released) }
+        stopping = Task { [microphone] in await microphone.stop(id: capture, released: released) }
     }
 
     func disconnect() {
         mode = nil
         preparedAgent = nil
-        cancel()
+        if !recordingLocally { cancel() }
     }
 
     func cancel() {
@@ -407,7 +598,29 @@ final class PaneRecorder {
         endCapture()
         source?.cancel()
         source = nil
+        recordingLocally = false
         hold = VoiceHold()
         level = 0
+    }
+
+    isolated deinit { uploadTask?.cancel() }
+}
+
+/// VoiceCapture has already resampled to mono 16 kHz. Match the bridge's
+/// signed little-endian rounding and leave trimming and compression to ThyraKit.
+enum FastVoicePCM {
+    @concurrent static func collect(_ samples: ThyraVoice.Samples) async throws -> Data {
+        let limit = 300 * 16_000 * 2
+        var pcm = Data()
+        for try await block in samples {
+            try Task.checkCancellation()
+            let values = block.prefix((limit - pcm.count) / 2).map { sample in
+                let value = max(-1, min(1, Double(sample.isNaN ? 0 : sample)))
+                return Int16(floor(value * (value < 0 ? 32768 : 32767) + 0.5)).littleEndian
+            }
+            values.withUnsafeBytes { pcm.append(contentsOf: $0) }
+            if pcm.count == limit { break }
+        }
+        return pcm
     }
 }

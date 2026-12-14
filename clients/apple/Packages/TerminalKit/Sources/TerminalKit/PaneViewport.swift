@@ -135,6 +135,9 @@ final class PaneViewport: UIScrollView {
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
         guard let requested else { return }
+        // A pan or scale changes the prompt's controller-space rectangle
+        // without necessarily causing terminal damage.
+        defer { grid.host?.scheduleScreenSummary() }
         var size = canvasSize()
         // The composited layer can be small while its backing texture is
         // enormous. Bound the drawable even at maximum pinch on a 3x phone.

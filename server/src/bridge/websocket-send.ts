@@ -26,7 +26,7 @@ const heldPayloads = new WeakMap<WebSocketSendTarget, Map<string, string>>();
 interface WebSocketSendTarget {
   close(code?: number, reason?: string): void;
   getBufferedAmount(): number;
-  send(payload: string, compress?: boolean): number;
+  send(payload: string | Uint8Array, compress?: boolean): number;
 }
 
 interface WebSocketSendOptions {
@@ -122,7 +122,7 @@ function reachesCompressionMin(payload: string): boolean {
 
 export function sendWebSocketMessage(
   ws: WebSocketSendTarget,
-  payload: string,
+  payload: string | Uint8Array,
   {
     cleanup,
     coalesceKey,
@@ -134,7 +134,7 @@ export function sendWebSocketMessage(
   }: WebSocketSendOptions,
 ): boolean {
   const sendContext = { cleanup, context, warn };
-  if (coalesceKey !== undefined) {
+  if (coalesceKey !== undefined && typeof payload === "string") {
     const held = heldPayloads.get(ws);
     if (ws.getBufferedAmount() > WS_COALESCE_LIMIT_BYTES) {
       if (held) held.set(coalesceKey, payload);
@@ -148,7 +148,10 @@ export function sendWebSocketMessage(
 
     const result = ws.send(
       payload,
-      !WS_UNCOMPRESSED_CONTEXTS.has(context) && reachesCompressionMin(payload),
+      // Binary frames are sequenced and already adaptively compressed.
+      typeof payload === "string" &&
+        !WS_UNCOMPRESSED_CONTEXTS.has(context) &&
+        reachesCompressionMin(payload),
     );
     if (result === 0) {
       cleanup();

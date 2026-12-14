@@ -10,6 +10,7 @@ struct TerminalDetail: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var height
     @State private var keyboardVisible = false
+    @State private var reader: OpenTerminal?
 
     private var fullScreenTyping: Bool {
         UIDevice.current.userInterfaceIdiom == .phone && height == .compact && keyboardVisible
@@ -74,6 +75,13 @@ struct TerminalDetail: View {
                 .navigationTitle("Terminal")
                 .navigationBarTitleDisplayMode(.inline)
             }
+        }
+        .sheet(item: $reader) { TerminalMarkdownSheet(tab: $0) }
+        .onChange(of: model.settings.value.lowBandwidthMode) {
+            for tab in model.tabs { tab.updateBandwidthMode() }
+        }
+        .onChange(of: model.settings.value.promptComposer) {
+            for tab in model.tabs { tab.composerOpen = nil }
         }
     }
 
@@ -142,6 +150,12 @@ struct TerminalDetail: View {
                     model.panel = .conversation(server, pane.paneID)
                 }
             }
+            if current.composerMode != .off && !current.ended {
+                Button(current.isComposerVisible ? "Close Composer" : "Open Composer", systemImage: "square.and.pencil") {
+                    current.composerOpen = !current.isComposerVisible
+                }
+            }
+            Button("Read Output as Markdown", systemImage: "doc.richtext") { reader = current }
             PaneModeActions(model: model, tab: current)
             Button("New Session", systemImage: "plus") { model.panel = .picker }
             Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
@@ -244,32 +258,73 @@ private struct TerminalPage: View {
     @State private var bannerHeight: CGFloat = 0
 
     var body: some View {
-        PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
-                          inputSuspended: model.overview)
-            .accessibilityIdentifier("terminal.surface")
-            .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
-            .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
-            .accessibilityAction(named: "Connections") { model.perform("home") }
-            .overlay(alignment: .top) {
-                if tab.session.backend is ThyraSession {
-                    VStack(spacing: 4) {
-                        VoiceIndicator(tab: tab).id(tab.id)
-                        if !tab.controlsPane && !tab.awaitingControl && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
-                            HStack(spacing: 10) {
-                                Text("Viewing")
-                                    .font(.caption).fixedSize(horizontal: false, vertical: true)
-                                Button("Take control") { tab.chooseMode(.control) }
-                                    .font(.subheadline.weight(.semibold))
-                                    .accessibilityIdentifier("pane.takeControl")
-                            }
-                            .padding(.horizontal, 14).frame(minHeight: 44)
-                            .background(.regularMaterial, in: Capsule())
-                            .padding(.horizontal, 8)
-                        }
+        VStack(spacing: 0) {
+            PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
+                              inputSuspended: model.overview)
+                .accessibilityIdentifier("terminal.surface")
+                .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
+                .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
+                .accessibilityAction(named: "Connections") { model.perform("home") }
+                .overlay(alignment: .top) { overlays }
+                .overlay(alignment: .bottomTrailing) { ComposerLauncher(tab: tab) }
+            AgentPromptComposer(tab: tab).id(tab.id).layoutPriority(1)
+        }
+    }
+
+    private var overlays: some View {
+        VStack(spacing: 4) {
+            LinkQualityPill(tab: tab)
+            if tab.session.backend is ThyraSession {
+                VoiceIndicator(tab: tab).id(tab.id)
+                if !tab.controlsPane && !tab.awaitingControl && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
+                    HStack(spacing: 10) {
+                        Text("Viewing")
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Button("Take control") { tab.chooseMode(.control) }
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityIdentifier("pane.takeControl")
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+                    .padding(.horizontal, 14).frame(minHeight: 44)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.horizontal, 8)
                 }
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
+    }
+}
+
+private struct LinkQualityPill: View {
+    let tab: OpenTerminal
+
+    var body: some View {
+        let quality = tab.linkQuality
+        let pending = tab.outbox.pendingCount
+        let warning = quality.tier == .degraded || quality.tier == .poor || quality.tier == .offline
+        if warning || quality.chunkProgress != nil || pending > 0 {
+            HStack(spacing: 8) {
+                if warning {
+                    HStack(spacing: 4) {
+                        Image(systemName: quality.tier == .offline ? "wifi.slash" : "wifi.exclamationmark")
+                            .foregroundStyle(quality.tier == .degraded ? Color.orange : .red)
+                        switch quality.tier {
+                        case .degraded: Text("Degraded")
+                        case .poor: Text("Poor")
+                        case .offline: Text(quality.reconnecting ? "Reconnecting" : "Offline")
+                        case .excellent, .good: EmptyView()
+                        }
+                        if quality.connected, let rtt = quality.rttMs { Text("\(rtt) ms") }
+                    }
+                }
+                if let chunk = quality.chunkProgress { Text("Chunk \(chunk.received)/\(chunk.total)") }
+                if pending > 0 { Text("\(pending) queued") }
+            }
+            .font(.caption.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(.regularMaterial, in: Capsule())
+            .allowsHitTesting(false).accessibilityElement(children: .combine)
+            .accessibilityIdentifier("terminal.linkQuality")
+        }
     }
 }
 
@@ -347,6 +402,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
             onEvent: { [weak tab] event in tab?.receive(event) })
         surface.accessoryKeys = model.settings.value.accessoryKeys
+        surface.predictiveEchoMode = model.settings.value.predictiveEcho
+        surface.measuredLinkRTTMs = tab.linkQuality.rttMs
         surface.onOpenURL = { [weak tab, weak model] url in
             if let tab { model?.openTerminalLink(url, in: tab) }
         }
@@ -369,6 +426,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         controller.onFocusChange = { [id = tab.session.id] focused in
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
+        controller.onScreenSummaryChange = { [weak tab] summary in tab?.screenSummary = summary }
         controller.inputSuspended = inputSuspended
         controller.onCancelSuspension = { [weak model] in model?.navigation.dismissOverview() }
         surface.configure(controller)
@@ -392,7 +450,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
             }
             controller.toggleMicrophone = { [weak tab] in
-                if let tab, !tab.ended, tab.status == nil { tab.recorder.handle(.toggle, tab: tab) }
+                if let tab, tab.recorder.canToggle(tab) { tab.recorder.handle(.toggle, tab: tab) }
             }
         }
         return controller

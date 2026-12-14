@@ -94,7 +94,7 @@ private struct ConversationRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let text = item.text {
-                Text(text).textSelection(.enabled)
+                MarkdownView(text).equatable()
                     .foregroundStyle(item.type == "thinking" ? .secondary : .primary)
                     .padding(item.type == "user" ? 12 : 0)
                     .background(item.type == "user" ? Color.terminalAccent.opacity(0.12) : .clear, in: .rect(cornerRadius: 16))

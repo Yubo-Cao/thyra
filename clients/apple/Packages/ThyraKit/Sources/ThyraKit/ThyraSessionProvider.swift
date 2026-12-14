@@ -148,10 +148,12 @@ public final class ThyraWorkspaceModel {
         let updates = await connection.subscribe(id, frames: false)
         guard subscription == id else { await connection.unsubscribe(id); return }
         // The bridge forwards a subset of Herdr events. In particular a pane label can
-        // change without a push. Match the Windows sidebar's reconciliation interval.
-        reconciliation = Task { [weak self] in
+        // change without a push. Defer background reads on congested links.
+        reconciliation = Task { [weak self, connection] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                let tier = await connection.linkQuality().tier
+                let delay: Duration = tier == .degraded || tier == .poor ? .seconds(45) : .seconds(15)
+                do { try await Task.sleep(for: delay) } catch { return }
                 self?.scheduleRefresh(immediate: true)
             }
         }
@@ -159,7 +161,7 @@ public final class ThyraWorkspaceModel {
             for await update in updates {
                 guard let self, subscription == id else { return }
                 switch update {
-                case .display: break
+                case .display, .quality, .binary, .invalidFrame: break
                 case .ready(let scope, _):
                     if context != scope {
                         context = scope
@@ -260,7 +262,15 @@ public final class ThyraWorkspaceModel {
             guard !Task.isCancelled, context == scope else { return }
             scheduled = nil
             do { try await reload(in: scope) }
-            catch { if context == scope { failed(error) } }
+            catch {
+                guard context == scope else { return }
+                if state == .connected, !workspaceRows.isEmpty,
+                   (error as? ThyraClient.Failure) == .timedOut || (error as? URLError)?.code == .timedOut {
+                    lastError = BridgeDiagnostics.report(error, operation: "workspace reconciliation")
+                    return
+                }
+                failed(error)
+            }
         }
     }
 

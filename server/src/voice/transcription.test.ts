@@ -2,11 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync, gzipSync } from "node:zlib";
+import { encodeThyraAdpcm } from "./adpcm";
 import {
   assertVoiceWav,
   cleanTranscript,
   createVoiceHandlers,
   transcribeVoice,
+  VOICE_MAX_BYTES,
   voiceProviderFromEnv,
   voiceProvidersFromEnv,
 } from "./transcription";
@@ -307,12 +310,136 @@ describe("voice HTTP handlers", () => {
     const status = await on.status().json();
     expect(status).toEqual({
       available: true,
+      encodings: ["wav", "adpcm", "m4a"],
+      gzip: true,
       provider: "ElevenLabs",
       fallbacks: ["Fun-ASR"],
       cleanup: { available: true, model: "m" },
     });
     expect(JSON.stringify(status)).not.toContain("secret");
   });
+
+  const upload = (body: Uint8Array, type: string, encoding = "identity") =>
+    new Request("http://local/api/voice/transcribe", {
+      method: "POST",
+      body: new Uint8Array(body),
+      headers: { "Content-Type": type, "Content-Encoding": encoding },
+    });
+
+  test("gzip and deflate are bounded and decoded before ADPCM/WAV validation", async () => {
+    const seen: Uint8Array[] = [];
+    const handlers = createVoiceHandlers({
+      providers: () => [{ kind: "command", label: "local", argv: [] }],
+      transcribe: async (_, data) => {
+        assertVoiceWav(data);
+        seen.push(data);
+        return "ok";
+      },
+    });
+    const data = encodeThyraAdpcm(new Int16Array(3200));
+    expect(
+      (
+        await handlers.transcribe(
+          upload(gzipSync(data), "audio/x-thyra-adpcm;version=1", "gzip"),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await handlers.transcribe(
+          upload(deflateSync(wav()), "audio/wav", "deflate"),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await handlers.transcribe(
+          upload(Bun.deflateSync(wav()), "audio/wav", "deflate"),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (await handlers.transcribe(upload(data, "audio/wav", "gzip"))).status,
+    ).toBe(400);
+    expect(
+      (
+        await handlers.transcribe(
+          upload(data.slice(0, 17), "audio/x-thyra-adpcm"),
+        )
+      ).status,
+    ).toBe(400);
+    const huge = new Uint8Array(VOICE_MAX_BYTES + 1);
+    expect(
+      (await handlers.transcribe(upload(gzipSync(huge), "audio/mp4", "gzip")))
+        .status,
+    ).toBe(413);
+    expect((await handlers.transcribe(upload(huge, "audio/mp4"))).status).toBe(
+      413,
+    );
+    expect(seen.map((d) => d.length)).toEqual([
+      44 + 6400,
+      44 + 3200,
+      44 + 3200,
+    ]);
+  });
+
+  test("cloud providers receive the original encoded bytes as segment.m4a", async () => {
+    const audio = Uint8Array.of(12, 22, 32, 42);
+    const forms: FormData[] = [];
+    const fetchMock = (async (_url: string, init: RequestInit) => {
+      forms.push(init.body as FormData);
+      return Response.json({ text: "ok" });
+    }) as typeof fetch;
+    for (const provider of voiceProvidersFromEnv({
+      ELEVENLABS_API_KEY: "e",
+      THYRA_VOICE_API_KEY: "o",
+    })) {
+      const handlers = createVoiceHandlers({
+        providers: () => [provider],
+        transcribe: (p, body, _, __, format) =>
+          transcribeVoice(p, body, fetchMock, [], format),
+      });
+      for (const type of ["audio/mp4", "audio/m4a", "audio/aac; codecs=aac"]) {
+        expect((await handlers.transcribe(upload(audio, type))).status).toBe(
+          200,
+        );
+        const file = forms.at(-1)!.get("file") as File;
+        expect(file.name).toBe("segment.m4a");
+        expect(file.type).toBe("audio/mp4");
+        expect(new Uint8Array(await file.arrayBuffer())).toEqual(audio);
+      }
+    }
+    expect(forms.length).toBe(6);
+  });
+
+  test.skipIf(!Bun.which("ffmpeg"))(
+    "command provider receives canonical WAV for encoded AAC",
+    async () => {
+      const { stdout, exitCode } = Bun.spawnSync([
+        "ffmpeg",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=d=0.1",
+        "-f",
+        "adts",
+        "-acodec",
+        "aac",
+        "pipe:1",
+      ]);
+      expect(exitCode).toBe(0);
+      const handlers = createVoiceHandlers({
+        providers: () => [{ kind: "command", label: "local", argv: [] }],
+        transcribe: async (_, data) => {
+          assertVoiceWav(data);
+          return "decoded";
+        },
+      });
+      expect(
+        await (await handlers.transcribe(upload(stdout, "audio/aac"))).json(),
+      ).toEqual({ text: "decoded", provider: "local" });
+    },
+  );
 
   test("reject unconfigured servers and invalid audio", async () => {
     const off = createVoiceHandlers({ providers: () => [] });

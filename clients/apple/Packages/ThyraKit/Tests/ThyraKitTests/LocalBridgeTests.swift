@@ -161,6 +161,8 @@ extension LocalBridgeTests {
                 for await update in frames {
                     if case .push(.frameMessage(let message)) = update,
                        message.terminal.width == width, (message.terminal.follow == true) == following { return }
+                    if case .binary(_, let frame) = update,
+                       frame.width == width, frame.follow == following { return }
                 }
                 throw ThyraClient.Failure.disconnected
             }

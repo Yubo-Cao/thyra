@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
+import type { FrameData } from "./frame-codec";
+import { frameToAnsiParts } from "./frame-to-ansi";
 import {
   TerminalGraphicsStore,
   type TerminalGraphics,
@@ -8,6 +10,7 @@ import {
   FRAME_STREAM_MAX_INFLIGHT,
   FRAME_STREAM_MAX_MIN_INTERVAL_MS,
   TerminalFrameStream,
+  adaptiveLimits,
   frameIntervalFromParams,
 } from "./terminal-frame-stream";
 
@@ -28,6 +31,152 @@ afterEach(() => {
 });
 
 describe("TerminalFrameStream", () => {
+  test("ANSI retains complete screens for reconnect, and confirms an unchanged one", () => {
+    const { frames, sent } = stream();
+    frames.configure({ encoding: "ansi" });
+    const content = parts(["abc", "def", "ghi"]);
+    frames.offer(content, meta);
+    const seq = sent[0].frame_seq as number;
+    frames.ack(seq);
+    const base = frames.bases().find((b) => b.seq === seq)!;
+    expect(base.parts).toEqual(content);
+    frames.discardViewport();
+    frames.resume(base);
+    frames.offer(content, meta);
+    expect(sent[1]).toMatchObject({ base_seq: seq, bytes: "" });
+    frames.dispose();
+  });
+
+  test("adaptive pacing respects the user's floor, shrinks inflight and extends ack timeout", () => {
+    expect(adaptiveLimits(0, 5)).toEqual({
+      maxInflight: 4,
+      maxInflightBytes: 16384,
+      minIntervalMs: 5,
+      ackTimeoutMs: 10000,
+    });
+    expect(adaptiveLimits(180, 5)).toMatchObject({
+      maxInflight: 2,
+      maxInflightBytes: 8192,
+      minIntervalMs: 50,
+    });
+    expect(adaptiveLimits(320, 5)).toMatchObject({
+      maxInflight: 1,
+      maxInflightBytes: 4096,
+      minIntervalMs: 100,
+    });
+    expect(adaptiveLimits(900, 5)).toMatchObject({
+      maxInflight: 1,
+      maxInflightBytes: 2048,
+      minIntervalMs: 160,
+    });
+    expect(adaptiveLimits(7000, 300)).toMatchObject({
+      minIntervalMs: 300,
+      ackTimeoutMs: 30000,
+    });
+    jest.useFakeTimers();
+    const { frames, sent } = stream();
+    try {
+      frames.configure({ adaptive: true });
+      frames.offer(parts(["a", "b", "c"]), meta);
+      jest.advanceTimersByTime(2500);
+      frames.ack(sent[0].frame_seq as number);
+      frames.offer(parts(["d", "b", "c"]), meta);
+      frames.offer(parts(["e", "b", "c"]), meta);
+      jest.advanceTimersByTime(14999);
+      expect(sent).toHaveLength(2);
+      jest.advanceTimersByTime(1);
+      expect(sent[2]).toMatchObject({ changed: [[0, "e"]] });
+    } finally {
+      frames.dispose();
+    }
+  });
+
+  test("input boost skips one coalescing wait, expires, and never bypasses the inflight limit", () => {
+    jest.useFakeTimers();
+    const { frames, sent } = stream();
+    const update = (s: string) => frames.offer(parts([s, "b", "c"]), meta);
+    const ack = () => frames.ack(sent.at(-1)!.frame_seq as number);
+    try {
+      frames.configure({ adaptive: true, minIntervalMs: 1000 });
+      update("0");
+      jest.advanceTimersByTime(600);
+      ack();
+      frames.noteInput();
+      update("1");
+      expect(sent.length).toBe(2);
+      frames.noteInput();
+      update("2");
+      expect(sent.length).toBe(2);
+      ack();
+      expect(sent.length).toBe(3);
+      ack();
+      update("3");
+      expect(sent.length).toBe(3);
+      jest.advanceTimersByTime(1000);
+      expect(sent.length).toBe(4);
+      ack();
+      frames.noteInput();
+      jest.advanceTimersByTime(950);
+      update("4");
+      expect(sent.length).toBe(4);
+      jest.advanceTimersByTime(50);
+      expect(sent.length).toBe(5);
+    } finally {
+      frames.dispose();
+    }
+  });
+
+  test("spinner coalescing is bounded, cursor movement and input preempt it", () => {
+    jest.useFakeTimers();
+    const { frames, sent } = stream();
+    function offer(symbol: string, x = 1) {
+      const frame: FrameData = {
+        width: 4,
+        height: 3,
+        cursor: { x, y: 2, shape: 1, visible: true },
+        hyperlinks: [],
+        cells: Array.from({ length: 12 }, (_, i) => ({
+          symbol: i ? " " : symbol,
+          fg: 0,
+          bg: 0,
+          skip: false,
+          modifier: 0,
+          hyperlink: null,
+        })),
+      };
+      frames.offer(frameToAnsiParts(frame), meta, frame);
+    }
+    const ack = () => frames.ack(sent.at(-1)!.frame_seq as number);
+    try {
+      frames.configure({ adaptive: true, deltaV2: true });
+      offer("⠋");
+      jest.advanceTimersByTime(600);
+      ack();
+      offer("⠙");
+      jest.advanceTimersByTime(200);
+      offer("⠹");
+      jest.advanceTimersByTime(159);
+      expect(sent).toHaveLength(1);
+      jest.advanceTimersByTime(1);
+      expect(sent).toHaveLength(2);
+      expect(
+        Buffer.from(sent[1].bytes as string, "base64").toString(),
+      ).toContain("⠹");
+      jest.advanceTimersByTime(500);
+      ack();
+      offer("⠸");
+      expect(sent).toHaveLength(2);
+      offer("⠸", 2);
+      expect(sent).toHaveLength(3);
+      ack();
+      frames.noteInput();
+      offer("x", 2);
+      expect(sent).toHaveLength(4);
+    } finally {
+      frames.dispose();
+    }
+  });
+
   test("resume confirms an unchanged screen and repaints after a resize", () => {
     const base = { seq: 123, width: 4, parts: parts(["a", "b", "c"]) };
     const { frames, sent } = stream();

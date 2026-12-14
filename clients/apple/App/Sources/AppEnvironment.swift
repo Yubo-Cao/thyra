@@ -58,6 +58,21 @@ final class OpenTerminal: Identifiable {
     var presented: Bool { presenter != nil }
     @ObservationIgnored private var presentationRevision = 0
     let recorder: PaneRecorder
+    let outbox: CommandOutbox
+    private let settings: SettingsStore?
+    var linkQuality: LinkQuality = .initial
+    // Only prompt availability affects layout. Keep the full snapshot for the
+    // reader without invalidating SwiftUI for every line of streaming output.
+    @ObservationIgnored var screenSummary: TerminalScreenSummary? {
+        didSet {
+            let available = screenSummary?.promptBox.map { $0.isEmpty && !$0.selectionActive } ?? false
+            if promptAvailable != available { promptAvailable = available }
+        }
+    }
+    private(set) var promptAvailable = false
+    var composerDraft = ""
+    var composerOpen: Bool?
+    var composerEditing = false
     var voiceAgent: String?
     var agent: String?
     @ObservationIgnored var binding: PaneBinding?
@@ -65,18 +80,31 @@ final class OpenTerminal: Identifiable {
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
-         recorder: PaneRecorder = PaneRecorder(), restored: Bool = false) {
-        self.recorder = recorder
+         settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false) {
+        self.settings = settings ?? recorder?.settings
+        self.recorder = recorder ?? PaneRecorder(settings: settings)
         self.paneMode = paneMode
         self.id = id
-        session = WindowSession(backend, restored: restored)
+        let window = WindowSession(backend, restored: restored)
+        session = window
+        outbox = CommandOutbox { entry in try await window.deliver(entry) }
         title = backend.descriptor.title
         // The local shell has no connection handshake or ready status event.
         status = backend.descriptor.kind == .local ? nil : "Connecting"
         if let pane = backend as? ThyraSession {
             binding = PaneBinding(session: session, onEvent: { [weak self] in self?.receive($0) },
                                   requestRepaint: { Task { await pane.requestRepaint() } })
+            updateBandwidthMode()
             Task { [weak self] in
+                await pane.setLinkQualityHandler { [weak self] quality in
+                    guard let self else { return }
+                    let recovered = !linkQuality.connected && quality.connected
+                    linkQuality = quality
+                    if recovered {
+                        outbox.connectionRecovered()
+                        self.recorder.connectionRecovered(tab: self)
+                    }
+                }
                 await pane.setVoiceAgentHandler { [weak self] agent in self?.voiceAgent = agent }
                 await pane.setFrameSizeHandler { [weak self] size in
                     self?.remotePaneSize = size
@@ -90,6 +118,35 @@ final class OpenTerminal: Identifiable {
                 }
             }
         }
+    }
+
+    func updateBandwidthMode() {
+        guard let pane = session.backend as? ThyraSession else { return }
+        let enabled = settings?.value.lowBandwidthMode ?? false
+        Task { await pane.setLowBandwidthMode(enabled) }
+    }
+
+    var slowLink: Bool {
+        linkQuality.tier == .degraded || linkQuality.tier == .poor || (linkQuality.rttMs ?? 0) >= 150
+            || settings?.value.lowBandwidthMode == true
+    }
+
+    var composerMode: PromptComposerMode { settings?.value.promptComposer ?? .automatic }
+
+    var isComposerVisible: Bool {
+        guard !ended, composerMode != .off else { return false }
+        if let composerOpen { return composerOpen }
+        // A repaint, keyboard resize or RTT fluctuation must not dismiss an active IME.
+        if composerEditing { return true }
+        return composerMode == .automatic && promptAvailable && (UIDevice.current.userInterfaceIdiom == .phone || slowLink)
+    }
+
+    func submitDraft() {
+        let text = composerDraft
+        guard !ended, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let hasNewlines = text.contains(where: \.isNewline)
+        outbox.enqueue(text, kind: hasNewlines ? .paste : .textLine)
+        composerDraft = ""
     }
 
     // During a window transfer UIKit can dismantle the old host after
@@ -134,7 +191,10 @@ final class OpenTerminal: Identifiable {
         }
         switch event {
         case .title(let text): if !text.isEmpty { title = text }
-        case .status(let text): status = text
+        case .status(let text):
+            status = text
+            // A parked pane can reattach without a socket transition.
+            if text == nil { outbox.connectionRecovered() }
         case .output: if status == "Connecting" { status = nil }
         case .agentState(let text): agent = text
         case .exited(let code, let reason):
@@ -195,6 +255,25 @@ actor WindowSession: TerminalSession {
     func send(_ data: Data) async {
         guard !closed else { return }
         await backend.send(data)
+    }
+    func deliver(_ entry: OutboxEntry) async throws {
+        guard !closed else { throw CancellationError() }
+        if let pane = backend as? ThyraSession, entry.kind != .rawData {
+            try await pane.submitPrompt(entry.text, asPaste: entry.kind == .paste)
+            return
+        }
+        // SSH and LocalShell accept terminal bytes. Keep a multiline paste
+        // together, and submit it with one Return after the closing bracket.
+        if let startup { try await startup.value }
+        else if descriptor.kind == .ssh { throw ThyraClient.Failure.disconnected }
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        let input: String = switch entry.kind {
+        case .textLine: entry.text + "\r"
+        case .paste: "\u{1b}[200~" + entry.text + "\u{1b}[201~\r"
+        case .rawData: entry.text
+        }
+        await send(Data(input.utf8))
     }
     func send(key: TerminalKey) async {
         guard !closed else { return }
@@ -381,7 +460,7 @@ final class AppEnvironment {
         do {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
-                                   recorder: PaneRecorder(settings: settings), restored: !prepare)
+                                   settings: settings, restored: !prepare)
             tabs.append(tab)
             select(tab.id, prepare: prepare)
             panel = nil

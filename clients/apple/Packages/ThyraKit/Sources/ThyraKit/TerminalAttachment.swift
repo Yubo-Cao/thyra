@@ -15,15 +15,26 @@ extension ThyraConnection {
 
     @discardableResult
     func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, display: ThyraRPC.TerminalAttachParamsDisplay? = nil,
-                refreshForNewViewer: Bool = true) async throws -> Bool {
+                refreshForNewViewer: Bool = true, resumeSeq: Int? = nil, lowBandwidth: Bool = false,
+                theme: ThyraRPC.HostTheme? = nil) async throws -> Bool {
         guard try self.context() == context else { throw Failure.disconnected }
+        let caps = hello?.capabilities
         let intent = hello?.participant_id == nil ? nil : display
         if let intent {
             report(.init(intent == .take ? "display.take" : "display.join", "attach", size: size), to: viewer)
         }
-        let params = ThyraRPC.TerminalAttachParams(terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
-                                                   preserve_size: intent == nil, display: intent, frame_delta: true,
-                                                   encoding: hello?.capabilities.terminal_stream_ansi == true ? .ansi : nil)
+        let bundled = caps?.terminal_attach_host_theme == true ? theme : nil
+        let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
+        let params = ThyraRPC.TerminalAttachParams(
+            terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
+            preserve_size: intent == nil, display: intent, host_theme: bundled, frame_delta: true,
+            resume_seq: canResume && attachments[terminal] == nil ? resumeSeq : nil,
+            encoding: caps?.terminal_stream_ansi == true ? .ansi : nil,
+            delta_v2: caps?.terminal_stream_delta_v2 == true ? true : nil,
+            chunk_bytes: caps?.terminal_stream_chunked == true ? (lowBandwidth ? 1536 : 2048) : nil,
+            binary: caps?.terminal_binary_frames == true ? true : nil,
+            adaptive: caps?.terminal_stream_adaptive == true ? true : nil)
+        if let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
         func applyGrant(_ result: ThyraRPC.TerminalAttachResult, to state: PaneDisplay) -> Bool {
             guard let granted = result.controls_display, intent != nil else { return false }
             state.registered = true
@@ -38,7 +49,8 @@ extension ThyraConnection {
             if let retiring = existing.retiring {
                 await retiring.value
                 return try await attach(viewer: viewer, terminal: terminal, pane: pane, size: size,
-                                        context: context, display: display, refreshForNewViewer: refreshForNewViewer)
+                                        context: context, display: display, refreshForNewViewer: refreshForNewViewer,
+                                        resumeSeq: resumeSeq, lowBandwidth: lowBandwidth, theme: theme)
             }
             existing.viewers.insert(viewer)
             try await existing.attach.value
@@ -48,6 +60,7 @@ extension ThyraConnection {
             let state = existing.display
             var negotiated = false
             if intent == .take || (intent == .join && state.windows.isEmpty) {
+                if let bundled { rememberTheme(bundled, in: context) }
                 let result = try await call(.terminalAttach, params, as: ThyraRPC.TerminalAttachResult.self, in: context)
                 guard result.ok, attachments[terminal] === existing else { throw Failure.disconnected }
                 negotiated = applyGrant(result, to: state)
@@ -55,13 +68,14 @@ extension ThyraConnection {
                     state.windows.removeAll { $0 == viewer }
                     state.windows.append(viewer)
                 }
-            }
+            } else if let bundled { reportTheme(bundled, viewer: viewer, in: context) }
             routeFrames(for: viewer, to: terminal)
             if refreshForNewViewer { try await acknowledge(.init(resyncTerminalID: terminal), in: context) }
             return negotiated
         }
         routeFrames(for: viewer, to: terminal)
         let reply = try begin(.terminalAttach, params, in: context)
+        if let bundled { rememberTheme(bundled, in: context) }
         let ready = Task {
             let result = try await reply.value(ThyraRPC.TerminalAttachResult.self)
             guard result.ok, let current = attachments[terminal] else { throw Failure.unexpectedResponse }
@@ -75,6 +89,13 @@ extension ThyraConnection {
             _ = try? await updatePresence(pane, in: context)
         }
         return shared.display.registered
+    }
+
+    func setLowBandwidth(_ enabled: Bool, terminal: String, in scope: Context) async {
+        guard (try? context()) == scope, let caps = hello?.capabilities, caps.terminal_stream_chunked == true,
+              attachments[terminal] != nil else { return }
+        let params = ThyraRPC.TerminalStreamParams(chunk_bytes: enabled ? 1536 : 2048, terminal_id: terminal)
+        _ = try? await call(.terminalStream, params, as: ThyraRPC.TerminalStreamResult.self, in: scope)
     }
 
     func detach(viewer: UUID, terminal: String, context: Context) async {
@@ -122,13 +143,17 @@ extension ThyraConnection {
     }
 
     enum Input: Sendable {
-        case text(ThyraRPC.TerminalInputParams)
-        case key(ThyraRPC.TerminalKeyParams)
+        case text(Data)
+        case key([ThyraRPC.TerminalKey])
 
-        func start(on connection: isolated ThyraConnection, context: Context) throws -> Reply {
+        func start(on connection: isolated ThyraConnection, terminal: String, context: Context) throws -> Reply {
             switch self {
-            case .text(let params): try connection.begin(.terminalInput, params, in: context)
-            case .key(let params): try connection.begin(.terminalKey, params, in: context)
+            case .text(let data):
+                let params = ThyraRPC.TerminalInputParams(data: data.base64EncodedString(), terminal_id: terminal)
+                return try connection.begin(.terminalInput, params, in: context, timeout: connection.inputTimeout)
+            case .key(let keys):
+                let params = ThyraRPC.TerminalKeyParams(keys: keys, terminal_id: terminal)
+                return try connection.begin(.terminalKey, params, in: context, timeout: connection.inputTimeout)
             }
         }
         func check(_ reply: Reply) async throws {
@@ -141,6 +166,37 @@ extension ThyraConnection {
     }
 
     final class InputLane {
+        final class Batch {
+            private var keys: [ThyraRPC.TerminalKey]?
+            private var data = Data()
+            var errors: [UUID: @Sendable (any Error) -> Void] = [:]
+            var input: Input {
+                if let keys { return .key(keys) }
+                return .text(data)
+            }
+
+            init(_ input: Input) {
+                switch input {
+                case .key(let keys): self.keys = keys
+                case .text(let bytes): data = bytes
+                }
+            }
+
+            // Mutate the unique storage directly. Copying a growing Data value
+            // for every byte would make a burst quadratic while the pipe is full.
+            func append(_ next: Input) -> Bool {
+                switch next {
+                case .key(let more):
+                    guard let count = keys?.count, count + more.count <= 64 else { return false }
+                    keys?.append(contentsOf: more)
+                case .text(let more):
+                    guard keys == nil, data.count + more.count <= 32_768 else { return false }
+                    data.append(more)
+                }
+                return true
+            }
+        }
+        var open: Batch?
         var tail: Task<Void, Never>?
         var replies: [Task<Void, Never>] = []
     }
@@ -152,19 +208,34 @@ extension ThyraConnection {
         attachments[terminal]?.display.sentInput = true
         let lane = inputs[terminal] ?? InputLane()
         inputs[terminal] = lane
+        if let open = lane.open, open.append(input) {
+            open.errors[viewer] = onError
+            return
+        }
+        let batch = InputLane.Batch(input)
+        batch.errors[viewer] = onError
+        lane.open = batch
+        let deadline = ContinuousClock.now + .milliseconds(3)
         let window = hello?.capabilities.terminal_input_pipeline == true ? 8 : 1
         let previous = lane.tail
         lane.tail = Task {
             await previous?.value
             guard inputs[terminal] === lane else { return }
             if lane.replies.count >= window { await lane.replies.removeFirst().value }
+            if lane.open === batch, ContinuousClock.now < deadline {
+                try? await ContinuousClock().sleep(until: deadline)
+            }
+            guard inputs[terminal] === lane else { return }
+            if lane.open === batch { lane.open = nil }
+            let input = batch.input
+            let handlers = Array(batch.errors.values)
             do {
-                let reply = try input.start(on: self, context: context)
+                let reply = try input.start(on: self, terminal: terminal, context: context)
                 lane.replies.append(Task {
                     do { try await input.check(reply) }
-                    catch { onError(error) }
+                    catch { for handler in handlers { handler(error) } }
                 })
-            } catch { onError(error) }
+            } catch { for handler in handlers { handler(error) } }
         }
     }
 }
@@ -173,7 +244,7 @@ extension ThyraConnection {
     func voiceKey(_ terminal: String, in scope: Context, enqueued: @escaping @Sendable () -> Void) async throws {
         try await orderedInput(terminal, in: scope) { client in
             let params = ThyraRPC.TerminalKeyParams(keys: [.init(key: .f, fn: 12, mods: 0)], terminal_id: terminal)
-            let reply = try client.begin(.terminalKey, params, in: scope)
+            let reply = try client.begin(.terminalKey, params, in: scope, timeout: client.inputTimeout)
             enqueued()
             let result = try await reply.value(ThyraRPC.TerminalKeyResult.self)
             guard result.ok else { throw Failure.unexpectedResponse }
@@ -189,6 +260,7 @@ extension ThyraConnection {
         }
         let lane = inputs[terminal] ?? InputLane()
         inputs[terminal] = lane
+        lane.open = nil
         let previous = lane.tail
         let task = Task {
             await previous?.value

@@ -14,14 +14,57 @@ struct TerminalStream {
     private var tail = ""
     private var recovering = false
     private var fullBytes: Data?
+    private var byteReplay: Data?
     private var reporting = false
     private var historyTop: Int?
+    private var resuming = false
+    private(set) var chunkProgress: LinkQuality.ChunkProgress?
+    var lastSeq: Int? { recovering || chunkProgress != nil ? nil : sequence }
 
-    /// Sequence numbers belong to an attachment. The screen belongs to the viewer.
-    /// Retain the last independent repaint until a delta actually changes it.
-    mutating func restart() {
-        sequence = nil
+    /// A bridge can decline a resume and start a fresh sequence at one.
+    mutating func restart(resuming: Bool = false) {
+        self.resuming = resuming && lastSeq != nil
+        if !self.resuming { sequence = nil }
+        chunkProgress = nil
         recovering = false
+    }
+
+    mutating func apply(_ frame: DecodedBinaryFrame) -> Update {
+        applyBytes(frame.bytes, grid: .init(columns: frame.width, rows: frame.height),
+                   full: frame.full, next: frame.frameSeq, base: frame.baseSeq, mouse: frame.mouseReporting,
+                   index: frame.chunkIndex, total: frame.chunkTotal)
+    }
+
+    private mutating func applyBytes(_ bytes: Data, grid: TerminalSize, full: Bool,
+                                     next: Int?, base: Int?, mouse: Bool, index: Int?, total: Int?) -> Update {
+        guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
+        let continuation = (index ?? 0) > 0
+        let independent = base == nil && !continuation
+        if let next, let sequence, next <= sequence, !(resuming && independent) {
+            if !continuation || next < sequence || (index ?? 0) < (chunkProgress?.received ?? Int.max) {
+                return .ignored
+            }
+        }
+        if let base, recovering || sequence != base || grid != size || rows != nil || next == nil {
+            return loseBase()
+        }
+        if let index, let total {
+            guard index >= 0, index < total, total <= 65_535 else { return loseBase() }
+            if continuation {
+                // Live input can preempt the plan and change the remaining count.
+                guard !recovering, !full, grid == size, chunkProgress?.received == index else { return loseBase() }
+            } else if full != independent { return loseBase() }
+            chunkProgress = index + 1 == total ? nil : .init(received: index + 1, total: total)
+        } else {
+            guard index == nil, total == nil, chunkProgress == nil || independent else { return loseBase() }
+            chunkProgress = nil
+        }
+        let reuse = independent && index == nil && size == grid && bytes == fullBytes
+        if independent { fullBytes = index == nil ? bytes : nil }
+        else if !bytes.isEmpty { fullBytes = nil }
+        rows = nil
+        historyTop = nil
+        return finish(reuse ? Data() : bytes, grid: grid, reset: independent && !reuse, mouse: mouse, next: next)
     }
 
     mutating func apply(_ frame: ThyraRPC.WireFrame) -> Update {
@@ -29,23 +72,18 @@ struct TerminalStream {
         defer { performance.endInterval("Apply frame", interval) }
         let grid = TerminalSize(columns: frame.width, rows: frame.height)
         guard (0...1000).contains(grid.columns), (0...1000).contains(grid.rows) else { return loseBase() }
-        if let next = frame.frame_seq, let sequence, next <= sequence { return .ignored }
-        if let base = frame.base_seq, recovering || sequence != base || grid != size { return loseBase() }
+        if case .byteFrame(let f) = frame {
+            guard let bytes = Data(base64Encoded: f.bytes) else { return loseBase() }
+            return applyBytes(bytes, grid: grid, full: f.full, next: f.frame_seq, base: f.base_seq,
+                              mouse: f.mouse_reporting == true, index: f.chunk_index, total: f.chunk_total)
+        }
+        if let next = frame.frame_seq, let sequence, next <= sequence, !(resuming && frame.base_seq == nil) { return .ignored }
+        if let base = frame.base_seq, recovering || sequence != base || grid != size || chunkProgress != nil { return loseBase() }
+        chunkProgress = nil
         var result: Data
         var reuseGrid = false
         switch frame {
-        case .byteFrame(let f):
-            guard f.base_seq == nil || (f.frame_seq != nil && rows == nil),
-                  let bytes = Data(base64Encoded: f.bytes) else { return loseBase() }
-            if f.base_seq == nil {
-                reuseGrid = size == grid && bytes == fullBytes
-                fullBytes = bytes
-            } else if !bytes.isEmpty {
-                fullBytes = nil
-            }
-            result = reuseGrid ? Data() : bytes
-            rows = nil
-            historyTop = nil
+        case .byteFrame: return loseBase()
         case .rowFrame(let f):
             guard f.rows.count == grid.rows else { return loseBase() }
             fullBytes = nil
@@ -90,18 +128,30 @@ struct TerminalStream {
             rows = next
             tail = nextTail
         }
-        // Only a real reset clears the viewer's mouse modes. An identical
-        // replay still carries fresh metadata and a sequence to acknowledge.
-        let reset = frame.base_seq == nil && !reuseGrid
+        return finish(result, grid: grid, reset: frame.base_seq == nil && !reuseGrid,
+                      mouse: frame.mouse_reporting == true, next: frame.frame_seq)
+    }
+
+    private mutating func finish(_ data: Data, grid: TerminalSize, reset: Bool, mouse enabled: Bool, next: Int?) -> Update {
+        var result = data
+        // Only a real reset clears the viewer's mouse modes.
         if reset { reporting = false }
-        let enabled = frame.mouse_reporting == true
         if enabled != reporting {
             result.append(contentsOf: (enabled ? "\u{1b}[?1006h\u{1b}[?1002h" : "\u{1b}[?1002l\u{1b}[?1006l").utf8)
             reporting = enabled
         }
+        // A new renderer needs the entire VT chain, including the first
+        // priority band, before accepting a resumed delta. Keep it bounded.
+        if rows != nil { byteReplay = nil }
+        else if reset { byteReplay = result.count <= 256 * 1024 ? result : nil }
+        else if !result.isEmpty, let count = byteReplay?.count {
+            if count + result.count <= 256 * 1024 { byteReplay?.append(result) }
+            else { byteReplay = nil }
+        }
         size = grid
-        sequence = frame.frame_seq
+        sequence = next
         recovering = false
+        resuming = false
         return .output(result, reset: reset, sequence: sequence)
     }
 
@@ -114,6 +164,8 @@ struct TerminalStream {
         if reporting { data.append(contentsOf: "\u{1b}[?1006h\u{1b}[?1002h".utf8) }
         return data
     }
+
+    var rendererReplay: Data? { repaint ?? byteReplay }
 
     private static func paint(_ rows: [String], tail: String) -> Data {
         var repaint = "\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7l"
@@ -152,10 +204,14 @@ struct TerminalStream {
 
     private static func position(_ row: Int) -> String { "\u{1b}[\(row + 1);1H" }
 
-    private mutating func loseBase() -> Update {
+    mutating func loseBase() -> Update {
         guard !recovering else { return .ignored }
         recovering = true
+        resuming = false
+        chunkProgress = nil
         sequence = nil
+        fullBytes = nil
+        byteReplay = nil
         rows = nil
         return .resync
     }

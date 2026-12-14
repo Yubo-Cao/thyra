@@ -2,7 +2,39 @@ import Foundation
 
 struct VoiceError: LocalizedError {
     let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
+    let retryable: Bool
+    init(_ message: String, retryable: Bool = false) {
+        errorDescription = message
+        self.retryable = retryable
+    }
+}
+
+public struct VoiceCapabilities: Sendable, Decodable, Equatable {
+    public let available: Bool
+    public let encodings: [String]?
+    public let gzip: Bool?
+}
+
+/// A session creates short-lived ThyraVoice values; keep status single-flight
+/// across those values, but never share a warmup across authenticated sockets.
+struct VoiceStatusCache: Sendable {
+    actor Entry<Value: Sendable> {
+        private var cached: (value: Value, expires: ContinuousClock.Instant)?
+        private var loading: Task<Value, any Error>?
+
+        func value(_ fetch: @escaping @Sendable () async throws -> Value) async throws -> Value {
+            if let cached, cached.expires > .now { return cached.value }
+            if let loading { return try await loading.value }
+            let task = Task { try await fetch() }
+            loading = task
+            defer { loading = nil }
+            let result = try await task.value
+            cached = (result, .now + .seconds(60))
+            return result
+        }
+    }
+    let remote = Entry<ThyraRPC.RemoteMicStatus>()
+    let provider = Entry<VoiceCapabilities>()
 }
 
 /// Use the bridge channel when negotiated, or a dedicated authenticated mic socket.
@@ -18,6 +50,7 @@ public struct ThyraVoice: Sendable {
     let terminal: String
 
     typealias Status = ThyraRPC.RemoteMicStatus
+    var cache = VoiceStatusCache()
     var bridge: (ThyraConnection, ThyraConnection.Context)?
     var multiplex = false
     var onRecord: (@Sendable () async -> Void)?
@@ -56,23 +89,40 @@ public struct ThyraVoice: Sendable {
         return request
     }
 
-    private func response<T: Decodable>(_ request: URLRequest) async throws -> T {
+    private func response<T: Decodable & Sendable>(_ request: URLRequest) async throws -> T {
         let (data, response) = try await network.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            throw VoiceError("The server could not handle this voice request.")
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw VoiceError("The server could not handle this voice request.",
+                             retryable: status == 408 || status == 429 || status >= 500)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
+    private func remoteStatus() async throws -> Status {
+        try await cache.remote.value { try await response(request("/api/remote-mic")) }
+    }
+
+    public func serverVoiceCapabilities() async -> VoiceCapabilities? {
+        try? await cache.provider.value { try await response(request("/api/voice/status")) }
+    }
+
+    public func warm() async {
+        async let remote = try? remoteStatus()
+        async let provider = serverVoiceCapabilities()
+        _ = await (remote, provider)
+    }
+
     /// Finish the sample stream to stop normally. Cancelling the task discards the take.
     public func record(_ mode: Mode, capture: @escaping Capture) async throws -> String? {
-        let status: Status? = try? await response(request("/api/remote-mic"))
+        let status = try? await remoteStatus()
         try Task.checkCancellation()
         if mode == .dictate, status?.available != true || status?.dictation != true {
-            let provider: Status = try await response(request("/api/voice/status"))
-            guard provider.available else { throw VoiceError("Server transcription is unavailable. Try keyboard dictation.") }
+            guard let provider = await serverVoiceCapabilities(), provider.available else {
+                throw VoiceError("Server transcription is unavailable. Try keyboard dictation.")
+            }
             await onRecord?()
-            return try await upload(capture)
+            return try await upload(capture, encodings: provider.encodings ?? ["wav"])
         }
         guard status?.available == true else { throw VoiceError(status?.reason ?? "Host microphone unavailable.") }
         guard mode == .dictate || status?.connections?.contains(connection) == true else {
@@ -81,8 +131,7 @@ public struct ThyraVoice: Sendable {
         return try await stream(mode, capture: capture)
     }
 
-    private func upload(_ capture: Capture) async throws -> String {
-        struct Transcript: Decodable { let text: String }
+    private func upload(_ capture: Capture, encodings: [String]) async throws -> String {
         var audio = VoiceAudio()
         var pcm = Data()
         for try await samples in try await capture() {
@@ -91,17 +140,40 @@ public struct ThyraVoice: Sendable {
         }
         try Task.checkCancellation()
         pcm.append(audio.flush())
+        return try await uploadAudio(pcm: pcm, preferredEncodings: encodings)
+    }
+
+    @concurrent public func uploadAudio(pcm: Data, preferredEncodings: [String]? = nil) async throws -> String {
+        struct Transcript: Decodable, Sendable { let text: String }
+        try Task.checkCancellation()
+        guard !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= VoiceAudio.maxBytes else {
+            throw VoiceError("Record up to five minutes of audio.")
+        }
+        let encodings: [String]
+        if let preferredEncodings {
+            encodings = preferredEncodings
+        } else {
+            let capabilities = await serverVoiceCapabilities()
+            if capabilities?.available == false { throw VoiceError("Server transcription is unavailable.") }
+            encodings = capabilities?.encodings ?? ["wav"]
+        }
+        try Task.checkCancellation()
+        let trimmed = VoiceAudio.trimSilence(pcm: pcm)
+        let compact = encodings.contains("adpcm")
         var post = try request("/api/voice/transcribe")
         post.httpMethod = "POST"
-        post.httpBody = try VoiceAudio.wav(pcm)
-        post.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+        post.httpBody = compact ? try VoiceAudio.adpcm(trimmed) : try VoiceAudio.wav(trimmed)
+        post.setValue(compact ? "audio/x-thyra-adpcm" : "audio/wav", forHTTPHeaderField: "Content-Type")
         post.timeoutInterval = 90
+        try Task.checkCancellation()
         let result: Transcript = try await response(post)
         return result.text
     }
 
     public func mode(agent: String?) async throws -> (mode: Mode, prepare: Bool) {
-        let status: Status = try await response(request("/api/remote-mic"))
+        // The existing app's warm path asks for a route before preparing a pane.
+        Task { _ = await serverVoiceCapabilities() }
+        let status = try await remoteStatus()
         return (try Self.route(status, connection: connection, agent: agent), status.prepare == true)
     }
 
@@ -180,6 +252,8 @@ public struct ThyraVoice: Sendable {
     private func pump(_ channel: MicChannel, mode: Mode, stop: AsyncStream<Void>?,
                       samples: Samples, drained: @escaping @MainActor @Sendable () async throws -> Void) async throws -> String? {
         try Task.checkCancellation()
+        let tier = await bridge?.0.linkQuality().tier
+        let frameBytes = VoiceAudio.frameBytes * ((tier == .degraded || tier == .poor) ? 4 : 1)
         return try await withThrowingTaskGroup(of: String?.self) { group in
             defer { group.cancelAll() }
             group.addTask {
@@ -199,20 +273,24 @@ public struct ThyraVoice: Sendable {
                 var audio = VoiceAudio()
                 var first = true
                 var pacer = VoicePacer()
+                var packet = Data(capacity: frameBytes)
                 for try await block in samples {
                     for frame in audio.push(block) {
                         try Task.checkCancellation()
                         if let deadline = pacer.admit(at: .now) {
                             try await ContinuousClock().sleep(until: deadline)
                         }
-                        try await channel.send(.audio, frame)
+                        packet.append(frame)
+                        guard packet.count >= frameBytes else { continue }
+                        try await channel.send(.audio, packet)
+                        packet.removeAll(keepingCapacity: true)
                         if first { trace("mic.packet"); first = false }
                     }
                 }
                 try Task.checkCancellation()
-                let tail = audio.flush()
-                if !tail.isEmpty {
-                    try await channel.send(.audio, tail)
+                packet.append(audio.flush())
+                if !packet.isEmpty {
+                    try await channel.send(.audio, packet)
                     if first { trace("mic.packet") }
                 }
                 if let deadline = pacer.playedThrough { try await ContinuousClock().sleep(until: deadline) }

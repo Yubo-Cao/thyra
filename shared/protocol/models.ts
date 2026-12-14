@@ -93,6 +93,16 @@ export interface BridgeCapabilities {
   remote_mic_channel?: boolean;
   remote_mic_start?: boolean;
   terminal_stream_ansi?: boolean;
+  /** Scroll-region (DECSTBM+SU/SD), sub-row cell-span diffs, minimal SGR, and ansi resume_seq. */
+  terminal_stream_delta_v2?: boolean;
+  /** Progressive cursor/bottom-first chunked initial and full terminal repaints. */
+  terminal_stream_chunked?: boolean;
+  /** Binary WebSocket terminal frames (0x01) with optional raw deflate and compact binary acks (0x02). */
+  terminal_binary_frames?: boolean;
+  /** RTT-aware adaptive inflight pacing, coalescing, and input-echo priority boost. */
+  terminal_stream_adaptive?: boolean;
+  /** terminal.attach applies host_theme inline without a separate terminal.host_theme RPC. */
+  terminal_attach_host_theme?: boolean;
   [key: string]: unknown;
 }
 
@@ -123,7 +133,10 @@ export interface FrameMetadata {
 /** Frame fields exposed to the existing browser presentation pipeline. */
 export type TerminalFrame = FrameMetadata &
   Partial<
-    Pick<ByteFrame, "bytes" | "frame_seq" | "base_seq"> &
+    Pick<
+      ByteFrame,
+      "bytes" | "frame_seq" | "base_seq" | "chunk_index" | "chunk_total"
+    > &
       TerminalFrameParts &
       Pick<DeltaFrame, "changed">
   >;
@@ -596,6 +609,10 @@ export interface ByteFrame extends FrameMetadata {
   bytes: string;
   frame_seq?: Integer;
   base_seq?: Integer;
+  /** 0-based index of a progressive full-frame chunk (0 = bottom/cursor priority band). */
+  chunk_index?: Integer;
+  /** Total chunks in this progressive full frame. */
+  chunk_total?: Integer;
 }
 /** @not {"anyOf":[{"required":["bytes"]},{"required":["base_seq"]},{"required":["changed"]}]} */
 export interface RowFrame extends FrameMetadata, TerminalFrameParts {

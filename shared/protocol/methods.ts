@@ -345,6 +345,14 @@ export interface Methods {
       prepare_mic?: boolean;
       encoding?: StreamEncoding;
       min_frame_interval_ms?: FrameInterval;
+      /** Enable scroll-region, sub-row cell-span, and minimal-SGR VT deltas (plus ansi resume_seq). */
+      delta_v2?: boolean;
+      /** Stream large full repaints in bottom/cursor-first chunks up to this byte budget (0 disables). */
+      chunk_bytes?: ChunkBytes;
+      /** Deliver frames as compact binary WS frames (0x01) and accept compact binary acks (0x02). */
+      binary?: boolean;
+      /** Enable server RTT-aware adaptive congestion control, input boost, and spinner throttling. */
+      adaptive?: boolean;
     };
     result: {
       ok: boolean;
@@ -372,6 +380,10 @@ export interface Methods {
       min_frame_interval_ms?: FrameInterval;
       paused?: boolean;
       resync?: boolean;
+      delta_v2?: boolean;
+      chunk_bytes?: ChunkBytes;
+      binary?: boolean;
+      adaptive?: boolean;
     };
     result: { ok: boolean; minIntervalMs?: Integer; paused?: boolean };
   };
@@ -526,6 +538,11 @@ export interface Methods {
  * @maximum 10000
  */
 type FrameInterval = number;
+/** @asType integer
+ * @minimum 0
+ * @maximum 65536
+ */
+type ChunkBytes = number;
 /** @asType integer
  * @minimum 1
  * @maximum 1000

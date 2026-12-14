@@ -80,6 +80,11 @@ public static class Capability
     public const string RemoteMicChannel = "remote_mic_channel";
     public const string RemoteMicStart = "remote_mic_start";
     public const string TerminalStreamAnsi = "terminal_stream_ansi";
+    public const string TerminalStreamDeltaV2 = "terminal_stream_delta_v2";
+    public const string TerminalStreamChunked = "terminal_stream_chunked";
+    public const string TerminalBinaryFrames = "terminal_binary_frames";
+    public const string TerminalStreamAdaptive = "terminal_stream_adaptive";
+    public const string TerminalAttachHostTheme = "terminal_attach_host_theme";
 }
 
 public static class StreamEncoding
@@ -264,6 +269,26 @@ public sealed record BridgeCapabilities
     [JsonPropertyName("terminal_stream_ansi")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TerminalStreamAnsi { get; init; }
+
+    [JsonPropertyName("terminal_stream_delta_v2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalStreamDeltaV2 { get; init; }
+
+    [JsonPropertyName("terminal_stream_chunked")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalStreamChunked { get; init; }
+
+    [JsonPropertyName("terminal_binary_frames")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalBinaryFrames { get; init; }
+
+    [JsonPropertyName("terminal_stream_adaptive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalStreamAdaptive { get; init; }
+
+    [JsonPropertyName("terminal_attach_host_theme")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalAttachHostTheme { get; init; }
 }
 
 public sealed record BridgeHello
@@ -459,6 +484,14 @@ public sealed record TerminalFrameBaseSeq
 {
 }
 
+public sealed record TerminalFrameChunkIndex
+{
+}
+
+public sealed record TerminalFrameChunkTotal
+{
+}
+
 public sealed record TerminalFrameRows
 {
 }
@@ -480,6 +513,14 @@ public sealed record TerminalFrame
     [JsonPropertyName("base_seq")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TerminalFrameBaseSeq? BaseSeq { get; init; }
+
+    [JsonPropertyName("chunk_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TerminalFrameChunkIndex? ChunkIndex { get; init; }
+
+    [JsonPropertyName("chunk_total")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TerminalFrameChunkTotal? ChunkTotal { get; init; }
 
     [JsonPropertyName("rows")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -1551,6 +1592,14 @@ public sealed record ByteFrame
     [JsonPropertyName("base_seq")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? BaseSeq { get; init; }
+
+    [JsonPropertyName("chunk_index")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ChunkIndex { get; init; }
+
+    [JsonPropertyName("chunk_total")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ChunkTotal { get; init; }
 }
 
 public sealed record RowFrame
@@ -3398,6 +3447,22 @@ public sealed record TerminalAttachParams
     [JsonPropertyName("min_frame_interval_ms")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? MinFrameIntervalMs { get; init; }
+
+    [JsonPropertyName("delta_v2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeltaV2 { get; init; }
+
+    [JsonPropertyName("chunk_bytes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ChunkBytes { get; init; }
+
+    [JsonPropertyName("binary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Binary { get; init; }
+
+    [JsonPropertyName("adaptive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Adaptive { get; init; }
 }
 
 public sealed record TerminalAttachResult
@@ -3463,6 +3528,22 @@ public sealed record TerminalStreamParams
     [JsonPropertyName("resync")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Resync { get; init; }
+
+    [JsonPropertyName("delta_v2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DeltaV2 { get; init; }
+
+    [JsonPropertyName("chunk_bytes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ChunkBytes { get; init; }
+
+    [JsonPropertyName("binary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Binary { get; init; }
+
+    [JsonPropertyName("adaptive")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Adaptive { get; init; }
 
     [JsonPropertyName("terminal_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

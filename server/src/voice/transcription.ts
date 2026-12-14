@@ -3,7 +3,10 @@ import { randomBytes } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { gunzip, inflate, inflateRaw } from "node:zlib";
 import { thyraEnv } from "../config/environment";
+import { decodeThyraAdpcmToWav } from "./adpcm";
 import {
   cleanDictation,
   isVoiceCleanupMode,
@@ -26,6 +29,105 @@ export const VOICE_SAMPLE_RATE = 16_000;
 export const VOICE_MAX_SECONDS = 300;
 export const VOICE_MAX_BYTES = 44 + VOICE_MAX_SECONDS * VOICE_SAMPLE_RATE * 2;
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
+const unzip = promisify(gunzip);
+const inflateZlib = promisify(inflate);
+const inflateBare = promisify(inflateRaw);
+
+class AudioTooLarge extends Error {
+  constructor() {
+    super("audio segment is too large");
+  }
+}
+
+/** Bound both chunked uploads and decoder output, even without Content-Length. */
+async function readAudio(stream: ReadableStream<Uint8Array> | null) {
+  if (!stream) throw new Error("audio segment is empty");
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > VOICE_MAX_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw new AudioTooLarge();
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, length);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function uploadAudio(req: Request) {
+  const encoding = req.headers.get("content-encoding")?.trim().toLowerCase();
+  const data = await readAudio(req.body);
+  if (!encoding || encoding === "identity") return data;
+  if (encoding !== "gzip" && encoding !== "deflate")
+    throw new Error("unsupported audio content encoding");
+  const limits = { maxOutputLength: VOICE_MAX_BYTES };
+  try {
+    if (encoding === "gzip") return await unzip(data, limits);
+    // HTTP deflate is zlib-wrapped; some native codecs emit bare DEFLATE.
+    // Do not retry on an output cap error.
+    return await inflateZlib(data, limits).catch((error) => {
+      if (error.code !== "Z_DATA_ERROR") throw error;
+      return inflateBare(data, limits);
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE")
+      throw new AudioTooLarge();
+    throw new Error("invalid compressed audio", { cause: error });
+  }
+}
+
+/** Only command providers need PCM. Restrict ffmpeg to audio from stdin;
+ * bitexact suppresses the LIST metadata that would displace the data chunk. */
+async function m4aToWav(audio: Uint8Array) {
+  const ffmpeg = Bun.which("ffmpeg");
+  if (!ffmpeg) throw new Error("ffmpeg is required for local M4A recognition");
+  const proc = Bun.spawn(
+    [
+      ffmpeg,
+      "-nostdin",
+      "-protocol_whitelist",
+      "pipe",
+      "-format_whitelist",
+      "mov,aac",
+      "-i",
+      "pipe:0",
+      "-vn",
+      "-bitexact",
+      "-f",
+      "wav",
+      "-ar",
+      "16000",
+      "-ac",
+      "1",
+      "-acodec",
+      "pcm_s16le",
+      "pipe:1",
+    ],
+    { stdin: audio, stdout: "pipe", stderr: "ignore" },
+  );
+  const timer = setTimeout(() => proc.kill(9), 30_000);
+  try {
+    const wav = await readAudio(proc.stdout);
+    if ((await proc.exited) !== 0 || wav.length < 46)
+      throw new Error("invalid M4A audio");
+    // stdout is not seekable, so ffmpeg leaves both length fields at -1.
+    wav.writeUInt32LE(wav.length - 8, 4);
+    wav.writeUInt32LE(wav.length - 44, 40);
+    assertVoiceWav(wav);
+    return wav;
+  } finally {
+    clearTimeout(timer);
+    if (proc.exitCode === null) proc.kill(9);
+  }
+}
 
 export type VoiceProvider =
   | { kind: "command"; label: string; argv: string[] }
@@ -286,26 +388,30 @@ async function readProviderText(response: Response, label: string) {
  */
 export async function transcribeVoice(
   provider: VoiceProvider,
-  wav: Uint8Array,
+  audio: Uint8Array,
   fetchImpl: typeof fetch = fetch,
   dictionary: DictionaryEntry[] = voiceDictionary(),
+  format: "wav" | "m4a" = "wav",
 ): Promise<string> {
   return applyAliases(
-    await recognize(provider, wav, fetchImpl, dictionary),
+    await recognize(provider, audio, fetchImpl, dictionary, format),
     dictionary,
   );
 }
 
 async function recognize(
   provider: VoiceProvider,
-  wav: Uint8Array,
+  audio: Uint8Array,
   fetchImpl: typeof fetch,
   dictionary: DictionaryEntry[],
+  format: "wav" | "m4a",
 ): Promise<string> {
-  assertVoiceWav(wav);
+  if (format === "wav") assertVoiceWav(audio);
+  else if (!audio.length || audio.length > VOICE_MAX_BYTES)
+    throw new Error("invalid M4A size");
   const signal = AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS);
-  const file = new Blob([new Uint8Array(wav)], { type: "audio/wav" });
   if (provider.kind === "command") {
+    const wav = format === "wav" ? audio : await m4aToWav(audio);
     const path = join(
       tmpdir(),
       `thyra-voice-${randomBytes(8).toString("hex")}.wav`,
@@ -318,7 +424,10 @@ async function recognize(
     }
   }
   const form = new FormData();
-  form.append("file", file, "segment.wav");
+  const file = new Blob([new Uint8Array(audio)], {
+    type: format === "wav" ? "audio/wav" : "audio/mp4",
+  });
+  form.append("file", file, `segment.${format}`);
   if (provider.kind === "openai") {
     form.append("model", provider.model);
     form.append("response_format", "json");
@@ -358,7 +467,7 @@ async function recognize(
 }
 
 /**
- * HTTP surface: GET status, POST one WAV segment, and POST dictated text for
+ * HTTP surface: GET status, POST one audio segment, and POST dictated text for
  * cleanup. Recognition tries each provider in order and is capped at a small
  * concurrency so one busy browser cannot starve the host.
  */
@@ -407,10 +516,14 @@ export function createVoiceHandlers(options: {
         () => options.cleanup?.() ?? null,
         null,
       );
+      const supportsM4a =
+        providers.some((p) => p.kind !== "command") || !!Bun.which("ffmpeg");
       return Response.json(
         providers.length
           ? {
               available: true,
+              encodings: ["wav", "adpcm", ...(supportsM4a ? ["m4a"] : [])],
+              gzip: true,
               provider: providers[0]!.label,
               fallbacks: providers.slice(1).map((provider) => provider.label),
               cleanup: cleanup
@@ -436,13 +549,24 @@ export function createVoiceHandlers(options: {
           { status: 413, headers: noStore },
         );
       }
-      const wav = new Uint8Array(await req.arrayBuffer());
+      const type = req.headers.get("content-type")?.toLowerCase() ?? "";
+      const m4a = ["audio/mp4", "audio/m4a", "audio/aac"].some((t) =>
+        type.startsWith(t),
+      );
+      let audio: Uint8Array;
       try {
-        assertVoiceWav(wav);
+        audio = await uploadAudio(req);
+        if (!audio.length) throw new Error("audio segment is empty");
+        if (type.startsWith("audio/x-thyra-adpcm"))
+          audio = decodeThyraAdpcmToWav(audio);
+        if (!m4a) assertVoiceWav(audio);
       } catch (cause) {
         return Response.json(
           { error: (cause as Error).message },
-          { status: 400, headers: noStore },
+          {
+            status: cause instanceof AudioTooLarge ? 413 : 400,
+            headers: noStore,
+          },
         );
       }
       try {
@@ -454,10 +578,17 @@ export function createVoiceHandlers(options: {
         );
       }
       const failures: string[] = [];
+      let converted: Promise<Uint8Array> | undefined;
       try {
         for (const provider of providers) {
           try {
-            const text = await transcribe(provider, wav);
+            const text =
+              m4a && provider.kind !== "command"
+                ? await transcribe(provider, audio, undefined, undefined, "m4a")
+                : await transcribe(
+                    provider,
+                    m4a ? await (converted ??= m4aToWav(audio)) : audio,
+                  );
             return Response.json(
               {
                 text,

@@ -56,7 +56,7 @@ public actor ThyraClient {
 
     public func attach(terminalID: String, connectionID: String? = nil, columns: Int, rows: Int) async throws
         -> AsyncThrowingStream<ThyraTerminal, any Error> {
-        let context = try await connection.context(connectionID)
+        let context = try await connection.resolveContext(connectionID)
         guard target == nil else { throw Failure.alreadyAttached }
         guard !terminalID.isEmpty, (1...1000).contains(columns), (1...1000).contains(rows) else { throw Failure.invalidTerminal }
         let (stream, sink) = AsyncThrowingStream<ThyraTerminal, any Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -79,7 +79,7 @@ public actor ThyraClient {
         case .offline:
             output?.finish(throwing: Failure.disconnected)
             await close()
-        case .ready, .display: break
+        case .ready, .display, .quality, .binary, .invalidFrame: break
         case .push(let push):
             if push.event != nil { onEvent?(push) }
             guard let (terminal, context) = target, context.matches(push), let frame = push.terminal,
@@ -114,9 +114,18 @@ public actor ThyraClient {
 
 func retryFullFrame(_ connection: ThyraConnection, terminal: String, context: ThyraConnection.Context) -> Task<Void, Never> {
     Task {
+        var delay: Duration = .seconds(2)
+        var previous: ContinuousClock.Instant?
         while !Task.isCancelled {
-            let deadline = ContinuousClock.now + .seconds(2)
-            try? await connection.acknowledge(.init(resyncTerminalID: terminal), in: context)
+            let now = ContinuousClock.now
+            let deadline = now + delay
+            var active = false
+            if let previous { active = await connection.receivingFrames(terminal, since: previous) }
+            if !active, !Task.isCancelled {
+                try? await connection.acknowledge(.init(resyncTerminalID: terminal), in: context)
+                delay = min(.seconds(15), delay * 2)
+            }
+            previous = now
             do { try await ContinuousClock().sleep(until: deadline) } catch { return }
         }
     }

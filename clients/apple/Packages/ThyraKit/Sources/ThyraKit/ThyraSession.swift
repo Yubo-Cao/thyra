@@ -19,6 +19,10 @@ public actor ThyraSession: TerminalSession {
     private var workspace: String?
     private var directory: String?
     private var linkFrame: String?
+    private var lowBandwidth = false
+    private var streamContext: ThyraConnection.Context?
+    private var awaitingRepaint = false
+    private var qualityHandler: (@MainActor @Sendable (LinkQuality) -> Void)?
     public private(set) var voiceAgent: String?
     private var agentHandler: (@MainActor @Sendable (String?) -> Void)?
 
@@ -34,9 +38,39 @@ public actor ThyraSession: TerminalSession {
     }
     private var viewerTheme: ThyraRPC.HostTheme?
 
+    public func setLinkQualityHandler(_ handler: (@MainActor @Sendable (LinkQuality) -> Void)?) {
+        qualityHandler = handler
+        if handler != nil {
+            Task { [weak self] in
+                guard let self else { return }
+                let current = await self.currentLinkQuality()
+                await self.reportQuality(current)
+            }
+        }
+    }
+
+    private func reportQuality(_ value: LinkQuality) async {
+        // The outbox wakes on a connected transition. Don't retry into a
+        // half-open session before terminal.attach has acknowledged the pane.
+        if value.connected, started, !attached, presentation != .parked { return }
+        await qualityHandler?(value)
+    }
+
+    public func currentLinkQuality() async -> LinkQuality {
+        await connection.linkQuality(for: terminal)
+    }
+
+    public func setLowBandwidthMode(_ enabled: Bool) {
+        guard lowBandwidth != enabled else { return }
+        lowBandwidth = enabled
+        if attached, let context {
+            Task { [connection, terminal] in await connection.setLowBandwidth(enabled, terminal: terminal, in: context) }
+        }
+    }
+
     public func setViewerTheme(_ theme: ThyraRPC.HostTheme) async {
         viewerTheme = theme
-        if let context, presentation != .parked, !closed {
+        if let context, attached, presentation != .parked, !closed {
             await connection.reportTheme(theme, viewer: id, in: context)
         }
     }
@@ -131,7 +165,10 @@ public actor ThyraSession: TerminalSession {
         context = next
         attached = false
         linkFrame = nil
-        assembler.restart()
+        if streamContext?.id != next.id || streamContext?.generation != next.generation {
+            assembler = TerminalStream()
+        }
+        streamContext = next
         retryTask?.cancel()
         resync?.cancel()
         let task = Task {
@@ -141,24 +178,44 @@ public actor ThyraSession: TerminalSession {
                 guard context == next, !closed else { throw CancellationError() }
                 if let record {
                     pane = record.pane_id
+                    if terminal != record.terminal_id { assembler = TerminalStream() }
                     terminal = record.terminal_id
                     emit(record)
                 }
-                if let viewerTheme { await connection.reportTheme(viewerTheme, viewer: id, in: next) }
+                let caps = await connection.hello?.capabilities
+                guard context == next, !closed else { throw CancellationError() }
                 if presentation == .parked {
                     attaching = nil
                     return
                 }
                 let controlling = presentation == .active && mode == .control
                 let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (openedControl ? .join : .take) : nil
-                let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size, context: next, display: intent)
+                let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
+                assembler.restart(resuming: canResume)
+                let requestedBandwidth = lowBandwidth
+                let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,
+                                                             context: next, display: intent, resumeSeq: assembler.lastSeq,
+                                                             lowBandwidth: requestedBandwidth, theme: viewerTheme)
                 guard context == next, !closed else { throw CancellationError() }
                 if controlling { openedControl = true }
                 attached = true
+                // Settings may have changed during an unusually long attach.
+                // reportTheme deduplicates against the inline or legacy theme.
+                if let viewerTheme { await connection.reportTheme(viewerTheme, viewer: id, in: next) }
+                if requestedBandwidth != lowBandwidth {
+                    Task { [connection, terminal, lowBandwidth] in
+                        await connection.setLowBandwidth(lowBandwidth, terminal: terminal, in: next)
+                    }
+                }
+                if awaitingRepaint {
+                    awaitingRepaint = false
+                    requestFullFrame(in: next)
+                }
                 report(.init("session.connected", previouslyAttached ? "reattached" : "attached"))
                 previouslyAttached = true
                 retry = ThyraConnection.Retry()
                 output.yield(.status(nil))
+                if qualityHandler != nil { await reportQuality(currentLinkQuality()) }
                 if presentation == .active && mode == .control {
                     await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: !negotiated && intent != .join, in: next)
                     openedControl = true
@@ -202,6 +259,16 @@ public actor ThyraSession: TerminalSession {
     private func receive(_ update: ThyraConnection.Update) async {
         guard !closed else { return }
         switch update {
+        case .quality(let value):
+            await reportQuality(value)
+        case .binary(let scope, let frame):
+            guard scope == context, frame.terminalID == terminal, presentation != .parked else { return }
+            let result = assembler.apply(frame)
+            await render(result, width: frame.width, height: frame.height, link: frame.linkFrame,
+                         follow: frame.follow, history: nil, in: scope)
+        case .invalidFrame(let scope, let target):
+            guard scope == context, target == terminal, presentation != .parked else { return }
+            if assembler.loseBase() == .resync { requestFullFrame(in: scope) }
         case .display(let scope, let controls):
             if context == scope {
                 await updateControl(controls)
@@ -223,46 +290,15 @@ public actor ThyraSession: TerminalSession {
             guard let context, context.matches(push) else { return }
             switch push {
             case .frameMessage(let message) where message.terminal.terminal_id == terminal && presentation != .parked:
-                switch assembler.apply(message.terminal) {
-                case .output(let data, let reset, let seq):
-                    linkFrame = message.terminal.linkFrame
-                    let grid = TerminalSize(columns: message.terminal.width, rows: message.terminal.height)
-                    if grid != frameSize, grid.columns > 0, grid.rows > 0 {
-                        frameSize = grid
-                        await frameSizeHandler?(grid)
-                    }
-                    let follow = message.terminal.follow == true
-                    if follow != following {
-                        following = follow
-                        await followHandler?(follow)
-                    }
-                    resync?.cancel()
-                    resync = nil
-                    if reset { output.yield(.reset) }
-                    if !data.isEmpty { output.yield(.output(data)) }
-                    // Deliver metadata in parser order, including position-only
-                    // changes when identical rows repaint at a different offset.
-                    let position = message.terminal.history.flatMap { history -> TerminalScrollPosition? in
-                        guard history.rows == grid.rows, history.cols == grid.columns,
-                              history.rows > 0, history.total >= history.rows else { return nil }
-                        return .init(top: history.top, maximum: history.total - history.rows)
-                    }
-                    if position != scrollPosition {
-                        scrollPosition = position
-                        output.yield(.scrollPosition(position))
-                    }
-                    if let seq {
-                        try? await connection.acknowledge(.init(terminalID: terminal, sequence: seq), in: context)
-                    }
-                case .resync:
-                    linkFrame = nil
-                    resync = retryFullFrame(connection, terminal: terminal, context: context)
-                case .ignored: break
-                }
+                let frame = message.terminal
+                let result = assembler.apply(frame)
+                await render(result, width: frame.width, height: frame.height, link: frame.linkFrame,
+                             follow: frame.follow == true, history: frame.history, in: context)
             case .closedMessage(let message) where message.terminal_closed.terminal_id == terminal:
                 if let replacement = message.terminal_closed.replacement_terminal_id, replacement != terminal {
                     await connection.detach(viewer: id, terminal: terminal, context: context)
                     guard !closed, self.context == context else { return }
+                    assembler = TerminalStream()
                     terminal = replacement
                     pane = message.terminal_closed.pane_id ?? pane
                     self.context = nil
@@ -271,6 +307,50 @@ public actor ThyraSession: TerminalSession {
             case .herdrEventMsg(let event): receive(event)
             default: break
             }
+        }
+    }
+
+    private func requestFullFrame(in context: ThyraConnection.Context) {
+        linkFrame = nil
+        resync?.cancel()
+        resync = retryFullFrame(connection, terminal: terminal, context: context)
+    }
+
+    private func render(_ update: TerminalStream.Update, width: Int, height: Int, link: String?, follow: Bool,
+                        history: ThyraRPC.TerminalHistoryViewport?, in context: ThyraConnection.Context) async {
+        switch update {
+        case .output(let data, let reset, let seq):
+            linkFrame = link
+            let grid = TerminalSize(columns: width, rows: height)
+            if grid != frameSize, width > 0, height > 0 {
+                frameSize = grid
+                await frameSizeHandler?(grid)
+            }
+            if follow != following {
+                following = follow
+                await followHandler?(follow)
+            }
+            resync?.cancel()
+            resync = nil
+            if reset {
+                awaitingRepaint = false
+                output.yield(.reset)
+            }
+            if !data.isEmpty { output.yield(.output(data)) }
+            // Position-only changes belong after the bytes they describe.
+            let position = history.flatMap { h -> TerminalScrollPosition? in
+                guard h.rows == height, h.cols == width, h.rows > 0, h.total >= h.rows else { return nil }
+                return .init(top: h.top, maximum: h.total - h.rows)
+            }
+            if position != scrollPosition {
+                scrollPosition = position
+                output.yield(.scrollPosition(position))
+            }
+            if let seq {
+                try? await connection.acknowledge(.init(terminalID: terminal, sequence: seq), in: context)
+            }
+        case .resync: requestFullFrame(in: context)
+        case .ignored: break
         }
     }
 
@@ -322,18 +402,50 @@ public actor ThyraSession: TerminalSession {
         let params = Self.pasteParams(text, pane: pane)
         do {
             try await connection.orderedInput(terminal, in: context) { client in
-                _ = try await client.call(.paneSendInput, params, as: ThyraRPC.PaneSendInputResult.self, in: context)
+                let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
+                _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
             }
         } catch { output.yield(.status(error.localizedDescription)) }
+    }
+
+    /// Submit text and its Enter in one acknowledged operation. In paste mode
+    /// Herdr applies the pane's bracketed-paste and keyboard modes atomically.
+    public func submitPrompt(_ text: String, asPaste: Bool) async throws {
+        guard !text.isEmpty else { return }
+        await focusForTyping()
+        guard let context, attached, !closed else { throw ThyraClient.Failure.disconnected }
+        let target = terminal
+        let paste = asPaste || text.contains(where: \.isNewline)
+        let paneID = pane
+        try await connection.orderedInput(target, in: context) { client in
+            if paste {
+                guard let paneID else { throw ThyraClient.Failure.invalidTerminal }
+                let normalized = Self.pasteParams(text, pane: paneID)
+                let params = ThyraRPC.PaneSendInputParams(text: normalized.text, keys: ["Enter"], pane_id: paneID)
+                let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
+                _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
+            } else {
+                let input = ThyraConnection.Input.text(Data((text + "\r").utf8))
+                let reply = try input.start(on: client, terminal: target, context: context)
+                try await input.check(reply)
+            }
+        }
+    }
+
+    private func focusForTyping() async {
+        guard attached, presentation == .active, mode == .control else { return }
+        // The display update stream can lag the connection's ownership state.
+        if controlsDisplay, await connection.controlsGrid(id, terminal: terminal) { return }
+        await focus()
     }
 
     public func send(_ data: Data) async {
         guard !data.isEmpty else { return }
         // SwiftTerm also sends focus reports, mouse motion and answers
         // to VT queries. Only actual text should qualify as typing.
-        if data.first != 0x1b { await focus() }
+        if data.first != 0x1b { await focusForTyping() }
         guard let context, attached else { return }
-        await connection.input(.text(.init(data: data.base64EncodedString(), terminal_id: terminal)),
+        await connection.input(.text(data),
                                terminal: terminal, viewer: id, context: context) { [output, report] error in
             report(.init("session.status", "terminal.input", error: error))
             output.yield(.status(error.localizedDescription))
@@ -347,9 +459,9 @@ public actor ThyraSession: TerminalSession {
             }
             return
         }
-        await focus()
+        await focusForTyping()
         guard let context, attached else { return }
-        await connection.input(.key(.init(keys: [wireKey], terminal_id: terminal)),
+        await connection.input(.key([wireKey]),
                                terminal: terminal, viewer: id, context: context) { [output, report] error in
             report(.init("session.status", "terminal.key", error: error))
             output.yield(.status(error.localizedDescription))
@@ -428,11 +540,9 @@ public actor ThyraSession: TerminalSession {
         await controlHandler?(controls)
     }
 
-    // Park the stream without surrendering its display. The next binding
-    // needs a complete base, even when every row is unchanged.
+    // Park the subscription, not the renderer or its resumable sequence.
     private func park(in context: ThyraConnection.Context) async {
         attached = false
-        assembler = TerminalStream()
         attaching = nil
         retryTask?.cancel()
         resync?.cancel()
@@ -442,18 +552,23 @@ public actor ThyraSession: TerminalSession {
     /// The window reused its renderer for another pane. A delta against
     /// this session's old grid can no longer establish its screen.
     public func requestRepaint() {
-        guard presentation == .active else { return }
-        if let data = assembler.repaint {
+        // PaneBinding can install the new renderer before setActive arrives.
+        guard !closed, presentation == .active || previouslyAttached else { return }
+        if let data = assembler.rendererReplay {
+            awaitingRepaint = false
             output.yield(.reset)
             output.yield(.output(data))
             output.yield(.scrollPosition(scrollPosition))
             return
         }
-        guard attached, let context else { return }
-        assembler = TerminalStream()
+        guard previouslyAttached else { return }
+        _ = assembler.loseBase()
         scrollPosition = nil
-        resync?.cancel()
-        resync = retryFullFrame(connection, terminal: terminal, context: context)
+        guard attached, let context else {
+            awaitingRepaint = attaching != nil && presentation == .active
+            return
+        }
+        requestFullFrame(in: context)
     }
 
     /// Authoritative grid, including blank rows and columns omitted from ANSI.
@@ -490,6 +605,8 @@ public actor ThyraSession: TerminalSession {
         guard !closed else { return }
         closed = true
         attached = false
+        assembler = TerminalStream()
+        qualityHandler = nil
         attaching?.cancel()
         retryTask?.cancel()
         resync?.cancel()

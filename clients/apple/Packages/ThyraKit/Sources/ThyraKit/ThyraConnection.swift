@@ -22,6 +22,9 @@ public actor ThyraConnection {
         case offline(String)
         case display(Context, controls: Bool)
         case push(ThyraRPC.ServerPush)
+        case binary(Context, DecodedBinaryFrame)
+        case invalidFrame(Context, String)
+        case quality(LinkQuality)
     }
 
     struct Options: Sendable {
@@ -110,6 +113,7 @@ public actor ThyraConnection {
     }
     private struct Pending {
         let context: Context?
+        let started: ContinuousClock.Instant
         let deadline: Task<Void, Never>
         let continuation: AsyncThrowingStream<Data, any Error>.Continuation
     }
@@ -133,6 +137,13 @@ public actor ThyraConnection {
     private var retryTask: Task<Void, Never>?
     private var retry = Retry()
     private var probing: UUID?
+    private var tracker = LinkQualityTracker()
+    private var receivedAfterHello = false
+    private var lastQuality: LinkQuality?
+    private var lastFrame: [String: ContinuousClock.Instant] = [:]
+    private var dictionaries: [String: ThyraDictLZ] = [:]
+    private var previousRuntime: (id: String, generation: Int?)?
+    private var voiceCache = VoiceStatusCache()
     private var monitor: NWPathMonitor?
     private var reachable: Bool?
     private var wanted = false
@@ -207,7 +218,7 @@ public actor ThyraConnection {
         let originHeader = url.string
         url.scheme = scheme == "https" ? "wss" : "ws"
         url.path = "/ws"
-        url.queryItems = [.init(name: "client_session", value: nonce)]
+        url.queryItems = [.init(name: "client_session", value: nonce), .init(name: "events", value: "compact")]
         guard let address = url.url else { throw Failure.invalidOrigin }
         // Go straight to the WebSocket upgrade. No HTTP discovery, DNS
         // preflight or speculative QUIC connection on the tailnet path.
@@ -226,7 +237,10 @@ public actor ThyraConnection {
         continuation.onTermination = { [weak self] reason in
             if case .cancelled = reason { Task { await self?.unsubscribe(id) } }
         }
-        if let hello, let context = try? context() { continuation.yield(.ready(context, hello)) }
+        if let hello, let context = try? context() {
+            continuation.yield(.ready(context, hello))
+            if let terminal { continuation.yield(.quality(tracker.snapshot(terminal: terminal))) }
+        }
         return events
     }
 
@@ -240,22 +254,79 @@ public actor ThyraConnection {
 
     func routeFrames(for id: UUID, to terminal: String?) {
         subscribers[id]?.frames = terminal != nil
-        subscribers[id]?.terminal = terminal
+        // Parked sessions still own their resume dictionary.
+        if let terminal {
+            let old = subscribers[id]?.terminal
+            subscribers[id]?.terminal = terminal
+            if let old, old != terminal, !subscribers.values.contains(where: { $0.terminal == old }) { forgetTerminal(old) }
+        } else if let previous = subscribers[id]?.terminal,
+                !subscribers.values.contains(where: { $0.frames && $0.terminal == previous }) {
+            tracker.chunks[previous] = nil
+            notifyQuality(progressChanged: previous)
+        }
     }
 
     func unsubscribe(_ id: UUID) {
         guard let subscriber = subscribers.removeValue(forKey: id) else { return }
         subscriber.continuation.finish()
+        if let terminal = subscriber.terminal, !subscribers.values.contains(where: { $0.terminal == terminal }) {
+            forgetTerminal(terminal)
+        }
         if subscribers.isEmpty { close() }
     }
 
+    private func forgetTerminal(_ terminal: String) {
+        dictionaries[terminal] = nil
+        lastFrame[terminal] = nil
+        tracker.chunks[terminal] = nil
+    }
+
     private func publish(_ update: Update) {
+        let target: String?
+        switch update {
+        case .push(.frameMessage(let message)): target = message.terminal.terminal_id
+        case .binary(_, let frame): target = frame.terminalID
+        case .invalidFrame(_, let terminal): target = terminal
+        default: target = nil
+        }
         for subscriber in subscribers.values {
-            if case .push(.frameMessage(let message)) = update {
-                guard subscriber.frames, subscriber.terminal == nil || subscriber.terminal == message.terminal.terminal_id else { continue }
+            if let target {
+                guard subscriber.frames, subscriber.terminal == nil || subscriber.terminal == target else { continue }
             }
             subscriber.continuation.yield(update)
         }
+    }
+
+    public func linkQuality() -> LinkQuality { tracker.snapshot() }
+    func linkQuality(for terminal: String) -> LinkQuality { tracker.snapshot(terminal: terminal) }
+
+    private func notifyQuality(progressChanged: String? = nil) {
+        let value = tracker.snapshot()
+        // Age is evaluated on demand; don't wake the UI for every VT packet.
+        let changed = lastQuality?.tier != value.tier || lastQuality?.rttMs != value.rttMs ||
+                      lastQuality?.connected != value.connected || lastQuality?.reconnecting != value.reconnecting
+        guard changed || progressChanged != nil else { return }
+        lastQuality = value
+        for subscriber in subscribers.values {
+            guard let terminal = subscriber.terminal, changed || terminal == progressChanged else { continue }
+            subscriber.continuation.yield(.quality(tracker.snapshot(terminal: terminal)))
+        }
+    }
+
+    private func noteFrame(_ terminal: String, index: Int?, total: Int?) {
+        lastFrame[terminal] = .now
+        var progress: LinkQuality.ChunkProgress?
+        if let index, let total, index >= 0, index < total, total <= 65_535, index + 1 < total {
+            progress = .init(received: index + 1, total: total)
+        }
+        guard tracker.chunks[terminal] != progress else { return }
+        tracker.chunks[terminal] = progress
+        notifyQuality(progressChanged: terminal)
+    }
+
+    func receivingFrames(_ terminal: String, since: ContinuousClock.Instant) -> Bool {
+        guard let time = lastFrame[terminal] else { return false }
+        return time > since && time.duration(to: .now) < .seconds(2)
     }
 
     @discardableResult
@@ -308,22 +379,33 @@ public actor ThyraConnection {
                 throw Failure.invalidHello
             }
             guard epoch == token else { throw Failure.disconnected }
+            tracker.received()
+            receivedAfterHello = false
             startIO(socket, token: token)
-            if hello.capabilities.connection_runtime_generation == true {
+            if let generation = hello.default_connection_generation {
+                generations[hello.default_connection_id] = generation
+            } else if hello.capabilities.connection_runtime_generation == true {
                 let list = try await call(.connectionsList, ThyraRPC.ConnectionsListParams(), as: ThyraRPC.ConnectionsListResult.self)
                 guard epoch == token else { throw Failure.disconnected }
                 generations = Dictionary(list.connections.map { ($0.id, $0.generation) }, uniquingKeysWith: { _, new in new })
             }
             self.hello = hello
             let current = try context()
+            if previousRuntime?.id != current.id || previousRuntime?.generation != current.generation {
+                dictionaries.removeAll()
+            }
+            previousRuntime = (current.id, current.generation)
             connecting = nil
             retry.connected()
+            tracker.connected = true
+            tracker.reconnecting = false
             publish(.ready(current, hello))
+            notifyQuality()
             pulse = Task { [weak self, interval = options.heartbeat] in
                 do {
                     while !Task.isCancelled {
                         try await Task.sleep(for: interval)
-                        try await self?.ping(token)
+                        try await self?.heartbeat(token)
                     }
                 } catch { await self?.lost(token, error, operation: "heartbeat") }
             }
@@ -408,7 +490,8 @@ public actor ThyraConnection {
 
     func voice(for terminal: String, in scope: Context) throws -> ThyraVoice {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
-        var voice = ThyraVoice(network: session, upgrade: upgrade, connection: scope.id, terminal: terminal)
+        var voice = ThyraVoice(network: session, upgrade: upgrade, connection: scope.id,
+                               terminal: terminal, cache: voiceCache)
         voice.bridge = (self, scope)
         voice.multiplex = hello?.capabilities.remote_mic_channel == true && hello?.rtc != true && hello?.direct_origin == nil
         return voice
@@ -432,6 +515,24 @@ public actor ThyraConnection {
             throw Failure.unknownConnection
         }
         return Context(epoch: epoch, id: id, generation: generations[id])
+    }
+
+    /// A hello only seeds its default runtime. Discover secondary connections lazily.
+    func resolveContext(_ id: String?) async throws -> Context {
+        if let id, let hello, id != hello.default_connection_id,
+           hello.capabilities.connection_runtime_generation == true, generations[id] == nil {
+            let token = epoch
+            let list = try await call(.connectionsList, ThyraRPC.ConnectionsListParams(), as: ThyraRPC.ConnectionsListResult.self)
+            guard epoch == token else { throw Failure.disconnected }
+            for item in list.connections where item.id != hello.default_connection_id {
+                generations[item.id] = item.generation
+            }
+        }
+        return try context(id)
+    }
+
+    func rememberTheme(_ theme: ThyraRPC.HostTheme, in scope: Context) {
+        reportedTheme = (scope, theme)
     }
 
     // The bridge keys viewer colors by socket. Enqueue before attach so the
@@ -494,21 +595,29 @@ public actor ThyraConnection {
                                               connection_id: context?.id, connection_generation: context?.generation)
         let message = try Self.message(request)
         let (stream, result) = AsyncThrowingStream<Data, any Error>.makeStream()
-        let deadline = Task { [weak self, interval = timeout ?? options.timeout] in
+        let interval = timeout ?? tracker.adaptiveRpcTimeout(options.timeout)
+        let deadline = Task { [weak self] in
             do { try await Task.sleep(for: interval) } catch { return }
             await self?.complete(id, .failure(Failure.timedOut))
         }
         result.onTermination = { [weak self] reason in
             if case .cancelled = reason { Task { await self?.complete(id, .failure(CancellationError())) } }
         }
-        pending[id] = Pending(context: context, deadline: deadline, continuation: result)
+        pending[id] = Pending(context: context, started: .now, deadline: deadline, continuation: result)
         writer.yield(Outgoing(id: id, message: message))
         return Reply(stream: stream)
     }
 
     func acknowledge(_ ack: ThyraRPC.FrameAck, in context: Context) async throws {
         guard context.epoch == epoch, let writer else { throw Failure.disconnected }
-        if ack.resync != true && hello?.capabilities.terminal_frame_ack_notify == true {
+        if hello?.capabilities.terminal_binary_frames == true, let terminal = ack.terminal_id,
+           let packet = try? BinaryTerminalCodec.encodeAck(connectionID: context.id, terminalID: terminal,
+                                                          seq: ack.seq, generation: context.generation,
+                                                          resync: ack.resync == true) {
+            // The single ordered writer owns transport failures. A notification
+            // must not block the next priority band on URLSession send completion.
+            writer.yield(Outgoing(id: nil, message: .data(packet)))
+        } else if ack.resync != true && hello?.capabilities.terminal_frame_ack_notify == true {
             let note = ThyraRPC.FrameAckNotification(connection_id: context.id, connection_generation: context.generation,
                                                       method: ThyraRPC.Method.terminalFrameAck.rawValue, params: ack)
             let message = try Self.message(note)
@@ -521,10 +630,44 @@ public actor ThyraConnection {
         }
     }
 
+    private func receiveBinary(_ data: Data) {
+        do {
+            let packet = try BinaryTerminalCodec.Packet(data)
+            guard let scope = try? context(), scope.id == packet.connectionID,
+                  subscribers.values.contains(where: { $0.frames && ($0.terminal == nil || $0.terminal == packet.terminalID) })
+            else { return }
+            do {
+                let frame = try packet.decode(using: &dictionaries[packet.terminalID, default: ThyraDictLZ()])
+                observeGrid(terminal: frame.terminalID, width: frame.width, height: frame.height,
+                            following: frame.follow, in: scope)
+                noteFrame(frame.terminalID, index: frame.chunkIndex, total: frame.chunkTotal)
+                publish(.binary(scope, frame))
+            } catch {
+                publish(.invalidFrame(scope, packet.terminalID))
+                _ = BridgeDiagnostics.report(error, operation: "binary terminal payload")
+            }
+        } catch { _ = BridgeDiagnostics.report(error, operation: "binary terminal header") }
+    }
+
     private func receive(_ data: Data, token: UUID) throws {
         guard epoch == token else { return }
+        let now = ContinuousClock.now
+        let stalled = tracker.missedPings > 0
+        tracker.received(at: now)
+        receivedAfterHello = true
+        if stalled { notifyQuality() }
         let interval = performance.beginInterval("Decode message", id: performance.makeSignpostID())
         defer { performance.endInterval("Decode message", interval) }
+        if data.first == 0 {
+            // Remote-mic channel packets are never terminal frames. Existing
+            // bridges send control replies as JSON and only accept PCM upstream.
+            micTake?.receivePacket(data)
+            return
+        }
+        if data.first == 1 {
+            receiveBinary(data)
+            return
+        }
         let decoder = JSONDecoder()
         let incoming: Incoming
         do { incoming = try decoder.decode(Incoming.self, from: data) }
@@ -538,15 +681,25 @@ public actor ThyraConnection {
             let scope = entry.context
             if reply.connection_id != scope?.id || (scope?.generation != nil && reply.connection_generation != scope?.generation) {
                 complete(reply.id, .failure(Failure.unexpectedResponse))
-            } else if let error = reply.error {
-                complete(reply.id, .failure(error))
             } else {
-                complete(reply.id, .success(data))
+                tracker.sample(entry.started.duration(to: now))
+                notifyQuality()
+                if let error = reply.error { complete(reply.id, .failure(error)) }
+                else { complete(reply.id, .success(data)) }
             }
         case .push(let push):
             if case .controlMessage(let msg) = push, case .remoteMicControl(let control) = msg.control {
                 micTake?.receive(control)
                 return
+            }
+            if case .frameMessage(let message) = push, let scope = try? context(), scope.matches(push) {
+                if case .byteFrame(let frame) = message.terminal {
+                    noteFrame(frame.terminal_id, index: frame.chunk_index, total: frame.chunk_total)
+                } else {
+                    noteFrame(message.terminal.terminal_id, index: nil, total: nil)
+                }
+            } else if case .closedMessage(let message) = push, let scope = try? context(), scope.matches(push) {
+                forgetTerminal(message.terminal_closed.terminal_id)
             }
             observeDisplay(push)
             publish(.push(push))
@@ -570,13 +723,36 @@ public actor ThyraConnection {
         }
     }
 
-    private func ping(_ token: UUID) async throws {
+    var inputTimeout: Duration {
+        options.timeout < .seconds(10) ? options.timeout : max(.seconds(45), tracker.adaptiveRpcTimeout(options.timeout))
+    }
+
+    private func probe(_ token: UUID, foreground: Bool) async throws {
+        let started = ContinuousClock.now
+        let adaptive = foreground ? tracker.adaptiveForegroundTimeout : tracker.adaptivePingTimeout
+        let timeout = options.timeout < .seconds(10) ? min(adaptive, options.timeout) : adaptive
+        do {
+            let reply = try begin(.bridgePing, ThyraRPC.BridgePingParams(), in: nil, timeout: timeout)
+            guard try await reply.value(ThyraRPC.BridgePingResult.self).ok else { throw Failure.unexpectedResponse }
+        } catch Failure.timedOut {
+            guard token == epoch else { throw Failure.disconnected }
+            if let last = tracker.lastReceivedAt, last >= started { return }
+            tracker.missedPing()
+            notifyQuality()
+            if foreground || tracker.missedPings >= 2 { throw Failure.timedOut }
+        }
+    }
+
+    private func heartbeat(_ token: UUID) async throws {
         guard token == epoch else { throw Failure.disconnected }
-        let result = try await call(.bridgePing, ThyraRPC.BridgePingParams(), as: ThyraRPC.BridgePingResult.self)
-        guard result.ok else { throw Failure.unexpectedResponse }
+        if probing == nil, let last = tracker.lastReceivedAt, last.duration(to: .now) >= options.heartbeat {
+            try await probe(token, foreground: false)
+        }
+        guard token == epoch else { throw Failure.disconnected }
         // One presence lease covers all displays on this socket.
-        if let pane = attachments.values.first(where: { $0.display.registered })?.display.pane {
-            _ = try? await updatePresence(pane, in: context())
+        if let pane = attachments.values.first(where: { $0.display.registered })?.display.pane,
+           let scope = try? context() {
+            Task { _ = try? await updatePresence(pane, in: scope) }
         }
     }
 
@@ -588,12 +764,12 @@ public actor ThyraConnection {
             _ = try? await connect()
             return
         }
+        if receivedAfterHello, let last = tracker.lastReceivedAt, last.duration(to: .now) < .seconds(3) { return }
         let token = epoch
         probing = token
         defer { if probing == token { probing = nil } }
         do {
-            let reply = try begin(.bridgePing, ThyraRPC.BridgePingParams(), in: nil, timeout: .seconds(1))
-            guard try await reply.value(ThyraRPC.BridgePingResult.self).ok else { throw Failure.unexpectedResponse }
+            try await probe(token, foreground: true)
         } catch {
             if !Task.isCancelled { lost(token, error, operation: "foreground", immediate: true) }
         }
@@ -611,6 +787,8 @@ public actor ThyraConnection {
         monitor = nil
         reachable = nil
         retry = Retry()
+        dictionaries.removeAll()
+        previousRuntime = nil
         lost(epoch, Failure.disconnected, operation: "close")
         for subscriber in subscribers.values { subscriber.continuation.finish() }
         subscribers.removeAll()
@@ -623,6 +801,12 @@ public actor ThyraConnection {
         let wake = immediate || probing == token || (aborted && hello != nil)
         probing = nil
         epoch = UUID()
+        voiceCache = VoiceStatusCache()
+        tracker.connected = false
+        tracker.reconnecting = wanted
+        tracker.chunks.removeAll()
+        lastFrame.removeAll()
+        notifyQuality()
         micTake?.sink.finish(throwing: Failure.disconnected)
         micTake = nil
         hello = nil

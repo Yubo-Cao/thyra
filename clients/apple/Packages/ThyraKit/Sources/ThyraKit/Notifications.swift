@@ -25,7 +25,7 @@ extension ThyraWorkspaceModel {
     public func answerPrompt(_ event: ThyraRPC.NotificationEvent, action: ThyraRPC.PaneNotificationActionParamsAction,
                              text: String?) async throws {
         guard let target = event.target else { throw ThyraClient.Failure.invalidTerminal }
-        let scope = try await connection.context(target.connection_id)
+        let scope = try await connection.resolveContext(target.connection_id)
         guard scope.generation == target.connection_generation else { throw ThyraClient.Failure.unknownConnection }
         let params = ThyraRPC.PaneNotificationActionParams(pane_id: target.pane_id, notification_id: event.id,
                                                             action: action, text: text)

@@ -120,9 +120,27 @@ test("attach supports retained rows and microphone preparation", () => {
       frame_delta: true,
       resume_seq: 42,
       prepare_mic: true,
+      delta_v2: true,
+      chunk_bytes: 2048,
+      binary: true,
+      adaptive: true,
     }),
   ).toBe(true);
   expect(attach({ terminal_id: "t", resume_seq: "42" })).toBe(false);
+  expect(attach({ terminal_id: "t", chunk_bytes: -1 })).toBe(false);
+  expect(attach({ terminal_id: "t", chunk_bytes: 100000 })).toBe(false);
+  expect(
+    componentValidator("ByteFrame")({
+      terminal_id: "t",
+      width: 80,
+      height: 24,
+      full: true,
+      bytes: "aGk=",
+      frame_seq: 1,
+      chunk_index: 0,
+      chunk_total: 4,
+    }),
+  ).toBe(true);
 });
 
 test("native layout and link responses accept fractional cells and a null OSC 8 target", () => {

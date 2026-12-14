@@ -50,6 +50,17 @@ extension ThyraConnection {
         let id: UInt32
         let sink: MicChannel.Events.Continuation
 
+        func receivePacket(_ packet: Data) {
+            guard packet.count >= 6 else { return }
+            let channel = packet.dropFirst(2).prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            guard channel == id else { return }
+            if packet[packet.startIndex + 1] == MicChannel.Op.close.rawValue {
+                sink.finish(throwing: Failure.disconnected)
+            } else if packet.count > 6, let message = String(data: packet.dropFirst(6), encoding: .utf8) {
+                sink.yield(message)
+            }
+        }
+
         func receive(_ control: ThyraRPC.RemoteMicControl) {
             guard control.channel == Int(id) else { return }
             if let code = control.code {

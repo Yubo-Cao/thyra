@@ -10,7 +10,11 @@ export function createCompactEvents() {
       data?: Record<string, unknown>;
     };
     if (typeof name !== "string") return send();
-    if (name.startsWith("collaboration.") || name === "collaboration_updated")
+    // Native viewers need ownership changes to follow the sizing device.
+    if (
+      (name.startsWith("collaboration.") && name !== "collaboration.display") ||
+      name === "collaboration_updated"
+    )
       return;
     const pane = data?.pane_id;
     if (typeof pane === "string") {

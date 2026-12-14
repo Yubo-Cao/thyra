@@ -22,9 +22,24 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var onFocusChange: (Bool) -> Void = { _ in }
     public var onTerminalTap: () -> Void = {}
     public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var predictiveEchoMode: PredictiveEchoMode = .automatic {
+        didSet { if oldValue != predictiveEchoMode { grid?.reconcilePrediction() } }
+    }
+    public var measuredLinkRTTMs: Int? = nil {
+        didSet { if oldValue != measuredLinkRTTMs { grid?.reconcilePrediction() } }
+    }
+    public var onScreenSummaryChange: ((TerminalScreenSummary) -> Void)? {
+        didSet {
+            if onScreenSummaryChange == nil { resetScreenSummary() }
+            else if oldValue == nil { scheduleScreenSummary() }
+        }
+    }
     public var remotePaneSize: TerminalSize? {
         didSet {
-            if oldValue != remotePaneSize { cancelScroll() }
+            if oldValue != remotePaneSize {
+                grid?.cancelPredictions()
+                cancelScroll()
+            }
             viewport?.remoteSize = remotePaneSize
         }
     }
@@ -50,7 +65,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var inputSuspended = false {
         didSet {
             guard inputSuspended != oldValue else { return }
-            if inputSuspended { grid?.cancelRepeat() }
+            if inputSuspended {
+                grid?.cancelRepeat()
+                grid?.cancelPredictions()
+            }
             UIMenuSystem.main.setNeedsRebuild()
         }
     }
@@ -78,6 +96,9 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private var exited = false
     private var surfaceAppearance: TerminalAppearance?
     private var lastBell: TimeInterval = -.infinity
+    private var summaryTask: Task<Void, Never>?
+    private var nextSummary = ContinuousClock.now
+    private var lastSummary: TerminalScreenSummary?
 
     public init(session: any TerminalSession, appearance: TerminalAppearance = TerminalAppearance()) {
         self.session = session
@@ -85,6 +106,38 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) public required init?(coder: NSCoder) { fatalError() }
+
+    public func currentScreenSummary() -> TerminalScreenSummary {
+        guard let grid, let view = viewIfLoaded else {
+            return TerminalScreenSummary(rows: [], cursorRow: 0, cursorCol: 0, cursorVisible: false,
+                                         promptBox: nil, promptBoxFrame: nil)
+        }
+        return grid.screenSummary(in: view)
+    }
+
+    // Coalesce damage, not snapshots. A continuous stream still publishes
+    // the latest frame every 150ms, including a final trailing update.
+    func scheduleScreenSummary() {
+        guard summaryTask == nil, onScreenSummaryChange != nil, grid != nil else { return }
+        let deadline = nextSummary
+        summaryTask = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            summaryTask = nil
+            nextSummary = .now + .milliseconds(150)
+            let summary = currentScreenSummary()
+            guard summary != lastSummary else { return }
+            lastSummary = summary
+            onScreenSummaryChange?(summary)
+        }
+    }
+
+    private func resetScreenSummary() {
+        summaryTask?.cancel()
+        summaryTask = nil
+        lastSummary = nil
+        nextSummary = .now
+    }
 
     open override func viewDidLoad() {
         super.viewDidLoad()
@@ -250,6 +303,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         accessory?.send = { [weak self] key in
             guard let self else { return }
             if key.modifiers == .control, key.key.lowercased() == "m", !isAppShortcut(key), let toggleMicrophone {
+                self.grid?.cancelPredictions()
                 toggleMicrophone()
             } else {
                 send(key)
@@ -285,6 +339,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     open override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        grid?.cancelPredictions()
         cancelScroll()
     }
 
@@ -293,6 +348,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         viewport?.layoutIfNeeded()
         guard let grid, grid.window != nil, grid.bounds.width > 0, grid.bounds.height > 0 else { return }
         grid.layoutIfNeeded()
+        scheduleScreenSummary()
         let dims = grid.terminalDimensions
         guard dims.cols > 0, dims.rows > 0, !exited else { return }
         let scale = grid.traitCollection.displayScale
@@ -342,6 +398,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             guard !Task.isCancelled, let self, !exited, grid === self.grid else { return }
             pendingSize = nil
             lastSize = size
+            grid.cancelPredictions()
             connection?.send(.resize(size))
         }
     }
@@ -370,6 +427,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     private func leavePane() {
+        grid?.cancelPredictions()
+        resetScreenSummary()
         guard let paneBinding else { return }
         cancelScroll()
         gestures?.leavePane()
@@ -391,6 +450,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var keyboardAccessory: UIView? { grid?.accessory }
     public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
     public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
+
+    var canPredictInput: Bool {
+        !inputSuspended && !exited && connection != nil && predictiveEchoMode.enabled(rttMs: measuredLinkRTTMs)
+    }
 
     public func replaceSession(_ replacement: any TerminalSession) {
         guard session !== replacement else { return }
@@ -429,6 +492,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     isolated deinit {
         keyboardTask?.cancel()
         leavePane()
+        summaryTask?.cancel()
         resizeTask?.cancel()
         connection?.stop()
         _ = grid?.updateUiClosed()
@@ -444,6 +508,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         }
         guard !exited, let grid else { return }
         cancelScroll()
+        grid.predict(key)
         if session.prefersSemanticKeys { connection?.send(.key(key)); return }
         let mode = grid.terminalInputStateSnapshot()
         let string = KeyEncoder.xterm(key, applicationCursor: mode?.applicationCursor ?? false,
@@ -453,6 +518,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func scrollHistory(_ lines: Int, target: TerminalScrollTarget = .history) {
+        grid?.cancelPredictions()
         if !exited { connection?.scroll(lines, target: target) }
     }
 
@@ -500,6 +566,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     @objc private func systemBinding(_ command: UIKeyCommand) {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }
+        grid.cancelPredictions()
         if input == "m", command.modifierFlags == .control { toggleMicrophone?(); return }
         if command.modifierFlags == .command {
             if input == "v" { grid.paste(nil); return }
@@ -526,6 +593,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     public func clearTerminal() {
         guard let grid else { return }
+        grid.cancelPredictions()
         grid.clearSelection()
         grid.clearScrollback()
         // Ask the line editor to redraw its prompt. Never inject a shell
@@ -595,6 +663,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
 
     open func paste(_ text: String) {
         guard !inputSuspended, !exited else { return }
+        grid?.cancelPredictions()
         cancelScroll()
         if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
         else { grid?.pasteText(text) }
@@ -620,6 +689,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             cancelScroll()
             exited = true
             grid?.cancelRepeat()
+            grid?.cancelPredictions()
             grid?.programStatusProcessExited()
             grid?.resetMousePointerShapes()
             let exit = SessionExit(kind: session.descriptor.kind, code: code, reason: reason)
@@ -650,7 +720,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         UIView.animate(withDuration: 0.14, animations: { flash.alpha = 0 }, completion: { _ in flash.removeFromSuperview() })
     }
 
-    public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { view.setNeedsLayout() }
+    public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        grid?.cancelPredictions()
+        view.setNeedsLayout()
+    }
     public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard !inputSuspended, !exited else { return }
@@ -662,8 +735,12 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
     public func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) { openLink(request.link) }
     public func bell(source: TerminalView) { receive(.bell) }
-    public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
-    public func scrolled(source: TerminalView, position: Double) {}
+    public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+        guard source === grid else { return }
+        grid?.reconcilePrediction()
+        scheduleScreenSummary()
+    }
+    public func scrolled(source: TerminalView, position: Double) { scheduleScreenSummary() }
     public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 }
 

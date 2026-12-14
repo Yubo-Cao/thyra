@@ -35,26 +35,8 @@ extension ThyraConnection {
         switch push {
         case .frameMessage(let message):
             let frame = message.terminal
-            guard let shared = attachments[frame.terminal_id] else { return }
-            let display = shared.display
-            // An attach can replay its current grid before its RPC returns,
-            // before there is a local leader. Keep this evidence across a take.
-            // While sizing, remember the last request. A delayed surface
-            // or a split rounding down one cell must never re-arm a resize.
-            if !display.canResize, frame.width > 0, frame.height > 0 {
-                display.lastSize = TerminalSize(columns: frame.width, rows: frame.height)
-            }
-            guard !display.windows.isEmpty else { return }
-            let previous = display.following
-            display.following = frame.follow == true
-            // Initial preserve-size frames are not grants. On older bridges
-            // the transition out of follow is the only handoff notification.
-            guard let previous, previous != display.following, display.operation == nil else { return }
-            if frame.follow == true {
-                relinquish(display, in: scope)
-            } else if !display.foreignOwner && !display.canResize {
-                handedBack(shared, terminal: frame.terminal_id, in: scope)
-            }
+            observeGrid(terminal: frame.terminal_id, width: frame.width, height: frame.height,
+                        following: frame.follow == true, in: scope)
         case .herdrEventMsg(let event) where event.name == "collaboration.display":
             guard let owners = try? convert(event.data, to: ThyraRPC.CollaborationDisplayEvent.self) else { return }
             for (terminal, shared) in attachments where !shared.display.windows.isEmpty || shared.display.registered {
@@ -76,6 +58,32 @@ extension ThyraConnection {
             }
         default: break
         }
+    }
+
+    func observeGrid(terminal: String, width: Int, height: Int, following: Bool, in scope: Context) {
+        guard let shared = attachments[terminal] else { return }
+        let display = shared.display
+        // An attach can replay its current grid before its RPC returns. While
+        // sizing, remember the last request so a delayed frame can't re-arm it.
+        if !display.canResize, width > 0, height > 0 {
+            display.lastSize = TerminalSize(columns: width, rows: height)
+        }
+        guard !display.windows.isEmpty else { return }
+        let previous = display.following
+        display.following = following
+        // Initial preserve-size frames are not grants. On older bridges
+        // the transition out of follow is the only handoff notification.
+        guard let previous, previous != following, display.operation == nil else { return }
+        if following {
+            relinquish(display, in: scope)
+        } else if !display.foreignOwner && !display.canResize {
+            handedBack(shared, terminal: terminal, in: scope)
+        }
+    }
+
+    func controlsGrid(_ viewer: UUID, terminal: String) -> Bool {
+        guard let display = attachments[terminal]?.display else { return false }
+        return display.windows.last == viewer && display.canResize
     }
 
     private func relinquish(_ display: PaneDisplay, in scope: Context) {

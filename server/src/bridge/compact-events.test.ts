@@ -1,6 +1,19 @@
 import { expect, jest, test } from "bun:test";
 import { createCompactEvents } from "./compact-events";
 
+test("compact sessions receive display ownership but no presence or focus snapshots", () => {
+  const push = createCompactEvents();
+  const seen: string[] = [];
+  for (const event of [
+    "collaboration.updated",
+    "collaboration.focus",
+    "collaboration.display",
+    "collaboration_updated",
+  ])
+    push({ event }, () => seen.push(event));
+  expect(seen).toEqual(["collaboration.display"]);
+});
+
 test("compact sessions keep the latest activity per pane and deliver prompts immediately", () => {
   jest.useFakeTimers();
   try {

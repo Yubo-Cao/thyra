@@ -14,7 +14,12 @@ export type BridgeCapability =
   | "compact_events"
   | "remote_mic_channel"
   | "remote_mic_start"
-  | "terminal_stream_ansi";
+  | "terminal_stream_ansi"
+  | "terminal_stream_delta_v2"
+  | "terminal_stream_chunked"
+  | "terminal_binary_frames"
+  | "terminal_stream_adaptive"
+  | "terminal_attach_host_theme";
 export type RpcParams<M extends RpcMethod> = Methods[M]["params"];
 export type RpcResult<M extends RpcMethod> = Methods[M]["result"];
 export type LauncherLaunchParams = RpcParams<"launcher.launch">;

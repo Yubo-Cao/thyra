@@ -12,6 +12,8 @@ public struct TerminalSurface: UIViewControllerRepresentable {
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var isFollowingPane = true
     public var hapticBell = false
+    public var predictiveEchoMode: PredictiveEchoMode = .automatic
+    public var measuredLinkRTTMs: Int? = nil
     public var accessoryKeys = AccessoryKey.defaults
 
     public init(
@@ -41,6 +43,8 @@ public struct TerminalSurface: UIViewControllerRepresentable {
         controller.onOpenURL = onOpenURL
         controller.onFontSizeChange = onFontSizeChange
         controller.hapticBell = hapticBell
+        controller.predictiveEchoMode = predictiveEchoMode
+        controller.measuredLinkRTTMs = measuredLinkRTTMs
         controller.accessoryKeys = accessoryKeys
         controller.replaceSession(session)
         controller.isFollowingPane = isFollowingPane

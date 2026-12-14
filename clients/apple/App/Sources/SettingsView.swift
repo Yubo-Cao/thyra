@@ -60,6 +60,7 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("settings.microphone")
             }
+            networkAndInput
             Section("Keyboard") {
                 NavigationLink("Keybindings") { KeybindingsView(store: store) }
                 NavigationLink("Soft Keys") { SoftKeysView(store: store) }
@@ -81,6 +82,37 @@ struct SettingsView: View {
                 Button("Import ~/.ssh/config", systemImage: "square.and.arrow.down") { model.panel = .importHosts }
             }
         }.navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var networkAndInput: some View {
+        Section {
+            Picker("Predictive Local Echo", selection: preference(\.predictiveEcho)) {
+                Text("Automatic").tag(PredictiveEchoMode.automatic)
+                Text("Always").tag(PredictiveEchoMode.always)
+                Text("Off").tag(PredictiveEchoMode.off)
+            }
+            Picker("Agent Prompt Composer", selection: preference(\.promptComposer)) {
+                Text("Automatic").tag(PromptComposerMode.automatic)
+                Text("Manual").tag(PromptComposerMode.manual)
+                Text("Off").tag(PromptComposerMode.off)
+            }
+            Picker("Voice Input Mode", selection: preference(\.voiceInputMode)) {
+                Text("Automatic").tag(VoiceInputMode.automatic)
+                Text("Fast Upload").tag(VoiceInputMode.fastUpload)
+                Text("Live Stream").tag(VoiceInputMode.liveStream)
+            }
+            Toggle("Low-Bandwidth Mode", isOn: preference(\.lowBandwidthMode))
+        } header: {
+            Text("Network & Input")
+        } footer: {
+            Text("Fast Upload records locally and uploads when you stop. Low-Bandwidth Mode uses smaller chunks and less frequent updates.")
+        }
+    }
+
+    private func preference<T>(_ key: WritableKeyPath<AppSettings, T>) -> Binding<T> {
+        Binding(
+            get: { store.value[keyPath: key] },
+            set: { value in store.edit { $0[keyPath: key] = value } })
     }
 
     private var microphoneLabel: String {

@@ -1648,6 +1648,40 @@
             "maximum": 10000
           },
           "required": false
+        },
+        {
+          "name": "delta_v2",
+          "schema": {
+            "type": "boolean",
+            "description": "Enable scroll-region, sub-row cell-span, and minimal-SGR VT deltas (plus ansi resume_seq)."
+          },
+          "required": false
+        },
+        {
+          "name": "chunk_bytes",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65536,
+            "description": "Stream large full repaints in bottom/cursor-first chunks up to this byte budget (0 disables)."
+          },
+          "required": false
+        },
+        {
+          "name": "binary",
+          "schema": {
+            "type": "boolean",
+            "description": "Deliver frames as compact binary WS frames (0x01) and accept compact binary acks (0x02)."
+          },
+          "required": false
+        },
+        {
+          "name": "adaptive",
+          "schema": {
+            "type": "boolean",
+            "description": "Enable server RTT-aware adaptive congestion control, input boost, and spinner throttling."
+          },
+          "required": false
         }
       ],
       "result": {
@@ -1772,6 +1806,36 @@
         },
         {
           "name": "resync",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "delta_v2",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "chunk_bytes",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65536
+          },
+          "required": false
+        },
+        {
+          "name": "binary",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "adaptive",
           "schema": {
             "type": "boolean"
           },
@@ -2971,6 +3035,26 @@
           },
           "terminal_stream_ansi": {
             "type": "boolean"
+          },
+          "terminal_stream_delta_v2": {
+            "type": "boolean",
+            "description": "Scroll-region (DECSTBM+SU/SD), sub-row cell-span diffs, minimal SGR, and ansi resume_seq."
+          },
+          "terminal_stream_chunked": {
+            "type": "boolean",
+            "description": "Progressive cursor/bottom-first chunked initial and full terminal repaints."
+          },
+          "terminal_binary_frames": {
+            "type": "boolean",
+            "description": "Binary WebSocket terminal frames (0x01) with optional raw deflate and compact binary acks (0x02)."
+          },
+          "terminal_stream_adaptive": {
+            "type": "boolean",
+            "description": "RTT-aware adaptive inflight pacing, coalescing, and input-echo priority boost."
+          },
+          "terminal_attach_host_theme": {
+            "type": "boolean",
+            "description": "terminal.attach applies host_theme inline without a separate terminal.host_theme RPC."
           }
         },
         "additionalProperties": {}
@@ -3165,6 +3249,16 @@
           "base_seq": {
             "type": "object",
             "properties": {}
+          },
+          "chunk_index": {
+            "type": "object",
+            "properties": {},
+            "description": "0-based index of a progressive full-frame chunk (0 = bottom/cursor priority band)."
+          },
+          "chunk_total": {
+            "type": "object",
+            "properties": {},
+            "description": "Total chunks in this progressive full frame."
           },
           "rows": {
             "type": "object",
@@ -4464,6 +4558,14 @@
           },
           "base_seq": {
             "$ref": "#/components/schemas/Integer"
+          },
+          "chunk_index": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "0-based index of a progressive full-frame chunk (0 = bottom/cursor priority band)."
+          },
+          "chunk_total": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Total chunks in this progressive full frame."
           }
         },
         "required": ["bytes", "full", "height", "terminal_id", "width"],
@@ -6758,6 +6860,24 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 10000
+          },
+          "delta_v2": {
+            "type": "boolean",
+            "description": "Enable scroll-region, sub-row cell-span, and minimal-SGR VT deltas (plus ansi resume_seq)."
+          },
+          "chunk_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65536,
+            "description": "Stream large full repaints in bottom/cursor-first chunks up to this byte budget (0 disables)."
+          },
+          "binary": {
+            "type": "boolean",
+            "description": "Deliver frames as compact binary WS frames (0x01) and accept compact binary acks (0x02)."
+          },
+          "adaptive": {
+            "type": "boolean",
+            "description": "Enable server RTT-aware adaptive congestion control, input boost, and spinner throttling."
           }
         },
         "required": ["terminal_id"]
@@ -6841,6 +6961,20 @@
             "type": "boolean"
           },
           "resync": {
+            "type": "boolean"
+          },
+          "delta_v2": {
+            "type": "boolean"
+          },
+          "chunk_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 65536
+          },
+          "binary": {
+            "type": "boolean"
+          },
+          "adaptive": {
             "type": "boolean"
           },
           "terminal_id": {

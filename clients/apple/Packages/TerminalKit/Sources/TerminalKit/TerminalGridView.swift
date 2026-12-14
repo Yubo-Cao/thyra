@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import SessionKit
 import SwiftTerm
+import Synchronization
 import UIKit
 
 /// SwiftTerm owns UITextInput, terminal selection, mouse protocols and clipboard paste.
@@ -12,16 +13,38 @@ final class TerminalGridView: TerminalView {
     private var repeatTask: Task<Void, Never>?
     private let preedit = UILabel()
     private var compositionLink: UIUpdateLink?
+    private let echoLabel = UILabel()
+    private let echoCaret = UIView()
+    private var echo = PredictiveEchoEngine()
+    private var echoExpiry: Task<Void, Never>?
+    // SwiftTerm 1.99.6 omits DECTCEM from its copied snapshots. The parser
+    // invokes these two delegates under its lock, off the main actor.
+    private nonisolated let cursorShown = Mutex(true)
+
+    nonisolated override func showCursor(source: Terminal) {
+        cursorShown.withLock { $0 = true }
+        super.showCursor(source: source)
+    }
+
+    nonisolated override func hideCursor(source: Terminal) {
+        cursorShown.withLock { $0 = false }
+        super.hideCursor(source: source)
+    }
 
     func configureInput() {
         accessibilityLabel = "Terminal"
         accessibilityIdentifier = "terminal.surface"
-        preedit.isHidden = true
-        preedit.isAccessibilityElement = false
-        preedit.isUserInteractionEnabled = false
+        notifyUpdateChanges = true
+        for overlay in [echoLabel, echoCaret, preedit] {
+            overlay.isHidden = true
+            overlay.isAccessibilityElement = false
+            overlay.isUserInteractionEnabled = false
+            addSubview(overlay)
+        }
+        echoLabel.lineBreakMode = .byClipping
+        echoLabel.clipsToBounds = true
         preedit.layer.cornerRadius = 3
         preedit.clipsToBounds = true
-        addSubview(preedit)
         touchLinkActivation = .tap
         linkHighlightMode = .hover
         addInteraction(UIScribbleInteraction(delegate: self))
@@ -36,6 +59,134 @@ final class TerminalGridView: TerminalView {
         }
         link.isEnabled = isFirstResponder
         compositionLink = link
+    }
+
+    private var liveCursor: Bool {
+        cursorShown.withLock { $0 } && bounds.maxY >= contentSize.height - 1
+    }
+
+    private func cellSize(_ dimensions: TerminalDimensions) -> CGSize {
+        let size = getOptimalFrameSize().size
+        return CGSize(width: size.width / CGFloat(max(1, dimensions.cols)),
+                      height: size.height / CGFloat(max(1, dimensions.rows)))
+    }
+
+    func screenSummary(in container: UIView) -> TerminalScreenSummary {
+        let snapshot = terminalStateSnapshot()
+        let rows = snapshot.visibleRows.map(\.text)
+        let row = snapshot.cursor.row, col = snapshot.cursor.col
+        let columns = snapshot.dimensions.cols
+        let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: columns)
+        let frame = box.map { box in
+            let cell = cellSize(snapshot.dimensions)
+            let inset = box.kind == .cursor && box.inputLeft == 4 && columns >= 6 ? 1 : 0
+            let left = box.kind == .claudeFramed ? box.inputLeft - 4 : inset
+            let end = box.kind == .claudeFramed ? min(columns, box.inputRight + 2) : columns - inset
+            let rect = CGRect(x: CGFloat(left) * cell.width,
+                              y: CGFloat(snapshot.viewportRow + box.boxTop) * cell.height,
+                              width: CGFloat(max(0, end - left)) * cell.width,
+                              height: CGFloat(box.boxBottom - box.boxTop + 1) * cell.height)
+            return convert(rect, to: container)
+        }
+        return TerminalScreenSummary(rows: rows, cursorRow: row, cursorCol: col,
+                                     cursorVisible: liveCursor && rows.indices.contains(row),
+                                     promptBox: box, promptBoxFrame: frame)
+    }
+
+    func cancelPredictions() {
+        guard echoExpiry != nil || echo.expiresAt != nil else { return }
+        echo.cancelAll()
+        echoExpiry?.cancel()
+        echoExpiry = nil
+        echoLabel.isHidden = true
+        echoLabel.attributedText = nil
+        echoCaret.isHidden = true
+    }
+
+    func predict(_ key: TerminalKey) {
+        if key.modifiers.isEmpty, key.key == "Backspace" { updatePrediction(.backspace) }
+        else if key.modifiers.subtracting(.shift).isEmpty, key.key.count == 1 { updatePrediction(.insert(key.key)) }
+        else { cancelPredictions() }
+    }
+
+    func reconcilePrediction() {
+        if echo.expiresAt != nil { updatePrediction(nil) }
+    }
+
+    private enum Edit {
+        case insert(String), backspace
+    }
+
+    private func updatePrediction(_ edit: Edit?) {
+        guard let host, host.canPredictInput,
+              liveCursor, !hasActiveSelection,
+              // An empty range copies just cursor coordinates and modes.
+              let cursor = terminalContentSnapshot(region: .rows(0..<0)),
+              cursor.inputState.mouseMode == .off else { cancelPredictions(); return }
+        // Capture the row together with its input modes. If the parser moved
+        // between reads, never paint against a different row or buffer.
+        let alternate = cursor.inputState.isAlternateBuffer
+        let range = cursor.cursorRow..<(cursor.cursorRow + 1)
+        guard let state = terminalContentSnapshot(region: .rows(range)), cursor.cursorRow == state.cursorRow,
+              alternate == state.inputState.isAlternateBuffer else { cancelPredictions(); return }
+        let row = state.cursorRow - state.liveTopRow, col = state.cursorColumn
+        let cols = state.dimensions.cols
+        guard (0..<state.dimensions.rows).contains(row), let line = state.rows.first?.text else {
+            cancelPredictions()
+            return
+        }
+        var box: DetectedPromptBox?
+        if alternate {
+            let rows = visibleRowsText(0..<state.dimensions.rows)
+            guard rows.indices.contains(row), rows[row] == line,
+                  let active = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: cols),
+                  (active.inputTop...active.inputBottom).contains(row),
+                  (active.inputLeft...active.inputRight).contains(col) else { cancelPredictions(); return }
+            box = active
+        }
+        guard PredictiveEchoEngine.shouldPredict(mode: host.predictiveEchoMode, rttMs: host.measuredLinkRTTMs,
+              cursorVisible: liveCursor, mouseReporting: state.inputState.mouseMode != .off,
+              alternateScreen: alternate, rowText: line, promptBox: box),
+              !PromptBoxDetector.screenShowsSelection(rows: [line], belowRow: nil) else { cancelPredictions(); return }
+
+        let deadline = echo.expiresAt
+        echo.reconcile(rowText: line, cursorRow: row, cursorCol: col, cursorVisible: true)
+        switch edit {
+        case .insert(let text):
+            echo.predictInsert(text, cursorRow: row, cursorCol: col, maxCols: box?.inputRight ?? cols, rowText: line)
+        case .backspace:
+            echo.predictBackspace(cursorRow: row, cursorCol: col)
+        case nil: break
+        }
+        guard let overlay = echo.overlay, let expires = echo.expiresAt else { cancelPredictions(); return }
+        if expires != deadline {
+            echoExpiry?.cancel()
+            echoExpiry = Task { [weak self] in
+                do { try await Task.sleep(until: expires, clock: .continuous) } catch { return }
+                guard let self, echo.expiresAt == expires else { return }
+                cancelPredictions()
+            }
+        }
+        let cell = cellSize(state.dimensions)
+        let top = max(0, contentSize.height - CGFloat(state.dimensions.rows) * cell.height)
+        let rect = CGRect(x: CGFloat(overlay.startCol) * cell.width,
+                          y: top + CGFloat(overlay.row) * cell.height,
+                          width: CGFloat(overlay.predictedCursorCol - overlay.startCol) * cell.width, height: cell.height)
+        if !echoLabel.isHidden, echoLabel.frame == rect, echoLabel.text == overlay.text { return }
+        echoLabel.frame = rect
+        echoLabel.backgroundColor = nativeBackgroundColor
+        echoLabel.attributedText = NSAttributedString(string: overlay.text, attributes: [
+            .font: font, .foregroundColor: nativeForegroundColor,
+            .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue,
+            .underlineColor: nativeForegroundColor.withAlphaComponent(0.55),
+        ])
+        echoCaret.frame = CGRect(x: rect.maxX - 1, y: rect.minY, width: 1, height: rect.height)
+        echoCaret.backgroundColor = nativeForegroundColor.withAlphaComponent(0.7)
+        echoLabel.isHidden = false
+        echoCaret.isHidden = false
+        bringSubviewToFront(echoLabel)
+        bringSubviewToFront(echoCaret)
+        if !preedit.isHidden { bringSubviewToFront(preedit) }
     }
 
     private func updatePreedit() {
@@ -80,6 +231,7 @@ final class TerminalGridView: TerminalView {
     override var hasText: Bool { true }
 
     override func paste(_ sender: Any?) {
+        cancelPredictions()
         guard let host, host.pasteToPane != nil else { super.paste(sender); return }
         if let text = UIPasteboard.general.string { host.paste(text) }
     }
@@ -93,6 +245,8 @@ final class TerminalGridView: TerminalView {
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
             accessory.emit(.init(key: enter ? "Enter" : text))
         } else {
+            if enter { cancelPredictions() }
+            else { updatePrediction(.insert(text)) }
             // SwiftTerm clears the input context and emits CR for LF.
             super.insertText(enter && markedTextRange == nil ? "\n" : text)
         }
@@ -103,6 +257,7 @@ final class TerminalGridView: TerminalView {
         if let accessory, accessory.hasModifiers, markedTextRange == nil {
             accessory.emit(.init(key: "Backspace", code: "Backspace"))
         } else {
+            if markedTextRange == nil { updatePrediction(.backspace) }
             super.deleteBackward()
         }
     }
@@ -139,6 +294,7 @@ final class TerminalGridView: TerminalView {
         let resigned = super.resignFirstResponder()
         if previous && resigned { host?.onFocusChange(false) }
         if resigned {
+            cancelPredictions()
             cancelRepeat()
             accessory?.resetModifiers()
             compositionLink?.isEnabled = false
@@ -154,6 +310,7 @@ final class TerminalGridView: TerminalView {
                 continue
             }
             let mods = TerminalKey.Modifiers(key.modifierFlags)
+            if !mods.subtracting(.shift).isEmpty { cancelPredictions() }
             let physical = KeyboardLayout.key(usage: key.keyCode.rawValue, characters: key.characters,
                                               base: key.charactersIgnoringModifiers, modifiers: mods, optionIsMeta: true)
             guard let physical else {

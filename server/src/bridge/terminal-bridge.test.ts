@@ -13,6 +13,7 @@ import {
 import { EndpointTerminalSession } from "./endpoint-terminal-session";
 import { frameToAnsi, frameToAnsiParts } from "./frame-to-ansi";
 import type { CellData, FrameData } from "./frame-codec";
+import { decodeBinaryFrame, encodeBinaryAck } from "./terminal-binary";
 
 const servers: net.Server[] = [];
 
@@ -1793,15 +1794,26 @@ function offlineBridge(
     resizes.push(size.slice(0, 2));
   });
   const messages = new Map<ServerWebSocket<unknown>, any[]>();
+  const binary = new Map<ServerWebSocket<unknown>, Uint8Array[]>();
   const bridge = createTerminalBridge({
     clientSocketPath: "/nonexistent",
     lookupPaneId: async () => "p1",
-    safeSend: (ws, payload) => {
-      const inbox = messages.get(ws) ?? [];
-      messages.set(ws, inbox);
-      inbox.push(payload);
-      return true;
-    },
+    safeSend: Object.assign(
+      (ws: ServerWebSocket<unknown>, payload: string) => {
+        const inbox = messages.get(ws) ?? [];
+        messages.set(ws, inbox);
+        inbox.push(payload);
+        return true;
+      },
+      {
+        binary: (ws: ServerWebSocket<unknown>, payload: Uint8Array) => {
+          const inbox = binary.get(ws) ?? [];
+          binary.set(ws, inbox);
+          inbox.push(payload);
+          return true;
+        },
+      },
+    ),
     clientLabel: () => "test",
     markRpcError: () => {},
     ...options,
@@ -1825,6 +1837,8 @@ function offlineBridge(
     connects,
     resizes,
     sessions,
+    binary: (ws: ServerWebSocket<unknown>) =>
+      (binary.get(ws) ?? []).map(decodeBinaryFrame),
     messages: (ws: ServerWebSocket<unknown>) => messages.get(ws) ?? [],
     frames: (ws: ServerWebSocket<unknown>) =>
       (messages.get(ws) ?? []).filter((line) => line.includes('"terminal":')),
@@ -2192,6 +2206,169 @@ describe("warm background terminals", () => {
       .statusTerminals()
       .map((terminal) => terminal.terminal_id)
       .sort();
+
+  test("strict attach and stream options reject invalid types before changing a viewport", async () => {
+    const h = offlineBridge();
+    try {
+      for (const method of ["terminal.attach", "terminal.stream"]) {
+        for (const [name, value] of Object.entries({
+          binary: 1,
+          delta_v2: "yes",
+          adaptive: null,
+          chunk_bytes: 65537,
+        })) {
+          await expect(
+            h.call(browser, method, { terminal_id: "t1", [name]: value }),
+          ).rejects.toThrow(name);
+        }
+        for (const chunk_bytes of [false, -1, 1.5, "512"])
+          await expect(
+            h.call(browser, method, { terminal_id: "t1", chunk_bytes }),
+          ).rejects.toThrow("chunk_bytes");
+      }
+      await expect(
+        attach(h, browser, "t1", { host_theme: { appearance: "light" } }),
+      ).rejects.toThrow("theme");
+      expect(h.connects).toHaveLength(0);
+    } finally {
+      h.restore();
+    }
+  });
+
+  test("inline host theme, binary stream upgrades and socket/generation-scoped binary ACKs", async () => {
+    const h = offlineBridge({ connectionId: "dev", connectionGeneration: 42 });
+    const theme = spyOn(EndpointTerminalSession.prototype, "setHostTheme");
+    try {
+      await attach(h, browser, "t1", {
+        encoding: "ansi",
+        host_theme: {
+          appearance: "dark",
+          foreground: "#aaaaaa",
+          background: "#112233",
+        },
+      });
+      expect(theme).toHaveBeenCalledWith({
+        appearance: "dark",
+        foreground: { r: 170, g: 170, b: 170 },
+        background: { r: 17, g: 34, b: 51 },
+        palette: [],
+      });
+      const session = h.sessions[0];
+      session.emit("terminal", screen("0"));
+      await h.call(browser, "terminal.stream", {
+        binary: true,
+        delta_v2: true,
+        chunk_bytes: 65536,
+        adaptive: false,
+      });
+      const first = h.binary(browser)[0];
+      expect(first).toMatchObject({
+        connection_id: "dev",
+        terminal_id: "t1",
+        dict_reset: true,
+        full: true,
+      });
+      const before = JSON.parse(h.frames(browser)[0]).terminal.frame_seq;
+      expect(first.frame_seq!).toBeGreaterThan(before);
+      await h.call(browser, "terminal.stream", { chunk_bytes: 1536 });
+      expect(h.binary(browser)).toHaveLength(1);
+      for (const s of ["1", "2", "3", "4"]) session.emit("terminal", screen(s));
+      expect(h.binary(browser)).toHaveLength(4);
+      const fields = {
+        connection_id: "dev",
+        connection_generation: 42,
+        terminal_id: "t1",
+        seq: first.frame_seq,
+      };
+      const ack = encodeBinaryAck(fields)!;
+      expect(h.bridge.handleBinaryAck(other, ack)).toBe(false);
+      expect(
+        h.bridge.handleBinaryAck(
+          browser,
+          encodeBinaryAck({ ...fields, connection_generation: 99 })!,
+        ),
+      ).toBe(false);
+      expect(
+        h.bridge.handleBinaryAck(
+          browser,
+          encodeBinaryAck({ ...fields, connection_id: "other" })!,
+        ),
+      ).toBe(false);
+      expect(h.binary(browser)).toHaveLength(4);
+      expect(h.bridge.handleBinaryAck(browser, ack)).toBe(true);
+      expect(h.binary(browser)).toHaveLength(5);
+      expect(
+        h.bridge.handleBinaryAck(
+          browser,
+          encodeBinaryAck({ ...fields, resync: true })!,
+        ),
+      ).toBe(true);
+      expect(h.binary(browser).at(-1)).toMatchObject({
+        full: true,
+        dict_reset: true,
+      });
+      expect(h.frames(browser)).toHaveLength(1);
+    } finally {
+      theme.mockRestore();
+      h.restore();
+    }
+  });
+
+  test("warm ANSI and binary reconnect use the retained grid and exact resume_seq", async () => {
+    for (const binary of [false, true]) {
+      const h = offlineBridge();
+      const socket = () =>
+        ({
+          data: { clientSession: "same", principal: { key: "owner" } },
+        }) as ServerWebSocket<unknown>;
+      const original = socket(),
+        next = socket();
+      const options = { encoding: "ansi", binary, delta_v2: binary };
+      const latest = (ws: ServerWebSocket<unknown>) =>
+        binary
+          ? h.binary(ws).at(-1)!
+          : JSON.parse(h.frames(ws).at(-1)!).terminal;
+      try {
+        await attach(h, original, "t1", options);
+        h.sessions[0].emit("terminal", screen("first"));
+        const seq = latest(original).frame_seq;
+        h.bridge.acknowledgeFrame(original, "t1", { seq });
+        h.bridge.cleanupWs(original);
+        h.sessions[0].emit("terminal", screen("later"));
+        await attach(h, next, "t1", { ...options, resume_seq: seq });
+        expect(latest(next).base_seq).toBe(seq);
+        if (binary) expect(latest(next).dict_reset).toBe(false);
+      } finally {
+        h.restore();
+      }
+    }
+  });
+
+  test("terminal keys, raw input and pane input prioritize the next echo on this socket", async () => {
+    const h = offlineBridge();
+    try {
+      await attach(h, browser, "t1", {
+        encoding: "ansi",
+        adaptive: true,
+        min_frame_interval_ms: 10000,
+        preserve_size: false,
+        display: "take",
+      });
+      const session = h.sessions[0];
+      session.emit("terminal", screen("0"));
+      session.emit("terminal", screen("skip"));
+      expect(h.frames(browser)).toHaveLength(1);
+      await h.call(browser, "terminal.key", { keys: [{ key: "Enter" }] });
+      session.emit("terminal", screen("1"));
+      await h.call(browser, "terminal.input", { data: btoa("x") });
+      session.emit("terminal", screen("2"));
+      h.bridge.notePaneInput(browser, "p1");
+      session.emit("terminal", screen("3"));
+      expect(h.frames(browser)).toHaveLength(4);
+    } finally {
+      h.restore();
+    }
+  });
 
   test("only a matching retained screen can resume a warm terminal", async () => {
     const h = offlineBridge();

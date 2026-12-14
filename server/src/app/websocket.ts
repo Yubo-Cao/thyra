@@ -2,6 +2,7 @@ import type { BridgeHello } from "../../../shared/protocol/generated";
 import type { ServerWebSocket, WebSocketHandler } from "bun";
 import { isInstanceAdmin, principalView } from "../auth/principal";
 import type { ClientRegistry } from "../bridge/client-registry";
+import { decodeBinaryAck } from "../bridge/terminal-binary";
 import {
   createRtcTransport,
   type RtcConfig,
@@ -159,6 +160,11 @@ export function createSocketTransports(deps: {
             connection_runtime_generation: true,
             ...TERMINAL_RPC_CAPABILITIES,
             ...BRIDGE_RPC_CAPABILITIES,
+            terminal_stream_delta_v2: true,
+            terminal_stream_chunked: true,
+            terminal_binary_frames: true,
+            terminal_stream_adaptive: true,
+            terminal_attach_host_theme: true,
           },
         } satisfies BridgeHello),
         "hello",
@@ -194,6 +200,18 @@ export function createSocketTransports(deps: {
       if (!clients.has(ws)) return;
       if (typeof message !== "string" && message[0] === 0) {
         deps.registry.micChannels.receive(ws, message);
+        return;
+      }
+      if (typeof message !== "string" && message.length && message[0] === 2) {
+        const ack = decodeBinaryAck(message);
+        if (!ack) return;
+        const lease = connectionManager.readyRuntimeLease(ack.connection_id);
+        if (
+          lease?.isCurrent() &&
+          (ack.connection_generation === undefined ||
+            lease.generation === ack.connection_generation)
+        )
+          lease.runtime.terminalBridge.handleBinaryAck(ws, ack);
         return;
       }
       const text = typeof message === "string" ? message : message.toString();

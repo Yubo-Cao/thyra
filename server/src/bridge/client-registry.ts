@@ -21,6 +21,21 @@ interface WebSocketCleanupSnapshot {
 
 export type ClientRegistry = ReturnType<typeof createClientRegistry>;
 
+// Text-only callers and test transports need not support binary messages.
+export interface SafeSend {
+  (
+    ws: ServerWebSocket<unknown>,
+    payload: string,
+    context?: string,
+    coalesceKey?: string,
+  ): boolean;
+  binary?: (
+    ws: ServerWebSocket<unknown>,
+    payload: Uint8Array,
+    context?: string,
+  ) => boolean;
+}
+
 /**
  * The browser sockets of this process and the state kept per socket: the
  * principal fixed at upgrade, the presence participant, the log label and
@@ -207,9 +222,9 @@ export function createClientRegistry(deps: {
     return snapshot;
   });
 
-  function safeSend(
+  function send(
     ws: ServerWebSocket<unknown>,
-    payload: string,
+    payload: string | Uint8Array,
     context = "message",
     coalesceKey?: string,
   ): boolean {
@@ -225,6 +240,8 @@ export function createClientRegistry(deps: {
         }),
     });
   }
+
+  const safeSend: SafeSend = Object.assign(send, { binary: send });
 
   function closeSockets(
     predicate: (principal: Principal) => boolean,
