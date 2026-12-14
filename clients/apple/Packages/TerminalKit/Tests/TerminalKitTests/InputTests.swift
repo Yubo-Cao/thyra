@@ -121,8 +121,8 @@ import Testing
     let parsed = try #require(TerminalPath(token.value))
     #expect(parsed.path == "Sources/App.swift")
     #expect(parsed.line == 17)
-    #expect(parsed.url(resolved: "/tmp/App.swift")?.fragment == "L17")
-    #expect(TerminalLink.url("/tmp/hello world.swift:2:5")?.fragment == "L2")
+    #expect(parsed.url(resolved: "/tmp/App.swift")?.fragment == "L17C2")
+    #expect(TerminalLink.url("/tmp/hello world.swift:2:5")?.fragment == "L2C5")
     #expect(TerminalLink.url("file:///tmp/a%20b#L10")?.fragment == "L10")
     #expect(TerminalLink.url("file:///tmp/a#target") == nil)
     #expect(TerminalPath.token(in: text, column: 44)?.value == "https://example.org/docs")
@@ -131,4 +131,17 @@ import Testing
     #expect(TerminalPath("//host/share") == nil)
     #expect(TerminalPath("src/item.ts#L44")?.line == 44)
     #expect(TerminalPath("bad\n.txt") == nil)
+}
+
+@Test func editorTargetsAndSourceRanges() {
+    for scheme in ["vscode", "vscode-insiders", "cursor", "windsurf"] {
+        #expect(TerminalLink.url("\(scheme)://file/a%20b.ts:42:5-44:10")?.absoluteString == "file:///a%20b.ts#L42C5-L44C10")
+        #expect(TerminalLink.url("\(scheme)://extension/run") == nil)
+    }
+    #expect(TerminalPath("README.md:74")?.line == 74)
+    #expect(TerminalPath("path:42-44")?.endLine == 44)
+    #expect(TerminalPath("Makefile:42:5-44:10")?.endCol == 10)
+    #expect(TerminalPath("~/a.ts:42\u{2013}44")?.endLine == 44)
+    #expect(TerminalLink.url("file:///x#L12C3")?.fragment == "L12C3")
+    #expect(TerminalPath("src/a.rs#L10-L15")?.endLine == 15)
 }
