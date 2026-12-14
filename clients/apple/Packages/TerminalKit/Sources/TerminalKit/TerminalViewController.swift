@@ -180,9 +180,12 @@ open class TerminalViewController: UIViewController {
                 tile.view.layoutIfNeeded()
             }
             let cursor = bounds.minY + self.activeTile.view.frame.minY + self.activeTile.cursorBottom
-            let keyboard = self.view.keyboardLayoutGuide.layoutFrame.minY
-            if keyboard < bounds.maxY {
-                self.canvas.frame.origin.y -= max(0, cursor - keyboard + 4)
+            let keyboard = self.view.keyboardLayoutGuide.layoutFrame
+            // A hidden keyboard guide can still cover the home indicator
+            // after rotation, even in a host with zero local safe insets.
+            let inset = self.view.window?.safeAreaInsets.bottom ?? self.view.safeAreaInsets.bottom
+            if keyboard.height > max(36, inset + 1) && keyboard.minY < bounds.maxY {
+                self.canvas.frame.origin.y -= max(0, cursor - keyboard.minY + 4)
             }
         }
         if reflow && !UIAccessibility.isReduceMotionEnabled {

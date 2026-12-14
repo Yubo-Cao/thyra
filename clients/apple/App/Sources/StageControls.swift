@@ -18,56 +18,72 @@ struct StageMap: View {
     }
 }
 
-// UIKit keeps the down/up pair on the same view while activating a tile
-// replaces the SwiftUI label, icon and accessibility identifier.
-private struct ChipPress: UIViewRepresentable {
-    let stage: TabStage
-    let paneID: String
+// The surface owns the recognizer. Activating a pane can reparent the
+// header or change its accessibility identity while a finger is still down.
+final class StagePress: UILongPressGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var chip: StageHeaderHost?
+    private weak var target: OpenTerminal?
 
-    final class TouchView: UIView {
-        weak var stage: TabStage?
-        var paneID = ""
-        weak var target: OpenTerminal?
+    init() {
+        super.init(target: nil, action: nil)
+        minimumPressDuration = 0.3
+        addTarget(self, action: #selector(press))
+        delegate = self
+    }
 
-        @objc func tap() { stage?.activate(paneID) }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        chip = touch.view as? StageHeaderHost
+        return chip != nil
+    }
 
-        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
-            switch gesture.state {
-            case .began:
-                guard let stage, stage.recording == nil, let tab = stage.members[paneID] else { return }
-                stage.activate(paneID)
-                target = tab
-                tab.recorder.handle(.down, tab: tab)
-            case .ended: finish(cancel: false)
-            case .failed, .cancelled: finish(cancel: true)
-            default: break
-            }
-        }
-
-        func finish(cancel: Bool) {
+    @objc private func press() {
+        switch state {
+        case .began:
+            guard let chip, let stage = chip.stage, stage.recording == nil,
+                  let tab = stage.members[chip.paneID] else { return }
+            target = tab
+            stage.activate(chip.paneID)
+            tab.recorder.handle(.down, tab: tab)
+        case .ended, .cancelled, .failed:
             guard let tab = target else { return }
             target = nil
-            tab.recorder.handle(cancel ? .reset : .stop, tab: tab)
+            tab.recorder.handle(state == .ended ? .stop : .reset, tab: tab)
+        default: break
         }
     }
+}
 
-    func makeUIView(context: Context) -> TouchView {
-        let view = TouchView()
-        let tap = UITapGestureRecognizer(target: view, action: #selector(TouchView.tap))
-        let hold = UILongPressGestureRecognizer(target: view, action: #selector(TouchView.hold))
-        hold.minimumPressDuration = 0.3
-        tap.require(toFail: hold)
-        view.addGestureRecognizer(tap)
-        view.addGestureRecognizer(hold)
-        return view
+final class StageHeaderHost: UIControl {
+    weak var stage: TabStage?
+    let paneID: String
+
+    init(stage: TabStage, paneID: String) {
+        self.stage = stage
+        self.paneID = paneID
+        super.init(frame: .zero)
+        isAccessibilityElement = false
+        let header = UIHostingConfiguration {
+            StageHeader(stage: stage, paneID: paneID)
+        }.margins(.all, 0).background { Color.clear }.makeContentView()
+        header.frame = bounds
+        header.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(header)
     }
 
-    func updateUIView(_ view: TouchView, context: Context) {
-        view.stage = stage
-        view.paneID = paneID
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point, with: event) else { return nil }
+        // The zoom and map controls are independent SwiftUI buttons.
+        if stage?.layout?.zoomed == true || stage?.projection?.showsMiniMap == true {
+            return point.x < 72 ? self : hit
+        }
+        return self
     }
 
-    static func dismantleUIView(_ view: TouchView, coordinator: ()) { view.finish(cancel: true) }
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        if let touch, bounds.contains(touch.location(in: self)) { stage?.activate(paneID) }
+    }
 }
 
 struct StageHeader: View {
@@ -94,7 +110,6 @@ struct StageHeader: View {
                 .background(recording ? Color.red : active ? Color.terminalAccent : Color.secondary.opacity(0.14),
                             in: Capsule())
                 .contentShape(Rectangle())
-                .overlay { ChipPress(stage: stage, paneID: paneID).accessibilityHidden(true) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(tab.stageLabel)
                 .accessibilityIdentifier(active ? "pane.active" : "pane.chip." + paneID)
@@ -138,6 +153,7 @@ struct StageHeader: View {
 }
 
 struct StageControls: View {
+    @Environment(\.windowLayout) private var layout
     let stage: TabStage
     let tab: OpenTerminal
     var body: some View {
@@ -158,6 +174,8 @@ struct StageControls: View {
                 }
         }
         .padding(16)
+        // Keep the circular hit region clear of the iPad window handle.
+        .padding(.trailing, layout.phone ? 0 : 16)
     }
 }
 

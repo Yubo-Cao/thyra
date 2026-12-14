@@ -327,7 +327,10 @@ private struct TerminalPage: View {
         .overlay(alignment: .bottom) {
             if tab.stage != nil {
                 VoiceIndicator(tab: tab.voiceTarget).id(tab.voiceTarget.session.id)
-                    .padding(.bottom, composerHeight + (keyboardVisible ? 8 : 84))
+                    .padding(.trailing, keyboardVisible ? 12 : (model.layout.phone ? 132 : 148))
+                    .padding(.leading, 8)
+                    .padding(.bottom, composerHeight + (keyboardVisible ? 8 : 20))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
             }
         }
@@ -506,6 +509,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                     tile.inputSuspended = inputSuspended
                     tile.isFollowingPane = false
                     tile.remotePaneSize = member.remotePaneSize
+                    #if DEBUG
+                    if model.fake { tile.remotePaneSize = stage.projection?.requests[id] }
+                    #endif
                     tile.activate = { [weak stage] in stage?.activate(id) }
                     tile.onEvent = { [weak member] event in member?.receive(event) }
                     tile.onFontSizeChange = surface.onFontSizeChange
@@ -521,9 +527,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                         }
                     }
                     if tile.header == nil {
-                        tile.header = UIHostingConfiguration {
-                            StageHeader(stage: stage, paneID: id)
-                        }.margins(.all, 0).background { Color.clear }.makeContentView()
+                        tile.header = StageHeaderHost(stage: stage, paneID: id)
                     }
                 }
                 surface.isFollowingPane = false
@@ -615,6 +619,7 @@ private final class ShortcutHost: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.addGestureRecognizer(StagePress())
         let back = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(goBack(_:)))
         back.edges = .left
         back.maximumNumberOfTouches = 1

@@ -115,15 +115,15 @@ struct VoiceIndicator: View {
                 HStack(spacing: 9) {
                     if recorder.phase == .recording {
                         Image(systemName: "mic.fill").foregroundStyle(.red)
-                        ProgressView(value: recorder.level).tint(.red).frame(width: 42)
+                        ProgressView(value: recorder.level).tint(.red).frame(width: tab.stage == nil ? 42 : 24)
                             .accessibilityLabel("Microphone level")
                     } else { ProgressView().controlSize(.small) }
                     Text(tab.stage != nil && recorder.phase == .recording ? "Dictating to " + tab.stageLabel : recorder.label)
-                        .font(.callout.weight(.medium)).lineLimit(1)
+                        .font((tab.stage == nil ? Font.callout : .subheadline).weight(.medium)).lineLimit(1)
                     Button("Stop", systemImage: "stop.fill") {
                         recorder.handle(.stop, tab: tab)
                     }.labelStyle(.iconOnly).disabled(![.recording, .starting].contains(recorder.phase))
-                }.padding(.horizontal, 16).frame(minHeight: 44).background(.regularMaterial, in: Capsule())
+                }.padding(.horizontal, tab.stage == nil ? 16 : 10).frame(minHeight: 44).background(.regularMaterial, in: Capsule())
             }
             if let upload = recorder.pendingUploads.first {
                 uploadStatus(upload)
@@ -139,7 +139,11 @@ struct VoiceIndicator: View {
                 await recorder.warm(tab)
             }
         }
-        .onDisappear { recorder.cancel() }
+        .onDisappear {
+            // A stage replaces this indicator when activation changes.
+            // Its presenter owns cancellation for the whole tab.
+            if tab.stage == nil { recorder.cancel() }
+        }
         .onChange(of: scene) { _, phase in recorder.sceneChanged(phase) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main)) { note in
@@ -312,6 +316,9 @@ final class PaneRecorder {
     }
 
     func warm(_ tab: OpenTerminal) async {
+        #if DEBUG
+        if tab.session.backend is FakeSession { return }
+        #endif
         await microphone.warm()
         guard !usesFastUpload(tab), let pane = tab.session.backend as? ThyraSession else { return }
         let agent = tab.voiceAgent
