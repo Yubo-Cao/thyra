@@ -1,3 +1,4 @@
+import InspectorKit
 import SSHKit
 import SessionKit
 import SwiftUI
@@ -134,16 +135,60 @@ final class ForwardedPage: NSObject, WKNavigationDelegate, Identifiable {
     var error: String?
     var attachedToWindow = false
 
-    init(url: URL, tunnels: SSHTunnels?, id: UUID = UUID()) {
+    let embedded: Bool
+
+    static func editor(_ request: URLRequest, folder: String, path: String, position: SourcePosition?) -> ForwardedPage? {
+        guard let url = request.url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = parts.host else { return nil }
+        let authority = host + (parts.port.map { ":\($0)" } ?? "")
+        let suffix = position.map { ":\($0.line):\($0.col)" } ?? ""
+        var commands = [["openFile", "vscode-remote://\(authority)\(path)\(suffix)"]]
+        if position != nil { commands.append(["gotoLineMode", "true"]) }
+        guard let data = try? JSONEncoder().encode(commands) else { return nil }
+        parts.path = "/vscode/"
+        parts.queryItems = [.init(name: "folder", value: folder), .init(name: "payload", value: String(decoding: data, as: UTF8.self))]
+        guard let page = parts.url else { return nil }
+        return ForwardedPage(url: page, tunnels: nil, embedded: true, cookies: request.value(forHTTPHeaderField: "Cookie"))
+    }
+
+    init(url: URL, tunnels: SSHTunnels?, id: UUID = UUID(), embedded: Bool = false, cookies: String? = nil) {
+        self.embedded = embedded
         route = BrowserRoute(id: id, url: url)
         self.tunnels = tunnels
         let config = WKWebViewConfiguration()
+        if embedded { config.websiteDataStore = .nonPersistent() }
         config.defaultWebpagePreferences.preferredContentMode = .desktop
         web = WKWebView(frame: .zero, configuration: config)
         super.init()
         web.navigationDelegate = self
         web.allowsBackForwardNavigationGestures = true
-        web.load(URLRequest(url: url))
+        if embedded {
+            web.accessibilityIdentifier = "inspector.vscode"
+            Task { [weak self] in
+                guard let self, let host = url.host else { return }
+                for item in (cookies ?? "").split(separator: ";") {
+                    let pair = item.split(separator: "=", maxSplits: 1)
+                    guard pair.count == 2 else { continue }
+                    let name = pair[0].trimmingCharacters(in: .whitespaces)
+                    var properties: [HTTPCookiePropertyKey: Any] = [
+                        .name: name, .value: String(pair[1]), .domain: host, .path: "/", .originURL: url
+                    ]
+                    if url.scheme == "https" { properties[.secure] = "TRUE" }
+                    if let cookie = HTTPCookie(properties: properties) {
+                        await web.configuration.websiteDataStore.httpCookieStore.setCookie(cookie)
+                    }
+                }
+                web.load(URLRequest(url: url))
+            }
+        } else { web.load(URLRequest(url: url)) }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard embedded else { return .allow }
+        guard let target = navigationAction.request.url, target.scheme == route.url.scheme,
+              target.host == route.url.host, target.port == route.url.port, target.user == nil, target.password == nil,
+              target.standardized.path.hasPrefix("/vscode/") || target.path == "/vscode" else { return .cancel }
+        return .allow
     }
     func prepareTransfer() {
         Self.transfers.setObject(self, forKey: route.id as NSUUID)
@@ -195,7 +240,7 @@ struct PortBrowser: View {
                 }
             }
             .navigationTitle(
-                url.host(percentEncoded: false).map { "\($0):\(url.port ?? (url.scheme == "https" ? 443 : 80))" }
+                page.embedded ? "VS Code" : url.host(percentEncoded: false).map { "\($0):\(url.port ?? (url.scheme == "https" ? 443 : 80))" }
                     ?? "Forwarded Port"
             )
             .navigationBarTitleDisplayMode(.inline)
@@ -205,7 +250,7 @@ struct PortBrowser: View {
                 }
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Reload", systemImage: "arrow.clockwise") { page.reload() }
-                    if supportsWindows && !detached {
+                    if supportsWindows && !detached && !page.embedded {
                         Button("Move to New Window", systemImage: "macwindow.badge.plus") {
                             page.prepareTransfer()
                             openWindow(id: "port", value: page.route)

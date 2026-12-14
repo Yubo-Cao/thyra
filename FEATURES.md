@@ -223,6 +223,22 @@ terminal file link.
 - **Upload files** copies files into the checkout root. **Open VS Code in a
   new tab** gives the editor the full window.
 
+Terminal links such as `README.md:74` and `src/main.ts:42:5-44:10` resolve on
+the host, starting in the pane's working directory. Workspace viewers and
+share guests can preview files only inside the checkout.
+
+On iPhone and iPad, tap a link to open the Inspector without changing the
+terminal size. Use File Actions to find text, jump to a line (Cmd+L), copy
+the path, share a file, or download it to Files. Choose Edit to change a
+writable text file and Save (Cmd+S) to write it. If another edit arrived,
+choose Reload, Overwrite, or Keep Editing.
+
+Use **Insert Image** above the terminal or on its keyboard toolbar to paste
+a clipboard image, choose photos or files, or take a picture. Cmd+V also
+works with an image-only clipboard. The app pastes the uploaded paths into
+the active pane. On the web, paste or drop PNG or JPEG files on the terminal.
+The host removes uploads older than seven days on the next image upload.
+
 The [VS Code integration](docs/DEPLOYMENT.md#vs-code-inspector) runs as the
 host user and is available to instance admins on local connections.
 

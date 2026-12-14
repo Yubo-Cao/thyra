@@ -61,6 +61,16 @@ struct SettingsView: View {
                 .accessibilityIdentifier("settings.microphone")
             }
             networkAndInput
+            Section {
+                NavigationLink("File Inspector Licenses") {
+                    ScrollView {
+                        if let file = Bundle.main.url(forResource: "InspectorAcknowledgements", withExtension: "txt"),
+                           let licenses = try? String(contentsOf: file, encoding: .utf8) {
+                            Text(licenses).font(.footnote).textSelection(.enabled).padding()
+                        }
+                    }.navigationTitle("Acknowledgements")
+                }
+            }
             Section("Keyboard") {
                 NavigationLink("Keybindings") { KeybindingsView(store: store) }
                 NavigationLink("Soft Keys") { SoftKeysView(store: store) }

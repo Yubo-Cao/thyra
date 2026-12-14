@@ -1,3 +1,4 @@
+import InspectorKit
 import SafariServices
 import SSHKit
 import SessionKit
@@ -9,10 +10,11 @@ extension AppEnvironment {
     func openTerminalLink(_ url: URL, in tab: OpenTerminal) {
         guard let host = tab.controller, host.viewIfLoaded?.window != nil else { return }
         if url.isFileURL {
-            if tab.session.backend is ThyraSession {
+            if tab.session.descriptor.kind == .thyra {
                 guard current === tab else { return }
-                let line = url.fragment.flatMap { $0.hasPrefix("L") ? Int($0.dropFirst()) : nil }
-                inspect(.init(path: url.path, line: line))
+                let parsed = url.fragment.flatMap { TerminalPath("/#" + $0) }
+                let position = parsed?.line.map { SourcePosition($0, col: parsed?.col ?? 1, endLine: parsed?.endLine, endCol: parsed?.endCol) }
+                inspect(.init(path: url.path, position: position))
                 return
             }
             Task {

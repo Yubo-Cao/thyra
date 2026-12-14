@@ -27,6 +27,7 @@ struct TerminalDetail: View {
                     if paneBar && !fullScreenTyping { compactPaneBar(current) }
                     if !compact { strip }
                     TerminalPage(tab: current, model: model, scheme: windowScheme)
+                        .modifier(ImageInsertionHost(model: model))
                 }
                 .background(paper.ignoresSafeArea())
                 .toolbarBackground(paper, for: .navigationBar)
@@ -54,6 +55,7 @@ struct TerminalDetail: View {
                                 VoiceToolbarButton(tab: current).id(current.id)
                             }
                             if current.session.descriptor.kind == .thyra {
+                                imageButton
                                 Button("File Inspector", systemImage: "folder") { model.perform("inspector") }
                                     .accessibilityIdentifier("terminal.files")
                             }
@@ -125,6 +127,7 @@ struct TerminalDetail: View {
             .foregroundStyle(.tint).glassEffect()
             status(current).frame(maxWidth: .infinity)
             HStack(spacing: 0) {
+                imageButton.frame(width: 42, height: 44)
                 Button { model.perform("inspector") } label: {
                     Label("File Inspector", systemImage: "folder")
                         .frame(width: 42, height: 44).contentShape(Rectangle())
@@ -139,6 +142,11 @@ struct TerminalDetail: View {
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
         .padding(.horizontal, 16).frame(height: 54, alignment: .top)
+    }
+
+    private var imageButton: some View {
+        Button("Insert Image", systemImage: "photo.badge.plus") { model.imageInsertion.start(model) }
+            .disabled(model.imageInsertion.progress != nil).accessibilityIdentifier("terminal.insertImage")
     }
 
     private func sessionMenu(_ current: OpenTerminal) -> some View {
@@ -347,14 +355,16 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         parent.windowModel = model
         model.navigation.install(on: parent.view, model: model)
         parent.compact = UIDevice.current.userInterfaceIdiom == .phone || context.environment.horizontalSizeClass == .compact
-        parent.configure(tab, eligible: model.active && model.panel == nil
+        parent.configure(tab, eligible: model.active && (model.panel == nil || model.inspecting)
                          && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
         let appearance = model.settings.value.appearance
         let host: UIViewController
         #if DEBUG
             if let fake = tab.session.backend as? FakeSession {
                 let content = AnyView(
-                    FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
+                    FakeConsole(session: fake, appearance: appearance) { [weak model, weak tab] url in
+                        if let tab { model?.openTerminalLink(url, in: tab) }
+                    }.task { [weak tab] in
                         tab?.receive(.status(nil))
                     }.environment(\.colorScheme, scheme))
                 let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
@@ -434,7 +444,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             controller.remotePaneSize = tab.remotePaneSize
             controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
-            controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
+            controller.holdPaneSize = model.inspecting || tab.recorder.phase != .idle || tab.recorder.error != nil
             let voice = VoiceButton(tab: tab)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
@@ -442,6 +452,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 controller.accessoryLeadingButton = button
             }
             if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
+            model.installImageButton(on: controller)
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
             controller.resolvePaneLink = { [weak pane] row, col in
@@ -562,7 +573,16 @@ private final class ShortcutHost: UIViewController {
 
     override var keyCommands: [UIKeyCommand]? {
         guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
-        return AppCommand.all.compactMap { item in
+        var commands: [UIKeyCommand] = []
+        if openTab?.session.backend is ThyraSession,
+           let controller = openTab?.controller as? TerminalViewController,
+           controller.hasKeyboardFocus, !controller.inputSuspended,
+           UIPasteboard.general.hasImages, !UIPasteboard.general.hasStrings {
+            let paste = UIKeyCommand(input: "v", modifierFlags: .command, action: #selector(pasteClipboard))
+            paste.wantsPriorityOverSystemBehavior = true
+            commands.append(paste)
+        }
+        return commands + AppCommand.all.compactMap { item in
             guard
                 let chord = Chord(
                     model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)
@@ -582,6 +602,14 @@ private final class ShortcutHost: UIViewController {
         }
     }
 
+    @objc private func pasteClipboard() {
+        guard let model = windowModel, let tab = openTab, tab === model.current, model.panel == nil,
+              let controller = tab.controller as? TerminalViewController, controller.hasKeyboardFocus,
+              !controller.inputSuspended else { return }
+        if let string = UIPasteboard.general.string { controller.paste(string) }
+        else if UIPasteboard.general.hasImages { model.imageInsertion.start(model, paste: true) }
+    }
+
     @objc private func handleShortcut(_ command: UIKeyCommand) {
         if let id = command.propertyList as? String { windowModel?.perform(id) }
     }
@@ -593,6 +621,7 @@ private final class ShortcutHost: UIViewController {
         @Bindable var session: FakeSession
         @FocusState private var typing: Bool
         let appearance: TerminalAppearance
+        let openLink: (URL) -> Void
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -605,6 +634,15 @@ private final class ShortcutHost: UIViewController {
                                 }.padding(.top, 8)
                             } else {
                                 Text(line).foregroundStyle(.secondary)
+                            }
+                        }
+                        if ProcessInfo.processInfo.arguments.contains("--inspector-test") {
+                            ForEach(["Sources/App.swift:12:5", "Guide.pdf"], id: \.self) { token in
+                                Button(token) {
+                                    if let parsed = TerminalPath(token), let url = parsed.url(resolved: "/Studio/Atlas/" + parsed.path) {
+                                        openLink(url)
+                                    }
+                                }
                             }
                         }
                         HStack(spacing: 8) {
