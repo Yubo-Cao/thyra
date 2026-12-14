@@ -32,6 +32,12 @@ final class WindowGridTests: XCTestCase {
                     case .data(let body): data = body
                     @unknown default: throw ThyraClient.Failure.unexpectedResponse
                     }
+                    // createWorkspace already reloads the tree. Do not deliver
+                    // its asynchronous invalidations into the measurement.
+                    // Forward all replies and record every outbound method.
+                    if case .herdrEventMsg = try? JSONDecoder().decode(ThyraRPC.ServerPush.self, from: data) {
+                        continue
+                    }
                     try await peer.send(JSONDecoder().decode(ThyraProtocol.Value.self, from: data))
                 }
             }
@@ -67,9 +73,13 @@ final class WindowGridTests: XCTestCase {
             window.rootViewController = UIHostingController(rootView: TerminalLayers(model: model)
                 .environment(\.windowLayout, model.layout).frame(width: 834, height: 1100))
             window.makeKeyAndVisible()
-            // Mount the home grid before enabling reads. Let the workspace
-            // creation notifications and enrichment finish on the same socket.
-            try await Task.sleep(for: .seconds(1))
+            // The initial connection and the explicit reload each launch
+            // agent enrichment independently of the tree's ready state.
+            let ready = ContinuousClock.now + .seconds(8)
+            while methods.filter({ $0 == ThyraRPC.Method.agentList.rawValue }).count < 2 {
+                guard ContinuousClock.now < ready else { throw ThyraClient.Failure.timedOut }
+                try await Task.sleep(for: .milliseconds(20))
+            }
             methods.removeAll()
             model.sceneActive = true
             func rendered(_ view: UIView) -> Bool {
