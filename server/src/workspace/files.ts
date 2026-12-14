@@ -61,6 +61,7 @@ import {
   type ConflictPolicy,
   TRANSFER_MAX_PATHS,
   createFileOperations,
+  exists,
   validateEntryName,
 } from "./file-manager";
 import {
@@ -351,18 +352,46 @@ export function createFileHandlers({
       protectedPaths: filesystem
         ? new Set(["/", home])
         : new Set([checkoutPath]),
-      async toHost(value: unknown, allowRoot = false) {
+      async toHost(
+        value: unknown,
+        kind: "entry" | "directory" | "archive" = "entry",
+      ) {
         if (filesystem) {
           return posix
             .normalize(await filesystemPath(value, host))
             .replace(/(.)\/+$/, "$1");
         }
-        const relative = sanitizeExplorerPath(value);
-        if (!relative && !allowRoot) throw new Error(`${method} requires path`);
-        if (!relative) return checkoutPath;
-        if (!(await search.find([relative]))[0])
+        const relative = posix
+          .normalize(sanitizeExplorerPath(value))
+          .replace(/\/+$/, "");
+        if (relative === ".") {
+          if (kind !== "directory") throw new Error(`${method} requires path`);
+          return checkoutPath;
+        }
+        // Rename, transfer, trash and compression operate on directory entries.
+        // Follow parent links, but never dereference the selected link itself.
+        const [target] = await search.find([
+          kind === "entry" ? posix.dirname(relative) : relative,
+        ]);
+        if (!target || (kind !== "archive" && target.type !== "directory"))
           throw new Error("file unavailable or outside the workspace");
-        return `${checkoutPath === "/" ? "" : checkoutPath}/${relative}`;
+        const path = posix.join(checkoutPath, relative);
+        if (kind === "entry") {
+          const present = host
+            ? !(
+                await runProcessWithCodeTimeout(
+                  sshCommandArgv(
+                    host,
+                    `test -L ${shQuote(path)} || test -e ${shQuote(path)}`,
+                  ),
+                  GIT_DIFF_TIMEOUT_MS,
+                )
+              ).code
+            : await exists(path);
+          if (!present)
+            throw new Error("file unavailable or outside the workspace");
+        }
+        return path;
       },
       toScope(path: string) {
         if (filesystem || path === checkoutPath) return filesystem ? path : "";
@@ -460,7 +489,7 @@ export function createFileHandlers({
         : "fail";
     const items = await operations.transfer(scope.host, {
       paths: await scopePaths(scope, params.paths),
-      destination: await scope.toHost(params.destination, true),
+      destination: await scope.toHost(params.destination, "directory"),
       mode,
       conflict,
       protectedPaths: scope.protectedPaths,
@@ -540,7 +569,7 @@ export function createFileHandlers({
     input?: FileAccess,
   ) {
     const scope = await fileScope(params, "file.extract", input);
-    const archive = await scope.toHost(params.path);
+    const archive = await scope.toHost(params.path, "archive");
     const format = archiveFormat(archive);
     if (!format) throw new Error("this file is not a supported archive");
     const choice = extractTool(format, await probeTools(scope.host));
@@ -552,7 +581,7 @@ export function createFileHandlers({
     const parent =
       params.destination === undefined
         ? posix.dirname(archive)
-        : await scope.toHost(params.destination, true);
+        : await scope.toHost(params.destination, "directory");
     const jobId = archiveJobs.start(
       scope.host,
       scope.workspaceId,
