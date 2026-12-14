@@ -66,6 +66,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private var lastSize: TerminalSize?
     private var pendingSize: TerminalSize?
     private var keyboardSettles = ContinuousClock.now
+    private var phoneSizing = PaneKeyboardSizing()
+    private var keyboardTask: Task<Void, Never>?
     private var exited = false
     private var surfaceAppearance: TerminalAppearance?
     private var lastBell: TimeInterval = -.infinity
@@ -111,8 +113,13 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         for name in [NSNotification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
             NotificationCenter.default.addObserver(self, selector: #selector(refreshKeyboard), name: name, object: nil)
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillMove(_:)),
-            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+        var notifications = [UIResponder.keyboardWillChangeFrameNotification]
+        if traitCollection.userInterfaceIdiom == .phone {
+            notifications += [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification]
+        }
+        for name in notifications {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillMove(_:)), name: name, object: nil)
+        }
         installGrid()
     }
 
@@ -121,7 +128,25 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     @objc private func keyboardWillMove(_ note: Notification) {
         guard viewport != nil, viewIfLoaded?.window != nil,
               let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double else { return }
-        keyboardSettles = .now + .seconds(duration)
+        if traitCollection.userInterfaceIdiom == .phone, let window = view.window,
+           let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+            let local = window.convert(frame, from: window.screen.coordinateSpace)
+            // Accessory-only presentations are shorter than a software keyboard.
+            let software: Bool?
+            if note.name == UIResponder.keyboardWillHideNotification { software = false }
+            else if note.name == UIResponder.keyboardWillShowNotification,
+                    window.bounds.intersection(local).height >= 120 { software = true }
+            else { software = nil }
+            phoneSizing.move(softwareVisible: software, hardware: GCKeyboard.coalesced != nil,
+                             duration: .seconds(duration))
+            keyboardTask?.cancel()
+            if let deadline = phoneSizing.deadline() {
+                keyboardTask = Task { [weak self] in
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    self?.viewIfLoaded?.setNeedsLayout()
+                }
+            }
+        } else { keyboardSettles = .now + .seconds(duration) }
         resizeTask?.cancel()
         pendingSize = nil
         view.setNeedsLayout()
@@ -261,10 +286,14 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         let scale = grid.traitCollection.displayScale
         // The remote canvas can be hundreds of columns wider than this
         // window. Only the local bounds and the user's font drive resize.
-        let size = viewport?.localSize ?? TerminalSize(
+        var size = viewport?.localSize ?? TerminalSize(
             columns: dims.cols, rows: dims.rows,
             pixelWidth: Int((grid.bounds.width * scale).rounded()),
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
+        if viewport != nil, traitCollection.userInterfaceIdiom == .phone {
+            guard let settled = phoneSizing.grid(size, hardware: GCKeyboard.coalesced != nil) else { return }
+            size = settled
+        }
         guard connection != nil else {
             lastSize = size
             if let paneBinding {
@@ -295,7 +324,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         pendingSize = nil
         guard !matches(lastSize) else { return }
         pendingSize = size
-        let deadline = max(.now, keyboardSettles) + .milliseconds(viewport == nil ? 70 : 150)
+        let deadline = max(.now, keyboardSettles) + .milliseconds(viewport == nil ? 70 : 90)
         resizeTask = Task { [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard !Task.isCancelled, let self, !exited, grid === self.grid else { return }
@@ -385,6 +414,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     isolated deinit {
+        keyboardTask?.cancel()
         leavePane()
         resizeTask?.cancel()
         connection?.stop()

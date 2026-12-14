@@ -31,6 +31,7 @@ final class PaneViewport: UIScrollView {
     private var rows: CGFloat { CGFloat(max(2, remoteSize?.rows ?? extent.rows)) }
     private var requested: TerminalFontSet?
     private var localFont: UIFont?
+    private var followBase: CGFloat?
     private var revealCursor = false
     private var lastBoundsSize = CGSize.zero
 
@@ -104,6 +105,7 @@ final class PaneViewport: UIScrollView {
     func apply(_ appearance: TerminalAppearance, following: Bool) {
         let local = TerminalFontSet(appearance)
         localFont = local.normal
+        followBase = following ? (followBase ?? local.normal.pointSize) : nil
         var displayed = appearance
         displayed.fontSize = appearance.paneFontSize(following: following, phone: traitCollection.userInterfaceIdiom == .phone)
         apply(displayed == appearance ? local : TerminalFontSet(displayed))
@@ -148,9 +150,14 @@ final class PaneViewport: UIScrollView {
             grid.frame = canvas.bounds
             grid.layoutIfNeeded()
         }
-        // Never fit the repaint to the screen. Recover the requested
-        // point size even if a huge drawable needed a smaller backing font.
-        let scale = requested.normal.pointSize / grid.font.pointSize
+        // Scale a follower's complete canvas, leaving the remote grid and
+        // hit-test coordinates intact. Pinching zooms from that initial fit.
+        var scale = requested.normal.pointSize / grid.font.pointSize
+        if let followBase, let localFont, remoteSize != nil {
+            let zoom = localFont.pointSize / followBase
+            let fit = min(bounds.width / size.width, max(1, bounds.height - overlayHeight) / size.height)
+            scale = min(scale, fit * zoom)
+        }
         let transform = CGAffineTransform(scaleX: scale, y: scale)
         if canvas.transform != transform { canvas.transform = transform }
         let content = CGSize(width: size.width * scale, height: size.height * scale)
