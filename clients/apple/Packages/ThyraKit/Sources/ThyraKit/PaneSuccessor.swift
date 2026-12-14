@@ -22,13 +22,20 @@ extension ThyraWorkspaceModel {
     /// Plan only after confirmation. Ignore the closed pane if the refresh
     /// hasn't caught up yet. No navigation, attachment or display side effects.
     public nonisolated static func successor(of paneID: String, before: [Workspace], after: [Workspace],
+                                              layouts: [String: PaneLayoutHistory]) -> PaneSuccessor {
+        successor(of: paneID, before: before, after: after, layouts: layouts, recentPaneID: nil)
+    }
+
+    /// Supply the device's last selection as a fallback when Herdr has no
+    /// surviving active tab or no focused pane in that tab.
+    public nonisolated static func successor(of paneID: String, before: [Workspace], after: [Workspace],
                                               layouts: [String: PaneLayoutHistory],
-                                              recentPaneID: String? = nil) -> PaneSuccessor {
-        let gone = PaneSuccessor.workspaceGone(anyRemaining: after.contains { workspace in
-            workspace.tabs.contains { $0.panes.contains { $0.paneID != paneID } }
-        })
-        guard let old = before.first(where: { $0.tabs.contains { $0.panes.contains { $0.paneID == paneID } } }),
-              let index = old.tabs.firstIndex(where: { $0.panes.contains { $0.paneID == paneID } }),
+                                              recentPaneID: String?) -> PaneSuccessor {
+        guard let old = before.first(where: { $0.tabs.contains { $0.panes.contains { $0.paneID == paneID } } }) else {
+            return .workspaceGone(anyRemaining: !after.isEmpty)
+        }
+        let gone = PaneSuccessor.workspaceGone(anyRemaining: after.contains { $0.id != old.id })
+        guard let index = old.tabs.firstIndex(where: { $0.panes.contains { $0.paneID == paneID } }),
               let workspace = after.first(where: { $0.id == old.id }) else { return gone }
         let closedTab = old.tabs[index].id
         let tabs = workspace.tabs.filter { $0.panes.contains { $0.paneID != paneID } }
@@ -50,7 +57,9 @@ extension ThyraWorkspaceModel {
         }
         let active = tabs.first { $0.id == workspace.activeTabID }
         let recent = tabs.first { $0.panes.contains { $0.paneID == recentPaneID } }
-        guard let tab = active ?? recent ?? tabs.first, let pane = selected(tab) else { return gone }
+        guard let tab = active ?? recent ?? tabs.first else { return gone }
+        let last = active == nil ? tab.panes.first { $0.paneID == recentPaneID && $0.paneID != paneID } : nil
+        guard let pane = last ?? selected(tab) else { return gone }
         let forward = old.tabs.firstIndex { $0.id == tab.id }.map { $0 > index } ?? true
         return .tab(pane, forward: forward)
     }

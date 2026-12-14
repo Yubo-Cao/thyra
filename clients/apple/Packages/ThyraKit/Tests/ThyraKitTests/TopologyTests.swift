@@ -75,6 +75,10 @@ struct TopologyTests {
             #expect(Model.successor(of: "b", before: before, after: tree([other], "other"), layouts: [:]) ==
                     .tab(pane("d"), forward: forward))
         }
+        #expect(Model.successor(of: "b", before: tree([single, other]), after: tree([single, other]),
+                                layouts: [:], recentPaneID: "c") == .tab(pane("c"), forward: true))
+        #expect(Model.successor(of: "b", before: tree([single]), after: [.init(id: "pending", title: "", tabs: [])],
+                                layouts: [:]) == .workspaceGone(anyRemaining: true))
         for remaining in [true, false] {
             let after: [Model.Workspace] = remaining ? [.init(id: "new", title: "", tabs: [other])] : []
             #expect(Model.successor(of: "b", before: tree([single]), after: after, layouts: [:]) ==
