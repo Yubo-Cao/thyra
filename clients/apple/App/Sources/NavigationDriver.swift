@@ -263,7 +263,7 @@ final class NavigationDriver: NSObject {
         let p = min(1, max(0, progress))
         let scale = reduced ? 1 : 0.93 + 0.07 * p
         // Clear the old toolbar before bringing the new title into focus.
-        destination?.alpha = reduced ? p : min(1, p * 3.5)
+        destination?.alpha = reduced ? p : min(1, p * 5)
         destination?.subviews.first?.transform = CGAffineTransform(scaleX: scale, y: scale)
         destination?.subviews.first?.alpha = reduced ? 1 : max(0, (p - 0.12) / 0.88)
         accessory?.alpha = 1 - p

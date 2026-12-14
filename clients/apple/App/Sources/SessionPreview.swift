@@ -67,7 +67,8 @@ struct PreviewImage: View {
         theme.paper.overlay {
             if !text.isEmpty {
                 GeometryReader { geometry in
-                    Text(text).font(.system(size: max(5, geometry.size.width / 64), design: .monospaced))
+                    Text(text).font(.system(size: max(5, geometry.size.width / 49), design: .monospaced))
+                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(theme.isDark ? Color.white : .black).padding(6)
                 }
             } else {
