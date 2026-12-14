@@ -17,6 +17,7 @@ public actor ThyraSession: TerminalSession {
     private var terminal: String
     private var pane: String?
     private var workspace: String?
+    private var directory: String?
     private var linkFrame: String?
     public private(set) var voiceAgent: String?
     private var agentHandler: (@MainActor @Sendable (String?) -> Void)?
@@ -258,6 +259,7 @@ public actor ThyraSession: TerminalSession {
 
     private func emit(_ record: ThyraRPC.Pane) {
         workspace = record.workspace_id
+        directory = record.foreground_cwd ?? record.cwd
         updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
         output.yield(.agentState(record.agent_status))
@@ -482,11 +484,47 @@ private extension TerminalSize {
 
 extension ThyraSession {
     public func resolveLink(row: Int, column: Int) async -> ThyraRPC.TerminalLinkResolveResult? {
-        guard let context, attached, let linkFrame, !linkFrame.isEmpty else { return nil }
-        let params = ThyraRPC.TerminalLinkResolveParams(frame: linkFrame, row: row, col: column, terminal_id: terminal)
-        let link = try? await connection.call(.terminalLinkResolve, params, as: ThyraRPC.TerminalLinkResolveResult.self, in: context)
-        guard self.context == context, self.linkFrame == linkFrame, attached else { return nil }
-        return link
+        guard let context, attached, let initial = linkFrame, !initial.isEmpty else { return nil }
+        let id = terminal
+        var frame = initial
+        for attempt in 0...1 {
+            guard !Task.isCancelled, self.context == context, terminal == id, attached else { return nil }
+            let params = ThyraRPC.TerminalLinkResolveParams(frame: frame, row: row, col: column, terminal_id: id)
+            do {
+                let result = try await connection.call(.terminalLinkResolve, params, as: ThyraRPC.TerminalLinkResolveResult.self, in: context)
+                guard self.context == context, terminal == id, attached else { return nil }
+                if self.linkFrame == frame { return result }
+            } catch let error as ThyraRPC.RpcError where error.message.localizedCaseInsensitiveContains("frame changed")
+                    || error.message.localizedCaseInsensitiveContains("stale frame") {
+                // A quiet pane needs a fresh link token even if the ANSI bytes have not changed.
+            } catch { return nil }
+            guard attempt == 0, self.context == context, terminal == id, attached, !Task.isCancelled else { return nil }
+            if linkFrame == frame {
+                try? await connection.acknowledge(.init(resyncTerminalID: id), in: context)
+                let deadline = ContinuousClock.now + .milliseconds(600)
+                while linkFrame == frame && ContinuousClock.now < deadline && self.context == context && attached {
+                    do { try await Task.sleep(for: .milliseconds(16)) } catch { return nil }
+                }
+            }
+            guard let next = linkFrame, !next.isEmpty, next != frame else { return nil }
+            frame = next
+        }
+        return nil
+    }
+
+    public func resolveFile(_ path: String) async -> String? {
+        guard let context, attached, let workspace, !path.isEmpty else { return nil }
+        var paths = [path]
+        if let directory, directory.hasPrefix("/"), !path.hasPrefix("/") {
+            paths.insert((directory as NSString).appendingPathComponent(path), at: 0)
+        }
+        let params = ThyraRPC.FileResolveParams(workspace_id: workspace, paths: paths)
+        guard let result = try? await connection.call(.fileResolve, params, as: ThyraRPC.FileResolveResult.self, in: context),
+              self.context == context, self.workspace == workspace, attached, result.workspace_id == workspace,
+              let match = result.files.first(where: { paths.contains($0.candidate) }) else { return nil }
+        if match.path.hasPrefix("/") { return match.path }
+        guard let root = result.checkout_path, root.hasPrefix("/") else { return nil }
+        return (root as NSString).appendingPathComponent(match.path)
     }
 
     public func previewFile(_ path: String) async throws -> ThyraRPC.FilePreview {

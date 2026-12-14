@@ -157,3 +157,72 @@ struct SessionTests {
         }
     }
 }
+
+extension SessionTests {
+    @Test func retriesStaleLinkWithNewTokenAndResolvesFileWithoutTakingControl() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port.rawValue)")),
+            options: .init(timeout: .seconds(3), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
+        let host = Task {
+            let peer = try await server.accept()
+            defer { peer.close() }
+            try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
+                capabilities: .init(terminal_frame_ack_notify: true)))
+            func sendFrame(_ token: String, _ sequence: Int) async throws {
+                let frame = ThyraRPC.RowFrame(rows: ["abc"], tail: "", terminal_id: "t", width: 3, height: 1,
+                                              full: true, link_frame: token, frame_seq: sequence)
+                try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .rowFrame(frame)))
+            }
+            var frames: [String] = []
+            while true {
+                let request = try await peer.receive(ThyraProtocol.Request<ThyraProtocol.Value>.self)
+                if request.id == nil { continue }
+                let rpc: ThyraRPC.RpcRequest = try convert(request)
+                switch ThyraRPC.Method(rawValue: rpc.method) {
+                case .paneList:
+                    let pane = ThyraRPC.Pane(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab",
+                                             focused: false, cwd: "/root", agent_status: "idle", revision: 1)
+                    try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [pane]))
+                case .terminalAttach:
+                    try await sendFrame("old", 1)
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+                case .terminalFrameAck:
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalFrameAckResult(ok: true))
+                case .terminalLinkResolve:
+                    let params: ThyraRPC.TerminalLinkResolveParams = try convert(rpc.params)
+                    frames.append(params.frame)
+                    if frames.count == 1 {
+                        try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: rpc.id,
+                                                               error: .init(message: "Terminal link frame changed")))
+                        try await sendFrame("fresh", 2)
+                    } else {
+                        try await peer.reply(rpc, result: ThyraRPC.TerminalLinkResolveResult(url: "https://example.invalid", regions: []))
+                    }
+                case .fileResolve:
+                    #expect(frames == ["old", "fresh"])
+                    let params: ThyraRPC.FileResolveParams = try convert(rpc.params)
+                    #expect(params.paths == ["/root/main.swift", "main.swift"])
+                    try await peer.reply(rpc, result: ThyraRPC.FileResolveResult(workspace_id: "w", checkout_path: "/root",
+                        files: [.init(candidate: "main.swift", path: "main.swift")]))
+                case .terminalDetach:
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+                    return
+                default:
+                    Issue.record("Unexpected method \(rpc.method)")
+                    throw ThyraClient.Failure.unexpectedResponse
+                }
+            }
+        }
+        try await session.start(size: .default)
+        for await event in session.events {
+            if case .output = event { break }
+        }
+        #expect(await session.resolveLink(row: 0, column: 1)?.url == "https://example.invalid")
+        #expect(await session.resolveFile("main.swift") == "/root/main.swift")
+        await session.close()
+        try await host.value
+    }
+}

@@ -82,6 +82,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             // application. Win its single-tap dependency before it can click.
             let pointer = touch.type == .indirectPointer
             focusOnly = !pointer && !grid.isFirstResponder
+            if !pointer, touch.tapCount == 1 { highlight(at: touch.location(in: grid)) }
             if pointer, grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off {
                 return gestureRecognizer.modifierFlags.contains(.command)
             }
@@ -125,12 +126,51 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                         row: max(0, Int(floor(point.y / cell.height))))
     }
 
+    private func printed(at position: Position) -> (value: String, range: Range<Int>)? {
+        guard grid.host?.resolvePaneFile != nil, position.row < grid.terminalDimensions.rows,
+              let row = grid.visibleRowsText(position.row..<(position.row + 1)).first else { return nil }
+        if row.utf8.count == row.count { return TerminalPath.token(in: row, column: position.col) }
+        // Wide glyphs and combining marks make character offsets differ from cell indices.
+        guard let rows = grid.terminalContentSnapshot(region: .viewport)?.rows,
+              rows.indices.contains(position.row) else { return nil }
+        let cells = rows[position.row].cells
+        var text = ""
+        var columns: [Int] = []
+        for (index, cell) in cells.enumerated() where cell.width > 0 {
+            let value = cell.text.isEmpty ? " " : cell.text
+            text += value
+            columns += Array(repeating: index, count: value.count)
+        }
+        guard let offset = columns.lastIndex(where: { $0 <= position.col }),
+              let token = TerminalPath.token(in: text, column: offset) else { return nil }
+        columns.append(cells.count)
+        return (token.value, columns[token.range.lowerBound]..<columns[token.range.upperBound])
+    }
+
+    private func highlight(at point: CGPoint) {
+        let pos = cell(at: point)
+        let range = printed(at: pos)?.range
+        guard range != nil || actionableLink(at: point) != nil else { return }
+        let size = cellSize
+        let mark = UIView(frame: CGRect(x: CGFloat(range?.lowerBound ?? pos.col) * size.width,
+            y: CGFloat(pos.row) * size.height, width: CGFloat(range?.count ?? 1) * size.width, height: size.height))
+        mark.isUserInteractionEnabled = false
+        mark.backgroundColor = grid.tintColor.withAlphaComponent(0.18)
+        mark.layer.cornerRadius = 3
+        grid.addSubview(mark)
+        UIView.animate(withDuration: 0.16, delay: 0.16, options: [.allowUserInteraction]) {
+            mark.alpha = 0
+        } completion: { _ in mark.removeFromSuperview() }
+    }
+
     @objc private func activateTap(_ gesture: UITapGestureRecognizer) {
-        grid.focusFromTap()
-        guard !focusOnly else { return }
         let point = gesture.location(in: grid)
-        guard let request = grid.linkRequest(at: point) else { return }
-        resolve(point, fallback: request.link, menu: false, explicit: request.isExplicit)
+        let request = actionableLink(at: point)
+        let tracking = grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off
+        if focusOnly && tracking { grid.focusFromTap(); return }
+        if request == nil { grid.focusFromTap() }
+        guard request != nil || (!tracking && grid.host?.resolvePaneLink != nil) else { return }
+        resolve(point, fallback: request?.link, menu: false, explicit: request?.isExplicit == true)
     }
 
     // Herdr can wrap URLs at a different column from the local viewer and
@@ -149,10 +189,25 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         linkLookup?.cancel()
         let position = cell(at: point)
         let lookup = explicit ? nil : grid.host?.resolvePaneLink
+        let file = grid.host?.resolvePaneFile
+        let token = printed(at: position)?.value
+        let row = position.row..<(position.row + 1)
+        let original = grid.visibleRowsText(row)
         linkLookup = Task { [weak grid] in
             let remote = await lookup?(position.row, position.col)
-            guard !Task.isCancelled, let grid, grid.window != nil,
-                  let target = remote?.target ?? fallback, let url = TerminalLink.url(target) else { return }
+            guard !Task.isCancelled, let grid, grid.window != nil else { return }
+            let target = remote?.target ?? fallback ?? token
+            var result = target.flatMap(TerminalLink.url)
+            if !explicit, remote == nil, result == nil || result?.isFileURL == true,
+               let token, let path = TerminalPath(token), let file {
+                if path.path.hasPrefix("/") {
+                    result = path.url(resolved: path.path)
+                } else if let resolved = await file(path.path) {
+                    result = path.url(resolved: resolved)
+                }
+            }
+            guard !Task.isCancelled, grid.window != nil, let url = result,
+                  grid.visibleRowsText(row) == original else { return }
             if menu {
                 grid.clearSelection()
                 grid.host?.linkMenu(url, at: point, in: grid)

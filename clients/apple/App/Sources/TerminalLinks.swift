@@ -1,3 +1,4 @@
+import SafariServices
 import SSHKit
 import SessionKit
 import TerminalKit
@@ -8,6 +9,12 @@ extension AppEnvironment {
     func openTerminalLink(_ url: URL, in tab: OpenTerminal) {
         guard let host = tab.controller, host.viewIfLoaded?.window != nil else { return }
         if url.isFileURL {
+            if tab.session.backend is ThyraSession {
+                guard current === tab else { return }
+                let line = url.fragment.flatMap { $0.hasPrefix("L") ? Int($0.dropFirst()) : nil }
+                inspect(.init(path: url.path, line: line))
+                return
+            }
             Task {
                 do {
                     let text = try await filePreview(url.path, in: tab)
@@ -19,21 +26,27 @@ extension AppEnvironment {
         }
         let descriptor = tab.session.descriptor
         guard let port = TerminalLink.loopbackPort(url), let id = descriptor.profileID else {
-            UIApplication.shared.open(url)
+            browse(url, from: host)
             return
         }
         let alert = UIAlertController(title: "Open Local Link", message: url.absoluteString, preferredStyle: .alert)
         if descriptor.kind == .thyra, let origin = settings.value.servers.first(where: { $0.id == id })?.origin,
            let name = origin.host(), let target = TerminalLink.via(url, host: name) {
-            alert.addAction(UIAlertAction(title: "Open on \(name)", style: .default) { _ in UIApplication.shared.open(target) })
+            alert.addAction(UIAlertAction(title: "Open on \(name)", style: .default) { [weak self, weak host] _ in self?.browse(target, from: host) })
         } else if descriptor.kind == .ssh {
             alert.addAction(UIAlertAction(title: "Open through SSH", style: .default) { [weak self] _ in
                 Task { await self?.openForward(url, port: port, profile: id) }
             })
         }
-        alert.addAction(UIAlertAction(title: "Open on This Device", style: .default) { _ in UIApplication.shared.open(url) })
+        alert.addAction(UIAlertAction(title: "Open on This Device", style: .default) { [weak self, weak host] _ in self?.browse(url, from: host) })
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         host.present(alert, animated: true)
+    }
+
+    private func browse(_ url: URL, from host: UIViewController?) {
+        guard let host, ["http", "https"].contains(url.scheme?.lowercased()), host.viewIfLoaded?.window != nil else { return }
+        let browser = SFSafariViewController(url: url)
+        host.present(browser, animated: true)
     }
 
     private func openForward(_ url: URL, port: Int, profile: UUID) async {
@@ -52,17 +65,12 @@ extension AppEnvironment {
                 local = try await pool.tunnels.start(.init(localPort: 0, remoteHost: remote, remotePort: port), profileID: profile)
                 pool.forwards = await pool.tunnels.activeForwards().map(\.forward)
             }
-            if let target = TerminalLink.via(url, host: "127.0.0.1", port: local) { _ = await UIApplication.shared.open(target) }
+            if let target = TerminalLink.via(url, host: "127.0.0.1", port: local) { browse(target, from: current?.controller) }
         } catch { self.error = error.localizedDescription }
     }
 
     private func filePreview(_ path: String, in tab: OpenTerminal) async throws -> String {
         let unavailable = SettingsFailure.invalid("Only text files up to 1 MB can be previewed.")
-        if let pane = tab.session.backend as? ThyraSession {
-            let preview = try await pane.previewFile(path)
-            guard let text = preview.text else { throw unavailable }
-            return preview.truncated ? text + "\n[truncated]" : text
-        }
         let file: URL
         let profile = tab.session.descriptor.profileID
         if tab.session.descriptor.kind == .ssh, let profile {

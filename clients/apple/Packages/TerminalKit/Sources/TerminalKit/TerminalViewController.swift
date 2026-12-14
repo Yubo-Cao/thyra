@@ -14,6 +14,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     /// Delivered to onEvent when the user taps Reconnect. Hosts supply a fresh session.
     public static let reconnectRequested = SessionEvent.status("Reconnect requested")
     public typealias PaneLink = (target: String, regions: [(row: Int, start: Int, end: Int)])
+    public var resolvePaneFile: ((String) async -> String?)?
     public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFocusChange: (Bool) -> Void = { _ in }

@@ -330,6 +330,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             }
             if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
+            controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
             controller.resolvePaneLink = { [weak pane] row, col in
                 guard let link = await pane?.resolveLink(row: row, column: col),
                       let target = link.uri ?? link.url else { return nil }

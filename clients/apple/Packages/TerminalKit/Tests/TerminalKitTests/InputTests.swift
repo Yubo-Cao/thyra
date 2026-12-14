@@ -113,3 +113,22 @@ import Testing
         0x57606a, 0xa40e26, 0x1a7f37, 0x9a6700, 0x0550ae, 0x6639ba, 0x0a6b74, 0x8c959f,
     ])
 }
+
+@Test func recognizesPrintedPathsAndPreservesCompilerLines() throws {
+    let text = "error: (Sources/App.swift:17:2), see https://example.org/docs."
+    let token = try #require(TerminalPath.token(in: text, column: 13))
+    #expect(token.value == "Sources/App.swift:17:2")
+    let parsed = try #require(TerminalPath(token.value))
+    #expect(parsed.path == "Sources/App.swift")
+    #expect(parsed.line == 17)
+    #expect(parsed.url(resolved: "/tmp/App.swift")?.fragment == "L17")
+    #expect(TerminalLink.url("/tmp/hello world.swift:2:5")?.fragment == "L2")
+    #expect(TerminalLink.url("file:///tmp/a%20b#L10")?.fragment == "L10")
+    #expect(TerminalLink.url("file:///tmp/a#target") == nil)
+    #expect(TerminalPath.token(in: text, column: 44)?.value == "https://example.org/docs")
+    #expect(TerminalPath.token(in: text, column: 2) == nil)
+    #expect(TerminalPath("javascript:evil/file") == nil)
+    #expect(TerminalPath("//host/share") == nil)
+    #expect(TerminalPath("src/item.ts#L44")?.line == 44)
+    #expect(TerminalPath("bad\n.txt") == nil)
+}
