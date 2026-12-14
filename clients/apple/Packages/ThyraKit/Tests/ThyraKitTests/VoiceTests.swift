@@ -78,6 +78,21 @@ struct VoiceTests {
 }
 
 extension VoiceTests {
+    @Test func touchTimestampsDistinguishTapsFromHoldsDespiteDelayedDelivery() {
+        let now = ContinuousClock.now
+        var tap = VoiceHold()
+        #expect(tap.handle(.down, dictate: true, now: now, touchTimestamp: 10) == .start)
+        _ = tap.handle(.ready, dictate: true)
+        #expect(tap.handle(.up, dictate: true, now: now + .seconds(1), touchTimestamp: 10.05) == nil)
+        #expect(tap.phase == .recording)
+
+        var hold = VoiceHold()
+        #expect(hold.handle(.down, dictate: true, now: now, touchTimestamp: 11) == .start)
+        _ = hold.handle(.ready, dictate: true)
+        #expect(hold.handle(.up, dictate: true, now: now, touchTimestamp: 12) == .sendTail)
+        #expect(hold.phase == .tail)
+    }
+
     @Test func holdToggleAndCancellation() {
         var hold = VoiceHold()
         let start = ContinuousClock.now

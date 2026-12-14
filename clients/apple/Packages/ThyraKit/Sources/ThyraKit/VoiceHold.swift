@@ -9,7 +9,7 @@ public struct VoiceHold: Sendable {
     public static let tail = Duration.milliseconds(140)
     public static let releaseDelay = Duration.milliseconds(500)
     public private(set) var phase = Phase.idle
-    private var down: ContinuousClock.Instant?
+    private var down: (instant: ContinuousClock.Instant, timestamp: Double?)?
 
     private var capturing = false
     private var releasedEarly = false
@@ -20,16 +20,26 @@ public struct VoiceHold: Sendable {
     /// completed hold should drain its audio even if the host is still starting.
     public mutating func captureBegan() { capturing = phase == .starting }
 
-    public mutating func handle(_ event: Event, dictate: Bool, now: ContinuousClock.Instant = .now) -> Action? {
+    public mutating func handle(_ event: Event, dictate: Bool, now: ContinuousClock.Instant = .now,
+                                touchTimestamp: Double? = nil) -> Action? {
         switch event {
         case .down, .toggle:
             if phase != .idle { return handle(.stop, dictate: dictate) }
-            down = event == .down ? now : nil
+            down = event == .down ? (now, touchTimestamp) : nil
             phase = .starting
             return .start
         case .up:
             defer { down = nil }
-            guard let down, now - down >= .milliseconds(300) else { return nil }
+            guard let down else { return nil }
+            // Starting capture can delay delivery of touch-up. Measure the
+            // gesture itself when both events carry UIKit timestamps.
+            let elapsed: Duration
+            if let start = down.timestamp, let touchTimestamp {
+                elapsed = .seconds(touchTimestamp - start)
+            } else {
+                elapsed = now - down.instant
+            }
+            guard elapsed >= .milliseconds(300) else { return nil }
             return handle(.stop, dictate: dictate)
         case .stop where phase == .starting && capturing && !releasedEarly:
             releasedEarly = true

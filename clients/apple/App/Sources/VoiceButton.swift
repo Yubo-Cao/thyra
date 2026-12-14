@@ -8,6 +8,14 @@ import ThyraKit
 private final class MicrophoneControl: UIButton {
     weak var tab: OpenTerminal?
 
+    @objc func press(_ sender: UIButton, event: UIEvent?) {
+        if let tab { tab.recorder.handle(.down, tab: tab, touchTimestamp: event?.timestamp) }
+    }
+
+    @objc func releasePress(_ sender: UIButton, event: UIEvent?) {
+        if let tab { tab.recorder.handle(.up, tab: tab, touchTimestamp: event?.timestamp) }
+    }
+
     @objc func chooseInput() {
         tab?.recorder.choosingInput = true
     }
@@ -63,14 +71,11 @@ struct VoiceButton: UIViewRepresentable {
         secondary.buttonMaskRequired = .secondary
         secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         button.addGestureRecognizer(secondary)
-        func bind(_ event: UIControl.Event, _ input: VoiceHold.Event) {
-            button.addAction(UIAction { [weak button] _ in
-                if let tab = button?.tab { tab.recorder.handle(input, tab: tab) }
-            }, for: event)
-        }
-        bind(.touchDown, .down)
-        bind([.touchUpInside, .touchUpOutside], .up)
-        bind(.touchCancel, .reset)
+        button.addTarget(button, action: #selector(MicrophoneControl.press(_:event:)), for: .touchDown)
+        button.addTarget(button, action: #selector(MicrophoneControl.releasePress(_:event:)), for: [.touchUpInside, .touchUpOutside])
+        button.addAction(UIAction { [weak button] _ in
+            if let tab = button?.tab { tab.recorder.handle(.reset, tab: tab) }
+        }, for: .touchCancel)
         return button
     }
 
@@ -303,11 +308,11 @@ final class PaneRecorder {
         if route.prepare { await voice.prepare(route.mode) }
     }
 
-    func handle(_ event: VoiceHold.Event, tab: OpenTerminal) {
+    func handle(_ event: VoiceHold.Event, tab: OpenTerminal, touchTimestamp: TimeInterval? = nil) {
         guard let pane = tab.session.backend as? ThyraSession else { return }
         if event == .up { trace?.mark("mic.up") }
         if event == .tailSent { endCapture(released: true) }
-        switch hold.handle(event, dictate: mode == .dictate) {
+        switch hold.handle(event, dictate: mode == .dictate, touchTimestamp: touchTimestamp) {
         case .start: start(pane, tab: tab)
         case .cancel: trace?.mark("mic.cancel"); cancel()
         case .sendTail:
