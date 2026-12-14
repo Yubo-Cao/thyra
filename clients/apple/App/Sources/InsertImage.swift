@@ -194,3 +194,33 @@ extension AppEnvironment {
         button.heightAnchor.constraint(equalToConstant: 42).isActive = true
     }
 }
+
+/// Replace the terminal's own paste binding while a Thyra pane has focus.
+/// A command on the parent ShortcutHost loses to this nearer responder.
+final class PaneImageController: TerminalViewController {
+    weak var model: AppEnvironment?
+
+    override var keyCommands: [UIKeyCommand]? {
+        let commands = super.keyCommands
+        guard model != nil else { return commands }
+        return commands?.map { command in
+            guard command.input == "v", command.modifierFlags == .command else { return command }
+            let paste = UIKeyCommand(input: "v", modifierFlags: .command, action: #selector(pasteClipboard))
+            paste.wantsPriorityOverSystemBehavior = true
+            paste.allowsAutomaticLocalization = false
+            paste.allowsAutomaticMirroring = false
+            return paste
+        }
+    }
+
+    @objc private func pasteClipboard() {
+        guard let model, model.current?.controller === self, model.panel == nil, model.credentials.requests.isEmpty,
+              hasKeyboardFocus, !inputSuspended else { return }
+        let board = UIPasteboard.general
+        if board.hasStrings {
+            if let text = board.string { paste(text) }
+        } else if board.hasImages {
+            model.imageInsertion.start(model, paste: true)
+        }
+    }
+}

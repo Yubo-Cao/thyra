@@ -429,14 +429,14 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         }
         let controller: TerminalViewController
         if let binding = tab.binding {
-            controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
+            controller = model.paneController ?? PaneImageController(session: tab.session, appearance: appearance)
             model.paneController = controller
             let start: ContinuousClock.Instant? = controller.session !== tab.session ? .now : nil
             controller.showPane(binding)
             if let start { Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now)) }
         } else {
             controller = tab.controller as? TerminalViewController
-                ?? TerminalViewController(session: tab.session, appearance: appearance)
+                ?? PaneImageController(session: tab.session, appearance: appearance)
         }
         controller.onFocusChange = { [id = tab.session.id] focused in
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
@@ -454,6 +454,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             }
             if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
             controller.loadViewIfNeeded()
+            (controller as? PaneImageController)?.model = model
             model.installImageButton(on: controller)
         }
         #if DEBUG
@@ -588,16 +589,7 @@ private final class ShortcutHost: UIViewController {
 
     override var keyCommands: [UIKeyCommand]? {
         guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
-        var commands: [UIKeyCommand] = []
-        if openTab?.session.backend is ThyraSession,
-           let controller = openTab?.controller as? TerminalViewController,
-           controller.hasKeyboardFocus, !controller.inputSuspended,
-           UIPasteboard.general.hasImages, !UIPasteboard.general.hasStrings {
-            let paste = UIKeyCommand(input: "v", modifierFlags: .command, action: #selector(pasteClipboard))
-            paste.wantsPriorityOverSystemBehavior = true
-            commands.append(paste)
-        }
-        return commands + AppCommand.all.compactMap { item in
+        return AppCommand.all.compactMap { item in
             guard
                 let chord = Chord(
                     model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)
@@ -615,14 +607,6 @@ private final class ShortcutHost: UIViewController {
             command.wantsPriorityOverSystemBehavior = true
             return command
         }
-    }
-
-    @objc private func pasteClipboard() {
-        guard let model = windowModel, let tab = openTab, tab === model.current, model.panel == nil,
-              let controller = tab.controller as? TerminalViewController, controller.hasKeyboardFocus,
-              !controller.inputSuspended else { return }
-        if let string = UIPasteboard.general.string { controller.paste(string) }
-        else if UIPasteboard.general.hasImages { model.imageInsertion.start(model, paste: true) }
     }
 
     @objc private func handleShortcut(_ command: UIKeyCommand) {
