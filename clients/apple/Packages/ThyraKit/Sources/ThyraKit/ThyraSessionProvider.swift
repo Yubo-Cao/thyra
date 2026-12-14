@@ -73,7 +73,14 @@ public final class ThyraWorkspaceModel {
         public var id: String
         public var title: String
         public var panes: [Pane]
-        public init(id: String, title: String, panes: [Pane]) { self.id = id; self.title = title; self.panes = panes }
+        public var focusedPaneID: String?
+        /// Unknown until a layout is observed for this tab.
+        public var zoomed: Bool?
+        public init(id: String, title: String, panes: [Pane], focusedPaneID: String? = nil, zoomed: Bool? = nil) {
+            self.id = id; self.title = title; self.panes = panes
+            self.focusedPaneID = focusedPaneID ?? panes.first(where: \.focused)?.paneID
+            self.zoomed = zoomed
+        }
     }
     public struct Workspace: Identifiable, Equatable, Sendable, Codable {
         public var id: String
@@ -81,7 +88,10 @@ public final class ThyraWorkspaceModel {
         public var tabs: [Tab]
         /// Fallback for a workspace whose panes don't yet report agent states.
         public var state: String?
-        public init(id: String, title: String, tabs: [Tab]) { self.id = id; self.title = title; self.tabs = tabs }
+        public var activeTabID: String?
+        public init(id: String, title: String, tabs: [Tab], activeTabID: String? = nil) {
+            self.id = id; self.title = title; self.tabs = tabs; self.activeTabID = activeTabID
+        }
     }
     public enum ConnectionState: Equatable, Sendable { case idle, connecting, connected, failed(String) }
 
@@ -120,7 +130,25 @@ public final class ThyraWorkspaceModel {
     @ObservationIgnored private var subscription: UUID?
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var reconciliation: Task<Void, Never>?
-    @ObservationIgnored private var context: ThyraConnection.Context?
+    /// Only live pushes supply evidence. A hint still requires confirmation
+    /// before closing a session. Cached trees never contribute identities.
+    public private(set) var removalEvidence: Set<String> = []
+    public private(set) var layouts: [String: PaneLayoutHistory] = [:]
+    public private(set) var refreshRevision = 0
+    @ObservationIgnored private var liveTree = false
+    @ObservationIgnored private var layoutVersion = 0
+    @ObservationIgnored private var layoutVersions: [String: Int] = [:]
+    @ObservationIgnored private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+    @ObservationIgnored private var context: ThyraConnection.Context? {
+        didSet {
+            guard context != oldValue else { return }
+            layouts = [:]
+            layoutVersions = [:]
+            liveTree = false
+            removalEvidence = []
+            finishWaiters()
+        }
+    }
     @ObservationIgnored private var refresh: Task<Void, any Error>?
     @ObservationIgnored private var scheduled: Task<Void, Never>?
 
@@ -174,6 +202,7 @@ public final class ThyraWorkspaceModel {
                 case .push(let push):
                     if case .notificationPush(let notice) = push { onNotification?(notice); continue }
                     guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
+                    applyTopologyEvent(event)
                     let name = event.name
                     if applyAgentEvent(event), refresh == nil { continue }
                     if name == "session.resync_required" || ["pane.", "workspace.", "tab.", "agent.", "worktree.", "layout."].contains(where: name.hasPrefix) {
@@ -264,6 +293,104 @@ public final class ThyraWorkspaceModel {
         }
     }
 
+    /// Wait for a live topology read newer than the caller's revision. A
+    /// timeout, cancellation or connection change leaves the caller to replan.
+    @discardableResult
+    public func awaitRefresh(after revision: Int, timeout: Duration = .seconds(1)) async -> Bool {
+        guard let context else { return false }
+        if liveTree, refreshRevision > revision { return true }
+        let id = UUID()
+        let (events, continuation) = AsyncStream<Void>.makeStream()
+        waiters[id] = continuation
+        let deadline = Task {
+            try? await Task.sleep(for: timeout)
+            continuation.finish()
+        }
+        defer { deadline.cancel(); waiters[id] = nil }
+        scheduleRefresh(immediate: false)
+        for await _ in events {}
+        return !Task.isCancelled && self.context == context && liveTree && refreshRevision > revision
+    }
+
+    private func finishWaiters() {
+        for waiter in waiters.values { waiter.finish() }
+        waiters.removeAll()
+    }
+
+    public func layout(forTab tabID: String) -> ThyraRPC.PaneLayout? { layouts[tabID]?.current }
+
+    /// Read-only, including during previews. Prefer a push that overtook the RPC.
+    @discardableResult
+    public func fetchLayout(_ paneID: String) async throws -> ThyraRPC.PaneLayout {
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        let version = layoutVersion
+        let result = try await connection.call(.paneLayout, ThyraRPC.PaneLayoutParams(pane_id: paneID),
+                                               as: ThyraRPC.PaneLayoutResult.self, in: context)
+        guard self.context == context else { throw ThyraClient.Failure.disconnected }
+        let tab = result.layout.tab_id
+        if (layoutVersions[tab] ?? 0) > version {
+            guard let newer = layout(forTab: tab) else { throw CancellationError() }
+            return newer
+        }
+        storeLayout(result.layout)
+        return result.layout
+    }
+
+    private func storeLayout(_ layout: ThyraRPC.PaneLayout) {
+        let tab = layout.tab_id
+        layoutVersion += 1
+        layoutVersions[tab] = layoutVersion
+        let old = layouts[tab]
+        // A repeated fetch after a close must not displace the pre-close geometry.
+        let same = old.map { StageLayout($0.current).rects == StageLayout(layout).rects &&
+            $0.current.zoomed == layout.zoomed } ?? false
+        layouts[tab] = PaneLayoutHistory(current: layout, previous: same ? old?.previous : old?.current)
+        guard liveTree, let row = workspaceRows.first(where: { $0.id == layout.workspace_id }),
+              let index = row.value.tabs.firstIndex(where: { $0.id == tab }) else { return }
+        row.value.tabs[index].focusedPaneID = layout.focused_pane_id
+        row.value.tabs[index].zoomed = layout.zoomed
+    }
+
+    private func applyingLayouts(_ tree: [Workspace]) -> [Workspace] {
+        var result = tree
+        for w in tree.indices {
+            for t in tree[w].tabs.indices {
+                let tab = tree[w].tabs[t]
+                guard let layout = layout(forTab: tab.id), layout.workspace_id == tree[w].id else { continue }
+                if tab.panes.contains(where: { $0.paneID == layout.focused_pane_id }) {
+                    result[w].tabs[t].focusedPaneID = layout.focused_pane_id
+                }
+                result[w].tabs[t].zoomed = layout.zoomed
+            }
+        }
+        return result
+    }
+
+    private func applyTopologyEvent(_ event: ThyraRPC.HerdrEventMsg) {
+        switch event.name {
+        case "layout.updated":
+            if let update = try? convert(event.data, to: ThyraRPC.LayoutUpdatedEvent.self) {
+                storeLayout(update.layout)
+            }
+        case "pane.exited", "pane.closed":
+            if case .string(let pane) = event.data["pane_id"] { removalEvidence.insert(pane) }
+        case "workspace.closed":
+            guard liveTree, case .string(let workspace) = event.data["workspace_id"],
+                  let row = workspaceRows.first(where: { $0.id == workspace }) else { return }
+            removalEvidence.formUnion(row.value.tabs.flatMap(\.panes).map(\.paneID))
+        case "pane.moved":
+            guard let move = try? convert(event.data, to: ThyraRPC.PaneMovedEvent.self) else { return }
+            removalEvidence.remove(move.previous_pane_id)
+            removalEvidence.remove(move.pane.pane_id)
+            for tab in [move.previous_tab_id, move.pane.tab_id] {
+                layoutVersion += 1
+                layoutVersions[tab] = layoutVersion
+                layouts[tab] = nil
+            }
+        default: break
+        }
+    }
+
     func applyAgentEvent(_ event: ThyraRPC.HerdrEventMsg) -> Bool {
         guard event.name == "pane.agent_status_changed",
               let change = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
@@ -300,8 +427,11 @@ public final class ThyraWorkspaceModel {
             let (workspaces, tabs, panes) = try await (ws.workspaces, ts.tabs, ps)
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
-            let tree = await Self.treeOffMain(workspaces, tabs, panes, agents)
+            let tree = applyingLayouts(await Self.treeOffMain(workspaces, tabs, panes, agents))
             guard !Task.isCancelled, context == scope else { throw CancellationError() }
+            liveTree = true
+            refreshRevision += 1
+            finishWaiters()
             if self.workspaces != tree || state != .connected {
                 self.workspaces = tree
                 onSnapshot?(tree)
@@ -313,7 +443,7 @@ public final class ThyraWorkspaceModel {
                     let result = try await metadata.value
                     guard !Task.isCancelled, let self, self.context == scope else { return }
                     self.agents = result.agents
-                    let updated = await Self.treeOffMain(workspaces, tabs, panes, result.agents)
+                    let updated = self.applyingLayouts(await Self.treeOffMain(workspaces, tabs, panes, result.agents))
                     guard !Task.isCancelled, self.context == scope else { return }
                     if updated != self.workspaces {
                         self.workspaces = updated
@@ -356,6 +486,7 @@ public final class ThyraWorkspaceModel {
                     return pane
                 })
             })
+            workspace.activeTabID = ws.active_tab_id
             workspace.state = ws.agent_status
             return workspace
         }
