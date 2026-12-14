@@ -54,10 +54,10 @@ final class LayoutUITests: XCTestCase {
                 let prefix = "matrix-\(orientation)-\(style)-"
                 func launch(_ arguments: String...) {
                     app.launchArguments = ["--fake-sessions", "--navigation-test", "--settings-json", studio] + arguments
-                    if !pad {
-                        app.launchArguments.append("--test-window-style")
-                        if style == "dark" { app.launchArguments.append("--dark-window") }
-                    }
+                    // XCUIDevice can change SpringBoard without changing
+                    // the window trait on either idiom.
+                    app.launchArguments.append("--test-window-style")
+                    if style == "dark" { app.launchArguments.append("--dark-window") }
                     app.launch()
                 }
                 func capture(_ name: String) {
