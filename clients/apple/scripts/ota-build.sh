@@ -23,6 +23,15 @@ if [[ -n "${SSH_CONNECTION:-}" && -z "${THYRA_OTA_IN_GUI:-}" ]]; then
   echo "timed out"; exit 1
 fi
 
+# Optional App Store Connect API key, so -allowProvisioningUpdates can create and refresh
+# profiles without an Xcode account: THYRA_ASC_KEY_ID / THYRA_ASC_ISSUER_ID (and optionally
+# THYRA_ASC_KEY_PATH), from the environment or ~/.config/thyra-signing.env.
+[[ -f "$HOME/.config/thyra-signing.env" ]] && source "$HOME/.config/thyra-signing.env"
+AUTH=()
+if [[ -n "${THYRA_ASC_KEY_ID:-}" && -n "${THYRA_ASC_ISSUER_ID:-}" ]]; then
+  AUTH=(-authenticationKeyPath "${THYRA_ASC_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_$THYRA_ASC_KEY_ID.p8}"
+    -authenticationKeyID "$THYRA_ASC_KEY_ID" -authenticationKeyIssuerID "$THYRA_ASC_ISSUER_ID")
+fi
 BUILD=$(git rev-list --count HEAD)
 COMMIT=$(git rev-parse --short HEAD)
 if [[ "$PUSH" == 1 ]]; then
@@ -33,7 +42,7 @@ fi
 rm -rf "$DIST/Thyra.xcarchive" "$DIST/export"
 xcodebuild -project Thyra.xcodeproj -scheme Thyra -configuration Release \
   -destination generic/platform=iOS -archivePath "$DIST/Thyra.xcarchive" \
-  -derivedDataPath "${THYRA_OTA_DERIVED:-$HOME/Library/Caches/thyra-ota}" -allowProvisioningUpdates -skipPackagePluginValidation -skipMacroValidation \
+  -derivedDataPath "${THYRA_OTA_DERIVED:-$HOME/Library/Caches/thyra-ota}" -allowProvisioningUpdates ${AUTH[@]+"${AUTH[@]}"} -skipPackagePluginValidation -skipMacroValidation \
   CURRENT_PROJECT_VERSION="$BUILD" archive | tail -5
 cat > "$DIST/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -47,7 +56,7 @@ cat > "$DIST/ExportOptions.plist" <<PLIST
 </dict></plist>
 PLIST
 xcodebuild -exportArchive -archivePath "$DIST/Thyra.xcarchive" -exportPath "$DIST/export" \
-  -exportOptionsPlist "$DIST/ExportOptions.plist" -allowProvisioningUpdates | tail -3
+  -exportOptionsPlist "$DIST/ExportOptions.plist" -allowProvisioningUpdates ${AUTH[@]+"${AUTH[@]}"} | tail -3
 cp "$DIST/export/Thyra.ipa" "$DIST/Thyra.ipa"
 VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DIST/Thyra.xcarchive/Products/Applications/Thyra.app/Info.plist")
 printf '{"bundle_id":"fun.yubo.thyra","version":"%s","build":"%s","commit":"%s","built_at":"%s"}\n' \
