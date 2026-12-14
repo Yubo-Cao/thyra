@@ -69,6 +69,19 @@ struct TopologyTests {
         #expect(Model.successor(of: "a", before: tree([pair]), after: tree([single]), layouts: layouts) ==
                 .sibling(pane("b"), from: CGRect(x: 0.3, y: 0, width: 0.7, height: 1),
                          to: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        // The app coalesces closures, so both trees may be post-removal.
+        let late = tree([single])
+        #expect(Model.successor(of: "a", before: late, after: late, layouts: layouts) ==
+                Model.successor(of: "a", before: tree([pair]), after: late, layouts: layouts))
+        #expect(Model.successor(of: "a", before: late, after: late, layouts: ["tab": .init(current: splitLayout())]) ==
+                .sibling(pane("b"), from: CGRect(x: 0.5, y: 0, width: 0.5, height: 1), to: nil))
+        let remaining = tree([other], "other")
+        #expect(Model.successor(of: "a", before: remaining, after: remaining, layouts: layouts) ==
+                .tab(pane("d"), forward: true))
+        #expect(Model.successor(of: "a", before: remaining, after: remaining, layouts: [:], workspaceID: "w") ==
+                .tab(pane("d"), forward: true))
+        #expect(Model.successor(of: "a", before: remaining, after: remaining, layouts: [:], workspaceID: "gone") ==
+                .workspaceGone(anyRemaining: true))
         let three = Model.Tab(id: "tab", title: "", panes: [pane("a"), pane("b"), pane("c")])
         #expect(Model.successor(of: "c", before: tree([three]), after: tree([pair]),
             layouts: ["tab": .init(current: splitLayout(focused: "b"))]) ==
