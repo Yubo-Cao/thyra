@@ -1,0 +1,85 @@
+import SessionKit
+import SwiftUI
+import TerminalKit
+import Testing
+@testable import Thyra
+import ThyraKit
+
+@MainActor
+struct TabStageTests {
+    private func fixture(_ style: String = "down") throws -> (AppEnvironment, TabStage) {
+        let model = layoutFixture()
+        model.layout = .init(width: 390, horizontal: .compact, vertical: .regular, phone: true)
+        model.installStage(on: try #require(model.settings.value.servers.first), style: style)
+        let stage = try #require(model.current?.stage)
+        stage.measure(CGSize(width: 390, height: 710), cell: CGSize(width: 8, height: 17))
+        return (model, stage)
+    }
+
+    @Test func activationPreservesStripAndArchiveIdentity() throws {
+        let (model, stage) = try fixture()
+        let id = model.selected
+        #expect(stage.mode == .split)
+        #expect(stage.members.count == 2)
+        let first = model.current
+        let surfaces = stage.projection
+        model.perform("paneDown")
+        #expect(model.current !== first)
+        #expect(stage.active == "p1")
+        #expect(model.current === stage.members["p1"])
+        #expect(model.selected == id)
+        #expect(model.archive.tabs.count == 1)
+        #expect(model.archive.tabs.first?.paneID == "p1")
+        #expect(stage.projection == surfaces)
+        model.perform("paneUp")
+        #expect(model.current === first)
+        #expect(Chord("prefix+up", prefix: "ctrl+opt+cmd")?.matches(
+            .init(key: "ArrowUp", modifiers: [.control, .option, .command])) == true)
+    }
+
+    @Test func stackedRotationAndZoom() throws {
+        let (model, stage) = try fixture("right")
+        #expect(stage.mode == .stacked)
+        stage.move("paneDown")
+        stage.measure(.init(width: 800, height: 320), cell: .init(width: 8, height: 17))
+        #expect(stage.mode == .split)
+        #expect(stage.active == "p1")
+        stage.move("paneLeft")
+        #expect(stage.active == "p0")
+        #expect(model.current === stage.current)
+        let (other, zoomed) = try fixture("zoomed")
+        zoomed.activate("p1")
+        #expect(zoomed.mode == .single("p0"))
+        #expect(zoomed.visible.count == 1)
+        #expect(other.tabs.count == 1)
+    }
+
+    @Test func voiceTargetSurvivesActivationAndCancelsOnClose() throws {
+        let (model, stage) = try fixture()
+        let target = try #require(model.current)
+        target.recorder.handle(.down, tab: target, touchTimestamp: 1)
+        stage.activate("p1")
+        #expect(model.current?.voiceTarget === target)
+        target.recorder.handle(.up, tab: target, touchTimestamp: 1.1)
+        #expect(target.recorder.phase == .recording)
+        #expect(stage.memberClosed(paneID: "p0"))
+        #expect(target.recorder.phase == .idle)
+        #expect(model.current?.stage == nil)
+        #expect(model.current?.paneID == "p1")
+        #expect(model.stages.isEmpty)
+        #expect(!stage.memberClosed(paneID: "p1"))
+    }
+
+    @Test func holdDeliversOnlyToOriginalTile() throws {
+        let (model, stage) = try fixture()
+        let first = try #require(model.current)
+        stage.activate("p1")
+        let second = try #require(model.current)
+        second.recorder.handle(.down, tab: second, touchTimestamp: 1)
+        stage.activate("p0")
+        second.recorder.handle(.up, tab: second, touchTimestamp: 1.4)
+        #expect((second.session.backend as? FakeSession)?.input.contains("Review received") == true)
+        #expect((first.session.backend as? FakeSession)?.input.contains("received") == false)
+        #expect(stage.recording == nil)
+    }
+}

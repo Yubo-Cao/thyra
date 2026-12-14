@@ -225,6 +225,10 @@ struct TerminalLayers: View {
 #if DEBUG
 extension AppEnvironment {
     func installSamples(on server: ThyraServerProfile, arguments: [String]) {
+        if let index = arguments.firstIndex(of: "--stage-test"), arguments.indices.contains(index + 1) {
+            installStage(on: server, style: arguments[index + 1])
+            return
+        }
         let titles = ["Atlas", "Borealis", "Cedar", "Delta", "Ember", "Fjord", "Grove", "Harbor", "Iris"]
         let count = arguments.contains("--empty") ? 0 : arguments.contains("--dense") ? 9 : 3
         let samples = titles.prefix(count).enumerated().map { i, title in

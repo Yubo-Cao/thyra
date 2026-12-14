@@ -20,7 +20,14 @@
             self.descriptor = descriptor
             (events, output) = AsyncStream.makeStream()
         }
-        func start(size: TerminalSize) async throws { output.yield(.status(nil)) }
+        func start(size: TerminalSize) async throws {
+            output.yield(.status(nil))
+            repaint()
+        }
+        func repaint() {
+            output.yield(.reset)
+            output.yield(.output(Data((history.joined(separator: "\r\n") + "\r\n$ " + input).utf8)))
+        }
         func resize(_ size: TerminalSize) async {}
         func send(_ data: Data) async {
             for ch in String(decoding: data, as: UTF8.self) {

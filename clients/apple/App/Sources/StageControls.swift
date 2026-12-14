@@ -18,10 +18,61 @@ struct StageMap: View {
     }
 }
 
+// UIKit keeps the down/up pair on the same view while activating a tile
+// replaces the SwiftUI label, icon and accessibility identifier.
+private struct ChipPress: UIViewRepresentable {
+    let stage: TabStage
+    let paneID: String
+
+    final class TouchView: UIView {
+        weak var stage: TabStage?
+        var paneID = ""
+        weak var target: OpenTerminal?
+
+        @objc func tap() { stage?.activate(paneID) }
+
+        @objc func hold(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                guard let stage, stage.recording == nil, let tab = stage.members[paneID] else { return }
+                stage.activate(paneID)
+                target = tab
+                tab.recorder.handle(.down, tab: tab)
+            case .ended: finish(cancel: false)
+            case .failed, .cancelled: finish(cancel: true)
+            default: break
+            }
+        }
+
+        func finish(cancel: Bool) {
+            guard let tab = target else { return }
+            target = nil
+            tab.recorder.handle(cancel ? .reset : .stop, tab: tab)
+        }
+    }
+
+    func makeUIView(context: Context) -> TouchView {
+        let view = TouchView()
+        let tap = UITapGestureRecognizer(target: view, action: #selector(TouchView.tap))
+        let hold = UILongPressGestureRecognizer(target: view, action: #selector(TouchView.hold))
+        hold.minimumPressDuration = 0.3
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(hold)
+        return view
+    }
+
+    func updateUIView(_ view: TouchView, context: Context) {
+        view.stage = stage
+        view.paneID = paneID
+    }
+
+    static func dismantleUIView(_ view: TouchView, coordinator: ()) { view.finish(cancel: true) }
+}
+
 struct StageHeader: View {
     let stage: TabStage
     let paneID: String
-    @State private var held = false
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -43,16 +94,7 @@ struct StageHeader: View {
                 .background(recording ? Color.red : active ? Color.terminalAccent : Color.secondary.opacity(0.14),
                             in: Capsule())
                 .contentShape(Rectangle())
-                .gesture(LongPressGesture(minimumDuration: 0.3).sequenced(before: DragGesture(minimumDistance: 0))
-                    .onChanged { phase in
-                        guard case .second(true, _) = phase, !held, stage.recording == nil else { return }
-                        stage.activate(paneID)
-                        held = true
-                        tab.recorder.handle(.down, tab: tab)
-                    }.onEnded { _ in
-                        if held { tab.recorder.handle(.stop, tab: tab); held = false }
-                    })
-                .onTapGesture { stage.activate(paneID) }
+                .overlay { ChipPress(stage: stage, paneID: paneID).accessibilityHidden(true) }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(tab.stageLabel)
                 .accessibilityIdentifier(active ? "pane.active" : "pane.chip." + paneID)

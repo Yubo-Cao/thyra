@@ -36,9 +36,13 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   A parked renderer needs an independent base when rebound. Only the owner forwards grid changes.
   On iPhone the keyboard guide keeps the cursor visible locally. Commit one grid after the software
   keyboard settles and ignore accessory-only changes and hardware keyboard notifications.
-- Each window keeps one SwiftTerm grid for server panes. Changing panes keeps the same text input and
-  accessory bar. Each pane retains its ordered session reader. A new binding waits for an independent
-  repaint before accepting deltas. SSH and local sessions retain their own engines and scrollback.
+- Each window keeps one SwiftTerm grid per visible pane and one active text input. Changing the active
+  pane moves the keyboard accessory. Each pane retains its ordered session reader. A new binding waits
+  for an independent repaint before accepting deltas. SSH and local sessions retain their own engines and scrollback.
+- A split tab has one local lead. Attach it with the projected pane grid and whole-tab surface before
+  attaching preserve-size followers. Activation adopts the new lead's current frame and moves focus.
+  Only container or font changes resize the stage. The software keyboard translates it locally.
+  Losing the display puts the whole stage in View. An explicit Take control applies to the tab.
 - The automatic theme follows the window appearance. The default colors and ANSI palette match the web
   client. Report them with `terminal.host_theme` before attachment and on changes. The server associates
   the theme with the socket and Herdr answers color queries for the foreground viewer.
@@ -49,6 +53,10 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   A two-finger vertical drag goes directly to history. Pinch adjusts the font. History motion is presented
   in device pixels between whole-row repaints and reconciled with the position after each frame. Applications
   that report mouse input draw their own scrolling regions. Trackpad events keep system momentum.
+- A tap on an inactive split tile only activates it. Hold its label to talk, or use the floating
+  microphone with the keyboard hidden. The recording stays with its original pane until stopped.
+  The shortcut prefix plus an arrow activates a neighboring pane. Narrow portrait phones stack a
+  left/right pair. A mini-map switches panes when the split is too dense to show at once.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs. With focus,
   a tap can also send a mouse click. Starting a recording in Control takes the display. Microphone warmup and late transcript delivery leave it alone.
 
@@ -80,7 +88,7 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   shortcut prefix is Control-Option-Command. The iPhone soft-key bar sits above the
   keyboard. Pinch with two fingers to change font size.
 - Swipe horizontally with two or three fingers to cycle workspace sessions (Control-Command-Left/Right).
-  Within a single workspace the gesture walks panes. SSH and local shells use open tabs. On compact
+  Within a single workspace the gesture walks tabs, keeping split panes together. SSH and local shells use open tabs. On compact
   screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.
   The window animates snapshots and reads terminal.preview_text for unmounted cards. Selection waits
   until the spring settles. An interrupted transition keeps its original owner.
