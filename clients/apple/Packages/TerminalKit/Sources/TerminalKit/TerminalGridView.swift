@@ -76,16 +76,33 @@ final class TerminalGridView: TerminalView {
         let rows = snapshot.visibleRows.map(\.text)
         let row = snapshot.cursor.row, col = snapshot.cursor.col
         let columns = snapshot.dimensions.cols
-        let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: columns)
+        let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: columns) { [self] range in
+            // As in undimmedLine on web, ignore a dim hint and Cursor's
+            // inverse first hint cell. Pane grids have no local history,
+            // but SwiftTerm still addresses styled cells by absolute row.
+            guard host?.session.descriptor.kind == .thyra,
+                  let top = terminalContentSnapshot(region: .rows(0..<0))?.liveTopRow,
+                  let input = terminalContentSnapshot(region: .rows(top + range.lowerBound ..< top + range.upperBound + 1)),
+                  input.rows.map(\.text) == Array(rows[range]) else { return nil }
+            return input.rows.map { line in
+                let cells = line.cells.filter { $0.width != 0 }
+                return cells.enumerated().map { index, cell -> String in
+                    let style = cell.attribute.style
+                    if cell.isBlank || style.contains(.dim) || (style.contains(.inverse) &&
+                        index + 1 < cells.count && cells[index + 1].attribute.style.contains(.dim)) { return " " }
+                    return cell.text
+                }.joined().replacingOccurrences(of: " +$", with: "", options: .regularExpression)
+            }
+        }
         let frame = box.map { box in
             let cell = cellSize(snapshot.dimensions)
             let inset = box.kind == .cursor && box.inputLeft == 4 && columns >= 6 ? 1 : 0
             let left = box.kind == .claudeFramed ? box.inputLeft - 4 : inset
             let end = box.kind == .claudeFramed ? min(columns, box.inputRight + 2) : columns - inset
             let rect = CGRect(x: CGFloat(left) * cell.width,
-                              y: CGFloat(snapshot.viewportRow + box.boxTop) * cell.height,
+                              y: CGFloat(snapshot.viewportRow + box.inputTop) * cell.height,
                               width: CGFloat(max(0, end - left)) * cell.width,
-                              height: CGFloat(box.boxBottom - box.boxTop + 1) * cell.height)
+                              height: CGFloat(box.inputBottom - box.inputTop + 1) * cell.height)
             return convert(rect, to: container)
         }
         return TerminalScreenSummary(rows: rows, cursorRow: row, cursorCol: col,
@@ -233,7 +250,10 @@ final class TerminalGridView: TerminalView {
     override func paste(_ sender: Any?) {
         cancelPredictions()
         guard let host, host.pasteToPane != nil else { super.paste(sender); return }
-        if let text = UIPasteboard.general.string { host.paste(text) }
+        guard !host.inputSuspended else { return }
+        let board = UIPasteboard.general
+        if board.hasStrings, let text = board.string { host.paste(text) }
+        else if board.hasImages { host.onPasteImage?() }
     }
 
     override func insertText(_ text: String) {

@@ -20,6 +20,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFocusChange: (Bool) -> Void = { _ in }
+    public var onPasteImage: (() -> Void)?
     public var onTerminalTap: () -> Void = {}
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var predictiveEchoMode: PredictiveEchoMode = .automatic {
@@ -99,6 +100,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private var summaryTask: Task<Void, Never>?
     private var nextSummary = ContinuousClock.now
     private var lastSummary: TerminalScreenSummary?
+    private var lastSurface = CGRect.zero
 
     public init(session: any TerminalSession, appearance: TerminalAppearance = TerminalAppearance()) {
         self.session = session
@@ -116,7 +118,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     // Coalesce damage, not snapshots. A continuous stream still publishes
-    // the latest frame every 150ms, including a final trailing update.
+    // the latest frame every 100ms, including a final trailing update.
     func scheduleScreenSummary() {
         guard summaryTask == nil, onScreenSummaryChange != nil, grid != nil else { return }
         let deadline = nextSummary
@@ -124,9 +126,10 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard !Task.isCancelled, let self else { return }
             summaryTask = nil
-            nextSummary = .now + .milliseconds(150)
+            nextSummary = .now + .milliseconds(100)
             let summary = currentScreenSummary()
-            guard summary != lastSummary else { return }
+            guard summary != lastSummary || lastSurface != visibleSurface else { return }
+            lastSurface = visibleSurface
             lastSummary = summary
             onScreenSummaryChange?(summary)
         }
@@ -197,7 +200,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             else if note.name == UIResponder.keyboardWillShowNotification,
                     window.bounds.intersection(local).height >= 120 { software = true }
             else { software = nil }
-            phoneSizing.move(softwareVisible: software, hardware: GCKeyboard.coalesced != nil,
+            phoneSizing.move(softwareVisible: software, hardware: hasHardwareKeyboard,
                              duration: .seconds(duration))
             keyboardTask?.cancel()
             if let deadline = phoneSizing.deadline() {
@@ -316,15 +319,18 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         refreshKeyboard()
     }
 
+    private var hasHardwareKeyboard: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        // XCTest attaches a virtual keyboard even during software input.
+        if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { return false }
+        #endif
+        return GCKeyboard.coalesced != nil
+    }
+
     @objc private func refreshKeyboard() {
         guard let grid else { return }
         grid.cancelRepeat()
-        var hardwarePad = traitCollection.userInterfaceIdiom == .pad && GCKeyboard.coalesced != nil
-        #if DEBUG && targetEnvironment(simulator)
-        // XCTest attaches a virtual hardware keyboard even when the software
-        // keyboard is visible. Exercise the soft-key layout deterministically.
-        if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { hardwarePad = false }
-        #endif
+        let hardwarePad = traitCollection.userInterfaceIdiom == .pad && hasHardwareKeyboard
         let next = hardwarePad ? nil : grid.accessory
         guard grid.inputAccessoryView !== next else { return }
         grid.inputAccessoryView = next
@@ -334,7 +340,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     open override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         view.setNeedsLayout()
-        if GCKeyboard.coalesced != nil { _ = grid?.becomeFirstResponder() }
+        if hasHardwareKeyboard { _ = grid?.becomeFirstResponder() }
     }
 
     open override func viewWillDisappear(_ animated: Bool) {
@@ -359,7 +365,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             pixelWidth: Int((grid.bounds.width * scale).rounded()),
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
         if viewport != nil, traitCollection.userInterfaceIdiom == .phone {
-            guard let settled = phoneSizing.grid(size, hardware: GCKeyboard.coalesced != nil) else { return }
+            guard let settled = phoneSizing.grid(size, hardware: hasHardwareKeyboard) else { return }
             size = settled
         }
         guard connection != nil else {
@@ -448,6 +454,18 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     public var keyboardAccessory: UIView? { grid?.accessory }
+    public var inputAccessoryHeight: CGFloat { grid?.inputAccessoryView?.bounds.height ?? 0 }
+    public var terminalFont: UIFont? {
+        guard let grid else { return nil }
+        let scale = grid.convert(CGRect(x: 0, y: 0, width: 1, height: 1), to: view).height
+        return grid.font.withSize(grid.font.pointSize * scale)
+    }
+    public var terminalForeground: UIColor? { grid?.nativeForegroundColor }
+    public var visibleSurface: CGRect {
+        guard let surface = (viewport as UIView?) ?? grid else { return .zero }
+        return surface.convert(surface.bounds, to: view)
+    }
+    public func forwardKey(_ key: TerminalKey) { send(key) }
     public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
     public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
 
