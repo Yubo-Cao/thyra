@@ -177,6 +177,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(handleKey(_:)) { return markedTextRange == nil && isUserInteractionEnabled }
         if action == #selector(paste(_:)), acceptsImage { return true }
         return super.canPerformAction(action, withSender: sender)
     }
@@ -222,6 +223,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         guard let tab, let input = command.input, markedTextRange == nil, isUserInteractionEnabled else { return }
         if input == "\r" { sendDraft(); return }
         if input == "m" { tab.grid?.toggleMicrophone?(); return }
+        guard text.isEmpty else { return }
         let key = [UIKeyCommand.inputEscape: "Escape", UIKeyCommand.inputUpArrow: "ArrowUp",
                    UIKeyCommand.inputDownArrow: "ArrowDown", UIKeyCommand.inputLeftArrow: "ArrowLeft",
                    UIKeyCommand.inputRightArrow: "ArrowRight", "\t": "Tab"][input] ?? input

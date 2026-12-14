@@ -175,10 +175,14 @@ final class ComposerUITests: XCTestCase {
         compose()
         app.typeText("/")
         XCTAssertEqual(field.value as? String, "/")
-        app.typeKey(.delete, modifierFlags: [])
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertEqual(field.value as? String ?? "", "")
         app.typeKey(.upArrow, modifierFlags: [])
         waitValue("|grid|")
+        // History may recall a multi-line prompt. Return to the empty entry.
+        app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey("u", modifierFlags: .control)
+        XCTAssertTrue(open.waitForExistence(timeout: 6))
         app.typeText("/")
         XCTAssertTrue(open.waitForNonExistence(timeout: 6))
         print("COMPOSER_PICKER")
@@ -187,8 +191,8 @@ final class ComposerUITests: XCTestCase {
         compose()
         app.typeText("Reply only OK.\nNo tools or work.")
         print("COMPOSER_DISCONNECT")
-        XCTAssertTrue(app.staticTexts["Offline"].firstMatch.waitForExistence(timeout: 15) ||
-                      app.staticTexts["Reconnecting"].firstMatch.exists)
+        let offline = NSPredicate(format: "identifier == 'terminal.linkQuality' AND (label CONTAINS 'Offline' OR label CONTAINS 'Reconnecting')")
+        XCTAssertTrue(app.descendants(matching: .any).matching(offline).firstMatch.waitForExistence(timeout: 15))
         app.buttons["composer.send"].tap()
         XCTAssertTrue(app.staticTexts["Queued"].firstMatch.waitForExistence(timeout: 6))
         let retry = app.buttons["Retry"].firstMatch
