@@ -221,6 +221,7 @@ async function startSessionServer(handlers: {
     cols: number,
     rows: number,
     send: (frame: FrameData, panes: TestPane[]) => void,
+    connection: number,
   ) => void;
 }) {
   const socketPath = path.join(
@@ -371,10 +372,14 @@ async function startSessionServer(handlers: {
           reader.varint(); // cell_height_px
           const cols = reader.varint();
           const rows = reader.varint();
-          handlers.onResize?.(cols, rows, (nextFrame, panes) =>
-            socket.write(
-              encodeFrame(surfaceFrame(++revision, nextFrame, panes)),
-            ),
+          handlers.onResize?.(
+            cols,
+            rows,
+            (nextFrame, panes) =>
+              socket.write(
+                encodeFrame(surfaceFrame(++revision, nextFrame, panes)),
+              ),
+            connection,
           );
         } else if (variant === 13) {
           const paneId = reader.string();
@@ -1237,6 +1242,160 @@ test("accepted presses retain clamped drag and release ownership outside the pan
   }
 });
 
+test("mirroring a split changes only the shell size and focus reuses it", async () => {
+  const events: string[] = [];
+  const socket = await startSessionServer({
+    capabilities: () => ["scoped_tab_geometry", "input_geometry"],
+    initialSurface: splitSurface(26, 6),
+    onResize: (cols, rows) => events.push("resize " + cols + "x" + rows),
+    onGeometry: (_, claims) => events.push("geometry " + claims),
+    onRequest: (method) => events.push(method),
+  });
+  const session = new EndpointTerminalSession(
+    socket,
+    "right",
+    async () => "w1:p2",
+  );
+  try {
+    await session.connect(10, 4, { cols: 26, rows: 6 }, "w1:p2", true);
+    session.mirrorSurface(84, 64);
+    session.mirrorSurface(84, 64);
+    await session.focus(() => true);
+    expect(session.clientSurface).toEqual({ cols: 84, rows: 64 });
+    expect(events).toEqual(["resize 84x64", "pane.focus"]);
+  } finally {
+    session.close();
+  }
+});
+
+test("a split follows its source on first paint, activation and cross-device transfers", async () => {
+  const phone = {} as ServerWebSocket<unknown>;
+  const desktop = {} as ServerWebSocket<unknown>;
+  const hellos: any[] = [];
+  const resizes: string[] = [];
+  const focus: string[] = [];
+  const socket = await startSessionServer({
+    capabilities: () => ["scoped_tab_geometry", "input_geometry"],
+    onHello: (hello) => hellos.push(hello),
+    // Simulate Herdr's solver returning a short first surface. One fit of
+    // the lead should be the only resize through follower activation.
+    surfaceForHello: (cols, rows) =>
+      splitSurface(hellos.length === 1 ? 80 : cols, rows),
+    onResize: (cols, rows, send, id) => {
+      resizes.push(id + ":" + cols + "x" + rows);
+      const next = splitSurface(cols, rows);
+      send(next.frame, next.panes);
+    },
+    onRequest: (method, params, id) => {
+      if (method === "pane.focus") focus.push(id + ":" + params.pane_id);
+    },
+  });
+  const events: string[] = [];
+  const mirror = spyOn(EndpointTerminalSession.prototype, "mirrorSurface");
+  const messages: any[] = [];
+  const bridge = createTerminalBridge({
+    clientSocketPath: socket,
+    displayOwnership: createDisplayOwnership(),
+    socketIdentity: (ws) => ({
+      participantId: ws === phone ? "phone" : "desktop",
+      deviceKey: ws === phone ? "mobile" : "desktop",
+    }),
+    lookupPaneId: async (id) => (id === "a" ? "w1:p1" : "w1:p2"),
+    readPaneSize: async () => {
+      throw new Error("unexpected layout read");
+    },
+    safeSend(ws, line) {
+      const m = JSON.parse(line);
+      messages.push({ ...m, ws });
+      if (ws === phone && m.terminal?.terminal_id === "b")
+        events.push(
+          mirror.mock.calls.some(([cols, rows]) => cols === 84 && rows === 64)
+            ? "mirrored"
+            : "early",
+        );
+      return true;
+    },
+    clientLabel: () => "test",
+    markRpcError() {},
+  });
+  const call = async (
+    ws: typeof phone,
+    method: string,
+    params: Record<string, unknown>,
+  ) => {
+    const id = crypto.randomUUID();
+    await bridge.handleTerminalRpc(ws, id, method, params);
+    const reply = messages.find((m) => m.id === id);
+    expect(reply?.error).toBeUndefined();
+    return reply.result;
+  };
+  const a = {
+    terminal_id: "a",
+    pane_id: "w1:p1",
+    cols: 39,
+    rows: 62,
+    display: "take",
+    surface_cols: 84,
+    surface_rows: 64,
+  };
+  const b = { terminal_id: "b", pane_id: "w1:p2" };
+  const lastB = () =>
+    messages.findLast((m) => m.ws === phone && m.terminal?.terminal_id === "b")
+      ?.terminal;
+  try {
+    await call(phone, "terminal.attach", a);
+    await call(phone, "terminal.attach", {
+      ...b,
+      preserve_size: true,
+      cols: 10,
+      rows: 4,
+    });
+    expect(hellos[1].surface_size).toMatchObject({ cols: 84, rows: 64 });
+    expect(hellos[1].initial_pane_size).toBeUndefined();
+    expect(events[0]).toBe("mirrored");
+    expect(lastB()).toMatchObject({ width: 39, height: 62, follow: true });
+    await call(phone, "terminal.display", {
+      ...b,
+      action: "take",
+      automatic: true,
+    });
+    await call(phone, "terminal.focus", b);
+    await call(phone, "terminal.resize", { ...b, cols: 39, rows: 62 });
+    expect(focus.at(-1)).toBe("2:w1:p2");
+    expect(lastB().follow).toBeUndefined();
+    expect(resizes).toEqual(["1:84x64"]);
+    await call(desktop, "terminal.attach", { ...a, cols: 60, rows: 40 });
+    await settleUntil(() => lastB().width === 60);
+    expect(lastB()).toMatchObject({ height: 40, follow: true });
+    expect(resizes.slice(1).sort()).toEqual(["1:126x42", "2:126x42"]);
+    await call(phone, "terminal.attach", a);
+    await settleUntil(() => lastB().width === 39);
+    expect(resizes.slice(3).sort()).toEqual(["1:84x64", "2:84x64"]);
+    expect(lastB()).toMatchObject({ height: 62, follow: true });
+    // A new viewer of the already mirrored shell also follows from frame one.
+    await call(phone, "terminal.display", { ...a, action: "pin" });
+    const attached = await call(desktop, "terminal.attach", {
+      ...b,
+      display: "take",
+      cols: 60,
+      rows: 40,
+    });
+    expect(attached.controls_display).toBe(false);
+    const first = messages.find(
+      (m) => m.ws === desktop && m.terminal?.terminal_id === "b",
+    );
+    expect(first?.terminal).toMatchObject({
+      width: 39,
+      height: 62,
+      follow: true,
+    });
+    expect(resizes).toHaveLength(5);
+  } finally {
+    bridge.dispose();
+    mirror.mockRestore();
+  }
+});
+
 test("split focus follows one sizing shell through pin, resize, release and zoom", async () => {
   const phone = {} as ServerWebSocket<unknown>;
   const desktop = {} as ServerWebSocket<unknown>;
@@ -1309,20 +1468,23 @@ test("split focus follows one sizing shell through pin, resize, release and zoom
     await call(desktop, "terminal.resize", { ...right, cols: 9 });
     await call(desktop, "terminal.focus", right);
     expect(focus).toEqual(["2:w1:p2", "1:w1:p1", "1:w1:p2", "1:w1:p2"]);
-    await settleUntil(() => inputs.length === 2 && sizes.length === 1);
+    await settleUntil(() => inputs.length === 2);
     expect(inputs).toEqual(["w1:p1", "w1:p2"]);
     expect(geometry).toEqual(["1:false", "2:false"]);
-    expect(sizes).toEqual([22]);
+    expect(sizes).toEqual([]);
     // Releasing restores the latest viewport.
     await call(phone, "terminal.display", { ...left, action: "release" });
     expect(focus.at(-1)).toBe("2:w1:p1");
+    // One controller resize and one non-claiming mirror on a separate socket.
+    await settleUntil(() => sizes.length === 2);
+    expect(sizes).toEqual([22, 22]);
     await call(desktop, "terminal.display", { ...left, action: "pin" });
     await call(desktop, "terminal.resize", { ...left, cols: 10 });
     expect(focus.at(-1)).toBe("1:w1:p1");
     await call(desktop, "terminal.focus", right);
     expect(focus.at(-1)).toBe("1:w1:p2");
     await call(desktop, "terminal.display", { ...right, action: "take" });
-    expect(focus.at(-1)).toBe("2:w1:p2");
+    expect(focus.at(-1)).toBe("1:w1:p2");
     await call(desktop, "terminal.display", { ...right, action: "release" });
     expect(focus.at(-1)).toBe("1:w1:p2");
     // Once Herdr stops showing the sibling, a prior split cannot route

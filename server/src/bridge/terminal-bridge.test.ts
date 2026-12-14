@@ -2689,3 +2689,101 @@ describe("pane removal", () => {
     }
   });
 });
+
+test.each(["exit", "take"])(
+  "a pinned sibling outranks a newer automatic take until %s",
+  async (change) => {
+    const phone = {} as ServerWebSocket<unknown>;
+    const desktop = {} as ServerWebSocket<unknown>;
+    const order: string[] = [];
+    const display = createDisplayOwnership();
+    display.subscribe((id) => {
+      if (id === "b" && !display.owner(id)) order.push("unpin");
+    });
+    const h = offlineBridge({
+      displayOwnership: display,
+      socketIdentity: (ws) => ({
+        participantId: ws === phone ? "phone" : "desktop",
+        deviceKey: ws === phone ? "mobile" : "desktop",
+      }),
+      lookupPaneId: async (id) => id,
+      listPaneTerminals: async () => {
+        order.push("list");
+        return [{ terminalId: "a", paneId: "a" }];
+      },
+    });
+    const focus: string[] = [];
+    const attach = async (ws: typeof phone, id: string) => {
+      await h.call(ws, "terminal.attach", {
+        terminal_id: id,
+        display: "take",
+        cols: 39,
+        rows: 62,
+      });
+      const thin = h.sessions.at(-1)!;
+      Object.defineProperties(thin, {
+        currentPaneId: { value: id },
+        hasSiblings: { value: true },
+        clientSurface: { value: { cols: 84, rows: 64 } },
+      });
+      spyOn(thin, "showsPane").mockReturnValue(true);
+      spyOn(thin, "mirrorSurface").mockImplementation(() => {});
+      spyOn(thin, "focus").mockImplementation(async (valid) => {
+        if (valid()) focus.push(id);
+      });
+      return thin;
+    };
+    try {
+      const b = await attach(phone, "b");
+      await h.call(phone, "terminal.display", { pane_id: "b", action: "pin" });
+      const a = await attach(desktop, "a");
+      await h.call(desktop, "terminal.display", {
+        pane_id: "a",
+        action: "take",
+        automatic: true,
+      });
+      await h.call(desktop, "terminal.resize", {
+        terminal_id: "a",
+        cols: 60,
+        rows: 40,
+      });
+      await h.call(desktop, "terminal.focus", { terminal_id: "a" });
+      expect(display.priority("a")).toBeGreaterThan(display.priority("b"));
+      expect(display.pinned("b")).toBe(true);
+      expect(focus.at(-1)).toBe("b");
+      expect(h.resizes).toHaveLength(0);
+      if (change === "take") {
+        await h.call(desktop, "terminal.attach", {
+          terminal_id: "b",
+          preserve_size: true,
+        });
+        await h.call(desktop, "terminal.display", {
+          pane_id: "b",
+          action: "take",
+        });
+        expect(display.owner("b")?.participant_id).toBe("desktop");
+        expect(display.pinned("b")).toBe(false);
+        await h.call(desktop, "terminal.focus", { terminal_id: "b" });
+        expect(focus.at(-1)).toBe("b");
+        expect(h.resizes).toHaveLength(0);
+      } else {
+        jest.useFakeTimers();
+        h.bridge.paneRemoved("b", "pane.exited");
+        expect(order).toEqual(["unpin"]);
+        expect(h.resizes).toHaveLength(0);
+        jest.advanceTimersByTime(50);
+        await new Promise<void>((resolve) => process.nextTick(resolve));
+        expect(order).toEqual(["unpin", "list"]);
+        expect(b.isClosed).toBe(true);
+        expect(a.isClosed).toBe(false);
+        expect(h.resizes).toEqual([[60, 40]]);
+        await h.call(desktop, "terminal.focus", { terminal_id: "a" });
+        expect(focus.at(-1)).toBe("a");
+        expect(h.resizes).toHaveLength(1);
+      }
+    } finally {
+      jest.useRealTimers();
+      h.restore();
+    }
+  },
+);

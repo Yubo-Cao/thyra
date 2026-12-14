@@ -159,6 +159,7 @@ export function createDisplayOwnership(
 
   return {
     active: () => panes.size > 0,
+    pinned: (id: string) => panes.get(id)?.pinned ?? false,
     priority: (id: string) => panes.get(id)?.owner.order ?? 0,
     owner(id: string) {
       const pane = panes.get(id);

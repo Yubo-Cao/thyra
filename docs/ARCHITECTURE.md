@@ -986,11 +986,15 @@ lines every 1.5 seconds while visible. The bridge strips ANSI from Herdr's
 passive `pane.read` snapshot.
 
 Herdr selects a geometry controller per tab. Thyra shares one endpoint
-shell per terminal among all browsers. Within a split tab, the most recent
-explicit display choice sets the physical size. Otherwise the latest live
-sizing viewport supplies it. After verifying that both panes share a tab,
-the bridge routes cursor focus through that shell. It synchronizes the
-shell's adopted surface before promotion and skips focus from followers.
+shell per terminal among all browsers. A pin on any visible pane pins the
+split tab. Pinned claims outrank unpinned claims, then the latest display
+choice wins. Without a claim the latest live sizing viewport supplies the size.
+The bridge verifies shared tab membership on both surfaces and routes cursor
+focus through the sizing shell. Other shells mirror its full surface with
+shell-only resizes that leave input and focus untouched. A follower joining a
+known split starts at that surface. Each shell streams its actual pane crop.
+A sizing request blocked by a sibling's pin waits until that shell becomes the
+source. Activating a mirrored pane at its current grid needs no resize.
 Herdr builds advertising the `input_geometry` endpoint capability accept `input_claims_geometry` in the hello and an `endpoint.input-geometry.v1` control (`{"claims_geometry": bool}`), ordered with pane input on the same socket.
 The bridge sends the control only when the value changes: `false` before input from a device that may not size the pane, `true` before the display owner's.
 Older Herdr ignores both, and such input moves Herdr's size owner to Thyra's shell as before.

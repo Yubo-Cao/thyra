@@ -83,6 +83,9 @@ type SharedTerminalSession = {
   displayTransferred?: boolean;
   /** Order of shell joins and viewport changes, never input or focus. */
   sizeOrder: number;
+  /** A mirrored pane presents its actual crop until its shell can size the tab. */
+  mirrored?: boolean;
+  deferredSize?: { cols: number; rows: number };
   /**
    * When the last viewer left. The stream stays open in the background so a
    * viewer switching back is served its live screen without reconnecting.
@@ -430,6 +433,7 @@ export function createTerminalBridge(args: {
       return false;
     clearIdle(shared);
     shared.sizer = null;
+    shared.deferredSize = undefined;
     shared.themeViewer = null;
     shared.idleSince = Date.now();
     shared.idleTimer = setTimeout(() => evictWarmTerminal(shared), warmTtlMs);
@@ -677,8 +681,10 @@ export function createTerminalBridge(args: {
         fate.kind === "gone" &&
         fate.paneId &&
         !hints.forgotten.has(fate.paneId)
-      )
+      ) {
+        hints.forgotten.add(fate.paneId);
         forgetPane(fate.paneId);
+      }
       const shared = sharedTerminals.get(terminalId);
       retireTerminal(terminalId, fate);
       if (shared) {
@@ -692,6 +698,9 @@ export function createTerminalBridge(args: {
       if (candidates.has(shared.terminalId) && !live.has(shared.terminalId))
         closeShared(shared);
     pruneFacts(live);
+    if (hints.forgotten.size)
+      for (const shared of sharedTerminals.values())
+        if (shared.mirrored) syncSplitShells(shared);
 
     // A hidden sibling of a zoomed pane is still live. Never refocus it.
     const recheck = newHints();
@@ -835,17 +844,23 @@ export function createTerminalBridge(args: {
     );
   }
 
-  /**
-   * Herdr has one physical size for a split tab, but renders each shell at
-   * that shell's own size. Select the most recent explicit display, otherwise
-   * the latest live viewport. Cursor movement must not change this order.
-   */
+  // A pin applies to the whole visible split. Among equal kinds of claims,
+  // prefer the latest display choice, then the latest live sizing viewport.
+  function outranks(pane: string, other: string) {
+    const display = args.displayOwnership;
+    if (!display) return false;
+    if (display.pinned(pane) !== display.pinned(other))
+      return display.pinned(pane);
+    return display.priority(pane) > display.priority(other);
+  }
+
   function tabGeometrySource(shared: SharedTerminalSession) {
     const pane = shared.thin.currentPaneId;
     if (!pane || !shared.thin.hasSiblings) return shared;
-    const display = args.displayOwnership;
     let source = shared;
-    let priority = display?.priority(pane) ?? 0;
+    let sourcePane = pane;
+    let order =
+      shared.sizer && mayLead(shared.sizer, shared) ? shared.sizeOrder : -1;
     for (const candidate of sharedTerminals.values()) {
       if (candidate === shared || candidate.connecting) continue;
       const sibling = candidate.thin.currentPaneId;
@@ -856,17 +871,71 @@ export function createTerminalBridge(args: {
         !candidate.thin.showsPane(pane)
       )
         continue;
-      const rank = display?.priority(sibling) ?? 0;
       if (
-        rank < priority ||
-        (rank === priority && candidate.sizeOrder <= source.sizeOrder) ||
-        (!rank && (!candidate.sizer || !mayLead(candidate.sizer, candidate)))
+        !outranks(sibling, sourcePane) &&
+        (outranks(sourcePane, sibling) ||
+          candidate.sizeOrder <= order ||
+          !candidate.sizer ||
+          !mayLead(candidate.sizer, candidate))
       )
         continue;
       source = candidate;
-      priority = rank;
+      sourcePane = sibling;
+      order = candidate.sizeOrder;
     }
     return source;
+  }
+
+  function knownSplitSource(pane: string) {
+    for (const sibling of sharedTerminals.values()) {
+      if (
+        !sibling.connecting &&
+        sibling.thin.currentPaneId !== pane &&
+        sibling.thin.showsPane(pane)
+      )
+        return tabGeometrySource(sibling);
+    }
+  }
+
+  function syncSplitShells(shared: SharedTerminalSession) {
+    if (disposed || shared.thin.isClosed) return;
+    const source = tabGeometrySource(shared);
+    const pane = source.thin.currentPaneId;
+    if (!pane || !source.thin.showsPane(pane)) return;
+    if (source.mirrored) {
+      source.mirrored = false;
+      const wanted = source.deferredSize;
+      source.deferredSize = undefined;
+      if (wanted && source.sizer && mayLead(source.sizer, source)) {
+        source.replayFrame = undefined;
+        source.cols = wanted.cols;
+        source.rows = wanted.rows;
+        source.thin.resize(wanted.cols, wanted.rows, "promote split");
+      }
+      for (const viewer of source.viewers)
+        setViewport(viewer, source, viewer !== source.sizer);
+    }
+    if (!source.thin.hasSiblings) return;
+    const { cols, rows } = source.thin.clientSurface;
+    for (const sibling of sharedTerminals.values()) {
+      const id = sibling.thin.currentPaneId;
+      if (
+        sibling === source ||
+        !id ||
+        !source.thin.showsPane(id) ||
+        !sibling.thin.showsPane(pane) ||
+        tabGeometrySource(sibling) !== source
+      )
+        continue;
+      const current = sibling.thin.clientSurface;
+      if (!sibling.mirrored || current.cols !== cols || current.rows !== rows)
+        sibling.thin.mirrorSurface(cols, rows);
+      if (!sibling.mirrored) {
+        sibling.mirrored = true;
+        for (const viewer of sibling.viewers)
+          setViewport(viewer, sibling, true);
+      }
+    }
   }
 
   /** Focus and semantic input can both promote a whole tab in Herdr. */
@@ -895,6 +964,7 @@ export function createTerminalBridge(args: {
     const viewed = terminalViewers.get(viewer);
     const previous = viewed?.get(id);
     if (!viewed || !previous) return;
+    if (shared.mirrored) follow = true;
     if (
       !resized &&
       !!previous.follow === follow &&
@@ -924,8 +994,17 @@ export function createTerminalBridge(args: {
   ) {
     const resized = shared.cols !== cols || shared.rows !== rows;
     const transferred = shared.sizer !== ws;
+    if (resized) shared.sizeOrder = ++sizeOrder;
+    shared.sizer = ws;
+    if (tabGeometrySource(shared) !== shared) {
+      shared.deferredSize = resized ? { cols, rows } : undefined;
+      rememberFact(displaySizes, shared.terminalId, { cols, rows, surface });
+      syncSplitShells(shared);
+      setViewport(ws, shared, true);
+      return;
+    }
+    shared.deferredSize = undefined;
     if (resized) {
-      shared.sizeOrder = ++sizeOrder;
       shared.thin.resize(cols, rows, reason);
       shared.replayFrame = undefined;
       shared.cols = cols;
@@ -937,7 +1016,7 @@ export function createTerminalBridge(args: {
         size: `${cols}x${rows}`,
       });
     }
-    shared.sizer = ws;
+    syncSplitShells(shared);
     setViewport(ws, shared, false, resized);
     if (!resized && !transferred) return;
     rememberFact(displaySizes, shared.terminalId, { cols, rows, surface });
@@ -953,11 +1032,13 @@ export function createTerminalBridge(args: {
 
   /** Only a writable, non-passive attachment can inherit a live stream. */
   function handOffSize(shared: SharedTerminalSession) {
+    const previous = shared.sizer;
     shared.sizer = null;
     if (disposed) return;
     const next = Array.from(shared.viewers)
       .reverse()
       .find((viewer) => mayLead(viewer, shared));
+    if (previous !== next) shared.deferredSize = undefined;
     shared.sizer = next ?? null;
     for (const viewer of shared.viewers)
       setViewport(viewer, shared, viewer !== next);
@@ -1225,14 +1306,9 @@ export function createTerminalBridge(args: {
         shouldFocusOnConnect: (pane) => {
           const display = args.displayOwnership;
           if (!display?.active()) return true;
-          const rank = display.priority(pane);
           for (const sibling of sharedTerminals.values()) {
             const id = sibling.thin.currentPaneId;
-            if (
-              id &&
-              display.priority(id) > rank &&
-              sibling.thin.showsPane(pane)
-            )
+            if (id && outranks(id, pane) && sibling.thin.showsPane(pane))
               return false;
           }
           return true;
@@ -1271,6 +1347,9 @@ export function createTerminalBridge(args: {
       pending.missing = true;
       scheduleReconcile("pane_missing");
     });
+    thin.on("surface_geometry", () => {
+      if (thin.hasSiblings || shared.mirrored) syncSplitShells(shared);
+    });
     thin.on("terminal", (t) => {
       const paneId = knownPanes.get(terminalId);
       if (paneId)
@@ -1278,13 +1357,20 @@ export function createTerminalBridge(args: {
       const observed = thin.lastObservedGeometry;
       if (observed) rememberFact(observedGeometries, terminalId, observed);
       if (!isCurrent(creationRevision)) return;
-      if (preserveSize && shared.frames === 0 && observed) {
+      if (
+        ((preserveSize && shared.frames === 0) || shared.mirrored) &&
+        observed
+      ) {
         // The surface is authoritative, including split borders and alternate
         // screens where a scrollbar column may be absent.
+        const changed =
+          shared.cols !== observed.innerCols ||
+          shared.rows !== observed.innerRows;
         shared.cols = observed.innerCols;
         shared.rows = observed.innerRows;
-        for (const viewer of shared.viewers)
-          setViewport(viewer, shared, viewer !== shared.sizer);
+        if (changed)
+          for (const viewer of shared.viewers)
+            setViewport(viewer, shared, viewer !== shared.sizer, true);
       }
       shared.frames += 1;
       shared.bytes += t.bytes.length;
@@ -1680,6 +1766,7 @@ export function createTerminalBridge(args: {
         focused = true;
         return true;
       }, thin.currentPaneId ?? undefined);
+      if (focused) syncSplitShells(shared);
     };
     const previous = focusChains.get(ws) ?? Promise.resolve();
     const task = previous.then(run, run);
@@ -1799,6 +1886,7 @@ export function createTerminalBridge(args: {
         // An existing sizer already has the requested viewport and thus may
         // send no resize. Promote it now only if the split's controller moved.
         if (attached) {
+          syncSplitShells(attached);
           const source = tabGeometrySource(attached);
           if (source !== previous && source.sizer) {
             // Release can move the tab to a sibling. Only its current
@@ -1955,8 +2043,12 @@ export function createTerminalBridge(args: {
         const display = args.displayOwnership;
         // Resolve the terminal server-side. The supplied pane_id is only
         // a geometry hint, never authority to claim a different pane.
-        const pane =
-          intent || display?.active() ? await paneIdOf(terminalId) : null;
+        const resolvePane =
+          intent ||
+          display?.active() ||
+          params.preserve_size === true ||
+          !canSizeTerminal();
+        const pane = resolvePane ? await paneIdOf(terminalId) : null;
         if (!requestIsCurrent()) return fail(CONNECTION_CHANGED_DURING_REQUEST);
         const who = args.socketIdentity?.(ws) ?? null;
         const eligible = canSizeTerminal() && params.preserve_size !== true;
@@ -1977,23 +2069,33 @@ export function createTerminalBridge(args: {
             (!pane ||
               !display?.owner(pane) ||
               !display.permits(pane, who, ws)));
-        // A Thyra viewer must not resize a stream owned by another viewer
-        // merely by joining it with a differently sized browser window.
-        let remembered = preserveSize
-          ? displaySizes.get(terminalId)
-          : undefined;
+        // A scoped hello for a follower must not ask Herdr to solve a
+        // separate geometry. This also covers an automatic take under a pin.
+        const sibling =
+          pane && !sharedTerminals.has(terminalId)
+            ? knownSplitSource(pane)
+            : undefined;
+        const sourcePane = sibling?.thin.currentPaneId;
+        const split =
+          pane && sourcePane && (preserveSize || outranks(sourcePane, pane))
+            ? sibling
+            : undefined;
+        let remembered = split
+          ? { cols, rows, surface: split.thin.clientSurface }
+          : preserveSize
+            ? displaySizes.get(terminalId)
+            : undefined;
         if (
           preserveSize &&
           !remembered &&
           !sharedTerminals.has(terminalId) &&
           args.readPaneSize
         ) {
-          const paneId = await paneIdOf(terminalId);
-          if (!paneId) {
+          if (!pane) {
             await reportUnknownTerminal();
             return fail("unknown terminal pane");
           }
-          remembered = await args.readPaneSize(paneId);
+          remembered = await args.readPaneSize(pane);
           if (!requestIsCurrent())
             return fail(CONNECTION_CHANGED_DURING_REQUEST);
         }
@@ -2082,7 +2184,7 @@ export function createTerminalBridge(args: {
             attemptIsCurrent,
             surfaceSize,
             initialPaneIdHint,
-            preserveSize,
+            preserveSize || !!split,
           );
           if (attemptIsCurrent()) {
             clearIdle(shared);
@@ -2143,6 +2245,7 @@ export function createTerminalBridge(args: {
             await focusViewer(ws, shared, attemptIsCurrent);
             validate();
           }
+          syncSplitShells(shared);
           token.pending = false;
           if (intent || (sharedMode === "reused" && needsInitialFrame)) {
             shared.replayFrame?.(
@@ -2164,9 +2267,7 @@ export function createTerminalBridge(args: {
           return reply({
             ok: true,
             endpoint: shared.thin.negotiation,
-            ...(intent
-              ? { controls_display: shared.sizer === ws && mayLead(ws, shared) }
-              : {}),
+            ...(intent ? { controls_display: drivesGeometry(ws, shared) } : {}),
           });
         } catch (e) {
           // A superseded attach must not detach its replacement's viewer.

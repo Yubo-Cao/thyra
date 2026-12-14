@@ -169,6 +169,8 @@ export class EndpointTerminalSession extends EventEmitter {
   // `pane.focus` claims tab geometry.
   private clientSurfaceSize = { cols: 0, rows: 0 };
   private awaitingInitialSurface = false;
+  private mirrored = false;
+  private visiblePanes: string[] = [];
   private observedGeometry: ObservedPaneGeometry | null = null;
   private commandChain: Promise<unknown> = Promise.resolve();
   connecting: Promise<void> | null = null;
@@ -336,6 +338,29 @@ export class EndpointTerminalSession extends EventEmitter {
     return task;
   }
 
+  get clientSurface() {
+    return { ...this.clientSurfaceSize };
+  }
+
+  /** Match the sizing shell without input, focus or a pane-size request. */
+  mirrorSurface(cols: number, rows: number) {
+    if (this.closed) return;
+    this.mirrored = true;
+    this.awaitingInitialSurface = false;
+    this.fitAttempts = 0;
+    this.fitResizeInFlight = false;
+    this.lastRequest = { cols, rows };
+    if (
+      cols === this.clientSurfaceSize.cols &&
+      rows === this.clientSurfaceSize.rows
+    )
+      return;
+    this.clearDeferredFrame();
+    this.forgetLinkFrames();
+    this.clientSurfaceSize = this.lastRequest;
+    this.sendResize(this.lastRequest, "mirror split");
+  }
+
   /**
    * A sibling may have settled this tab at a slightly different size.
    * Mouse down, keys and wheel reports can promote this socket before the
@@ -350,6 +375,7 @@ export class EndpointTerminalSession extends EventEmitter {
     ) {
       this.clientSurfaceSize = { ...this.lastRequest };
       this.sendResize(this.lastRequest, "adopt split");
+      this.emit("surface_geometry");
     }
   }
 
@@ -460,6 +486,7 @@ export class EndpointTerminalSession extends EventEmitter {
     if (!pane) {
       if (this.paneSeen) {
         this.paneSeen = false;
+        this.visiblePanes = [];
         this.emit("pane_missing", this.paneId);
       }
       this.forgetLinkFrames();
@@ -469,7 +496,18 @@ export class EndpointTerminalSession extends EventEmitter {
       return;
     }
     this.paneSeen = true;
+    const previousSize = this.clientSurfaceSize;
     this.fitSurface(surface, pane);
+    // Re-evaluate shell membership before publishing a crop, including a
+    // surface returning after zoom. Ordinary repaints need no bridge scan.
+    if (
+      this.visiblePanes.length !== surface.panes.length ||
+      surface.panes.some((item, i) => item.paneId !== this.visiblePanes[i])
+    ) {
+      this.visiblePanes = surface.panes.map((item) => item.paneId);
+      this.emit("surface_geometry");
+    } else if (this.clientSurfaceSize !== previousSize)
+      this.emit("surface_geometry");
     const previousMaxOffset = this.lastScroll?.maxOffsetFromBottom;
     this.lastScroll = pane.scroll
       ? {
@@ -625,7 +663,13 @@ export class EndpointTerminalSession extends EventEmitter {
   }
 
   resize(cols: number, rows: number, reason = "viewport") {
-    if (cols === this.paneSize.cols && rows === this.paneSize.rows) return;
+    if (
+      !this.mirrored &&
+      cols === this.paneSize.cols &&
+      rows === this.paneSize.rows
+    )
+      return;
+    this.mirrored = false;
     this.forgetLinkFrames();
     this.clearDeferredFrame();
     this.awaitingInitialSurface = false;
@@ -730,6 +774,7 @@ export class EndpointTerminalSession extends EventEmitter {
       innerRows: pane.innerRect.height,
       alternateScreen: pane.alternateScreen,
     };
+    if (this.mirrored) return;
     if (this.awaitingInitialSurface) {
       this.awaitingInitialSurface = false;
       // When Herdr solved the initial surface size from `initial_pane_id` +
