@@ -4,7 +4,8 @@ export default {
   "Pane view": "窗格视图",
   "Agent view": "Agent 视图",
   "Loading agent view": "正在加载 Agent 视图",
-  "Open the agent in": "Agent 打开方式",
+  "Open Claude and Codex in": "Claude 和 Codex 打开方式",
+  "Cursor always opens in a terminal.": "Cursor 始终在终端中打开。",
   // Session status
   Starting: "启动中",
   "Needs approval": "等待批准",

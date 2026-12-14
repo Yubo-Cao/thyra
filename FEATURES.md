@@ -55,18 +55,19 @@ the first pane a jump can reach.
 
 ### Project Launcher
 
-Start Claude or Codex in a frequently used folder without typing `cd`: tap the folder button in the phone's floating controls (or run **Launch agent in folder** from the command menu), pick a folder, and tap **Claude** or **Codex**.
+Tap the folder button in the phone's floating controls (or run **Launch agent in folder** from the command menu), pick a folder, and tap **Claude**, **Codex**, or **Cursor**.
 The folder list comes from the connected host, local or SSH: **Pinned** folders you add, remove, and reorder (**Edit**), then **Recent** folders ranked from your earlier launches, directories open in Herdr (workspace checkouts and pane working directories), and `zoxide query` when zoxide is installed on that host.
 Duplicates, missing directories, the home directory, and `/` are left out of Recent; a pinned folder that disappears stays listed as missing until you unpin it.
 Type a filter, an absolute or `~/` path, or browse the host's folders.
 If an open workspace already works in that folder, the agent opens in a new tab there; otherwise a new workspace opens rooted at the folder.
 Thyra focuses the new tab after the shell draws its prompt and types the configured command followed by Enter.
-Commands default to `claude` and `codex` and are edited under the launcher's settings button or **Configuration > Connection**; pins, commands, and launch history are saved on the Thyra server per connection, so every device shares them.
+Edit commands under the launcher's settings button or **Configuration > Connection**. Every device shares the connection's pins, commands, and launch history.
 The browser only chooses an agent, never the command text.
-Where the bridge runs agent sessions, a switch under the agent buttons chooses how the agent opens: in the [agent view](#agent-view) (the default) or as its own terminal UI. The browser remembers the choice.
+For Claude and Codex, the browser remembers your choice of [agent view](#agent-view) (the default where available) or terminal.
+Cursor always opens in the terminal and defaults to Gemini 4 Neon Extra High with Run Everything (`--yolo`) enabled.
 
 <!-- markdownlint-disable-next-line MD033 -->
-<img src="docs/images/thyra-mobile-launcher.png" alt="Project launcher on a phone: pinned and recent folders, with Claude and Codex offered for the selected folder" width="300">
+<img src="docs/images/thyra-mobile-launcher.png" alt="Project launcher on a phone: pinned and recent folders, with agent buttons for the selected folder" width="300">
 
 ## Full Browser Terminal
 

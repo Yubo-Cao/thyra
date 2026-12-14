@@ -140,8 +140,8 @@
 }
 
 .project-launcher-agent-buttons {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -158,6 +158,8 @@
 }
 
 .button.project-launcher-agent {
+  flex: 1 1 120px;
+  min-width: 0;
   justify-content: flex-start;
   gap: 8px;
   height: 44px;

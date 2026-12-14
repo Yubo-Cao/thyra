@@ -55,7 +55,7 @@ Agent 也能在持久保存的[留言板](./FEATURES.md#agent-message-board)留�
   <tbody>
     <tr>
       <td width="33.33%" align="center" valign="top">
-        <a href="./docs/images/thyra-mobile-launcher-zh.png"><img src="./docs/images/thyra-mobile-launcher-zh.png" alt="启动器面板列出已固定和最近的文件夹，可为选中的文件夹启动 Claude 或 Codex" width="100%" /></a>
+        <a href="./docs/images/thyra-mobile-launcher-zh.png"><img src="./docs/images/thyra-mobile-launcher-zh.png" alt="启动器面板列出已固定和最近的文件夹，可在选中的文件夹中启动 Agent" width="100%" /></a>
       </td>
       <td width="33.33%" align="center" valign="top">
         <a href="./docs/images/thyra-mobile-terminal-zh.png"><img src="./docs/images/thyra-mobile-terminal-zh.png" alt="手机终端打开了快捷键面板，Ctrl 已锁定，作用于下一个键" width="100%" /></a>

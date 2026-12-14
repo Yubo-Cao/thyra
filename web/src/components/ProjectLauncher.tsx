@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isAgentSessionKind } from "../../../shared/agentSession";
 import { useAgentSessionsAvailable } from "../agentSessions";
 import { thyraLocalStorage } from "../browserStorage";
 import { t } from "../i18n";
@@ -73,7 +74,7 @@ function looksLikePath(value: string) {
 }
 
 /**
- * Pick a frequent folder and start Claude or Codex there in a new tab.
+ * Pick a frequent folder and start an agent there in a new tab.
  * Folder sources, pins, and commands live on the Thyra server per connection.
  */
 export function ProjectLauncher({
@@ -194,7 +195,10 @@ export function ProjectLauncher({
         await client.call("launcher.launch", {
           path,
           agent: agent.id,
-          ...(agentSessions ? { view: launchView } : {}),
+          view:
+            agentSessions && isAgentSessionKind(agent.id)
+              ? launchView
+              : "terminal",
         });
       if (!client.isCurrent()) return;
       await store.refresh();
@@ -267,10 +271,15 @@ export function ProjectLauncher({
                 name: workspace.label,
               })
             : t("Opens a new workspace in this folder.")}
+          {agentSessions &&
+          launchView === "gui" &&
+          data?.agents.some((agent) => agent.id === "cursor")
+            ? " " + t("Cursor always opens in a terminal.")
+            : null}
         </p>
         {agentSessions ? (
           <SegmentedControl
-            aria-label={t("Open the agent in")}
+            aria-label={t("Open Claude and Codex in")}
             value={launchView}
             onChange={(view) => {
               thyraLocalStorage.setItem(LAUNCH_VIEW_STORAGE_KEY, view);

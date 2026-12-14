@@ -56,7 +56,7 @@ Agents and their status in the workspace tree, a live terminal, and the working-
   <tbody>
     <tr>
       <td width="33.33%" align="center" valign="top">
-        <a href="./docs/images/thyra-mobile-launcher.png"><img src="./docs/images/thyra-mobile-launcher.png" alt="Launcher sheet with pinned and recent folders, offering Claude or Codex for the selected folder" width="100%" /></a>
+        <a href="./docs/images/thyra-mobile-launcher.png"><img src="./docs/images/thyra-mobile-launcher.png" alt="Launcher sheet with pinned and recent folders, showing agent buttons for the selected folder" width="100%" /></a>
       </td>
       <td width="33.33%" align="center" valign="top">
         <a href="./docs/images/thyra-mobile-terminal.png"><img src="./docs/images/thyra-mobile-terminal.png" alt="Phone terminal with the shortcut grid open and Ctrl latched for the next key" width="100%" /></a>

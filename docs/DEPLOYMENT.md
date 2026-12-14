@@ -933,8 +933,9 @@ The [project launcher](../FEATURES.md#project-launcher) stores its state in the 
 }
 ```
 
-`commands` overrides the defaults `claude` and `codex`; each command is one line of at most 256 characters, typed into the new pane's shell on the connection's host, so it can be an alias or a script on that host's `PATH`.
-A launch in the GUI view runs `thyra agent <agent>` by the bridge's absolute path instead, and keeps the command's arguments only when the command starts with the agent's own name (`claude --model opus` gives `thyra agent claude --model opus`; an alias or wrapper contributes none); see [agent sessions](#agent-sessions).
+`commands` overrides the defaults `claude`, `codex`, and `cursor-agent --model gemini-4-neon-xhigh --yolo`. Each command is one line of at most 256 characters and can use an alias or a script on the host's `PATH`.
+Cursor always runs in the terminal. Its default enables Run Everything. Set `commands.cursor` without `--yolo` to keep approval prompts.
+A Claude or Codex launch in the GUI view runs `thyra agent <agent>` by the bridge's absolute path instead, and keeps the command's arguments only when the command starts with the agent's own name (`claude --model opus` gives `thyra agent claude --model opus`; an alias or wrapper contributes none); see [agent sessions](#agent-sessions).
 When the command gives no arguments, the launch uses the bridge's `THYRA_AGENT_CLAUDE_ARGS` or `THYRA_AGENT_CODEX_ARGS` instead, as `thyra agent` typed into a pane does: for example `THYRA_AGENT_CLAUDE_ARGS=--dangerously-skip-permissions` starts every Claude session without approvals (Codex sessions run in full access unless their arguments choose otherwise).
 Edit it from the launcher's settings button or **Configuration > Connection** rather than by hand while Thyra runs.
 Pinned paths must be existing directories when added; `history` keeps the 60 most recent launch folders.

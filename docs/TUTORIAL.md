@@ -118,7 +118,7 @@ on a phone points to the phone, not your computer.
 1. Open Thyra on your phone, authenticate if required, and select your project/pane.
 2. Use the floating terminal shortcuts for Ctrl/arrows, then open Changes to review
    the unified diff. The folder button starts
-   Claude or Codex in a pinned or recent folder.
+   Claude, Codex, or Cursor in a pinned or recent folder.
 3. Adjust **Configuration > Appearance > Text size** if needed and install the PWA:
 
 | Browser | Install action |
