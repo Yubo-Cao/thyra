@@ -27,14 +27,16 @@ final class WindowGridTests: XCTestCase {
             TerminalDetail(model: model, compact: false)
         })
         let connection = ThyraSessionProvider(source: model.credentials).connection(for: server.id)
-        func waitForOwnership(_ expected: Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
+        func waitForOwnership(_ expected: Bool, line: UInt = #line) async throws {
+            // Include the first Metal pipeline build on a cold simulator.
+            let deadline = ContinuousClock.now + .seconds(20)
             while ContinuousClock.now < deadline {
                 let presence = try await connection.call(.collaborationList, ThyraRPC.CollaborationListParams(),
                     as: ThyraRPC.CollaborationListResult.self, in: connection.context())
                 if (presence.snapshot.display_owners ?? []).contains(where: { $0.pane_id == pane.paneID }) == expected { return }
                 try await Task.sleep(for: .milliseconds(50))
             }
+            XCTFail("Timed out waiting for display ownership to become \(expected)", line: line)
             throw ThyraClient.Failure.timedOut
         }
         let observer = UUID()
@@ -48,30 +50,6 @@ final class WindowGridTests: XCTestCase {
             model.foreground(true)
             try await waitForOwnership(true)
             let initial = try await Self.waitForWidth(updates)
-            let screen = try XCTUnwrap(tab.controller as? TerminalViewController)
-            screen.focusKeyboard()
-            XCTAssertTrue(screen.hasKeyboardFocus)
-            try await tree.createTab(workspaceID: workspace.id)
-            let other = try XCTUnwrap(tree.workspaces.first { $0.id == workspace.id }?.tabs.last?.panes.first)
-            XCTAssertNotEqual(other.id, pane.id)
-            model.showPane(other, on: server)
-            let transient = try XCTUnwrap(model.current)
-            let start = ContinuousClock.now
-            while transient.controller == nil && start.duration(to: .now) < .seconds(2) {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            XCTAssertTrue(transient.controller === screen)
-            XCTAssertTrue(screen.hasKeyboardFocus)
-            XCTAssertTrue(transient.awaitingControl)
-            model.select(tab.id)
-            try await Task.sleep(for: .milliseconds(450))
-            XCTAssertTrue(tab.controller === screen)
-            XCTAssertTrue(screen.hasKeyboardFocus)
-            XCTAssertTrue(tab.controlsPane)
-            XCTAssertFalse(transient.controlsPane)
-            XCTAssertFalse(transient.awaitingControl)
-            try await waitForOwnership(true)
-            screen.view.endEditing(true)
             model.perform("larger")
             let enlarged = try await Self.waitForWidth(updates, below: initial)
             XCTAssertLessThan(enlarged, initial)
@@ -92,11 +70,57 @@ final class WindowGridTests: XCTestCase {
             try await waitForOwnership(false)
             model.select(tab.id)
             try await waitForOwnership(true)
+            let screen = try XCTUnwrap(tab.controller as? TerminalViewController)
+            screen.focusKeyboard()
+            XCTAssertTrue(screen.hasKeyboardFocus)
+            let host = try XCTUnwrap(screen.parent)
+            let swipes = (host.view.gestureRecognizers ?? []).compactMap { $0 as? UISwipeGestureRecognizer }
+            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+                XCTAssertTrue(swipes.contains { $0.numberOfTouchesRequired == 3 && $0.direction == direction })
+            }
+            XCTAssertTrue(swipes.contains { $0.numberOfTouchesRequired == 4 && $0.direction == .up })
+            for id in ["workspacePrevious", "workspaceNext", "overview"] {
+                let command = try XCTUnwrap(host.keyCommands?.first { $0.propertyList as? String == id })
+                XCTAssertFalse(command.discoverabilityTitle?.isEmpty ?? true)
+            }
+            func firstResponder(_ view: UIView) -> UIView? {
+                if view.isFirstResponder { return view }
+                for child in view.subviews {
+                    if let active = firstResponder(child) { return active }
+                }
+                return nil
+            }
+            let input = try XCTUnwrap(firstResponder(screen.view))
+            XCTAssertEqual(input.editingInteractionConfiguration, .none)
+            try await tree.createTab(workspaceID: workspace.id)
+            let other = try XCTUnwrap(tree.workspaces.first { $0.id == workspace.id }?.tabs.last?.panes.first)
+            XCTAssertNotEqual(other.id, pane.id)
+            model.showPane(other, on: server)
+            let transient = try XCTUnwrap(model.current)
+            let start = ContinuousClock.now
+            while transient.controller == nil && start.duration(to: .now) < .seconds(2) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(transient.controller === screen)
+            XCTAssertTrue(screen.hasKeyboardFocus)
+            XCTAssertTrue(transient.awaitingControl)
+            model.select(tab.id)
+            try await Task.sleep(for: .milliseconds(450))
+            XCTAssertTrue(tab.controller === screen)
+            XCTAssertTrue(screen.hasKeyboardFocus)
+            XCTAssertTrue(input.isFirstResponder)
+            XCTAssertTrue(tab.controlsPane)
+            XCTAssertFalse(transient.controlsPane)
+            XCTAssertFalse(transient.awaitingControl)
+            try await waitForOwnership(true)
+            screen.view.endEditing(true)
+            model.close(transient.id)
             model.close(tab.id)
             try await waitForOwnership(false)
         } catch {
             try? await tree.closeWorkspace(workspace.id)
-            throw error
+            XCTFail("Window handoff failed with \(error)")
+            return
         }
         try await tree.closeWorkspace(workspace.id)
     }
