@@ -9,6 +9,7 @@ final class PaneDissolve: UIView {
     private let pieces = CALayer()
     private let texture: CGImage?
     private let backing = UIView()
+    private let veil = UIView()
     private let reduced: Bool
     private var started: TimeInterval = 0
     private var step = 0
@@ -44,6 +45,12 @@ final class PaneDissolve: UIView {
         backing.backgroundColor = .systemBackground
         backing.frame = bounds
         window.insertSubview(backing, at: 0)
+        if texture != nil {
+            veil.frame = bounds
+            veil.backgroundColor = .secondarySystemBackground
+            veil.isUserInteractionEnabled = false
+            addSubview(veil)
+        }
         sheet.frame = bounds
         sheet.layer.cornerCurve = .continuous
         sheet.clipsToBounds = true
@@ -108,6 +115,16 @@ final class PaneDissolve: UIView {
         if !manual { drawFrame(now - started) }
     }
 
+    // Break every line of type before revealing text behind the fragments.
+    static func delay(height: CGFloat, noise: CGFloat) -> TimeInterval {
+        0.105 + 0.05 * (1 - height) + 0.045 * noise
+    }
+
+    static func reveal(at elapsed: TimeInterval) -> CGFloat {
+        let t = min(1, max(0, (elapsed - 0.245) / 0.19))
+        return t * t * (3 - 2 * t)
+    }
+
     private func addFragment(at rect: CGRect) {
         let fragment = CALayer()
         fragment.contents = texture
@@ -119,7 +136,7 @@ final class PaneDissolve: UIView {
         let y = rect.midY / bounds.height
         let noise = sin(rect.midX * 12.9898 + rect.midY * 78.233) * 43758.5453
         let seed = noise - floor(noise)
-        let delay = 0.105 + 0.12 * (1 - y) + 0.115 * seed
+        let delay = Self.delay(height: y, noise: seed)
         let drift = CGAffineTransform(translationX: x * 115 + 52 * (seed - 0.5), y: -42 - 95 * seed)
             .rotated(by: (seed - 0.5) * 2.4).scaledBy(x: 0.04, y: 0.04)
         let transform = CABasicAnimation(keyPath: "transform")
@@ -132,7 +149,7 @@ final class PaneDissolve: UIView {
         opacity.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         for animation in [transform, opacity] {
             animation.beginTime = delay
-            animation.duration = 0.28 + 0.02 * seed
+            animation.duration = 0.36 + 0.07 * seed
             animation.fillMode = .both
             animation.isRemovedOnCompletion = false
             fragment.add(animation, forKey: animation.keyPath)
@@ -154,7 +171,9 @@ final class PaneDissolve: UIView {
         let scale = 1 - 0.08 * spring
         sheet.transform = CGAffineTransform(scaleX: scale, y: scale)
         sheet.layer.cornerRadius = 32 * spring
-        let base = 0.94 + 0.06 * MotionSpring(start: 0, target: 1, velocity: 0).value(after: t)
+        let revealTime = texture == nil ? t : max(0, t - 0.245)
+        veil.alpha = 1 - Self.reveal(at: t)
+        let base = 0.94 + 0.06 * MotionSpring(start: 0, target: 1, velocity: 0).value(after: revealTime)
         underneath?.transform = CGAffineTransform(scaleX: base, y: base)
         if prepared && t >= 0.105 && texture != nil {
             snapshot.isHidden = true

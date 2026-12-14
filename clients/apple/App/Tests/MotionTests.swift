@@ -109,3 +109,12 @@ import UIKit
     #expect(!model.showTerminal && !model.overview)
     #expect(model.selected == selection)
 }
+
+@MainActor @Test func dissolveBreaksUpEveryLineBeforeRevealingDestinationText() {
+    let latest = PaneDissolve.delay(height: 0, noise: 1)
+    #expect(latest < 0.64 * 0.4)
+    #expect(PaneDissolve.reveal(at: latest) == 0)
+    #expect(PaneDissolve.reveal(at: 0.64 * 0.4) < 0.02)
+    #expect(PaneDissolve.reveal(at: 0.64 * 0.6) > 0.8)
+    #expect(PaneDissolve.reveal(at: 0.64 * 0.8) == 1)
+}
