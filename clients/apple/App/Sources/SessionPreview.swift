@@ -49,7 +49,9 @@ final class PreviewCache {
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(1, 720 / max(view.bounds.width, view.bounds.height))
         let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
-            view.layer.render(in: context.cgContext)
+            if !view.drawHierarchy(in: view.bounds, afterScreenUpdates: false) {
+                view.layer.render(in: context.cgContext)
+            }
         }
         images.setObject(image, forKey: tab.id as NSUUID, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0))
     }
@@ -66,8 +68,10 @@ struct PreviewImage: View {
     var body: some View {
         let theme = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark)
         theme.paper.overlay {
-            if let image = model.previews.image(preview.tab) {
-                Image(uiImage: image).resizable().scaledToFill()
+            if let image = model.previews.image(preview.tab), text.isEmpty {
+                GeometryReader { area in
+                    Image(uiImage: image).resizable().scaledToFit().frame(width: area.size.width)
+                }
             } else if !text.isEmpty {
                 GeometryReader { geometry in
                     Text(text).font(.system(size: max(5, geometry.size.width / 64), design: .monospaced))

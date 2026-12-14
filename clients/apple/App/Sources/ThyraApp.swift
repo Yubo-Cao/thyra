@@ -204,6 +204,7 @@ struct PanelContent: View {
     var body: some View {
         Group {
             switch panel {
+            case .inspector(let route): FileInspector(model: model, route: route)
             case .launch(let kind, let target): SessionLauncher(model: model, kind: kind, target: target)
             case .conversation(let server, let pane):
                 if let tree = model.workspaces[server] { ConversationView(tree: tree, pane: pane) }

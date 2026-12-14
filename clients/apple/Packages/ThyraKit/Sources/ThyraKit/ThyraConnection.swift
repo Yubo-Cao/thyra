@@ -401,6 +401,11 @@ public actor ThyraConnection {
         epoch == token && (id.map { pending[$0] != nil } ?? true)
     }
 
+    func downloadRequest(_ file: ThyraRPC.FilePreview, in scope: Context) throws -> URLRequest {
+        guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
+        return try WorkspaceFiles.request(file, upgrade: upgrade, scope: scope)
+    }
+
     func voice(for terminal: String, in scope: Context) throws -> ThyraVoice {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
         var voice = ThyraVoice(network: session, upgrade: upgrade, connection: scope.id, terminal: terminal)

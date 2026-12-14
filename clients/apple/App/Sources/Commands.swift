@@ -19,6 +19,7 @@ struct AppCommand: Identifiable, Hashable {
             .init(id: "next", title: "Next Session", chord: "cmd+shift+]"),
             .init(id: "workspacePrevious", title: "Previous Workspace", chord: "cmd+ctrl+left"),
             .init(id: "workspaceNext", title: "Next Workspace", chord: "cmd+ctrl+right"),
+            .init(id: "inspector", title: "File Inspector", chord: "cmd+shift+i"),
             .init(id: "home", title: "Connections", chord: "cmd+shift+h"),
             .init(id: "overview", title: "Workspace Overview", chord: "cmd+shift+o"),
             .init(id: "larger", title: "Increase Font Size", chord: "cmd++"),

@@ -65,6 +65,10 @@ struct TerminalDetail: View {
                         if current.session.backend is ThyraSession {
                             VoiceToolbarButton(tab: current).id(current.id)
                         }
+                        if current.session.descriptor.kind == .thyra {
+                            Button("File Inspector", systemImage: "folder") { model.perform("inspector") }
+                                .accessibilityIdentifier("terminal.files")
+                        }
                         Button("Workspace Overview", systemImage: "square.grid.2x2") { model.perform("overview") }
                             .accessibilityIdentifier("workspace.overview")
                         if !compact {

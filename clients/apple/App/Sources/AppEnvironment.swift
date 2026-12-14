@@ -12,6 +12,7 @@ enum Panel: Identifiable, Equatable {
     case settings, picker, palette
     case launch(LaunchKind?, WorkspaceDestination.ID?)
     case conversation(UUID, String)
+    case inspector(InspectorRoute)
     case server(ThyraServerProfile)
     case host(SSHHostProfile)
     case importHosts
@@ -20,6 +21,7 @@ enum Panel: Identifiable, Equatable {
         switch self {
         case .settings: "settings"
         case .launch: "launch"
+        case .inspector: "inspector"
         case .conversation(let server, let pane): "conversation-\(server)-\(pane)"
         case .picker: "picker"
         case .palette: "palette"
@@ -44,7 +46,7 @@ struct WindowArchive: Codable, Equatable {
 @MainActor @Observable
 final class OpenTerminal: Identifiable {
     let id: UUID
-    @ObservationIgnored var lastSelected = ContinuousClock.now
+    var lastSelected = ContinuousClock.now
     let session: WindowSession
     var title: String
     var status: String?
@@ -445,6 +447,7 @@ final class AppEnvironment {
                                                         forward: command == "workspaceNext") {
                 enter(next)
             }
+        case "inspector": inspect()
         case "home":
             home = true
             showTerminal = false
