@@ -653,50 +653,26 @@ terminal output, and may appear on lock screens.
 
 ## Apple push notifications
 
-The iPhone and iPad app asks for notification access on its first live connection.
-Choose alert types in Settings > Notifications. Without APNs, local alerts work
-only while iOS lets the app process WebSocket events. Alerts can include terminal
-output and message previews. Set Show Previews to When Unlocked in iOS settings
-if these should stay off the lock screen.
+The iPhone and iPad app supports live alerts on a connected WebSocket.
+For background delivery, install a push-enabled build and pair the server in
+**Settings > Notifications > Push Senders**. The app can show terminal output
+and message previews on the lock screen. Choose **Show Previews > When Unlocked**
+in iOS if these should stay private.
 
-1. Sign into [Apple Developer](https://developer.apple.com/account/resources/identifiers/list)
-   on team `2CXBZGAL4X`. Enable Push Notifications on the explicit App ID
-   `fun.yubo.thyra`. Refresh its development provisioning profile, or let
-   automatic signing refresh it when building the app.
-2. Under Certificates, Identifiers & Profiles > Keys, click +, name the key
-   and select Apple Push Notification service. Click Configure, choose Sandbox
-   and Topic Specific, select `fun.yubo.thyra`, and confirm. Record the Key ID
-   and [download the private key](https://developer.apple.com/help/account/keys/create-a-private-key/)
-   once. Keep a secure backup.
-3. Transfer the file privately to the machine running the bridge. As the
-   service user, install it outside the repo and web root:
+Keep Web Push enabled and allow outbound HTTPS to the publisher relay.
+`THYRA_PUSH_RELAY_ORIGIN` defaults to `https://push.thyra.yubo.fun`. It must
+match the app's configured HTTPS origin exactly, without a trailing slash.
+Loopback HTTP on 127.0.0.1 is supported for isolated tests. The browser provider
+allowlist is unchanged. Back up the account database and Web Push registry
+together. The bridge needs no Apple credentials.
 
-```sh
-install -d -m 700 "$HOME/.config/thyra"
-install -m 600 /path/to/AuthKey_KEYID.p8 "$HOME/.config/thyra/apns.p8"
-```
+**Migration.** The database upgrade discards direct APNs registrations.
+Remove the old Apple signing key and settings from self-hosted servers and
+revoke any exposed key. Upgrade the app and pair each server again. The
+default wildcard OTA build supports live notifications only.
 
-4. Add these entries to that user's `~/.config/thyra/thyra.env`. Substitute
-   the absolute path and actual Key ID.
-
-```dotenv
-THYRA_APNS_KEY_PATH=/absolute/path/to/.config/thyra/apns.p8
-THYRA_APNS_KEY_ID=KEYID
-THYRA_APNS_TEAM_ID=2CXBZGAL4X
-THYRA_APNS_TOPIC=fun.yubo.thyra
-THYRA_APNS_ENVIRONMENT=sandbox
-```
-
-5. Restart only the Thyra service that loads this environment. Allow outbound
-   HTTP/2 over TLS to `api.sandbox.push.apple.com:443`. Install the newly signed
-   app on the device, connect and allow notifications. Test with a message
-   while the app is backgrounded. A missing or unusable key logs a startup
-   warning. The bridge stores device registrations in its private SQLite database.
-
-Development-signed builds use the development entitlement and sandbox tokens.
-Production requires distribution signing, a matching production entitlement,
-production registration from the app, a production key, and
-`THYRA_APNS_ENVIRONMENT=production` on the bridge.
+See [Push relay](PUSH_RELAY.md) for sender examples, security, Apple signing,
+deployment and backups.
 
 ## Agent message board
 

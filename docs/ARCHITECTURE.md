@@ -886,10 +886,15 @@ queued sends recheck the owning lease.
 The bridge turns these transitions and new owner inbox messages into
 `NotificationEvent` records in the shared protocol. Each pane and each inbox
 can raise eight alerts per minute. Browser subscriptions report the visible
-pane by endpoint. Apple devices register preferences, viewed panes and an
-optional APNs token with `bridge.notifications_register`. A registered live
-socket handles foreground delivery and fallback when APNs is unavailable.
-Otherwise the bridge uses [APNs](DEPLOYMENT.md#apple-push-notifications).
+pane by endpoint. Apple devices fetch the VAPID public key with
+`bridge.notifications_key` and register preferences, viewed panes and an
+optional Web Push subscription with `bridge.notifications_register`. Live
+foreground sockets take precedence per owner and device. Other paired devices
+use the same encrypted delivery queue as browsers, with a separate native
+payload and a fixed [publisher relay](PUSH_RELAY.md) origin. The publisher
+alone holds the APNs signing key. The service extension decrypts alerts
+using the grant's device-only private key. The app rechecks the remote
+ciphertext, displayed content and local profile before routing actions.
 A badge counts visible outstanding approvals and unread, unarchived messages.
 
 The server reads a passive terminal snapshot for the preview. Recognized Claude
