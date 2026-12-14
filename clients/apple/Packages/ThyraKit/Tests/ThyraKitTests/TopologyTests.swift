@@ -14,11 +14,13 @@ extension LoopbackWebSocket.Peer {
         try await send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: name, data: data))
     }
 
-    func topology(_ panes: [ThyraRPC.Pane]) async throws {
+    func topology(_ panes: [ThyraRPC.Pane], first: ThyraRPC.RpcRequest? = nil) async throws {
         let workspace = try #require(panes.first?.workspace_id)
         let tab = try #require(panes.first?.tab_id)
-        for _ in 0..<4 {
-            let rpc = try await receive(ThyraRPC.RpcRequest.self)
+        for i in 0..<4 {
+            let rpc: ThyraRPC.RpcRequest
+            if i == 0, let first { rpc = first }
+            else { rpc = try await receive(ThyraRPC.RpcRequest.self) }
             switch ThyraRPC.Method(rawValue: rpc.method) {
             case .paneList: try await reply(rpc, result: ThyraRPC.PaneListResult(panes: panes))
             case .workspaceList:
@@ -38,9 +40,10 @@ extension LoopbackWebSocket.Peer {
     }
 }
 
-func stagePane(_ id: String = "a", terminal: String = "t", workspace: String = "w", tab: String = "tab") -> ThyraRPC.Pane {
+func stagePane(_ id: String = "a", terminal: String = "t", workspace: String = "w", tab: String = "tab",
+               focused: Bool? = nil) -> ThyraRPC.Pane {
     .init(pane_id: id, terminal_id: terminal, workspace_id: workspace, tab_id: tab,
-          focused: id == "a", agent_status: "idle", revision: 1)
+          focused: focused ?? (id == "a"), agent_status: "idle", revision: 1)
 }
 
 struct TopologyTests {
@@ -86,6 +89,55 @@ struct TopologyTests {
         }
     }
 
+    @Test @MainActor func focusWithoutLayoutPushSurvivesInactiveRefreshAndSelectsSuccessor() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1:\(port)")!))
+        let model = Model(serverID: source.profile.id, source: source)
+        defer { model.disconnect() }
+        let initial = [stagePane(), stagePane("b", terminal: "u")]
+        async let connected: Void = model.connect()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        try await peer.topology(initial)
+        await connected
+        async let layout = model.fetchLayout("a")
+        try await peer.reply(peer.request(.paneLayout), result: ThyraRPC.PaneLayoutResult(layout: splitLayout()))
+        _ = try await layout
+        let stale = model.layouts
+        let before = [Model.Workspace(id: "w", title: "", tabs: [
+            .init(id: "old", title: "", panes: [.init(id: "gone", title: "")])
+        ])]
+        let revision = model.refreshRevision
+        try await peer.event("tab.focused", ["workspace_id": .string("w"), "tab_id": .string("other")])
+        let first = try await peer.receive(ThyraRPC.RpcRequest.self)
+        #expect(model.workspaces.first?.activeTabID == "other")
+        try await peer.topology(initial, first: first)
+        #expect(await model.awaitRefresh(after: revision))
+        let next = model.refreshRevision
+        try await peer.event("pane.focused", ["workspace_id": .string("w"), "pane_id": .string("b")])
+        // The next list has no global focus for this tab. Only the push knows B.
+        try await peer.topology([stagePane(focused: false), stagePane("b", terminal: "u")])
+        #expect(await model.awaitRefresh(after: next))
+        let tab = try #require(model.workspaces.first?.tabs.first)
+        #expect(tab.focusedPaneID == "b")
+        #expect(model.layout(forTab: "tab")?.panes.filter(\.focused).map(\.pane_id) == ["b"])
+        #expect(model.layouts["tab"]?.previous == nil)
+        for layouts in [model.layouts, stale] {
+            #expect(Model.successor(of: "gone", before: before, after: model.workspaces, layouts: layouts)
+                    == .tab(tab.panes[1], forward: true))
+        }
+
+        // A list must also repair a missed push.
+        async let refresh: Void = model.refreshWorkspaces()
+        try await peer.topology(initial)
+        await refresh
+        #expect(model.workspaces.first?.tabs.first?.focusedPaneID == "a")
+        #expect(model.layout(forTab: "tab")?.focused_pane_id == "a")
+    }
+
     @Test @MainActor func readsAndUpdatesLayoutsWithoutDisplayAndScopesEvidence() async throws {
         let server = try LoopbackWebSocket { _ in true }
         defer { server.stop() }
@@ -102,9 +154,16 @@ struct TopologyTests {
         let peer = try await server.accept()
         defer { peer.close() }
         try await peer.send(hello)
-        try await peer.topology(panes)
+        let first = try await peer.receive(ThyraRPC.RpcRequest.self)
+        // A real workspace removal before the first live list must not
+        // implicate cached pane IDs. A following pane event fences delivery.
+        try await peer.event("workspace.closed", ["workspace_id": .string("w")])
+        try await peer.event("pane.exited", ["pane_id": .string("a")])
+        try await peer.topology(panes, first: first)
         await connected
-        #expect(model.removalEvidence.isEmpty)
+        try await peer.topology(panes)
+        #expect(await model.awaitRefresh(after: 1))
+        #expect(model.removalEvidence == ["a"])
         #expect(model.workspaces.first?.activeTabID == "tab")
         async let layout = model.fetchLayout("a")
         let read = try await peer.request(.paneLayout)
@@ -114,7 +173,7 @@ struct TopologyTests {
         let revision = model.refreshRevision
         let changed = splitLayout(ratio: 0.3, zoomed: true, focused: "b")
         try await peer.event("layout_updated", convert(ThyraRPC.LayoutUpdatedEvent(layout: changed)))
-        try await peer.topology(panes)
+        try await peer.topology([stagePane(focused: false), stagePane("b", terminal: "u", focused: true)])
         #expect(await model.awaitRefresh(after: revision))
         #expect(model.layouts["tab"]?.previous?.splits.first?.ratio == 0.5)
         #expect(model.layout(forTab: "tab")?.splits.first?.ratio == 0.3)

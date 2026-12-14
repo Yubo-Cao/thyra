@@ -42,7 +42,7 @@ extension ThyraWorkspaceModel {
         func selected(_ tab: Tab) -> Pane? {
             let candidates = tab.panes.filter { $0.paneID != paneID }
             let focus = layouts[tab.id]?.current.focused_pane_id
-            for id in [focus, tab.focusedPaneID, recentPaneID].compactMap({ $0 }) {
+            for id in [tab.focusedPaneID, focus, recentPaneID].compactMap({ $0 }) {
                 if let pane = candidates.first(where: { $0.paneID == id }) { return pane }
             }
             return candidates.first(where: \.focused) ?? candidates.first

@@ -73,12 +73,15 @@ public final class ThyraWorkspaceModel {
         public var id: String
         public var title: String
         public var panes: [Pane]
+        /// Per-tab focus, even when another tab has global focus. An unseen
+        /// inactive split needs a read-only fetchLayout(_:) to learn its focus.
         public var focusedPaneID: String?
         /// Unknown until a layout is observed for this tab.
         public var zoomed: Bool?
         public init(id: String, title: String, panes: [Pane], focusedPaneID: String? = nil, zoomed: Bool? = nil) {
             self.id = id; self.title = title; self.panes = panes
             self.focusedPaneID = focusedPaneID ?? panes.first(where: \.focused)?.paneID
+                ?? (panes.count == 1 ? panes.first?.paneID : nil)
             self.zoomed = zoomed
         }
     }
@@ -351,16 +354,41 @@ public final class ThyraWorkspaceModel {
         row.value.tabs[index].zoomed = layout.zoomed
     }
 
-    private func applyingLayouts(_ tree: [Workspace]) -> [Workspace] {
+    // Focus-only changes do not send layout.updated. Preserve both geometry
+    // snapshots and fence off older pane.layout replies.
+    private func focusLayout(_ tab: String, pane: String) {
+        guard let history = layouts[tab], history.current.focused_pane_id != pane else { return }
+        let layout = history.current
+        guard layout.panes.contains(where: { $0.pane_id == pane }) else { return }
+        let updated = ThyraRPC.PaneLayout(workspace_id: layout.workspace_id, tab_id: tab, zoomed: layout.zoomed,
+            area: layout.area, focused_pane_id: pane, panes: layout.panes.map {
+                .init(pane_id: $0.pane_id, focused: $0.pane_id == pane, rect: $0.rect)
+            }, splits: layout.splits)
+        storeLayout(updated)
+    }
+
+    private func applyingLayouts(_ tree: [Workspace], since version: Int) -> [Workspace] {
         var result = tree
+        var known: [String: String] = [:]
+        if liveTree {
+            for tab in workspaces.flatMap(\.tabs) { known[tab.id] = tab.focusedPaneID }
+        }
         for w in tree.indices {
             for t in tree[w].tabs.indices {
                 let tab = tree[w].tabs[t]
-                guard let layout = layout(forTab: tab.id), layout.workspace_id == tree[w].id else { continue }
-                if tab.panes.contains(where: { $0.paneID == layout.focused_pane_id }) {
-                    result[w].tabs[t].focusedPaneID = layout.focused_pane_id
+                let layout = layout(forTab: tab.id)
+                if let layout, layout.workspace_id != tree[w].id { continue }
+                let newer = (layoutVersions[tab.id] ?? 0) > version
+                if let live = tab.panes.first(where: \.focused)?.paneID, !newer {
+                    focusLayout(tab.id, pane: live)
+                } else {
+                    // Herdr only sets Pane.focused for the globally active pane.
+                    let focus = layout?.focused_pane_id ?? known[tab.id]
+                    if let focus, tab.panes.contains(where: { $0.paneID == focus }) {
+                        result[w].tabs[t].focusedPaneID = focus
+                    }
                 }
-                result[w].tabs[t].zoomed = layout.zoomed
+                result[w].tabs[t].zoomed = layout?.zoomed
             }
         }
         return result
@@ -368,6 +396,24 @@ public final class ThyraWorkspaceModel {
 
     private func applyTopologyEvent(_ event: ThyraRPC.HerdrEventMsg) {
         switch event.name {
+        case "tab.focused":
+            guard liveTree, let focus = try? convert(event.data, to: ThyraRPC.TabFocusedEvent.self),
+                  let row = workspaceRows.first(where: { $0.id == focus.workspace_id }) else { return }
+            row.value.activeTabID = focus.tab_id
+        case "pane.focused":
+            guard let focus = try? convert(event.data, to: ThyraRPC.PaneFocusedEvent.self) else { return }
+            if liveTree, let row = workspaceRows.first(where: { $0.id == focus.workspace_id }),
+               let index = row.value.tabs.firstIndex(where: { $0.panes.contains { $0.paneID == focus.pane_id } }) {
+                let tab = row.value.tabs[index].id
+                row.value.activeTabID = tab
+                row.value.tabs[index].focusedPaneID = focus.pane_id
+                focusLayout(tab, pane: focus.pane_id)
+            } else if let layout = layouts.values.first(where: { history in
+                history.current.workspace_id == focus.workspace_id &&
+                    history.current.panes.contains { $0.pane_id == focus.pane_id }
+            }) {
+                focusLayout(layout.current.tab_id, pane: focus.pane_id)
+            }
         case "layout.updated":
             if let update = try? convert(event.data, to: ThyraRPC.LayoutUpdatedEvent.self) {
                 storeLayout(update.layout)
@@ -415,6 +461,7 @@ public final class ThyraWorkspaceModel {
         if let refresh { return try await refresh.value }
         let task = Task { [self] in
             defer { if context == scope { refresh = nil } }
+            let version = layoutVersion
             async let ws = connection.call(.workspaceList, ThyraRPC.WorkspaceListParams(), as: ThyraRPC.WorkspaceListResult.self, in: scope)
             async let ts = connection.call(.tabList, ThyraRPC.TabListParams(), as: ThyraRPC.TabListResult.self, in: scope)
             async let ps = connection.panes(in: scope)
@@ -427,8 +474,9 @@ public final class ThyraWorkspaceModel {
             let (workspaces, tabs, panes) = try await (ws.workspaces, ts.tabs, ps)
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
-            let tree = applyingLayouts(await Self.treeOffMain(workspaces, tabs, panes, agents))
+            let snapshot = await Self.treeOffMain(workspaces, tabs, panes, agents)
             guard !Task.isCancelled, context == scope else { throw CancellationError() }
+            let tree = applyingLayouts(snapshot, since: version)
             liveTree = true
             refreshRevision += 1
             finishWaiters()
@@ -443,8 +491,9 @@ public final class ThyraWorkspaceModel {
                     let result = try await metadata.value
                     guard !Task.isCancelled, let self, self.context == scope else { return }
                     self.agents = result.agents
-                    let updated = self.applyingLayouts(await Self.treeOffMain(workspaces, tabs, panes, result.agents))
+                    let snapshot = await Self.treeOffMain(workspaces, tabs, panes, result.agents)
                     guard !Task.isCancelled, self.context == scope else { return }
+                    let updated = self.applyingLayouts(snapshot, since: version)
                     if updated != self.workspaces {
                         self.workspaces = updated
                         self.onSnapshot?(updated)

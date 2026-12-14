@@ -27,6 +27,7 @@ struct WorkspaceTests {
         #expect(first?.lastActivity == Date(timeIntervalSince1970: 1234))
         #expect(first?.focused == true && first?.title == "Shell")
         #expect(tree.first?.tabs.last?.panes.first?.state == "idle")
+        #expect(tree.first?.tabs.last?.focusedPaneID == "p1")
     }
 }
 
