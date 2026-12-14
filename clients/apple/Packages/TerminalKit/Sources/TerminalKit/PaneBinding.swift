@@ -11,6 +11,8 @@ final class PaneWriter: TerminalEngine {
     }
     private let state = Mutex(State())
 
+    var hasRepaint: Bool { state.withLockIfAvailable { !$0.waiting } ?? false }
+
     func bind(_ sink: (any TerminalEngine)?) {
         state.withLock { $0 = State(sink: sink) }
     }
@@ -38,6 +40,7 @@ import SessionKit
 @MainActor public final class PaneBinding {
     let session: any TerminalSession
     let writer = PaneWriter()
+    public var hasRepaint: Bool { writer.hasRepaint }
     weak var host: TerminalViewController?
     private(set) var connection: SessionConnection?
     private let event: (SessionEvent) -> Void

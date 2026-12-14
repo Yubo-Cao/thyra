@@ -379,6 +379,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         viewport?.fit(PaneExtent())
     }
 
+    public var keyboardAccessory: UIView? { grid?.accessory }
     public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
     public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
 
