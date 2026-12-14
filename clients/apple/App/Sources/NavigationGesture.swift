@@ -5,9 +5,12 @@ struct NavigationMotion {
     enum Route { case sessions, overview, home }
     enum Lock: Equatable { case pending, yield, route(Route) }
 
-    static func lock(fingers: Int, dx: CGFloat, dy: CGFloat, contraction: CGFloat) -> Lock {
+    static func lock(fingers: Int, dx: CGFloat, dy: CGFloat, contraction: CGFloat,
+                     reversing: Route? = nil) -> Lock {
         guard max(hypot(dx, dy), abs(contraction)) >= 8 else { return .pending }
-        if fingers == 4 {
+        if reversing == .overview, dy > abs(dx), dy > abs(contraction) { return .route(.overview) }
+        if fingers == 3 || fingers == 4 {
+            if reversing == .home && -contraction > abs(dy) * 0.55 { return .route(.home) }
             if contraction > 5 && contraction > abs(dy) * 0.55 { return .route(.home) }
             if -dy > abs(dx), -dy > abs(contraction) { return .route(.overview) }
         }
@@ -17,7 +20,27 @@ struct NavigationMotion {
         return .yield
     }
 
+    // Only defer a potential two-contact decision. Reset the baseline on
+    // contact changes before lock, never reinterpret a yielded scroll.
+    struct Intent {
+        private(set) var decision = Lock.pending
+        private var settledAt: TimeInterval = 0
+
+        mutating func began(count: Int, at time: TimeInterval) {
+            settledAt = time + (count == 2 ? 0.045 : 0)
+        }
+
+        mutating func move(count: Int, at time: TimeInterval, dx: CGFloat, dy: CGFloat,
+                           contraction: CGFloat, reversing: Route? = nil) -> Lock {
+            guard decision == .pending, time >= settledAt else { return decision }
+            decision = NavigationMotion.lock(fingers: count, dx: dx, dy: dy,
+                                             contraction: contraction, reversing: reversing)
+            return decision
+        }
+    }
+
     var start: CGFloat = 0
+    var origin: CGFloat = 0
     var minimum: CGFloat = -1
     var maximum: CGFloat = 1
 
@@ -29,8 +52,9 @@ struct NavigationMotion {
     }
 
     func destination(at value: CGFloat, velocity: CGFloat, cancelled: Bool) -> CGFloat {
-        guard !cancelled else { return 0 }
+        guard !cancelled else { return origin }
         let projected = value + max(-0.55, min(0.55, velocity * 0.18))
+        if origin == 1 { return projected <= 0.64 ? 0 : 1 }
         if value > 0 && projected >= 0.36 { return maximum }
         if value < 0 && projected <= -0.36 { return minimum }
         return 0
@@ -41,6 +65,8 @@ struct NavigationMotion {
 /// measures only two contacts, so it cannot distinguish an app pinch from font zoom.
 @MainActor
 final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private var intent = NavigationMotion.Intent()
+    var reversing: NavigationMotion.Route?
     private var contacts = Set<UITouch>()
     private var origin = CGPoint.zero
     private var radius: CGFloat = 0
@@ -64,15 +90,16 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard state == .possible else { state = .cancelled; return }
+        guard state == .possible else {
+            for touch in touches { ignore(touch, for: event) }
+            return
+        }
         contacts.formUnion(touches)
         guard contacts.count <= 4 else { state = .failed; return }
         (origin, radius) = sample
         timestamp = event.timestamp
-        if contacts.count == 2 { driver?.catchAnimation() }
-        #if DEBUG
-        if testing { driver?.catchAnimation() }
-        #endif
+        intent.began(count: contacts.count, at: timestamp)
+        driver?.catchAnimation()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -82,13 +109,14 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
         var contraction = radius - spread
         var count = contacts.count
         #if DEBUG
-        if testing && count == 1, let view {
-            count = origin.y < view.bounds.height * 0.4 ? 4 : 2
-            if count == 4 && origin.x < view.bounds.midX { contraction = -dy }
+        if testing && reversing == nil && count == 1, let view {
+            count = origin.y < view.bounds.height * 0.4 ? 3 : 2
+            if count == 3 && origin.x < view.bounds.midX { contraction = -dy }
         }
         #endif
         if route == nil {
-            switch NavigationMotion.lock(fingers: count, dx: dx, dy: dy, contraction: contraction) {
+            switch intent.move(count: count, at: event.timestamp, dx: dx, dy: dy,
+                               contraction: contraction, reversing: reversing) {
             case .pending: return
             case .yield: state = .failed; return
             case .route(let value): route = value
@@ -118,6 +146,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
 
     override func reset() {
         driver?.resumeIfUnclaimed()
+        intent = .init()
         contacts.removeAll()
         route = nil
         distance = 0

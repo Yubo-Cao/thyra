@@ -7,6 +7,8 @@ import UIKit
 /// for hit testing, selection, IME placement and Metal's drawable size.
 @MainActor
 final class PaneViewport: UIScrollView {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     private let canvas = UIView()
     private let grid: TerminalGridView
     private var extent = PaneExtent()

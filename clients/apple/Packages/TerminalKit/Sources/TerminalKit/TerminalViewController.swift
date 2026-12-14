@@ -7,6 +7,8 @@ import UIKit
 
 @MainActor
 open class TerminalViewController: UIViewController, TerminalViewDelegate {
+    open override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     public private(set) var session: any TerminalSession
     public var appearance: TerminalAppearance { didSet { if oldValue != appearance { appearanceChanged() } } }
     public var isAppShortcut: (TerminalKey) -> Bool = { _ in false }

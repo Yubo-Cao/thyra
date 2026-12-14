@@ -346,6 +346,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
 
 /// Sits in the focused UIKit terminal's responder chain, including on iPhone without a menu bar.
 private final class ShortcutHost: UIViewController {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     weak var windowModel: AppEnvironment?
     var compact = false
     private weak var departing: OpenTerminal?

@@ -4,6 +4,8 @@ import UIKit
 
 @MainActor
 final class AccessoryBar: UIInputView {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     private let row = UIStackView()
     private let scroller = UIScrollView()
     private var ctrl = ModifierLatch()

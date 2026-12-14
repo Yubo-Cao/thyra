@@ -74,6 +74,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // A third contact joining established history must not change the
+        // pan centroid or cancel the scroll and start another gesture.
+        if gestureRecognizer === scroll && tracking && scroll.numberOfTouches >= 2 { return false }
         if (gestureRecognizer === scroll || gestureRecognizer === primaryTap) && !tracking && motion.active {
             grid.host?.cancelScroll()
         }
