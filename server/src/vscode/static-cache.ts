@@ -1,5 +1,10 @@
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
+import {
+  brotliCompress,
+  constants as zlibConstants,
+  gzip,
+  zstdCompress,
+} from "node:zlib";
 import {
   etagMatches,
   isCompressible,
@@ -26,9 +31,10 @@ const DEFAULT_MAX_CACHE_BYTES = 96 * 1024 * 1024;
 const BROTLI_QUALITY = 6;
 
 const brotliAsync = promisify(brotliCompress);
+const zstdAsync = promisify(zstdCompress);
 const gzipAsync = promisify(gzip);
 
-type Encoding = "br" | "gzip";
+type Encoding = "br" | "zstd" | "gzip";
 type Entry = {
   body: Uint8Array;
   /** Null when the file was too small to be worth compressing. */
@@ -53,7 +59,13 @@ async function compress(raw: Uint8Array, encoding: Encoding) {
             [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
           },
         })
-      : await gzipAsync(raw, { level: 6 }),
+      : encoding === "zstd"
+        ? await zstdAsync(raw, {
+            params: {
+              [zlibConstants.ZSTD_c_compressionLevel]: 6,
+            },
+          })
+        : await gzipAsync(raw, { level: 6 }),
   );
 }
 

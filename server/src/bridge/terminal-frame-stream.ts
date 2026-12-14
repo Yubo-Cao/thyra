@@ -3,6 +3,7 @@ import type {
   TerminalFrame,
   StreamEncoding,
 } from "../../../shared/protocol/generated";
+import type { WireEncoding } from "../../../shared/wireCodec";
 import {
   type TerminalFrameParts,
   terminalFrameText,
@@ -87,6 +88,7 @@ export interface StreamOptions {
 interface BinaryTransport {
   connectionId: string;
   terminalId: string;
+  encodings?: ReadonlySet<WireEncoding>;
   sendBinary: (bytes: Uint8Array) => boolean | void;
 }
 
@@ -448,7 +450,11 @@ export class TerminalFrameStream {
       raw.length + Math.ceil(raw.length / 128) <= MAX_BINARY_OUTPUT &&
       !needsGraphicsEnvelope
     ) {
-      const { mode, payload } = compressAdaptivePayload(raw, base?.history);
+      const { mode, outerCodec, payload } = compressAdaptivePayload(
+        raw,
+        base?.history,
+        this.transport.encodings,
+      );
       encoded = encodeBinaryFrame({
         ...terminal,
         graphics: undefined,
@@ -456,6 +462,9 @@ export class TerminalFrameStream {
         terminal_id: this.transport.terminalId,
         dict_reset: !base?.history,
         compression: mode,
+        ...(outerCodec === "br" || outerCodec === "zstd"
+          ? { outer_codec: outerCodec }
+          : {}),
         payload,
       });
     }

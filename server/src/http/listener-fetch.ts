@@ -49,6 +49,7 @@ import {
   type RequestRateLimiter,
   rateLimitedResponse,
 } from "./request-rate-limit";
+import { compressHttpResponse } from "./compress-response";
 import { serveStatic } from "./static-files";
 
 const FORWARDING_HEADER_NAMES = [
@@ -296,6 +297,14 @@ export function createListenerFetch(deps: {
     req: Request,
     server: Server<SocketData>,
   ): Promise<Response | undefined> {
+    const response = await primaryRoute(req, server);
+    return response ? compressHttpResponse(req, response) : undefined;
+  }
+
+  async function primaryRoute(
+    req: Request,
+    server: Server<SocketData>,
+  ): Promise<Response | undefined> {
     const requestPathname = rawRequestPathname(req.url);
     let url: URL;
     try {
@@ -434,15 +443,14 @@ export function createListenerFetch(deps: {
     req: Request,
     server: Server<SocketData>,
   ): Promise<Response | undefined> {
-    const response = await publicRoute(req, server);
-    return (
-      response &&
-      withPublicSecurityHeaders(
-        response,
-        await publicPagePolicy(),
-        httpRoute(req, new URL(req.url), rawRequestPathname(req.url))
-          .routeId === "connection.file-raw",
-      )
+    const rawResponse = await publicRoute(req, server);
+    if (!rawResponse) return undefined;
+    const response = await compressHttpResponse(req, rawResponse);
+    return withPublicSecurityHeaders(
+      response,
+      await publicPagePolicy(),
+      httpRoute(req, new URL(req.url), rawRequestPathname(req.url)).routeId ===
+        "connection.file-raw",
     );
   }
 

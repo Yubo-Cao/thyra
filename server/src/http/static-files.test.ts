@@ -95,8 +95,10 @@ test("text assets are compressed and fingerprinted assets are immutable", async 
   expect(await plain.text()).toBe(script);
 });
 
-test("content coding negotiation prefers Brotli and honours refusals", () => {
+test("content coding negotiation prefers Brotli, then Zstd, then gzip and honours refusals", () => {
   expect(negotiateEncoding("gzip, deflate, br, zstd")).toBe("br");
+  expect(negotiateEncoding("gzip, deflate, zstd")).toBe("zstd");
+  expect(negotiateEncoding("gzip, br;q=0, zstd")).toBe("zstd");
   expect(negotiateEncoding("gzip, br;q=0")).toBe("gzip");
   expect(negotiateEncoding("BR;q=0.5, gzip;q=1")).toBe("br");
   expect(negotiateEncoding("identity")).toBeNull();

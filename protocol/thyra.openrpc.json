@@ -3048,6 +3048,18 @@
             "type": "boolean",
             "description": "Binary WebSocket terminal frames (0x01) with optional raw deflate and compact binary acks (0x02)."
           },
+          "terminal_binary_brotli": {
+            "type": "boolean",
+            "description": "Binary terminal frames (0x01) may carry RFC 7932 Brotli payloads (ext bit 4) when advertised via ?enc=br."
+          },
+          "terminal_binary_zstd": {
+            "type": "boolean",
+            "description": "Binary terminal frames (0x01) may carry RFC 8878 Zstandard payloads (ext bit 5) when advertised via ?enc=zstd."
+          },
+          "compressed_envelope": {
+            "type": "boolean",
+            "description": "Bidirectional compressed JSON envelopes (0x03) using zstd, br, deflate, or dictlz over WS and WebRTC."
+          },
           "terminal_stream_adaptive": {
             "type": "boolean",
             "description": "RTT-aware adaptive inflight pacing, coalescing, and input-echo priority boost."

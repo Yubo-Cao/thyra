@@ -95,7 +95,7 @@ async function rtcOffer(ctx: RpcCallContext) {
   try {
     const sdp = await rtcTransport.answer(
       ws,
-      { ...data, rtc: false },
+      { ...data, rtc: false, wsPerMessageDeflate: false },
       ws.remoteAddress,
       params?.sdp,
     );

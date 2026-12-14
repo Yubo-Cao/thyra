@@ -82,20 +82,46 @@ function encodeDictationAudio(
   };
 }
 
+async function maybeGzipAudio(
+  audio: Uint8Array,
+): Promise<{ body: Uint8Array; gzipped: boolean }> {
+  if (audio.byteLength < 256 || typeof CompressionStream === "undefined") {
+    return { body: audio, gzipped: false };
+  }
+  try {
+    const stream = new Blob([new Uint8Array(audio)])
+      .stream()
+      .pipeThrough(new CompressionStream("gzip"));
+    const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+    if (compressed.byteLength > 0 && compressed.byteLength < audio.byteLength) {
+      return { body: compressed, gzipped: true };
+    }
+  } catch {
+    // Fall back to raw audio if CompressionStream("gzip") is unavailable.
+  }
+  return { body: audio, gzipped: false };
+}
+
 async function transcribe(
   audio: Uint8Array,
   contentType = "audio/wav",
+  allowGzip = false,
   attempt = 0,
 ): Promise<string> {
+  const prepared = allowGzip
+    ? await maybeGzipAudio(audio)
+    : { body: audio, gzipped: false };
+  const headers: Record<string, string> = { "content-type": contentType };
+  if (prepared.gzipped) headers["content-encoding"] = "gzip";
   const response = await fetch("/api/voice/transcribe", {
     method: "POST",
     credentials: "same-origin",
-    headers: { "content-type": contentType },
-    body: new Blob([new Uint8Array(audio)], { type: contentType }),
+    headers,
+    body: new Blob([new Uint8Array(prepared.body)], { type: contentType }),
   });
   if (response.status === 429 && attempt < 3) {
     await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
-    return transcribe(audio, contentType, attempt + 1);
+    return transcribe(audio, contentType, allowGzip, attempt + 1);
   }
   const body = (await response.json().catch(() => ({}))) as {
     text?: string;
@@ -246,13 +272,14 @@ function capture(
   };
 
   const preferAdpcm = status.encodings?.includes("adpcm") === true;
+  const allowGzip = status.gzip === true;
 
   const enqueue = (samples: Float32Array) => {
     spoken.push(samples);
     const { bytes, contentType } = encodeDictationAudio(samples, preferAdpcm);
     callbacks.onPending(++pending);
     queue = queue
-      .then(() => transcribe(bytes, contentType))
+      .then(() => transcribe(bytes, contentType, allowGzip))
       .then(
         (text) => {
           if (text) callbacks.onText(text);
@@ -310,7 +337,7 @@ function capture(
     callbacks.onPending(++pending);
     try {
       const { bytes, contentType } = encodeDictationAudio(joined, preferAdpcm);
-      return (await transcribe(bytes, contentType)) || null;
+      return (await transcribe(bytes, contentType, allowGzip)) || null;
     } catch (error) {
       console.warn(
         "voice: whole-dictation pass failed; keeping segments",

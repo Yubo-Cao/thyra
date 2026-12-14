@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import type { WireEncoding } from "../../../shared/wireCodec";
 import type { Principal } from "../auth/principal";
 import type { ClientContext } from "../identity/identity-service";
 
@@ -9,6 +10,10 @@ export type SocketData = {
   client?: ClientContext;
   clientSession: string | null;
   compactEvents?: boolean;
+  /** Standard wire codecs advertised by the client on `/ws?enc=...`. */
+  wireEncodings?: ReadonlySet<WireEncoding>;
+  /** True when the WebSocket upgrade negotiated RFC 7692 permessage-deflate. */
+  wsPerMessageDeflate?: boolean;
   /**
    * The tailnet listener's origin, offered in the hello to account sessions
    * on the public listener so a page on a tailnet device can move there.

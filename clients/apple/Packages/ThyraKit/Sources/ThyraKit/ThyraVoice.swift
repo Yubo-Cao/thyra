@@ -122,7 +122,7 @@ public struct ThyraVoice: Sendable {
                 throw VoiceError("Server transcription is unavailable. Try keyboard dictation.")
             }
             await onRecord?()
-            return try await upload(capture, encodings: provider.encodings ?? ["wav"])
+            return try await upload(capture, encodings: provider.encodings ?? ["wav"], gzip: provider.gzip == true)
         }
         guard status?.available == true else { throw VoiceError(status?.reason ?? "Host microphone unavailable.") }
         guard mode == .dictate || status?.connections?.contains(connection) == true else {
@@ -131,7 +131,7 @@ public struct ThyraVoice: Sendable {
         return try await stream(mode, capture: capture)
     }
 
-    private func upload(_ capture: Capture, encodings: [String]) async throws -> String {
+    private func upload(_ capture: Capture, encodings: [String], gzip: Bool) async throws -> String {
         var audio = VoiceAudio()
         var pcm = Data()
         for try await samples in try await capture() {
@@ -140,29 +140,38 @@ public struct ThyraVoice: Sendable {
         }
         try Task.checkCancellation()
         pcm.append(audio.flush())
-        return try await uploadAudio(pcm: pcm, preferredEncodings: encodings)
+        return try await uploadAudio(pcm: pcm, preferredEncodings: encodings, allowGzip: gzip)
     }
 
-    @concurrent public func uploadAudio(pcm: Data, preferredEncodings: [String]? = nil) async throws -> String {
+    @concurrent public func uploadAudio(pcm: Data, preferredEncodings: [String]? = nil, allowGzip: Bool? = nil) async throws -> String {
         struct Transcript: Decodable, Sendable { let text: String }
         try Task.checkCancellation()
         guard !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= VoiceAudio.maxBytes else {
             throw VoiceError("Record up to five minutes of audio.")
         }
         let encodings: [String]
+        let useGzip: Bool
         if let preferredEncodings {
             encodings = preferredEncodings
+            useGzip = allowGzip ?? false
         } else {
             let capabilities = await serverVoiceCapabilities()
             if capabilities?.available == false { throw VoiceError("Server transcription is unavailable.") }
             encodings = capabilities?.encodings ?? ["wav"]
+            useGzip = allowGzip ?? (capabilities?.gzip == true)
         }
         try Task.checkCancellation()
         let trimmed = VoiceAudio.trimSilence(pcm: pcm)
         let compact = encodings.contains("adpcm")
+        let encodedBody = compact ? try VoiceAudio.adpcm(trimmed) : try VoiceAudio.wav(trimmed)
         var post = try request("/api/voice/transcribe")
         post.httpMethod = "POST"
-        post.httpBody = compact ? try VoiceAudio.adpcm(trimmed) : try VoiceAudio.wav(trimmed)
+        if useGzip, let gzipped = BinaryTerminalCodec.gzipIfSmaller(encodedBody) {
+            post.httpBody = gzipped
+            post.setValue("gzip", forHTTPHeaderField: "Content-Encoding")
+        } else {
+            post.httpBody = encodedBody
+        }
         post.setValue(compact ? "audio/x-thyra-adpcm" : "audio/wav", forHTTPHeaderField: "Content-Type")
         post.timeoutInterval = 90
         try Task.checkCancellation()

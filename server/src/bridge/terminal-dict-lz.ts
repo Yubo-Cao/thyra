@@ -1,5 +1,14 @@
-import { deflateRawSync, inflateRawSync } from "node:zlib";
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  constants as zlibConstants,
+  deflateRawSync,
+  inflateRawSync,
+  zstdCompressSync,
+  zstdDecompressSync,
+} from "node:zlib";
 import preset from "../../../shared/terminal-dict-v1.txt" with { type: "text" };
+import type { WireEncoding } from "../../../shared/wireCodec";
 
 export const PRESET_DICT = new TextEncoder().encode(preset);
 export const HISTORY_BYTES = 16384;
@@ -7,6 +16,9 @@ const EMPTY = new Uint8Array();
 // Match the iOS inflater and dictionary decoder's per-message output bound.
 export const MAX_BINARY_OUTPUT = 2 * 1024 * 1024;
 export type Compression = 0 | 1 | 2 | 3;
+export type OuterCodec = "none" | "deflate" | "br" | "zstd";
+/** Below this size, Brotli/Zstd framing overhead cannot beat raw or ThyraDictLZ. */
+const STANDARD_OUTER_MIN_BYTES = 140;
 
 /** Immutable, so an unacknowledged frame never mutates an older resume base. */
 export function appendHistory(history: Uint8Array = EMPTY, raw: Uint8Array) {
@@ -164,23 +176,98 @@ export function thyraDictLzDecode(
   return out.subarray(0, pos);
 }
 
-export function compressAdaptivePayload(raw: Uint8Array, history?: Uint8Array) {
+export function compressAdaptivePayload(
+  raw: Uint8Array,
+  history?: Uint8Array,
+  encodings?: ReadonlySet<WireEncoding>,
+): { mode: Compression; outerCodec: OuterCodec; payload: Uint8Array } {
   const dict = thyraDictLzEncode(raw, history);
-  const choices = [raw, deflateRawSync(raw), dict, deflateRawSync(dict)];
-  let mode: Compression = 0;
-  for (const i of [1, 2, 3] as const)
-    if (choices[i].length < choices[mode].length) mode = i;
-  return { mode, payload: choices[mode] };
+  const choices: Array<{
+    mode: Compression;
+    outerCodec: OuterCodec;
+    payload: Uint8Array;
+  }> = [
+    { mode: 0, outerCodec: "none", payload: raw },
+    { mode: 1, outerCodec: "deflate", payload: deflateRawSync(raw) },
+    { mode: 2, outerCodec: "none", payload: dict },
+    { mode: 3, outerCodec: "deflate", payload: deflateRawSync(dict) },
+  ];
+
+  if (encodings && raw.length >= STANDARD_OUTER_MIN_BYTES) {
+    const dictWorthPrestage = dict.length < raw.length * 0.92;
+    if (encodings.has("br")) {
+      const quality = raw.length >= 2048 ? 5 : 4;
+      const brParams = {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: quality,
+          [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+        },
+      };
+      choices.push({
+        mode: 0,
+        outerCodec: "br",
+        payload: brotliCompressSync(raw, brParams),
+      });
+      if (dictWorthPrestage) {
+        choices.push({
+          mode: 2,
+          outerCodec: "br",
+          payload: brotliCompressSync(dict, {
+            params: {
+              [zlibConstants.BROTLI_PARAM_QUALITY]: quality,
+              [zlibConstants.BROTLI_PARAM_SIZE_HINT]: dict.length,
+            },
+          }),
+        });
+      }
+    }
+    if (encodings.has("zstd")) {
+      const zstdParams = {
+        params: {
+          [zlibConstants.ZSTD_c_compressionLevel]: 3,
+        },
+      };
+      choices.push({
+        mode: 0,
+        outerCodec: "zstd",
+        payload: zstdCompressSync(raw, zstdParams),
+      });
+      if (dictWorthPrestage) {
+        choices.push({
+          mode: 2,
+          outerCodec: "zstd",
+          payload: zstdCompressSync(dict, zstdParams),
+        });
+      }
+    }
+  }
+
+  let best = choices[0]!;
+  for (let i = 1; i < choices.length; i++) {
+    const candidate = choices[i]!;
+    if (candidate.payload.length < best.payload.length) best = candidate;
+  }
+  return best;
 }
 
 export function decompressPayload(
   payload: Uint8Array,
   mode: Compression,
   history?: Uint8Array,
+  outerCodec?: OuterCodec,
 ) {
-  const data =
-    mode & 1
-      ? inflateRawSync(payload, { maxOutputLength: MAX_BINARY_OUTPUT })
-      : payload;
+  let data: Uint8Array;
+  if (outerCodec === "br") {
+    data = brotliDecompressSync(payload, {
+      maxOutputLength: MAX_BINARY_OUTPUT,
+    });
+  } else if (outerCodec === "zstd") {
+    data = zstdDecompressSync(payload, { maxOutputLength: MAX_BINARY_OUTPUT });
+  } else if (outerCodec === "deflate" || (!outerCodec && (mode & 1) !== 0)) {
+    data = inflateRawSync(payload, { maxOutputLength: MAX_BINARY_OUTPUT });
+  } else {
+    data = payload;
+  }
   return mode & 2 ? thyraDictLzDecode(data, history) : data;
 }

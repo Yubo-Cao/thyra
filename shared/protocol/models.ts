@@ -99,6 +99,12 @@ export interface BridgeCapabilities {
   terminal_stream_chunked?: boolean;
   /** Binary WebSocket terminal frames (0x01) with optional raw deflate and compact binary acks (0x02). */
   terminal_binary_frames?: boolean;
+  /** Binary terminal frames (0x01) may carry RFC 7932 Brotli payloads (ext bit 4) when advertised via ?enc=br. */
+  terminal_binary_brotli?: boolean;
+  /** Binary terminal frames (0x01) may carry RFC 8878 Zstandard payloads (ext bit 5) when advertised via ?enc=zstd. */
+  terminal_binary_zstd?: boolean;
+  /** Bidirectional compressed JSON envelopes (0x03) using zstd, br, deflate, or dictlz over WS and WebRTC. */
+  compressed_envelope?: boolean;
   /** RTT-aware adaptive inflight pacing, coalescing, and input-echo priority boost. */
   terminal_stream_adaptive?: boolean;
   /** terminal.attach applies host_theme inline without a separate terminal.host_theme RPC. */

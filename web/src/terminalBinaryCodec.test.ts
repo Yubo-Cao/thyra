@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import {
+  decodeCompressedEnvelope as serverDecodeCompressedEnvelope,
+  encodeCompressedEnvelope as serverEncodeCompressedEnvelope,
+} from "../../server/src/bridge/compressed-envelope";
+import {
   decodeBinaryAck,
   encodeBinaryFrame,
 } from "../../server/src/bridge/terminal-binary";
@@ -16,8 +20,10 @@ import { inflateRaw } from "../../shared/inflateRaw";
 import { TERMINAL_DICT_V1_BYTES } from "../../shared/terminalDictV1";
 import {
   decodeBinaryTerminalFrame,
+  decodeCompressedEnvelope,
   decompressTerminalPayload,
   encodeBinaryTerminalAck,
+  encodeCompressedEnvelopeSync,
   TerminalBinaryStreamDecoder,
   thyraDictLzDecode,
 } from "./terminalBinaryCodec";
@@ -323,6 +329,85 @@ describe("web/src/terminalBinaryCodec server interop", () => {
   test("rejects malformed DictLZ payloads cleanly", () => {
     expect(() => thyraDictLzDecode(new Uint8Array([0x80]))).toThrow();
     expect(() => thyraDictLzDecode(new Uint8Array([0x05, 1, 2]))).toThrow();
+  });
+
+  test("decodes server-encoded Zstandard 0x01 binary terminal frames end-to-end", () => {
+    const screen =
+      "\x1b[?7l\x1b[H\x1b[2J" +
+      Array.from(
+        { length: 28 },
+        (_, i) =>
+          `\x1b[${i + 1};1H\x1b[32m✓\x1b[0m Read(web/src/terminalBinaryCodec.ts) line ${i * 12} — 中文测试 ${i}\x1b[K`,
+      ).join("");
+    const raw = new TextEncoder().encode(screen);
+    const { mode, outerCodec, payload } = compressAdaptivePayload(
+      raw,
+      undefined,
+      new Set(["zstd", "deflate"]),
+    );
+    expect(outerCodec).toBe("zstd");
+    const wire = encodeBinaryFrame({
+      connection_id: "local",
+      terminal_id: "term_z",
+      width: 100,
+      height: 28,
+      full: true,
+      follow: true,
+      frame_seq: 1,
+      compression: mode,
+      outer_codec: outerCodec,
+      dict_reset: true,
+      payload,
+    })!;
+    const parsed = decodeBinaryTerminalFrame(wire);
+    expect(parsed.outer_codec).toBe("zstd");
+    const streamDecoder = new TerminalBinaryStreamDecoder();
+    const res = streamDecoder.decode({
+      full: parsed.full,
+      frame_seq: parsed.frame_seq,
+      compression: parsed.compression,
+      outer_codec: parsed.outer_codec,
+      dict_reset: parsed.dict_reset,
+      binary_payload: parsed.payload,
+    });
+    expect(res).toEqual({
+      kind: "frame",
+      seq: 1,
+      text: screen,
+      incremental: false,
+      complete: true,
+    });
+  });
+
+  test("round-trips bidirectional 0x03 compressed JSON envelopes between server and web", () => {
+    const json = JSON.stringify({
+      id: "rpc-42",
+      result: {
+        messages: Array.from({ length: 40 }, (_, i) => ({
+          role: i % 2 === 0 ? "user" : "assistant",
+          text: `Message ${i}: Zstandard and Deflate envelope compression over WebRTC P2P — 日本語/中文`,
+        })),
+      },
+    });
+    const zstdWire = serverEncodeCompressedEnvelope(
+      json,
+      new Set(["zstd", "deflate"]),
+    )!;
+    expect(zstdWire[0]).toBe(3);
+    expect(zstdWire.byteLength).toBeLessThan(json.length / 4);
+    expect(decodeCompressedEnvelope(zstdWire)).toBe(json);
+
+    const deflateWire = serverEncodeCompressedEnvelope(
+      json,
+      new Set(["deflate"]),
+    )!;
+    expect(decodeCompressedEnvelope(deflateWire)).toBe(json);
+
+    // Client -> Server WebRTC synchronous outgoing compression.
+    const outbound = encodeCompressedEnvelopeSync(json)!;
+    expect(outbound[0]).toBe(3);
+    expect(outbound.byteLength).toBeLessThan(json.length / 2);
+    expect(serverDecodeCompressedEnvelope(outbound)).toBe(json);
   });
 });
 

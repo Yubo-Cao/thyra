@@ -1,4 +1,6 @@
+import type { WireEncoding } from "../../../shared/wireCodec";
 import { serverLogger } from "../utils/logger";
+import { encodeCompressedEnvelope } from "./compressed-envelope";
 
 export const WS_BACKPRESSURE_LIMIT_BYTES = 8 * 1024 * 1024;
 export const WS_COALESCE_LIMIT_BYTES = 1024 * 1024;
@@ -27,6 +29,21 @@ interface WebSocketSendTarget {
   close(code?: number, reason?: string): void;
   getBufferedAmount(): number;
   send(payload: string | Uint8Array, compress?: boolean): number;
+  readonly transport?: string;
+  readonly data?: unknown;
+}
+
+interface SocketCompressionData {
+  wireEncodings?: ReadonlySet<WireEncoding>;
+  wsPerMessageDeflate?: boolean;
+}
+
+function compressionDataOf(
+  ws: WebSocketSendTarget,
+): SocketCompressionData | undefined {
+  return ws.data && typeof ws.data === "object"
+    ? (ws.data as SocketCompressionData)
+    : undefined;
 }
 
 interface WebSocketSendOptions {
@@ -146,13 +163,32 @@ export function sendWebSocketMessage(
   try {
     if (closeSlowWebSocket(ws, sendContext)) return false;
 
-    const result = ws.send(
-      payload,
-      // Binary frames are sequenced and already adaptively compressed.
+    let wirePayload: string | Uint8Array = payload;
+    let wsCompress = false;
+    // Binary frames are sequenced and already adaptively compressed.
+    if (
       typeof payload === "string" &&
-        !WS_UNCOMPRESSED_CONTEXTS.has(context) &&
-        reachesCompressionMin(payload),
-    );
+      !WS_UNCOMPRESSED_CONTEXTS.has(context) &&
+      reachesCompressionMin(payload)
+    ) {
+      const comp = compressionDataOf(ws);
+      const encodings = comp?.wireEncodings;
+      const useEnvelope =
+        !!encodings?.size &&
+        (ws.transport === "rtc" ||
+          !comp?.wsPerMessageDeflate ||
+          encodings.has("br"));
+      const envelope = useEnvelope
+        ? encodeCompressedEnvelope(payload, encodings)
+        : null;
+      if (envelope) {
+        wirePayload = envelope;
+        wsCompress = false;
+      } else {
+        wsCompress = true;
+      }
+    }
+    const result = ws.send(wirePayload, wsCompress);
     if (result === 0) {
       cleanup();
       warn(`[bridge] websocket send dropped during ${context}`);

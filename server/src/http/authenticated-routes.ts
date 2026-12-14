@@ -9,6 +9,7 @@ import {
 } from "../auth/principal";
 import { knownTailnetDevice } from "../auth/tailnet-sso";
 import type { ClientIdentity } from "../bridge/client-registry";
+import { parseWireEncodings } from "../../../shared/wireCodec";
 import type { RtcTransport } from "../bridge/rtc-transport";
 import type { SocketData } from "../bridge/socket-data";
 import { type AgentBrowser, parseViewerScale } from "../browser/agent-browser";
@@ -136,6 +137,10 @@ export function createAuthenticatedRouter(
       if (upgrade.headers["set-cookie"] && !route.publicListener)
         upgradeHeaders.append("set-cookie", upgrade.headers["set-cookie"]);
       if (issuedCookie) upgradeHeaders.append("set-cookie", issuedCookie);
+      const wireEncodings = parseWireEncodings(url.searchParams.get("enc"));
+      const wsPerMessageDeflate = /\bpermessage-deflate\b/i.test(
+        req.headers.get("sec-websocket-extensions") ?? "",
+      );
       if (
         server.upgrade(req, {
           // Bun rejects an empty headers object.
@@ -146,6 +151,8 @@ export function createAuthenticatedRouter(
             principal,
             client: upgrade.context,
             compactEvents: url.searchParams.get("events") === "compact",
+            ...(wireEncodings.size > 0 ? { wireEncodings } : {}),
+            wsPerMessageDeflate,
             clientSession:
               clientSession && CLIENT_SESSION_PATTERN.test(clientSession)
                 ? clientSession

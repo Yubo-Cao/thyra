@@ -1827,6 +1827,11 @@ export function createTerminalBridge(args: {
     // A held legacy repaint must not arrive after the first sequenced frame.
     args.dropCoalesced?.(ws, terminalCoalesceKey(terminalId));
     const sendBinary = args.safeSend.binary;
+    const wireEncodings = (
+      ws.data as
+        | { wireEncodings?: ReadonlySet<"zstd" | "br" | "deflate"> }
+        | undefined
+    )?.wireEncodings;
     const stream = new TerminalFrameStream(
       (terminal) => {
         const payload = serialize({
@@ -1844,6 +1849,7 @@ export function createTerminalBridge(args: {
         ? {
             connectionId: args.connectionId ?? "",
             terminalId,
+            encodings: wireEncodings,
             sendBinary: (bytes) => {
               if (sendBinary(ws, bytes, "terminal-frame")) return true;
               detachTerminalViewer(ws, terminalId);

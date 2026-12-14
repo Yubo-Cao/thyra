@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 import Network
 import SessionKit
@@ -11,7 +12,7 @@ struct ResilienceTransportTests {
         let port = try await server.start()
         let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
         let request = try ThyraConnection.upgrade(origin: origin, cookie: nil, nonce: "sample")
-        #expect(request.url?.query == "client_session=sample&events=compact")
+        #expect(request.url?.query == "client_session=sample&events=compact&enc=br,deflate")
         let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(3),
             heartbeat: .seconds(60), initialRetry: .milliseconds(20), monitorPath: false))
         let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
@@ -177,6 +178,87 @@ struct ResilienceTransportTests {
         try #require(rpc.method == "pane.list")
         try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: []))
         _ = try await reply.value(ThyraRPC.PaneListResult.self)
+        await connection.close()
+    }
+
+    @Test func brotliBinaryTerminalFramesAndCompressedEnvelopes() async throws {
+        // 1. Native Brotli 0x01 binary terminal frame (ext & 0x10).
+        let rawText = String(repeating: "\u{1b}[32m✓\u{1b}[0m Read(server/src/bridge/terminal-frame-stream.ts) — 中文测试\r\n", count: 24)
+        let rawBytes = Data(rawText.utf8)
+        let brotliPayload = try #require(BinaryTerminalCodec.compress(rawBytes, algorithm: COMPRESSION_BROTLI))
+        #expect(brotliPayload.count < rawBytes.count / 4)
+        // flags: full(1) | follow(2) | seq(16) | ext(128) = 147; ext: dict_reset(4) | brotli(16) = 20
+        var packet = Data([1, 147, 20, 0, 100, 0, 30, 1, 99, 1, 116, 0, 0, 0, 1])
+        packet.append(brotliPayload)
+        var dict = ThyraDictLZ()
+        let decoded = try BinaryTerminalCodec.Packet(packet).decode(using: &dict)
+        #expect(decoded.bytes == rawBytes)
+        #expect(decoded.full && decoded.follow && decoded.dictReset)
+
+        // 2. Bidirectional 0x03 Brotli & Deflate JSON envelopes + RFC 1952 gzip helper.
+        let largeJSON = Data("{\"panes\":[\(Array(repeating: "{\"id\":\"p1\",\"title\":\"Claude Code\"}", count: 40).joined(separator: ","))]}".utf8)
+        let brEnvelope = try #require(BinaryTerminalCodec.encodeEnvelope(largeJSON))
+        #expect(brEnvelope.first == 3 && brEnvelope[1] == 2)
+        #expect(brEnvelope.count < largeJSON.count / 4)
+        #expect(try BinaryTerminalCodec.decodeEnvelope(brEnvelope) == largeJSON)
+
+        let deflated = try #require(BinaryTerminalCodec.compress(largeJSON, algorithm: COMPRESSION_ZLIB))
+        var defEnvelope = Data([3, 1])
+        defEnvelope.append(deflated)
+        #expect(try BinaryTerminalCodec.decodeEnvelope(defEnvelope) == largeJSON)
+
+        let gzipped = try #require(BinaryTerminalCodec.gzipIfSmaller(largeJSON))
+        #expect(gzipped.prefix(3) == Data([0x1f, 0x8b, 0x08]))
+        #expect(gzipped.count < largeJSON.count / 3)
+
+        // 3. End-to-end loopback WebSocket with Brotli 0x03 hello + reply + outbound Brotli RPC.
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(heartbeat: .seconds(60), monitorPath: false))
+        let hello = ThyraRPC.BridgeHello(
+            hello: true,
+            bridge_protocol_version: 2,
+            default_connection_id: "c",
+            capabilities: .init(compressed_envelope: true, terminal_binary_brotli: true)
+        )
+        let helloJSON = try JSONEncoder().encode(hello)
+        let helloCompressed = try #require(BinaryTerminalCodec.compress(helloJSON, algorithm: COMPRESSION_BROTLI))
+        var helloEnv = Data([3, 2])
+        helloEnv.append(helloCompressed)
+
+        async let start = connection.connect()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.sendBinary(helloEnv)
+        let receivedHello = try await start
+        #expect(receivedHello.capabilities.compressed_envelope == true)
+
+        let context = try await connection.context()
+        let longText = String(repeating: "hello compressed world ", count: 30)
+        let pendingCall = try await connection.begin(
+            .terminalInput,
+            ThyraRPC.TerminalInputParams(data: longText, terminal_id: "t"),
+            in: context
+        )
+        let rawRequest = try await peer.bytes()
+        #expect(rawRequest.first == 3 && rawRequest[1] == 2)
+        let decodedRequest = try JSONDecoder().decode(
+            ThyraRPC.RpcRequest.self,
+            from: try BinaryTerminalCodec.decodeEnvelope(rawRequest)
+        )
+        #expect(decodedRequest.method == "terminal.input")
+
+        let replyJSON = try JSONEncoder().encode(
+            ThyraRPC.RpcSuccess(connection_id: "c", connection_generation: nil, id: decodedRequest.id,
+                                result: try convert(ThyraRPC.TerminalInputResult(ok: true)))
+        )
+        var replyEnv = Data([3, 2])
+        replyEnv.append(try #require(BinaryTerminalCodec.compress(replyJSON, algorithm: COMPRESSION_BROTLI)))
+        try await peer.sendBinary(replyEnv)
+        let ok = try await pendingCall.value(ThyraRPC.TerminalInputResult.self)
+        #expect(ok.ok == true)
         await connection.close()
     }
 }
