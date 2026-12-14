@@ -37,14 +37,25 @@ final class PaneViewport: UIScrollView {
     private var revealCursor = false
     private var lastBoundsSize = CGSize.zero
 
+    static func cellSize(font: UIFont, pixels: CGFloat) -> CGSize {
+        CGSize(width: max(1, ("W".size(withAttributes: [.font: font]).width * pixels).rounded() / pixels),
+               height: max(1, ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))))
+    }
+
+    var cursorBottom: CGFloat {
+        guard let cursor = extent.cursor else { return bounds.height }
+        return min(bounds.height, CGFloat(cursor.row) * rowHeight - contentOffset.y)
+    }
+
+    var stageScale: CGFloat? { didSet { if stageScale != oldValue { setNeedsLayout() } } }
+
     var localSize: TerminalSize {
         let pixels = max(1, traitCollection.displayScale)
         let font = localFont ?? grid.font
         // Match SwiftTerm's pixel-snapped iOS metrics, including when the
         // displayed font has a follower floor or a smaller backing texture.
-        let width = max(1, ("W".size(withAttributes: [.font: font]).width * pixels).rounded() / pixels)
-        let height = max(1, ceil(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)))
-        return TerminalSize(columns: max(2, Int(bounds.width / width)), rows: max(2, Int(bounds.height / height)),
+        let cell = Self.cellSize(font: font, pixels: pixels)
+        return TerminalSize(columns: max(2, Int(bounds.width / cell.width)), rows: max(2, Int(bounds.height / cell.height)),
                             pixelWidth: Int((bounds.width * pixels).rounded()), pixelHeight: Int((bounds.height * pixels).rounded()))
     }
 
@@ -97,7 +108,10 @@ final class PaneViewport: UIScrollView {
 
     func fit(_ extent: PaneExtent) {
         let smaller = extent.rows < self.extent.rows || extent.columns < self.extent.columns
-        if self.extent.cursor != extent.cursor { revealCursor = true }
+        if self.extent.cursor != extent.cursor {
+            revealCursor = true
+            if grid.host?.active == true, grid.host?.staged == true { grid.host?.parent?.view.setNeedsLayout() }
+        }
         self.extent = extent
         if smaller, let requested { apply(requested) }
         setNeedsLayout()
@@ -158,7 +172,8 @@ final class PaneViewport: UIScrollView {
         // Scale a follower's complete canvas, leaving the remote grid and
         // hit-test coordinates intact. Pinching zooms from that initial fit.
         var scale = requested.normal.pointSize / grid.font.pointSize
-        if let followBase, let localFont, remoteSize != nil {
+        if let stageScale { scale *= stageScale }
+        else if let followBase, let localFont, remoteSize != nil {
             let zoom = localFont.pointSize / followBase
             let fit = min(bounds.width / size.width, max(1, bounds.height - overlayHeight) / size.height)
             scale = min(scale, fit * zoom)

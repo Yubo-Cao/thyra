@@ -33,7 +33,7 @@ final class SessionConnection {
     private let session: any TerminalSession
     private var stopped = false
 
-    init(session: any TerminalSession, size: TerminalSize, engine: any TerminalEngine,
+    init(session: any TerminalSession, size: TerminalSize, engine: any TerminalEngine, startSession: Bool = true,
          fitPane: (@MainActor @Sendable (PaneExtent) -> Bool)? = nil,
          onEvent: @escaping @MainActor @Sendable (SessionEvent) -> Void) {
         self.session = session
@@ -87,7 +87,7 @@ final class SessionConnection {
         writer = Task.detached(priority: .userInitiated) {
             do {
                 try Task.checkCancellation()
-                try await session.start(size: size)
+                if startSession { try await session.start(size: size) }
                 for await command in commands {
                     guard !Task.isCancelled else { break }
                     switch command {
