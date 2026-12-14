@@ -5,6 +5,12 @@ public enum ThyraRPC {
     public struct Method: RawRepresentable, Codable, Hashable, Sendable {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `launcherLaunch` = Self(rawValue: "launcher.launch")
+        public static let `agentSessionSubscribe` = Self(rawValue: "agent_session.subscribe")
+        public static let `agentSessionUnsubscribe` = Self(rawValue: "agent_session.unsubscribe")
+        public static let `agentSessionSend` = Self(rawValue: "agent_session.send")
+        public static let `agentSessionInterrupt` = Self(rawValue: "agent_session.interrupt")
+        public static let `agentSessionApprove` = Self(rawValue: "agent_session.approve")
         public static let `bridgeNotificationsKey` = Self(rawValue: "bridge.notifications_key")
         public static let `bridgeNotificationsRegister` = Self(rawValue: "bridge.notifications_register")
         public static let `bridgeNotificationsView` = Self(rawValue: "bridge.notifications_view")
@@ -1737,6 +1743,75 @@ public enum ThyraRPC {
         }
     }
 
+    public struct ConversationInfo: Codable, Sendable {
+        public let `pane_id`: String
+        public let `kind`: String
+        public let `status`: String
+        public let `model`: String?
+        public let `error`: String?
+        public init(`pane_id`: String, `kind`: String, `status`: String, `model`: String? = nil, `error`: String? = nil) {
+            self.`pane_id` = `pane_id`
+            self.`kind` = `kind`
+            self.`status` = `status`
+            self.`model` = `model`
+            self.`error` = `error`
+        }
+    }
+
+    public struct ConversationItemEntriesItem: Codable, Sendable {
+        public let `text`: String
+        public let `status`: String
+        public init(`text`: String, `status`: String) {
+            self.`text` = `text`
+            self.`status` = `status`
+        }
+    }
+
+    public struct ConversationItem: Codable, Sendable {
+        public let `id`: String
+        public let `type`: String
+        public let `text`: String?
+        public let `title`: String?
+        public let `status`: String?
+        public let `output`: String?
+        public let `command`: String?
+        public let `entries`: [ConversationItemEntriesItem]?
+        public init(`id`: String, `type`: String, `text`: String? = nil, `title`: String? = nil, `status`: String? = nil, `output`: String? = nil, `command`: String? = nil, `entries`: [ConversationItemEntriesItem]? = nil) {
+            self.`id` = `id`
+            self.`type` = `type`
+            self.`text` = `text`
+            self.`title` = `title`
+            self.`status` = `status`
+            self.`output` = `output`
+            self.`command` = `command`
+            self.`entries` = `entries`
+        }
+    }
+
+    public struct ConversationApprovalOptionsItem: Codable, Sendable {
+        public let `id`: String
+        public let `label`: String
+        public let `kind`: String
+        public init(`id`: String, `label`: String, `kind`: String) {
+            self.`id` = `id`
+            self.`label` = `label`
+            self.`kind` = `kind`
+        }
+    }
+
+    public struct ConversationApproval: Codable, Sendable {
+        public let `id`: String
+        public let `title`: String
+        public let `detail`: String?
+        public let `options`: [ConversationApprovalOptionsItem]
+        public init(`id`: String, `title`: String, `detail`: String? = nil, `options`: [ConversationApprovalOptionsItem]) {
+            self.`id` = `id`
+            self.`title` = `title`
+            self.`detail` = `detail`
+            self.`options` = `options`
+        }
+    }
+
     public struct DeviceHints: Codable, Sendable {
         public let `platform`: String?
         public let `language`: String?
@@ -1768,6 +1843,29 @@ public enum ThyraRPC {
             self.`is_prunable` = `is_prunable`
             self.`is_linked_worktree` = `is_linked_worktree`
             self.`open_workspace_id` = `open_workspace_id`
+        }
+    }
+
+    public struct AgentSessionEventEvent: Codable, Sendable {
+        public let `pane_id`: String
+        public let `seq`: Int
+        public let `type`: String
+        public let `info`: ConversationInfo?
+        public let `item`: ConversationItem?
+        public let `items`: [ConversationItem]?
+        public let `id`: String?
+        public let `text`: String?
+        public let `approval`: ConversationApproval?
+        public init(`pane_id`: String, `seq`: Int, `type`: String, `info`: ConversationInfo? = nil, `item`: ConversationItem? = nil, `items`: [ConversationItem]? = nil, `id`: String? = nil, `text`: String? = nil, `approval`: ConversationApproval? = nil) {
+            self.`pane_id` = `pane_id`
+            self.`seq` = `seq`
+            self.`type` = `type`
+            self.`info` = `info`
+            self.`item` = `item`
+            self.`items` = `items`
+            self.`id` = `id`
+            self.`text` = `text`
+            self.`approval` = `approval`
         }
     }
 
@@ -2027,6 +2125,124 @@ public enum ThyraRPC {
         public let `surface_codecs`: Bool
         public init(`surface_codecs`: Bool) {
             self.`surface_codecs` = `surface_codecs`
+        }
+    }
+
+    public struct LauncherLaunchParamsAgent: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `claude` = Self(rawValue: "claude")
+        public static let `codex` = Self(rawValue: "codex")
+    }
+
+    public struct LauncherLaunchParamsView: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `gui` = Self(rawValue: "gui")
+        public static let `terminal` = Self(rawValue: "terminal")
+    }
+
+    public struct LauncherLaunchParams: Codable, Sendable {
+        public let `path`: String
+        public let `agent`: LauncherLaunchParamsAgent
+        public let `view`: LauncherLaunchParamsView?
+        public let `workspace_id`: String?
+        public init(`path`: String, `agent`: LauncherLaunchParamsAgent, `view`: LauncherLaunchParamsView? = nil, `workspace_id`: String? = nil) {
+            self.`path` = `path`
+            self.`agent` = `agent`
+            self.`view` = `view`
+            self.`workspace_id` = `workspace_id`
+        }
+    }
+
+    public struct LauncherLaunchResult: Codable, Sendable {
+        public let `pane_id`: String
+        public let `start_error`: String?
+        public init(`pane_id`: String, `start_error`: String? = nil) {
+            self.`pane_id` = `pane_id`
+            self.`start_error` = `start_error`
+        }
+    }
+
+    public struct AgentSessionSubscribeParams: Codable, Sendable {
+        public let `pane_id`: String
+        public init(`pane_id`: String) {
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct AgentSessionSubscribeResult: Codable, Sendable {
+        public let `info`: ConversationInfo
+        public let `items`: [ConversationItem]
+        public let `approvals`: [ConversationApproval]
+        public let `seq`: Int
+        public init(`info`: ConversationInfo, `items`: [ConversationItem], `approvals`: [ConversationApproval], `seq`: Int) {
+            self.`info` = `info`
+            self.`items` = `items`
+            self.`approvals` = `approvals`
+            self.`seq` = `seq`
+        }
+    }
+
+    public struct AgentSessionUnsubscribeParams: Codable, Sendable {
+        public let `pane_id`: String
+        public init(`pane_id`: String) {
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct AgentSessionUnsubscribeResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
+        }
+    }
+
+    public struct AgentSessionSendParams: Codable, Sendable {
+        public let `text`: String
+        public let `pane_id`: String
+        public init(`text`: String, `pane_id`: String) {
+            self.`text` = `text`
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct AgentSessionSendResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
+        }
+    }
+
+    public struct AgentSessionInterruptParams: Codable, Sendable {
+        public let `pane_id`: String
+        public init(`pane_id`: String) {
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct AgentSessionInterruptResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
+        }
+    }
+
+    public struct AgentSessionApproveParams: Codable, Sendable {
+        public let `approval_id`: String
+        public let `option_id`: String
+        public let `pane_id`: String
+        public init(`approval_id`: String, `option_id`: String, `pane_id`: String) {
+            self.`approval_id` = `approval_id`
+            self.`option_id` = `option_id`
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct AgentSessionApproveResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
         }
     }
 

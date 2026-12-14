@@ -9,6 +9,12 @@ namespace Thyra.Core.Protocol.Generated;
 
 public static class RpcMethod
 {
+    public const string LauncherLaunch = "launcher.launch";
+    public const string AgentSessionSubscribe = "agent_session.subscribe";
+    public const string AgentSessionUnsubscribe = "agent_session.unsubscribe";
+    public const string AgentSessionSend = "agent_session.send";
+    public const string AgentSessionInterrupt = "agent_session.interrupt";
+    public const string AgentSessionApprove = "agent_session.approve";
     public const string BridgeNotificationsKey = "bridge.notifications_key";
     public const string BridgeNotificationsRegister = "bridge.notifications_register";
     public const string BridgeNotificationsView = "bridge.notifications_view";
@@ -2079,6 +2085,96 @@ public sealed record ResolvedWorkspaceFile
     public required string Path { get; init; }
 }
 
+public sealed record ConversationInfo
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+
+    [JsonPropertyName("kind")]
+    public required string Kind { get; init; }
+
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+
+    [JsonPropertyName("model")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Model { get; init; }
+
+    [JsonPropertyName("error")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+}
+
+public sealed record ConversationItemEntriesItem
+{
+    [JsonPropertyName("text")]
+    public required string Text { get; init; }
+
+    [JsonPropertyName("status")]
+    public required string Status { get; init; }
+}
+
+public sealed record ConversationItem
+{
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
+
+    [JsonPropertyName("title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Title { get; init; }
+
+    [JsonPropertyName("status")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Status { get; init; }
+
+    [JsonPropertyName("output")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Output { get; init; }
+
+    [JsonPropertyName("command")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Command { get; init; }
+
+    [JsonPropertyName("entries")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ConversationItemEntriesItem>? Entries { get; init; }
+}
+
+public sealed record ConversationApprovalOptionsItem
+{
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("label")]
+    public required string Label { get; init; }
+
+    [JsonPropertyName("kind")]
+    public required string Kind { get; init; }
+}
+
+public sealed record ConversationApproval
+{
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("title")]
+    public required string Title { get; init; }
+
+    [JsonPropertyName("detail")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Detail { get; init; }
+
+    [JsonPropertyName("options")]
+    public required IReadOnlyList<ConversationApprovalOptionsItem> Options { get; init; }
+}
+
 public sealed record DeviceHints
 {
     [JsonPropertyName("platform")]
@@ -2125,6 +2221,42 @@ public sealed record EventWorktree
     [JsonPropertyName("open_workspace_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OpenWorkspaceId { get; init; }
+}
+
+public sealed record AgentSessionEventEvent
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+
+    [JsonPropertyName("seq")]
+    public required long Seq { get; init; }
+
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("info")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConversationInfo? Info { get; init; }
+
+    [JsonPropertyName("item")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConversationItem? Item { get; init; }
+
+    [JsonPropertyName("items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ConversationItem>? Items { get; init; }
+
+    [JsonPropertyName("id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+
+    [JsonPropertyName("text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
+
+    [JsonPropertyName("approval")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ConversationApproval? Approval { get; init; }
 }
 
 public sealed record WorkspaceCreatedEvent
@@ -2407,6 +2539,111 @@ public sealed record SettingsTerminalTransportUpdatedEvent
 {
     [JsonPropertyName("surface_codecs")]
     public required bool SurfaceCodecs { get; init; }
+}
+
+public sealed record LauncherLaunchParams
+{
+    [JsonPropertyName("path")]
+    public required string Path { get; init; }
+
+    [JsonPropertyName("agent")]
+    public required string Agent { get; init; }
+
+    [JsonPropertyName("view")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? View { get; init; }
+
+    [JsonPropertyName("workspace_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkspaceId { get; init; }
+}
+
+public sealed record LauncherLaunchResult
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+
+    [JsonPropertyName("start_error")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartError { get; init; }
+}
+
+public sealed record AgentSessionSubscribeParams
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+}
+
+public sealed record AgentSessionSubscribeResult
+{
+    [JsonPropertyName("info")]
+    public required ConversationInfo Info { get; init; }
+
+    [JsonPropertyName("items")]
+    public required IReadOnlyList<ConversationItem> Items { get; init; }
+
+    [JsonPropertyName("approvals")]
+    public required IReadOnlyList<ConversationApproval> Approvals { get; init; }
+
+    [JsonPropertyName("seq")]
+    public required long Seq { get; init; }
+}
+
+public sealed record AgentSessionUnsubscribeParams
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+}
+
+public sealed record AgentSessionUnsubscribeResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
+}
+
+public sealed record AgentSessionSendParams
+{
+    [JsonPropertyName("text")]
+    public required string Text { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+}
+
+public sealed record AgentSessionSendResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
+}
+
+public sealed record AgentSessionInterruptParams
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+}
+
+public sealed record AgentSessionInterruptResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
+}
+
+public sealed record AgentSessionApproveParams
+{
+    [JsonPropertyName("approval_id")]
+    public required string ApprovalId { get; init; }
+
+    [JsonPropertyName("option_id")]
+    public required string OptionId { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+}
+
+public sealed record AgentSessionApproveResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
 }
 
 public sealed record BridgeNotificationsKeyParams

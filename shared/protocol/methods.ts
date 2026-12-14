@@ -1,4 +1,7 @@
 import type {
+  ConversationInfo,
+  ConversationItem,
+  ConversationApproval,
   ResolvedWorkspaceFile,
   TerminalHistoryData,
   AgentInfo,
@@ -64,6 +67,37 @@ type SnapshotResult = {
  * returned as RpcFailure (including authorization, routing and Herdr errors).
  */
 export interface Methods {
+  /** Start a configured agent in a folder, optionally targeting a specific open workspace. */
+  "launcher.launch": {
+    params: {
+      path: string;
+      agent: "claude" | "codex";
+      view?: "gui" | "terminal";
+      workspace_id?: string;
+    };
+    result: { pane_id: string; start_error?: string };
+  };
+  /** Read a pane's conversation and follow sequenced changes until unsubscribe. */
+  "agent_session.subscribe": {
+    params: PaneId;
+    result: {
+      info: ConversationInfo;
+      items: ConversationItem[];
+      approvals: ConversationApproval[];
+      seq: Integer;
+    };
+  };
+  /** Stop following this conversation. */
+  "agent_session.unsubscribe": { params: PaneId; result: Ok };
+  /** Submit a prompt to a live conversation. */
+  "agent_session.send": { params: PaneId & { text: string }; result: Ok };
+  /** Stop the current turn. */
+  "agent_session.interrupt": { params: PaneId; result: Ok };
+  /** Answer a pending question using one of the host's current options. */
+  "agent_session.approve": {
+    params: PaneId & { approval_id: string; option_id: string };
+    result: Ok;
+  };
   /** Return this bridge's VAPID public key for notification pairing. */
   "bridge.notifications_key": {
     params: Empty;

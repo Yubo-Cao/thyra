@@ -163,3 +163,19 @@ test("notification alerts, badge updates and typed actions share the wire contra
     params({ pane_id: "p", notification_id: "id", action: "always" }),
   ).toBe(false);
 });
+
+test("native callers launch configured hosts and follow their transcripts", () => {
+  const launch = componentValidator("LauncherLaunchParams");
+  expect(
+    launch({ agent: "claude", view: "gui", path: "~", workspace_id: "w" }),
+  ).toBe(true);
+  expect(launch({ agent: "other", path: "~" })).toBe(false);
+  expect(
+    componentValidator("AgentSessionSubscribeResult")({
+      info: { pane_id: "p", status: "idle", kind: "codex" },
+      items: [{ id: "1", type: "assistant", text: "Ready" }],
+      approvals: [],
+      seq: 1,
+    }),
+  ).toBe(true);
+});

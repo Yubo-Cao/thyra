@@ -17,6 +17,20 @@ export type BridgeCapability =
   | "terminal_stream_ansi";
 export type RpcParams<M extends RpcMethod> = Methods[M]["params"];
 export type RpcResult<M extends RpcMethod> = Methods[M]["result"];
+export type LauncherLaunchParams = RpcParams<"launcher.launch">;
+export type LauncherLaunchResult = RpcResult<"launcher.launch">;
+export type AgentSessionSubscribeParams = RpcParams<"agent_session.subscribe">;
+export type AgentSessionSubscribeResult = RpcResult<"agent_session.subscribe">;
+export type AgentSessionUnsubscribeParams =
+  RpcParams<"agent_session.unsubscribe">;
+export type AgentSessionUnsubscribeResult =
+  RpcResult<"agent_session.unsubscribe">;
+export type AgentSessionSendParams = RpcParams<"agent_session.send">;
+export type AgentSessionSendResult = RpcResult<"agent_session.send">;
+export type AgentSessionInterruptParams = RpcParams<"agent_session.interrupt">;
+export type AgentSessionInterruptResult = RpcResult<"agent_session.interrupt">;
+export type AgentSessionApproveParams = RpcParams<"agent_session.approve">;
+export type AgentSessionApproveResult = RpcResult<"agent_session.approve">;
 export type BridgeNotificationsKeyParams =
   RpcParams<"bridge.notifications_key">;
 export type BridgeNotificationsKeyResult =

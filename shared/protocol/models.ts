@@ -730,3 +730,29 @@ export interface ResolvedWorkspaceFile {
   candidate: string;
   path: string;
 }
+
+// Native transcript projection of the structured host stream in shared/agentSession.ts.
+// Extra item types and fields are allowed so newer hosts remain readable.
+export interface ConversationInfo {
+  pane_id: string;
+  kind: string;
+  status: string;
+  model?: string;
+  error?: string;
+}
+export interface ConversationItem {
+  id: string;
+  type: string;
+  text?: string;
+  title?: string;
+  status?: string;
+  output?: string;
+  command?: string;
+  entries?: { text: string; status: string }[];
+}
+export interface ConversationApproval {
+  id: string;
+  title: string;
+  detail?: string;
+  options: { id: string; label: string; kind: string }[];
+}

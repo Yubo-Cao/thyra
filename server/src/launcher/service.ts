@@ -1,3 +1,4 @@
+import type { LauncherLaunchResult } from "../../../shared/protocol/generated";
 import { dirname } from "node:path";
 import { agentSessionDefaultArgs } from "../agent-session/default-args";
 import { CONNECTION_CHANGED_DURING_REQUEST } from "../connections/protocol";
@@ -386,7 +387,24 @@ export function createLauncherService(args: {
         )
       : configured;
     const { workspaces, panes } = await topology();
-    const workspaceId = workspaceForFolder(path, workspaces, panes);
+    // Several workspaces can share a checkout. Never silently redirect an
+    // explicit launch if the user-selected workspace disappeared.
+    const target = params.workspace_id;
+    if (
+      target !== undefined &&
+      (typeof target !== "string" ||
+        !target ||
+        !workspaces.some(
+          (entry: unknown) =>
+            entry &&
+            typeof entry === "object" &&
+            "workspace_id" in entry &&
+            entry.workspace_id === target,
+        ))
+    ) {
+      throw new Error("Workspace is no longer available");
+    }
+    const workspaceId = target ?? workspaceForFolder(path, workspaces, panes);
     // Browser-local navigation must not move other clients; the initiating
     // browser selects the result itself.
     if (!isCurrent()) throw new Error(CONNECTION_CHANGED_DURING_REQUEST);
@@ -409,7 +427,7 @@ export function createLauncherService(args: {
       ...settings,
       history: recordLaunch(settings.history, path, now()),
     })).catch(() => undefined);
-    return {
+    const result = {
       ...created,
       path,
       agent,
@@ -418,7 +436,8 @@ export function createLauncherService(args: {
       pane_id: paneId,
       reused_workspace: workspaceId !== null,
       ...(startError ? { start_error: startError } : {}),
-    };
+    } satisfies LauncherLaunchResult;
+    return result;
   }
 
   /**

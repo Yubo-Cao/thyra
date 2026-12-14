@@ -1,4 +1,7 @@
 import type {
+  ConversationInfo,
+  ConversationItem,
+  ConversationApproval,
   CollaborationDisplayOwner,
   CollaborationFocus,
   CollaborationSnapshot,
@@ -11,6 +14,17 @@ import type {
 
 /** Known payloads inside HerdrEventMsg.data. Additional event names can arrive. */
 export interface Events {
+  "agent_session.event": {
+    pane_id: string;
+    seq: Integer;
+    type: string;
+    info?: ConversationInfo;
+    item?: ConversationItem;
+    items?: ConversationItem[];
+    id?: string;
+    text?: string;
+    approval?: ConversationApproval;
+  };
   "workspace.created": { workspace: Workspace };
   "workspace.updated": { workspace: Workspace };
   "workspace.renamed": { workspace_id: string; label: string };

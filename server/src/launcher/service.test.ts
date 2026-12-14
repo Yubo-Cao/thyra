@@ -519,3 +519,26 @@ describe("an agent session beside a pane", () => {
     expect(shellWord("~/x")).toBe("'~/x'");
   });
 });
+
+test("GUI launch targets the chosen workspace even when its shell changed folders", async () => {
+  const { service, calls } = harness({ agentHostCommand: "/opt/thyra" });
+  const params = {
+    workspace_id: "w1",
+    path: "~/notes",
+    agent: "codex",
+    view: "gui",
+  };
+  await service.call("launcher.launch", params);
+  expect(calls.find((c) => c.method === "tab.create")?.params).toEqual({
+    workspace_id: "w1",
+    cwd: HOME + "/notes",
+    focus: false,
+  });
+  expect(calls.find((c) => c.method === "pane.send_input")?.params.text).toBe(
+    "/opt/thyra agent codex",
+  );
+  await expect(
+    service.call("launcher.launch", { ...params, workspace_id: "gone" }),
+  ).rejects.toThrow("no longer available");
+  expect(calls.filter((c) => c.method.endsWith(".create"))).toHaveLength(1);
+});

@@ -8,6 +8,12 @@
   },
   "x-events": [
     {
+      "event": "agent_session.event",
+      "data": {
+        "$ref": "#/components/schemas/AgentSessionEventEvent"
+      }
+    },
+    {
       "event": "workspace.created",
       "data": {
         "$ref": "#/components/schemas/WorkspaceCreatedEvent"
@@ -195,6 +201,230 @@
     "$ref": "#/components/schemas/RpcFailure"
   },
   "methods": [
+    {
+      "name": "launcher.launch",
+      "description": "Start a configured agent in a folder, optionally targeting a specific open workspace.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "path",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "agent",
+          "schema": {
+            "type": "string",
+            "enum": ["claude", "codex"]
+          },
+          "required": true
+        },
+        {
+          "name": "view",
+          "schema": {
+            "type": "string",
+            "enum": ["gui", "terminal"]
+          },
+          "required": false
+        },
+        {
+          "name": "workspace_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/LauncherLaunchResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/LauncherLaunchParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "agent_session.subscribe",
+      "description": "Read a pane's conversation and follow sequenced changes until unsubscribe.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AgentSessionSubscribeResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/AgentSessionSubscribeParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "agent_session.unsubscribe",
+      "description": "Stop following this conversation.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AgentSessionUnsubscribeResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/AgentSessionUnsubscribeParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "agent_session.send",
+      "description": "Submit a prompt to a live conversation.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AgentSessionSendResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/AgentSessionSendParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "agent_session.interrupt",
+      "description": "Stop the current turn.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AgentSessionInterruptResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/AgentSessionInterruptParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "agent_session.approve",
+      "description": "Answer a pending question using one of the host's current options.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "approval_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "option_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AgentSessionApproveResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/AgentSessionApproveParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
     {
       "name": "bridge.notifications_key",
       "description": "Return this bridge's VAPID public key for notification pairing.",
@@ -4872,6 +5102,102 @@
         "required": ["candidate", "path"],
         "description": "The original candidate and the path of an existing file."
       },
+      "ConversationInfo": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "kind", "status"]
+      },
+      "ConversationItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              },
+              "required": ["text", "status"]
+            }
+          }
+        },
+        "required": ["id", "type"]
+      },
+      "ConversationApproval": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                }
+              },
+              "required": ["id", "label", "kind"]
+            }
+          }
+        },
+        "required": ["id", "title", "options"]
+      },
       "DeviceHints": {
         "type": "object",
         "properties": {
@@ -4925,6 +5251,42 @@
           "is_prunable",
           "is_linked_worktree"
         ]
+      },
+      "AgentSessionEventEvent": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "seq": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "type": {
+            "type": "string"
+          },
+          "info": {
+            "$ref": "#/components/schemas/ConversationInfo"
+          },
+          "item": {
+            "$ref": "#/components/schemas/ConversationItem"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversationItem"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "approval": {
+            "$ref": "#/components/schemas/ConversationApproval"
+          }
+        },
+        "required": ["pane_id", "seq", "type"]
       },
       "WorkspaceCreatedEvent": {
         "type": "object",
@@ -5293,6 +5655,152 @@
           }
         },
         "required": ["surface_codecs"]
+      },
+      "LauncherLaunchParams": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string",
+            "enum": ["claude", "codex"]
+          },
+          "view": {
+            "type": "string",
+            "enum": ["gui", "terminal"]
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": ["path", "agent"]
+      },
+      "LauncherLaunchResult": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "start_error": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "AgentSessionSubscribeParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "AgentSessionSubscribeResult": {
+        "type": "object",
+        "properties": {
+          "info": {
+            "$ref": "#/components/schemas/ConversationInfo"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversationItem"
+            }
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConversationApproval"
+            }
+          },
+          "seq": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["info", "items", "approvals", "seq"]
+      },
+      "AgentSessionUnsubscribeParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "AgentSessionUnsubscribeResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "AgentSessionSendParams": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "text"]
+      },
+      "AgentSessionSendResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "AgentSessionInterruptParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id"]
+      },
+      "AgentSessionInterruptResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "AgentSessionApproveParams": {
+        "type": "object",
+        "properties": {
+          "approval_id": {
+            "type": "string"
+          },
+          "option_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["approval_id", "option_id", "pane_id"]
+      },
+      "AgentSessionApproveResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
       },
       "BridgeNotificationsKeyParams": {
         "type": "object",
