@@ -223,6 +223,31 @@ struct ClosureTests {
         await viewer.verifyExit(reason: "stream_closed", closure: .streamEnded("stream_closed"))
     }
 
+    @Test func retryReplacesEndedStreamWhileAnotherSceneStillHoldsIt() async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        let connection = viewer.connection, peer = viewer.peer
+        let context = try await connection.context()
+        // A second window holds a live display but delays its close handler.
+        let slow = UUID()
+        try await connection.attach(viewer: slow, terminal: "t", pane: "a", size: .default,
+                                    context: context, refreshForNewViewer: false)
+        await connection.present(viewer: slow, terminal: "t", pane: "a", size: .default, in: context)
+        try await peer.end("stream_closed")
+        try await peer.list([stagePane()])
+        try await peer.detach("t")
+        try await peer.attach("t", pane: "a", display: .join)
+        // A late withdrawal cannot detach the replacement.
+        await connection.detach(viewer: slow, terminal: "t", context: context)
+        let (sizes, changes) = AsyncStream<TerminalSize>.makeStream()
+        await viewer.session.setFrameSizeHandler { changes.yield($0) }
+        let frame = ThyraRPC.ByteFrame(terminal_id: "t", width: 88, height: 33, full: true, bytes: "")
+        try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(frame)))
+        var iterator = sizes.makeAsyncIterator()
+        #expect(await iterator.next() == TerminalSize(columns: 88, rows: 33))
+        try await viewer.verifyRecovery(on: peer)
+    }
+
     @Test func attachErrorDoesNotRacePastConfirmation() async throws {
         let server = try LoopbackWebSocket { _ in true }
         defer { server.stop() }

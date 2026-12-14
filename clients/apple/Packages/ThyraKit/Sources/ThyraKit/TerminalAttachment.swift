@@ -4,11 +4,12 @@ import SessionKit
 extension ThyraConnection {
     final class SharedAttachment {
         var viewers: Set<UUID>
-        let display = PaneDisplay()
+        let display: PaneDisplay
         var ended = false
         var retiring: Task<Void, Never>?
         let attach: Task<Void, any Error>
-        init(viewer: UUID, attach: Task<Void, any Error>) {
+        init(viewer: UUID, display: PaneDisplay, attach: Task<Void, any Error>) {
+            self.display = display
             viewers = [viewer]
             self.attach = attach
         }
@@ -40,22 +41,31 @@ extension ThyraConnection {
             report(.init("display.attach", granted ? "controlled" : "follow", size: size), to: viewer)
             return true
         }
-        if let existing = attachments[terminal] {
+        while let existing = attachments[terminal], existing.retiring != nil || existing.ended {
             if let retiring = existing.retiring {
                 await retiring.value
-                return try await attach(viewer: viewer, terminal: terminal, pane: pane, size: size,
-                                        context: context, display: display, surface: surface, refreshForNewViewer: refreshForNewViewer)
+            } else {
+                // The close belongs to every viewer of this stream. Another
+                // scene can still be processing its push when we retry. Drain
+                // only this generation before opening the replacement.
+                for stale in existing.viewers where attachments[terminal] === existing {
+                    await detach(viewer: stale, terminal: terminal, context: context)
+                }
             }
+            try Task.checkCancellation()
+            guard try self.context() == context else { throw Failure.disconnected }
+        }
+        if let existing = attachments[terminal] {
             existing.viewers.insert(viewer)
             try await existing.attach.value
             // Other scenes keep receiving their stream. Gate this scene's first
             // base until a fresh take has established the new geometry.
-            guard attachments[terminal] === existing else { throw Failure.disconnected }
+            guard attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
             let state = existing.display
             var negotiated = false
             if intent == .take || (intent == .join && state.windows.isEmpty) {
                 let result = try await call(.terminalAttach, params, as: ThyraRPC.TerminalAttachResult.self, in: context)
-                guard result.ok, attachments[terminal] === existing else { throw Failure.disconnected }
+                guard result.ok, attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
                 negotiated = applyGrant(result, to: state)
                 if negotiated && intent == .take {
                     state.windows.removeAll { $0 == viewer }
@@ -64,22 +74,27 @@ extension ThyraConnection {
             }
             routeFrames(for: viewer, to: terminal)
             if refreshForNewViewer { try await acknowledge(.init(resyncTerminalID: terminal), in: context) }
+            guard attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
             return negotiated
         }
         routeFrames(for: viewer, to: terminal)
         let reply = try begin(.terminalAttach, params, in: context)
+        let state = PaneDisplay()
+        state.pane = pane
         let ready = Task {
             let result = try await reply.value(ThyraRPC.TerminalAttachResult.self)
-            guard result.ok, let current = attachments[terminal] else { throw Failure.unexpectedResponse }
-            _ = applyGrant(result, to: current.display)
+            guard result.ok, let current = attachments[terminal], current.display === state, !current.ended else {
+                throw Failure.unexpectedResponse
+            }
+            _ = applyGrant(result, to: state)
         }
-        let shared = SharedAttachment(viewer: viewer, attach: ready)
-        shared.display.pane = pane
+        let shared = SharedAttachment(viewer: viewer, display: state, attach: ready)
         attachments[terminal] = shared
         try await ready.value
         if intent != nil, let pane, attachments[terminal] === shared, !shared.ended {
             _ = try? await updatePresence(pane, in: context)
         }
+        guard attachments[terminal] === shared, !shared.ended else { throw Failure.disconnected }
         return shared.display.registered
     }
 
