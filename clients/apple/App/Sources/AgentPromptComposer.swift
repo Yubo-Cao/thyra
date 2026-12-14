@@ -17,7 +17,10 @@ struct AgentPromptComposer: View {
             let frame = tab.prompt.frame ?? CGRect(x: surface.minX, y: surface.maxY - 40, width: surface.width, height: 40)
             let inputRows = tab.prompt.box.map { $0.inputBottom - $0.inputTop + 1 } ?? 2
             let height = frame.height / CGFloat(inputRows)
-            let extra = height * CGFloat(max(0, lines - inputRows))
+            // Cursor can place its prompt on row zero in phone landscape.
+            // Grow only into available rows, then let UITextView scroll.
+            let above = max(0, frame.minY - surface.minY)
+            let extra = min(above, height * CGFloat(max(0, lines - inputRows)))
             let rect = CGRect(x: frame.minX, y: frame.minY - extra, width: frame.width, height: frame.height + extra)
             // Keep the first responder mounted while the keyboard guide
             // moves ahead of the terminal's next painted frame.
@@ -35,7 +38,9 @@ struct AgentPromptComposer: View {
                         Logger.log("composer.hide", session: tab.session.id, reason: tab.hideReason)
                     }
             }
-            let bottom = visible ? rect.minY : min(surface.maxY, frame.minY)
+            let bottom = min(surface.maxY, visible ? rect.minY : frame.minY)
+            let below = bottom - surface.minY < 48 && surface.maxY - frame.maxY >= 48
+            let space = max(0, below ? surface.maxY - frame.maxY : bottom - surface.minY)
             VStack(alignment: .trailing, spacing: 4) {
                 if tab.outbox.pendingCount > 0 { OutboxStrip(tab: tab) }
                 if visible {
@@ -44,7 +49,7 @@ struct AgentPromptComposer: View {
                             MarkdownView(tab.composerDraft, selectable: false).equatable()
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                         }
-                        .frame(maxHeight: min(176, max(0, bottom - 48)))
+                        .frame(maxHeight: min(176, max(0, space - 48)))
                         .background(.regularMaterial, in: .rect(cornerRadius: 16))
                         .accessibilityIdentifier("composer.preview")
                     }
@@ -72,9 +77,9 @@ struct AgentPromptComposer: View {
                         .accessibilityIdentifier("composer.open")
                 }
             }
-            .padding(.horizontal, 8).padding(.bottom, 4)
-            .frame(width: surface.width, height: max(0, bottom - surface.minY), alignment: .bottomTrailing)
-            .offset(x: surface.minX, y: surface.minY)
+            .padding(.horizontal, 8).padding(below ? .top : .bottom, 4)
+            .frame(width: surface.width, height: space, alignment: below ? .topTrailing : .bottomTrailing)
+            .offset(x: surface.minX, y: below ? frame.maxY : surface.minY)
         }
         .clipped()
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
