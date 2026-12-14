@@ -197,7 +197,12 @@ export function createLegacyConnectionRuntime(args: {
   };
   const presenceFocus = createPresenceFocusTracker();
   // Which device sizes each pane; announced at once like focus changes.
+  const graceMs = Number(process.env.THYRA_DISPLAY_GRACE_MS);
   const displayOwnership = createDisplayOwnership({
+    graceMs:
+      Number.isSafeInteger(graceMs) && graceMs >= 0 && graceMs <= 2_147_483_647
+        ? graceMs
+        : undefined,
     onChange: (owners) =>
       !disposed &&
       args.onEvent(
@@ -212,7 +217,6 @@ export function createLegacyConnectionRuntime(args: {
     ...presenceFocus,
     forget(participantId: unknown) {
       presenceFocus.forget(participantId);
-      displayOwnership.forgetParticipant(participantId);
     },
     annotate<T>(snapshot: T): T {
       return displayOwnership.annotate(presenceFocus.annotate(snapshot));
@@ -254,7 +258,6 @@ export function createLegacyConnectionRuntime(args: {
       ),
     onSnapshot: (snapshot) => {
       claims.observeSnapshot(snapshot);
-      displayOwnership.observeParticipants(snapshot);
       collaborationForward.push({
         event: "collaboration.updated",
         data: { type: "collaboration_updated", snapshot },
@@ -542,7 +545,6 @@ export function createLegacyConnectionRuntime(args: {
       const snapshot = (event as { data?: { snapshot?: unknown } }).data
         ?.snapshot;
       claims.observeSnapshot(snapshot);
-      displayOwnership.observeParticipants(snapshot);
       collaborationForward.push(event);
       return;
     }

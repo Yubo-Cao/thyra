@@ -51,10 +51,9 @@ public actor ThyraConnection {
     }
 
     private struct Subscriber {
-        let frames: Bool
+        var frames: Bool
         let report: @Sendable (ThyraDiagnostic) -> Void
         var terminal: String?
-        var parkedGrid: (Context, TerminalSize)?
         let continuation: AsyncStream<Update>.Continuation
     }
     // Decode the envelope and hot frame variants in one JSON pass. Trial
@@ -185,6 +184,16 @@ public actor ThyraConnection {
         retryTask?.cancel()
     }
 
+    static func deviceCookie(origin: URL, cookie: String?, defaults: UserDefaults = .standard) -> String {
+        if let cookie, cookie.split(separator: ";").contains(where: {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("thyra_device=")
+        }) { return cookie }
+        let key = "thyra.device." + origin.absoluteString
+        let device = defaults.string(forKey: key).flatMap(UUID.init(uuidString:)) ?? UUID()
+        defaults.set(device.uuidString, forKey: key)
+        return [cookie, "thyra_device=" + device.uuidString].compactMap { $0 }.joined(separator: "; ")
+    }
+
     static func upgrade(origin: URL, cookie: String?, nonce: String) throws -> URLRequest {
         guard var url = URLComponents(url: origin, resolvingAgainstBaseURL: false),
               let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -229,21 +238,9 @@ public actor ThyraConnection {
         subscribers[viewer]?.report(diagnostic)
     }
 
-    func routeFrames(for id: UUID, to terminal: String) {
-        if subscribers[id]?.terminal != terminal { subscribers[id]?.parkedGrid = nil }
+    func routeFrames(for id: UUID, to terminal: String?) {
+        subscribers[id]?.frames = terminal != nil
         subscribers[id]?.terminal = terminal
-    }
-
-    // A quiet stream may not replay a frame before focus completes. Only
-    // trust a grid from this same viewer, terminal and runtime until it does.
-    func rememberGrid(_ size: TerminalSize?, for id: UUID, in scope: Context) {
-        subscribers[id]?.parkedGrid = size.map { (scope, $0) }
-    }
-
-    func parkedGrid(for id: UUID, terminal: String, in scope: Context) -> TerminalSize? {
-        guard let subscriber = subscribers[id], subscriber.terminal == terminal,
-              let (previous, size) = subscriber.parkedGrid, previous == scope else { return nil }
-        return size
     }
 
     func unsubscribe(_ id: UUID) {
@@ -278,7 +275,10 @@ public actor ThyraConnection {
     private func open(_ token: UUID, refresh: Bool = false) async throws -> (URLSessionWebSocketTask, ThyraRPC.BridgeHello) {
         let (origin, cookie, renewable) = try await endpoint(refresh)
         guard token == epoch else { throw Failure.disconnected }
-        let request = try Self.upgrade(origin: origin, cookie: cookie, nonce: nonce)
+        // The ephemeral WebSocket transport has no cookie jar. Persist only
+        // the non-authentication device identifier, separately for each origin.
+        let device = Self.deviceCookie(origin: origin, cookie: cookie)
+        let request = try Self.upgrade(origin: origin, cookie: device, nonce: nonce)
         let socket = session.webSocketTask(with: request)
         socket.maximumMessageSize = 32 * 1024 * 1024
         self.socket = socket

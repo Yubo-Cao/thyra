@@ -2894,6 +2894,13 @@ public enum ThyraRPC {
         }
     }
 
+    public struct TerminalAttachParamsDisplay: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `take` = Self(rawValue: "take")
+        public static let `join` = Self(rawValue: "join")
+    }
+
     public struct TerminalAttachParams: Codable, Sendable {
         public let `terminal_id`: String
         public let `pane_id`: String?
@@ -2902,6 +2909,7 @@ public enum ThyraRPC {
         public let `surface_cols`: Int?
         public let `surface_rows`: Int?
         public let `preserve_size`: Bool?
+        public let `display`: TerminalAttachParamsDisplay?
         public let `follow`: Bool?
         public let `host_theme`: HostTheme?
         public let `frame_delta`: Bool?
@@ -2909,7 +2917,7 @@ public enum ThyraRPC {
         public let `prepare_mic`: Bool?
         public let `encoding`: StreamEncoding?
         public let `min_frame_interval_ms`: Int?
-        public init(`terminal_id`: String, `pane_id`: String? = nil, `cols`: Int? = nil, `rows`: Int? = nil, `surface_cols`: Int? = nil, `surface_rows`: Int? = nil, `preserve_size`: Bool? = nil, `follow`: Bool? = nil, `host_theme`: HostTheme? = nil, `frame_delta`: Bool? = nil, `resume_seq`: Int? = nil, `prepare_mic`: Bool? = nil, `encoding`: StreamEncoding? = nil, `min_frame_interval_ms`: Int? = nil) {
+        public init(`terminal_id`: String, `pane_id`: String? = nil, `cols`: Int? = nil, `rows`: Int? = nil, `surface_cols`: Int? = nil, `surface_rows`: Int? = nil, `preserve_size`: Bool? = nil, `display`: TerminalAttachParamsDisplay? = nil, `follow`: Bool? = nil, `host_theme`: HostTheme? = nil, `frame_delta`: Bool? = nil, `resume_seq`: Int? = nil, `prepare_mic`: Bool? = nil, `encoding`: StreamEncoding? = nil, `min_frame_interval_ms`: Int? = nil) {
             self.`terminal_id` = `terminal_id`
             self.`pane_id` = `pane_id`
             self.`cols` = `cols`
@@ -2917,6 +2925,7 @@ public enum ThyraRPC {
             self.`surface_cols` = `surface_cols`
             self.`surface_rows` = `surface_rows`
             self.`preserve_size` = `preserve_size`
+            self.`display` = `display`
             self.`follow` = `follow`
             self.`host_theme` = `host_theme`
             self.`frame_delta` = `frame_delta`
@@ -2930,14 +2939,17 @@ public enum ThyraRPC {
     public struct TerminalAttachResult: Codable, Sendable {
         public let `ok`: Bool
         public let `endpoint`: EndpointWelcome?
-        public init(`ok`: Bool, `endpoint`: EndpointWelcome?) {
+        public let `controls_display`: Bool?
+        public init(`ok`: Bool, `endpoint`: EndpointWelcome?, `controls_display`: Bool? = nil) {
             self.`ok` = `ok`
             self.`endpoint` = `endpoint`
+            self.`controls_display` = `controls_display`
         }
         public func encode(to encoder: any Encoder) throws {
             var values = encoder.container(keyedBy: CodingKeys.self)
             try values.encode(self.`ok`, forKey: .`ok`)
             try values.encode(self.`endpoint`, forKey: .`endpoint`)
+            try values.encodeIfPresent(self.`controls_display`, forKey: .`controls_display`)
         }
     }
 

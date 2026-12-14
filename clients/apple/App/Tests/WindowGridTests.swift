@@ -6,7 +6,7 @@ import TerminalKit
 @testable import ThyraKit
 
 final class WindowGridTests: XCTestCase {
-    @MainActor func testSceneHandsBackDisplay() async throws {
+    @MainActor func testSceneKeepsDisplayUntilView() async throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
@@ -63,11 +63,11 @@ final class WindowGridTests: XCTestCase {
             tab.chooseMode(.control)
             try await waitForOwnership(true)
             model.foreground(false)
-            try await waitForOwnership(false)
+            try await waitForOwnership(true)
             model.foreground(true)
             try await waitForOwnership(true)
             model.open(.localShell)
-            try await waitForOwnership(false)
+            try await waitForOwnership(true)
             model.select(tab.id)
             try await waitForOwnership(true)
             let screen = try XCTUnwrap(tab.controller as? TerminalViewController)
@@ -101,7 +101,6 @@ final class WindowGridTests: XCTestCase {
             }
             XCTAssertTrue(transient.controller === screen)
             XCTAssertTrue(screen.hasKeyboardFocus)
-            XCTAssertTrue(transient.awaitingControl)
             model.select(tab.id)
             try await Task.sleep(for: .milliseconds(450))
             XCTAssertTrue(tab.controller === screen)
@@ -114,7 +113,7 @@ final class WindowGridTests: XCTestCase {
             screen.view.endEditing(true)
             model.close(transient.id)
             model.close(tab.id)
-            try await waitForOwnership(false)
+            try await waitForOwnership(true)
         } catch {
             try? await tree.closeWorkspace(workspace.id)
             XCTFail("Window handoff failed with \(error)")

@@ -744,9 +744,10 @@ describe("EndpointTerminalSession", () => {
         // Boot correction + the attach resize + at most one rounding
         // follow-up; never an iterative chase.
         expect(resizes.length).toBeLessThanOrEqual(3);
-        const refreshed = waitForSize(81, 25);
+        const count = resizes.length;
         session.resize(81, 25);
-        await refreshed;
+        await session.focus(() => true);
+        expect(resizes).toHaveLength(count);
       } finally {
         session.close();
       }
@@ -4045,10 +4046,10 @@ describe("scroll dispatch reconciliation", () => {
       session.scroll("up", 3);
       await session.focus(() => true);
       session.scroll("up", 2);
-      session.resize(8, 3);
+      session.resize(9, 3);
       await session.focus(() => true);
       expect(requests).toEqual([3]);
-      expect(resizes).toEqual([[10, 5]]);
+      expect(resizes).toEqual([[11, 5]]);
       session.input(Buffer.from("x"));
       await session.focus(() => true);
       expect(inputs).toEqual(["w1:p1"]);
@@ -4947,7 +4948,7 @@ describe("read-only terminal links", () => {
         expect((await session.resolveLink(tokens.at(-1)!, 1, 4)).url).toBe(
           "https://example.com/a",
         );
-        session.resize(24, 4);
+        session.resize(25, 4);
         await expect(session.resolveLink(tokens.at(-1)!, 1, 4)).rejects.toThrow(
           "frame changed",
         );

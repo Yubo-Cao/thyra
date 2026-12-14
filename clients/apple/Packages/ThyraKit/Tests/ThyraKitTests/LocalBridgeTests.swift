@@ -79,7 +79,7 @@ import Testing
 
 extension LocalBridgeTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"] != nil))
-    @MainActor func handsGridBackToDesktop() async throws {
+    @MainActor func keepsGridUntilDesktopActivity() async throws {
         let port = try #require(ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init))
         let origin = try #require(URL(string: "http://127.0.0.1:\(port)"))
         let source = TestServerSource(profile: .init(name: "Loopback", origin: origin))
@@ -106,26 +106,28 @@ extension LocalBridgeTests {
             try await Self.waitForFrame(frames, width: 96, following: true)
             await session.resize(.init(columns: 73, rows: 26))
             try await Self.waitForFrame(frames, width: 73, following: true)
-            // A second scene shares the socket. Its departure must restore
-            // the first scene's size without giving the pane to the desktop.
+            // The second scene shares the socket. Closing it must leave the
+            // grid alone until the first scene is actively used again.
             let second = try ThyraSession(descriptor: session.descriptor, connection: tablet)
             await second.setActive(true)
             try await second.start(size: .init(columns: 88, rows: 32))
             try await Self.waitForFrame(frames, width: 88, following: true)
             await session.resize(.init(columns: 74, rows: 28))
             await second.close()
+            #expect(await tablet.lastDisplayWidth(pane.id) == 88)
+            await session.focus()
             try await Self.waitForFrame(frames, width: 74, following: true)
             await session.send(Data(" ".utf8))
             await session.setActive(false)
             let reply = try await desktop.call(.terminalResize, ThyraRPC.TerminalResizeParams(
                 cols: 240, rows: 62, terminal_id: pane.id), as: ThyraRPC.TerminalResizeResult.self, in: scope)
-            #expect(reply.skipped != true)
-            try await Self.waitForFrame(frames, width: 240, following: false)
+            #expect(reply.skipped == true)
             // Run the desktop viewport through the same client state machine
             // so it has to refit on handoff without a manual focus or resize.
             let other = try ThyraSession(descriptor: session.descriptor, connection: desktop)
             await other.setActive(true)
             try await other.start(size: .init(columns: 240, rows: 62))
+            try await Self.waitForFrame(frames, width: 240, following: false)
             let snapshot = try await desktop.call(.collaborationList, ThyraRPC.CollaborationListParams(),
                 as: ThyraRPC.CollaborationListResult.self, in: scope)
             let owner = try #require(snapshot.snapshot.display_owners?.first { $0.pane_id == pane.paneID })
@@ -169,5 +171,12 @@ extension LocalBridgeTests {
             defer { group.cancelAll() }
             try await group.next()
         }
+    }
+}
+
+
+private extension ThyraConnection {
+    func lastDisplayWidth(_ terminal: String) -> Int? {
+        attachments[terminal]?.display.lastSize?.columns
     }
 }

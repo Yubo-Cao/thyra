@@ -34,7 +34,7 @@ struct SessionTests {
                     let peer = try await server.accept()
                     defer { peer.close() }
                     let hello = ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
-                        capabilities: .init(terminal_input_pipeline: pipeline, terminal_frame_ack_notify: true, terminal_stream_ansi: index == 0))
+                        participant_id: "phone", capabilities: .init(terminal_input_pipeline: pipeline, terminal_frame_ack_notify: true, terminal_stream_ansi: index == 0))
                     try await peer.send(hello)
                     var held: ThyraRPC.RpcRequest?
                     var operations: [String] = []
@@ -55,13 +55,18 @@ struct SessionTests {
                         case .terminalAttach:
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
                             #expect(params.terminal_id == "term" && params.pane_id == "pane")
+                            #expect(params.display == (index == 0 ? .take : .join))
+                            #expect(params.cols == (index == 0 ? 80 : 120))
                             #expect(params.encoding == (index == 0 ? .ansi : nil))
                             let frame: ThyraRPC.WireFrame = index == 0
                                 ? .byteFrame(.init(terminal_id: "term", width: 3, height: 1, full: true,
                                                    history: .init(revision: 1, top: 8, total: 9, cols: 3, rows: 1), bytes: "dmUx", frame_seq: 4))
                                 : .rowFrame(.init(rows: ["ve2"], tail: "", terminal_id: "term", width: 3, height: 1, full: true, frame_seq: 1))
                             try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: frame))
-                            try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil))
+                            try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: true))
+                        case .collaborationUpdate:
+                            try await peer.reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                                participants: [], pane_claims: [], display_owners: [], lease_ttl_ms: 45000)))
                         case .terminalFocus:
                             try await peer.reply(rpc, result: ThyraRPC.TerminalFocusResult(ok: true))
                         case .terminalInput:
@@ -86,7 +91,7 @@ struct SessionTests {
                             sizes.append(try #require(size.cols))
                             try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true))
                         case .terminalScroll:
-                            #expect(sizes == [80, 120])
+                            #expect(sizes == [120])
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalScrollParams.self)
                             if params.source == .wheel {
                                 #expect(params.direction == .down && params.lines == 2)
@@ -100,6 +105,7 @@ struct SessionTests {
                         case .collaborationRelease:
                             try await peer.reply(rpc, result: ThyraRPC.CollaborationReleaseResult(released: true))
                         case .terminalDetach:
+                            #expect(sizes.isEmpty)
                             try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
                             return
                         default: throw ThyraClient.Failure.unexpectedResponse
@@ -111,7 +117,8 @@ struct SessionTests {
             group.addTask {
                 await session.setActive(true)
                 try await session.start(size: .default)
-                #expect(cookie.withLock { $0 } == "sid=test")
+                let originalCookie = try #require(cookie.withLock { $0 })
+                #expect(originalCookie.hasPrefix("sid=test; thyra_device="))
                 await session.send(Data("abc".utf8))
                 await session.send(key: .init(key: "/", code: "Slash", modifiers: .control))
                 var recovered = false, first = false, sawStatus = false, onlineAgain = false, disconnected = false
@@ -138,6 +145,7 @@ struct SessionTests {
                     if recovered && onlineAgain { break }
                 }
                 #expect(first && recovered && sawStatus && gotPosition)
+                #expect(cookie.withLock { $0 } == originalCookie)
                 await session.close()
                 let events = diagnostics.withLock { $0 }
                 let loss = try #require(events.first { String(describing: $0.name) == "session.reconnecting" })

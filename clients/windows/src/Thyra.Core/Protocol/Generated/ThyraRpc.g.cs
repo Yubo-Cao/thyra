@@ -3367,6 +3367,10 @@ public sealed record TerminalAttachParams
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? PreserveSize { get; init; }
 
+    [JsonPropertyName("display")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Display { get; init; }
+
     [JsonPropertyName("follow")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Follow { get; init; }
@@ -3403,6 +3407,10 @@ public sealed record TerminalAttachResult
 
     [JsonPropertyName("endpoint")]
     public required EndpointWelcome? Endpoint { get; init; }
+
+    [JsonPropertyName("controls_display")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ControlsDisplay { get; init; }
 }
 
 public sealed record TerminalRemoteMicParams

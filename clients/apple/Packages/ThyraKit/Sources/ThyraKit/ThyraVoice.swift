@@ -20,6 +20,7 @@ public struct ThyraVoice: Sendable {
     typealias Status = ThyraRPC.RemoteMicStatus
     var bridge: (ThyraConnection, ThyraConnection.Context)?
     var multiplex = false
+    var onRecord: (@Sendable () async -> Void)?
     private(set) var trace: @Sendable (StaticString) -> Void = { _ in }
 
     public func tracing(_ handler: @escaping @Sendable (StaticString) -> Void) -> Self {
@@ -70,6 +71,7 @@ public struct ThyraVoice: Sendable {
         if mode == .dictate, status?.available != true || status?.dictation != true {
             let provider: Status = try await response(request("/api/voice/status"))
             guard provider.available else { throw VoiceError("Server transcription is unavailable. Try keyboard dictation.") }
+            await onRecord?()
             return try await upload(capture)
         }
         guard status?.available == true else { throw VoiceError(status?.reason ?? "Host microphone unavailable.") }
@@ -144,6 +146,7 @@ public struct ThyraVoice: Sendable {
     public func stream(_ mode: Mode, stop: AsyncStream<Void>? = nil,
                        source: @escaping @MainActor @Sendable () async throws -> Samples,
                        drained: @escaping @MainActor @Sendable () async throws -> Void) async throws -> String? {
+        await onRecord?()
         trace("mic.open")
         let channel: MicChannel
         if multiplex, let (client, scope) = bridge {

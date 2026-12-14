@@ -1,6 +1,6 @@
 import type { CollaborationDisplayOwner } from "../../../shared/protocol/generated";
 
-/** A participant identifies one page. Only pins belong to the device. */
+/** A participant identifies one page. A disconnected owner can return on the same device. */
 export type SocketIdentity = {
   participantId: string;
   /** Private device key; never sent to browsers. */
@@ -21,6 +21,7 @@ type Pane = {
   owner: Candidate;
   pinned: boolean;
   since: number;
+  expiry?: ReturnType<typeof setTimeout>;
 };
 
 const MAX_PANE_ID_LENGTH = 256;
@@ -37,10 +38,12 @@ export function validDisplayPaneId(value: unknown): string | null {
 export function createDisplayOwnership(
   options: {
     now?: () => number;
+    graceMs?: number;
     onChange?: (owners: DisplayOwner[]) => void;
   } = {},
 ) {
   const now = () => options.now?.() ?? Date.now();
+  const graceMs = options.graceMs ?? 600_000;
   let claimOrder = 0;
   const panes = new Map<string, Pane>();
   const listeners = new Set<(paneId: string) => void>();
@@ -63,52 +66,52 @@ export function createDisplayOwnership(
     for (const listener of listeners) listener(id);
   }
 
+  function remove(id: string) {
+    clearTimeout(panes.get(id)?.expiry);
+    if (panes.delete(id)) changed(id);
+  }
+
   function claim(
     id: string,
     who: Controller,
     pinned: boolean,
     mode: "explicit" | "automatic" | "join" = "explicit",
-  ): DisplayOwner {
+  ): DisplayOwner | null {
     const current = panes.get(id);
-    let controllers = current?.controllers ?? new Map<string, Candidate>();
     const key = who.participantId;
-    // Passive reconnects and handoffs must not reorder sibling split panes.
-    const candidate = {
-      ...who,
-      order:
-        mode === "join" ? (controllers.get(key)?.order ?? 0) : ++claimOrder,
-    };
-    if (mode !== "join") controllers.delete(key);
-    // Restoring a transport is not activity. Keep an existing rank, or
-    // place a newly observed passive attachment behind all active pages.
-    if (mode === "join" && current && !controllers.has(key)) {
-      controllers = new Map([[key, candidate], ...controllers]);
-      current.controllers = controllers;
-    } else controllers.set(key, candidate);
+    const same = current?.owner.participantId === key;
+    if (mode === "join") {
+      // Resuming an existing controller is never a new activity or a
+      // fallback claim on an empty pane, even after the grace deadline.
+      if (!current) return null;
+      if (
+        !same &&
+        (current.owner.socket || current.owner.deviceKey !== who.deviceKey)
+      )
+        return publicOwner(id, current);
+    }
     if (current && mode !== "explicit") {
       if (current.pinned && current.owner.deviceKey !== who.deviceKey)
-        return publicOwner(id, current);
-      if (
-        mode === "join" &&
-        controllers.has(current.owner.participantId) &&
-        current.owner.participantId !== key
-      )
         return publicOwner(id, current);
       pinned = current.pinned;
     }
     if (!current && panes.size >= MAX_OWNERS) {
       const oldest = panes.keys().next().value;
-      if (oldest !== undefined) {
-        panes.delete(oldest);
-        changed(oldest);
-      }
+      if (oldest !== undefined) remove(oldest);
     }
-    const same = current?.owner.participantId === key;
-    const pane = {
+    clearTimeout(current?.expiry);
+    const controllers = current?.controllers ?? new Map<string, Candidate>();
+    const candidate = {
+      ...who,
+      order: mode === "join" && current ? current.owner.order : ++claimOrder,
+    };
+    controllers.delete(key);
+    controllers.set(key, candidate);
+    const pane: Pane = {
       controllers,
       owner: candidate,
       pinned,
-      since: same ? current.since : now(),
+      since: current && (same || mode === "join") ? current.since : now(),
     };
     panes.set(id, pane);
     if (
@@ -120,43 +123,23 @@ export function createDisplayOwnership(
     return publicOwner(id, pane);
   }
 
-  // Remove all expired candidates before picking a successor. A pin can
-  // remain dormant when its last page leaves, without retaining the socket.
-  function withdraw(
-    id: string,
-    pane: Pane,
-    leaving: (who: Controller) => boolean,
-    unpin = false,
-  ) {
-    for (const [key, candidate] of pane.controllers)
-      if (leaving(candidate)) pane.controllers.delete(key);
-    if (!leaving(pane.owner)) return false;
-    const pinned = pane.pinned && !unpin;
-    const next = Array.from(pane.controllers.values())
-      .reverse()
-      .find(
-        (candidate) =>
-          (!pinned || candidate.deviceKey === pane.owner.deviceKey) &&
-          candidate.canInherit?.() !== false,
-      );
-    if (next) {
-      pane.owner = next;
-      pane.pinned = pinned;
-      pane.since = now();
-    } else if (pinned) {
-      pane.owner = {
-        participantId: pane.owner.participantId,
-        deviceKey: pane.owner.deviceKey,
-        order: pane.owner.order,
-      };
-      return false;
-    } else panes.delete(id);
-    changed(id);
-    return true;
-  }
-
-  function forget(leaving: (who: Controller) => boolean) {
-    for (const [id, pane] of panes) withdraw(id, pane, leaving);
+  // Only an explicit View can promote a previously active, still attached
+  // controller. Losing a transport drops all socket references immediately.
+  function disconnect(leaving: (who: Controller) => boolean) {
+    for (const [id, pane] of panes) {
+      for (const [key, candidate] of pane.controllers) {
+        if (!leaving(candidate)) continue;
+        pane.controllers.delete(key);
+        if (pane.owner !== candidate) continue;
+        const { participantId, deviceKey, order } = candidate;
+        pane.owner = { participantId, deviceKey, order };
+        if (pane.pinned) continue;
+        pane.expiry = setTimeout(() => {
+          if (panes.get(id) === pane) remove(id);
+        }, graceMs);
+        pane.expiry.unref?.();
+      }
+    }
   }
 
   function permits(
@@ -182,9 +165,7 @@ export function createDisplayOwnership(
       return pane ? publicOwner(id, pane) : null;
     },
     list,
-    forgetPane(id: string) {
-      if (panes.delete(id)) changed(id);
-    },
+    forgetPane: remove,
     subscribe(listener: (paneId: string) => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -194,34 +175,29 @@ export function createDisplayOwnership(
     /** A follower must withdraw too, or a later release would promote it. */
     release(id: string, who: Controller, automatic = false): boolean {
       const pane = panes.get(id);
-      if (!pane) return false;
-      return withdraw(
-        id,
-        pane,
-        (candidate) =>
-          candidate.participantId === who.participantId &&
-          (!who.socket || !candidate.socket || who.socket === candidate.socket),
-        !automatic,
-      );
+      if (!pane || automatic) return false;
+      const candidate = pane.controllers.get(who.participantId);
+      if (
+        !candidate ||
+        (who.socket && candidate.socket && who.socket !== candidate.socket)
+      )
+        return false;
+      pane.controllers.delete(who.participantId);
+      if (candidate !== pane.owner) return false;
+      const next = Array.from(pane.controllers.values())
+        .reverse()
+        .find((other) => other.canInherit?.() !== false);
+      if (!next) remove(id);
+      else {
+        pane.owner = next;
+        pane.pinned = false;
+        pane.since = now();
+        changed(id);
+      }
+      return true;
     },
     forgetSocket(socket: object) {
-      forget((who) => who.socket === socket);
-    },
-    forgetParticipant(participantId: unknown) {
-      if (typeof participantId === "string")
-        forget((who) => who.participantId === participantId);
-    },
-    observeParticipants(snapshot: unknown) {
-      const participants = (snapshot as { participants?: unknown } | null)
-        ?.participants;
-      if (!Array.isArray(participants) || panes.size === 0) return;
-      const present = new Set<string>();
-      for (const participant of participants) {
-        const id = (participant as { participant_id?: unknown } | null)
-          ?.participant_id;
-        if (typeof id === "string") present.add(id);
-      }
-      forget((who) => !present.has(who.participantId));
+      disconnect((who) => who.socket === socket);
     },
     annotate<T>(snapshot: T): T {
       if (
@@ -233,6 +209,7 @@ export function createDisplayOwnership(
       return { ...snapshot, display_owners: list() } as T;
     },
     clear() {
+      for (const pane of panes.values()) clearTimeout(pane.expiry);
       panes.clear();
     },
   };

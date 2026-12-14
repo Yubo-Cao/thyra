@@ -31,9 +31,11 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
   enabled bracketed paste.
 - The view measures its local `TerminalSize` independently of the remote frame. A Thyra pane opens in
-  Control by default. Show the preserve-size stream immediately and wait 300 ms before taking control.
-  A quick return to the previous owner cancels its pending handoff. Only the owner sends resizes,
-  and only when the reported grid differs. A server handoff reapplies the latest measured size.
+  Control by default. Warm the transport before layout, then attach with the measured grid and a
+  fresh-open take or a passive join. See [display ownership](../../../docs/ARCHITECTURE.md#display-owner-and-input-owner).
+  A parked renderer needs an independent base when rebound. Only the owner forwards grid changes.
+  On iPhone the keyboard guide keeps the cursor visible locally. Commit one grid after the software
+  keyboard settles and ignore accessory-only changes and hardware keyboard notifications.
 - Each window keeps one SwiftTerm grid for server panes. Changing panes keeps the same text input and
   accessory bar. Each pane retains its ordered session reader. A new binding waits for an independent
   repaint before accepting deltas. SSH and local sessions retain their own engines and scrollback.
@@ -42,13 +44,13 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   the theme with the socket and Herdr answers color queries for the foreground viewer.
 - View keeps a preserve-size attachment and permits typing. Pan and pinch operate on the remote grid.
   Set the default in Settings or change an open pane from Session Actions or its tab menu. Switching to
-  View, closing the tab or backgrounding the scene releases its display.
+  View explicitly releases the display. Switching tabs or backgrounding parks the stream.
 - Drag vertically to pan a shared pane. At either edge, the same drag sends a wheel at the touched cell.
   A two-finger vertical drag goes directly to history. Pinch adjusts the font. History motion is presented
   in device pixels between whole-row repaints and reconciled with the position after each frame. Applications
   that report mouse input draw their own scrolling regions. Trackpad events keep system momentum.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs. With focus,
-  a tap can also send a mouse click. Recording and transcript delivery preserve the pane display.
+  a tap can also send a mouse click. Starting a recording in Control takes the display. Microphone warmup and late transcript delivery leave it alone.
 
 ## Extension points
 

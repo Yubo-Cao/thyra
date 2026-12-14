@@ -61,16 +61,15 @@ final class OpenTerminal: Identifiable {
     var voiceAgent: String?
     var agent: String?
     @ObservationIgnored var binding: PaneBinding?
-    @ObservationIgnored private var settle: Task<Void, Never>?
     private(set) var awaitingControl = false
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
-         recorder: PaneRecorder = PaneRecorder()) {
+         recorder: PaneRecorder = PaneRecorder(), restored: Bool = false) {
         self.recorder = recorder
         self.paneMode = paneMode
         self.id = id
-        session = WindowSession(backend)
+        session = WindowSession(backend, restored: restored)
         title = backend.descriptor.title
         // The local shell has no connection handshake or ready status event.
         status = backend.descriptor.kind == .local ? nil : "Connecting"
@@ -98,7 +97,7 @@ final class OpenTerminal: Identifiable {
     func present(_ visible: Bool, from host: UUID) {
         guard session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
         presenter = visible ? host : nil
-        applyPresentation(debounce: visible && paneMode == .control && !controlsPane)
+        applyPresentation()
     }
 
     func pausePendingClaim() {
@@ -111,38 +110,27 @@ final class OpenTerminal: Identifiable {
 
     func chooseMode(_ mode: ThyraSession.DisplayMode) {
         if mode == paneMode {
-            if mode == .control { focusPane() }
+            if mode == .control { focusPane(explicit: true) }
             return
         }
         paneMode = mode
         applyPresentation()
     }
 
-    func focusPane() {
+    func focusPane(explicit: Bool = false) {
         guard presenter != nil, paneMode == .control, !controlsPane, let pane = session.backend as? ThyraSession else { return }
-        Task { await pane.focus() }
+        Task { await pane.focus(explicit: explicit) }
     }
 
-    private func applyPresentation(debounce: Bool = false) {
-        settle?.cancel()
-        awaitingControl = debounce
+    private func applyPresentation() {
         let visible = presenter != nil
         if !visible || paneMode == .view { controlsPane = false }
+        awaitingControl = visible && paneMode == .control && !controlsPane
         presentationRevision += 1
         let revision = presentationRevision
-        // Attach immediately as a viewer. Only the final selection should
-        // enter the server's display ordering or request terminal focus.
-        Task { [session, paneMode] in
-            await session.present(visible, mode: debounce ? .view : paneMode, revision: revision)
-        }
-        guard debounce else { return }
-        settle = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            guard let self, presentationRevision == revision else { return }
-            presentationRevision += 1
-            let claim = presentationRevision
-            await session.present(true, mode: .control, revision: claim)
-            if presentationRevision == claim { awaitingControl = false }
+        Task { [weak self, session, paneMode] in
+            await session.present(visible, mode: paneMode, revision: revision)
+            if self?.presentationRevision == revision { self?.awaitingControl = false }
         }
     }
 
@@ -179,29 +167,34 @@ actor WindowSession: TerminalSession {
     private var presented = false
     private var mode = ThyraSession.DisplayMode.control
     private var presentationRevision = 0
-    init(_ backend: any TerminalSession) { self.backend = backend }
-    /// A preserve-size viewer can receive its initial paint while UIKit
-    /// constructs the surface. The event stream buffers it until mounted.
-    func prepareViewer() {
+    private let restored: Bool
+    init(_ backend: any TerminalSession, restored: Bool = false) {
+        self.backend = backend
+        self.restored = restored
+    }
+    func prepareViewer() async {
         guard startup == nil, !closed else { return }
-        startup = Task { try await Logger.start(backend, size: .default) }
+        if let pane = backend as? ThyraSession { await pane.prepareViewer() }
+        else { startup = Task { try await Logger.start(backend, size: .default) } }
     }
 
     func start(size: TerminalSize) async throws {
         guard !closed else { throw CancellationError() }
         if self.size == nil { self.size = size }
-        let starting = startup ?? Task { try await Logger.start(backend, size: size) }
+        let starting = startup ?? Task {
+            if let pane = backend as? ThyraSession {
+                ready = true
+                await pane.preparePresentation(active: presented, mode: mode, restored: restored)
+            }
+            try await Logger.start(backend, size: size)
+        }
         startup = starting
         do {
             try await starting.value
             if closed { throw CancellationError() }
-            if let pane = backend as? ThyraSession {
-                // Replace the speculative 80x24 grid before taking a display.
-                await pane.resize(size)
-                ready = true
-                await pane.setActive(presented, mode: mode)
-            } else { ready = true }
+            ready = true
         } catch {
+            ready = false
             startup = nil
             self.size = nil
             throw error
@@ -399,7 +392,7 @@ final class AppEnvironment {
         do {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
-                                   recorder: PaneRecorder(settings: settings))
+                                   recorder: PaneRecorder(settings: settings), restored: !prepare)
             tabs.append(tab)
             select(tab.id, prepare: prepare)
             panel = nil

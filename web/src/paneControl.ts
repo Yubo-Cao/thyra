@@ -134,6 +134,55 @@ export function shouldTakeDisplay(access: PaneControlState) {
   return access.canSetDisplay && !access.viewing && !access.display?.mine;
 }
 
+/** One pointer gesture can also focus the terminal and start input. */
+export function displayInteraction(take: () => Promise<void>) {
+  let pending = false;
+  return () => {
+    if (pending) return;
+    pending = true;
+    void take()
+      .catch(() => {})
+      .finally(() => {
+        pending = false;
+      });
+  };
+}
+
+export function listenForPaneActivity(
+  target: EventTarget,
+  take: () => void,
+  automaticFocus: () => boolean,
+  ignoreKey: (event: KeyboardEvent) => boolean,
+) {
+  const listeners = new AbortController();
+  const options = { capture: true, signal: listeners.signal };
+  for (const event of [
+    "pointerdown",
+    "click",
+    "beforeinput",
+    "compositionstart",
+    "paste",
+  ])
+    target.addEventListener(event, take, options);
+  target.addEventListener(
+    "focusin",
+    (event) => {
+      // Window activation and focus restoration after a dismissed overlay
+      // arrive without a source element. A tap is handled independently.
+      if ((event as FocusEvent).relatedTarget && !automaticFocus()) take();
+    },
+    options,
+  );
+  target.addEventListener(
+    "keydown",
+    (event) => {
+      if (!ignoreKey(event as KeyboardEvent)) take();
+    },
+    options,
+  );
+  return () => listeners.abort();
+}
+
 /** Methods that actually write to the pane, including mouse reports. */
 const paneInput = new Set([
   "terminal.input",
@@ -166,6 +215,7 @@ export function paneControlClient(
   localScroll: () => ((params: Record<string, unknown>) => void) | null = () =>
     null,
   claimInput?: () => void,
+  attachIntent?: () => "take" | "join",
 ): ConnectionClient {
   return {
     connectionId: client.connectionId,
@@ -206,13 +256,22 @@ export function paneControlClient(
       if (access.viewOnly && method === "terminal.scroll") {
         return client.call(method, { ...params, source: "history" }, timeout);
       }
-      return client.call(
-        method,
-        method === "terminal.attach"
-          ? { ...params, preserve_size: !maySize }
-          : params,
-        timeout,
-      );
+      if (method === "terminal.attach") {
+        const display =
+          access.canSetDisplay &&
+          !access.viewing &&
+          !globalThis.document?.hidden
+            ? attachIntent?.()
+            : undefined;
+        return client.call(
+          method,
+          display
+            ? { ...params, display, preserve_size: false }
+            : { ...params, preserve_size: !maySize },
+          timeout,
+        );
+      }
+      return client.call(method, params, timeout);
     },
   };
 }

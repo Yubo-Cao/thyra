@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   shouldTakeDisplay,
+  displayInteraction,
+  listenForPaneActivity,
   paneControlClient,
   paneControlState,
   type PaneControlState,
@@ -540,4 +542,84 @@ test("CONTROL waits for the display event and can take on activity without an in
   expect(
     shouldTakeDisplay(paneControlState(other, "p1", "stranger", false, 200)),
   ).toBe(false);
+});
+
+test("pane activity takes once per gesture and ignores automatic focus, layout and modifiers", async () => {
+  const pane = new EventTarget();
+  let automatic = true;
+  let takes = 0;
+  const take = displayInteraction(async () => {
+    takes++;
+  });
+  const stop = listenForPaneActivity(
+    pane,
+    take,
+    () => automatic,
+    (e) => e.key === "Shift",
+  );
+  const focus = () =>
+    Object.assign(new Event("focusin"), { relatedTarget: pane });
+  pane.dispatchEvent(focus());
+  pane.dispatchEvent(new Event("resize"));
+  pane.dispatchEvent(Object.assign(new Event("keydown"), { key: "Shift" }));
+  expect(takes).toBe(0);
+  automatic = false;
+  pane.dispatchEvent(new Event("focusin"));
+  expect(takes).toBe(0);
+  for (const name of [
+    "focusin",
+    "pointerdown",
+    "click",
+    "keydown",
+    "paste",
+    "beforeinput",
+    "compositionstart",
+  ]) {
+    const before = takes;
+    pane.dispatchEvent(name === "focusin" ? focus() : new Event(name));
+    pane.dispatchEvent(focus());
+    expect(takes).toBe(before + 1);
+    await Bun.sleep(0);
+  }
+  stop();
+  pane.dispatchEvent(new Event("click"));
+  expect(takes).toBe(7);
+});
+
+test("Control attaches at its measured grid and only joins on return, View never opts in", async () => {
+  const calls: unknown[] = [];
+  const base: ConnectionClient = {
+    connectionId: "local",
+    generation: 1,
+    serverRuntimeGeneration: 1,
+    isCurrent: () => true,
+    acceptsServerGeneration: () => true,
+    call: async (_, params) => {
+      calls.push(params);
+      return { ok: true };
+    },
+  };
+  let view = false;
+  let opened = false;
+  const client = paneControlClient(
+    base,
+    () => paneControlState(null, "p1", "phone", false, 0, { viewing: view }),
+    undefined,
+    undefined,
+    () => {
+      if (opened) return "join";
+      opened = true;
+      return "take";
+    },
+  );
+  const grid = { terminal_id: "t1", cols: 82, rows: 67 };
+  await client.call("terminal.attach", grid);
+  await client.call("terminal.attach", grid);
+  view = true;
+  await client.call("terminal.attach", grid);
+  expect(calls).toEqual([
+    { ...grid, display: "take", preserve_size: false },
+    { ...grid, display: "join", preserve_size: false },
+    { ...grid, preserve_size: true },
+  ]);
 });
