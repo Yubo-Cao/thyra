@@ -28,7 +28,12 @@ final class TerminalGridView: TerminalView {
         // SwiftTerm exposes markedTextRange through UITextInput. Read it after UIKit
         // applies edits, without replacing the system's inputDelegate or shadow storage.
         let link = UIUpdateLink(view: self)
-        link.addAction { [weak self] _, _ in self?.updatePreedit() }
+        link.addAction { [weak self] _, _ in
+            self?.updatePreedit()
+            #if DEBUG && targetEnvironment(simulator)
+            self?.stopHiddenBlink()
+            #endif
+        }
         link.isEnabled = isFirstResponder
         compositionLink = link
     }
@@ -114,6 +119,20 @@ final class TerminalGridView: TerminalView {
         compositionLink?.isEnabled = focused
         return focused
     }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private func stopHiddenBlink() {
+        // SwiftTerm restarts the hidden UIKit caret on focus changes even
+        // with a steady Metal cursor. That infinite animation blocks XCTest.
+        guard host?.appearance.cursorBlinks == false else { return }
+        for view in subviews {
+            if let blink = view.layer.animation(forKey: "opacity"), blink.repeatCount > 1 {
+                view.layer.removeAnimation(forKey: "opacity")
+                view.layer.opacity = 1
+            }
+        }
+    }
+    #endif
 
     override func resignFirstResponder() -> Bool {
         let previous = isFirstResponder

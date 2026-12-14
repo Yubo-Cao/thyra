@@ -261,7 +261,12 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     @objc private func refreshKeyboard() {
         guard let grid else { return }
         grid.cancelRepeat()
-        let hardwarePad = traitCollection.userInterfaceIdiom == .pad && GCKeyboard.coalesced != nil
+        var hardwarePad = traitCollection.userInterfaceIdiom == .pad && GCKeyboard.coalesced != nil
+        #if DEBUG && targetEnvironment(simulator)
+        // XCTest attaches a virtual hardware keyboard even when the software
+        // keyboard is visible. Exercise the soft-key layout deterministically.
+        if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { hardwarePad = false }
+        #endif
         let next = hardwarePad ? nil : grid.accessory
         guard grid.inputAccessoryView !== next else { return }
         grid.inputAccessoryView = next
