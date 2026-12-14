@@ -654,12 +654,20 @@ extension ThyraSession {
     public func resolveFile(_ path: String) async -> String? {
         guard let context, attached, let workspace, !path.isEmpty else { return nil }
         let admin = await connection.hello?.principal?.role == .admin
+        let resolved = await Self.resolveFile(path, workspace: workspace, pane: pane, admin: admin) { [connection] params in
+            try await connection.call(.fileResolve, params, as: ThyraRPC.FileResolveResult.self, in: context)
+        }
+        guard self.context == context, self.workspace == workspace, attached else { return nil }
+        return resolved
+    }
+
+    public static func resolveFile(_ path: String, workspace: String, pane: String?, admin: Bool,
+        call: @Sendable (ThyraRPC.FileResolveParams) async throws -> ThyraRPC.FileResolveResult
+    ) async -> String? {
         let params = ThyraRPC.FileResolveParams(workspace_id: workspace, paths: [path], pane_id: pane,
             scope: admin && WorkspaceFiles.absolute(path) ? .filesystem : nil)
-        guard let result = try? await connection.call(.fileResolve, params, as: ThyraRPC.FileResolveResult.self, in: context),
-              self.context == context, self.workspace == workspace, attached, result.workspace_id == workspace,
-              let match = result.files.first(where: { $0.candidate == path }) else { return nil }
-        return match.absolute_path
+        guard let result = try? await call(params), result.workspace_id == workspace else { return nil }
+        return result.files.first(where: { $0.candidate == path })?.absolute_path
     }
 
     public func previewFile(_ path: String) async throws -> ThyraRPC.FilePreview {
