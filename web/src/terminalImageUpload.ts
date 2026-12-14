@@ -80,7 +80,7 @@ export async function uploadPaneImage(
   if (!client.isCurrent())
     throw new Error(t("connection changed during upload"));
   if (file.size > AGENT_PROMPT_IMAGE_MAX_BYTES)
-    throw new Error(t("Image upload failed ({status})", { status: 413 }));
+    return uploadTerminalImage(client, file);
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
   for (let start = 0; start < bytes.length; start += 8192)

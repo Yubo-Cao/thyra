@@ -1,3 +1,4 @@
+import { AGENT_PROMPT_IMAGE_MAX_BYTES } from "../../shared/agentSession";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ConnectionClient } from "./api";
 import { uploadPaneImage, uploadTerminalImage } from "./terminalImageUpload";
@@ -42,6 +43,20 @@ test("pane uploads send bytes to the chosen pane and quote the returned path", a
   expect(await uploadPaneImage(target, "w:p", image)).toBe(
     "'/tmp/My photo.png'",
   );
+});
+
+test("large pane pastes keep the original image on the HTTP upload path", async () => {
+  const file = new File(
+    [new Uint8Array(AGENT_PROMPT_IMAGE_MAX_BYTES + 1)],
+    "retina.png",
+    { type: "image/png" },
+  );
+  globalThis.fetch = (async (url: URL, init: RequestInit) => {
+    expect(url.pathname).toBe("/api/connections/conn-a/upload-image");
+    expect(init.body).toBe(file);
+    return Response.json({ path: "/tmp/retina.png" });
+  }) as unknown as typeof fetch;
+  expect(await uploadPaneImage(client, "w:p", file)).toBe("/tmp/retina.png");
 });
 
 describe("terminal image upload responses", () => {
