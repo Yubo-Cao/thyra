@@ -119,3 +119,95 @@ struct StageSessionTests {
         try await exercise
     }
 }
+
+extension StageSessionTests {
+    @Test @MainActor func topologyAndForeignOwnershipNeverPromoteTiles() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1:\(port)")!))
+        let model = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        defer { model.disconnect() }
+        let lead = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: model.connection)
+        let tile = try ThyraSession(descriptor: .init(kind: .thyra, target: "u", title: ""), connection: model.connection)
+        let panes = [stagePane(), stagePane("b", terminal: "u"), stagePane("c", terminal: "v")]
+        async let connected: Void = model.connect()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        try await peer.topology(Array(panes.prefix(2)))
+        await connected
+        await lead.preparePresentation(active: true, mode: .control)
+        await tile.preparePresentation(active: true, mode: .control)
+        await tile.setRole(.follower)
+        async let first: Void = lead.start(size: .default)
+        try await peer.attach("t", pane: "a", display: .take)
+        try await first
+        async let second: Void = tile.start(size: .default)
+        try await peer.attach("u", pane: "b", display: nil)
+        try await second
+
+        func update(_ layout: ThyraRPC.PaneLayout, _ records: [ThyraRPC.Pane]) async throws {
+            let revision = model.refreshRevision
+            try await peer.event("layout.updated", convert(ThyraRPC.LayoutUpdatedEvent(layout: layout)))
+            try await peer.topology(records)
+            #expect(await model.awaitRefresh(after: revision))
+        }
+        let pair = splitLayout(ratio: 0.3)
+        try await update(pair, Array(panes.prefix(2)))
+        let right = pair.panes[1].rect
+        let triple = ThyraRPC.PaneLayout(workspace_id: "w", tab_id: "tab", zoomed: false, area: pair.area,
+            focused_pane_id: "a", panes: [
+                pair.panes[0],
+                .init(pane_id: "b", focused: false, rect: .init(x: 30, y: 0, width: 70, height: 50)),
+                .init(pane_id: "c", focused: false, rect: .init(x: 30, y: 50, width: 70, height: 50))
+            ], splits: pair.splits + [.init(id: "b-c", direction: .down, ratio: 0.5, rect: right)])
+        try await update(triple, panes)
+        let before = model.workspaces
+        #expect(before.first?.tabs.first?.panes.count == 3)
+
+        // Both session readers deliver follow flags. The app can scale the
+        // whole stage without a passive tile claiming another display.
+        let (changes, flags) = AsyncStream<Bool>.makeStream()
+        await lead.setFollowHandler { flags.yield($0) }
+        await tile.setFollowHandler { flags.yield($0) }
+        var iterator = changes.makeAsyncIterator()
+        for _ in 0..<2 { _ = await iterator.next() }
+        for follow in [false, true] {
+            if follow {
+                let owner = ThyraRPC.CollaborationDisplayOwner(pane_id: "a", participant_id: "desktop",
+                                                               pinned: false, since_unix_ms: 1)
+                try await peer.event("collaboration.display", convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [owner])))
+            }
+            for terminal in ["t", "u"] {
+                let frame = ThyraRPC.ByteFrame(terminal_id: terminal, width: 80, height: 24, full: true, follow: follow, bytes: "")
+                try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(frame)))
+                #expect(await iterator.next() == follow)
+            }
+        }
+
+        let survivors = Array(panes.dropFirst())
+        try await peer.send(ThyraRPC.ClosedMessage(connection_id: "local",
+            terminal_closed: .init(terminal_id: "t", reason: "terminal_gone", pane_id: "a")))
+        try await peer.list(survivors)
+        try await peer.detach("t")
+        for await _ in lead.events {}
+        let down = splitLayout(.down)
+        let after = ThyraRPC.PaneLayout(workspace_id: "w", tab_id: "tab", zoomed: false, area: down.area,
+            focused_pane_id: "c", panes: [
+                .init(pane_id: "b", focused: false, rect: down.panes[0].rect),
+                .init(pane_id: "c", focused: true, rect: down.panes[1].rect)
+            ], splits: down.splits)
+        try await update(after, survivors)
+        let plan = ThyraWorkspaceModel.successor(of: "a", before: before, after: model.workspaces, layouts: model.layouts)
+        guard case .sibling(let pane, let from, let to) = plan else {
+            Issue.record("Missing sibling")
+            return
+        }
+        #expect(pane.paneID == "c" && from?.minX == 0.3 && to?.minX == 0)
+        #expect(await tile.role == .follower)
+        async let close: Void = tile.close()
+        try await peer.detach("u")
+        await close
+    }
+}
