@@ -210,6 +210,7 @@ async function startSessionServer(handlers: {
     send: (cursor: FrameData["cursor"], panes: TestPane[]) => void,
   ) => void;
   onClipboardConnection?: (send: (data: string) => void) => void;
+  onDisconnect?: () => void;
   onDisconnectConnection?: (disconnect: () => void) => void;
   onControlConnection?: (send: (kind: string, data: string) => void) => void;
   initialSurface?: { frame: FrameData; panes: TestPane[] };
@@ -244,6 +245,7 @@ async function startSessionServer(handlers: {
       expect(["EPIPE", "ECONNRESET"]).toContain(error.code ?? "");
     });
     const connection = ++connectionSeq;
+    if (handlers.onDisconnect) socket.once("close", handlers.onDisconnect);
     handlers.onDisconnectConnection?.(() => socket.destroy());
     handlers.onControlConnection?.((kind, data) =>
       socket.write(encodeFrame(controlFrame(kind, data))),
@@ -1239,6 +1241,82 @@ test("accepted presses retain clamped drag and release ownership outside the pan
     expect(inputs).toHaveLength(4); // mode changes cancel gesture ownership
   } finally {
     session.close();
+  }
+});
+
+test("the bridge parks a zoom-hidden pane and disconnects its re-homed shell on confirmed exit", async () => {
+  const split = splitSurface(26, 6);
+  const zoomed = splitSurface(26, 6, 1).panes;
+  const activity: string[] = [];
+  let send!: (panes: TestPane[]) => void;
+  const disconnected = deferred<void>();
+  const socketPath = await startSessionServer({
+    initialSurface: split,
+    onConnection: (write) => {
+      send = write;
+    },
+    onDisconnect: () => disconnected.resolve(),
+    onRequest: (method) => {
+      if (method === "pane.focus") activity.push(method);
+    },
+    onResize: () => activity.push("resize"),
+  });
+  const sibling = { terminalId: "left", paneId: "w1:p1" };
+  const target = { terminalId: "right", paneId: "w1:p2" };
+  let live = [sibling, target];
+  const checked = deferred<void>();
+  const replies: any[] = [];
+  const bridge = createTerminalBridge({
+    clientSocketPath: socketPath,
+    lookupPaneId: async () => target.paneId,
+    listPaneTerminals: async () => {
+      checked.resolve();
+      return live;
+    },
+    safeSend: (_, line) => {
+      replies.push(JSON.parse(line));
+      return true;
+    },
+    clientLabel: () => "test",
+    markRpcError() {},
+  });
+  const ws = {} as ServerWebSocket<unknown>;
+  try {
+    await bridge.handleTerminalRpc(ws, "attach", "terminal.attach", {
+      terminal_id: target.terminalId,
+      cols: 10,
+      rows: 4,
+      surface_cols: 26,
+      surface_rows: 6,
+    });
+    expect(replies.some((r) => r.terminal?.terminal_id === "right")).toBe(true);
+    activity.length = 0;
+    send(zoomed);
+    await checked.promise;
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    expect(bridge.viewedTerminals(ws)).toEqual(["right"]);
+    expect(replies.some((r) => r.terminal_closed)).toBe(false);
+    expect(activity).toEqual([]);
+
+    // Restore the split to re-arm the watchdog, then move the endpoint to
+    // another workspace. No removal event is needed for either check.
+    send(split.panes);
+    live = [sibling, { terminalId: "other", paneId: "w2:p1" }];
+    send(zoomed.map((pane) => ({ ...pane, paneId: "w2:p1" })));
+    await disconnected.promise;
+    expect(activity).toEqual([]);
+    expect(bridge.viewedTerminals(ws)).toEqual([]);
+    expect(replies.filter((r) => r.terminal_closed)).toEqual([
+      {
+        terminal_closed: {
+          terminal_id: "right",
+          pane_id: "w1:p2",
+          reason: "terminal_gone",
+        },
+      },
+    ]);
+  } finally {
+    bridge.dispose();
   }
 });
 
