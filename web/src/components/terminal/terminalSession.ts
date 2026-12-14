@@ -266,6 +266,8 @@ function createTerminalRefs(initial: {
     // Another device sizes this pane: mirror its size, scaled to fit, and
     // pan a pinch-zoomed view by this offset.
     followShared: box(false),
+    automaticFocus: box(false),
+    controlMode: box(false),
     followPan: box({ x: 0, y: 0 }),
     // Explicit display ownership takes precedence over an older frame.
     mayResize: box(true),
@@ -931,7 +933,7 @@ export type TerminalViewSetters = {
 /** What the hosting view hands its terminal session. */
 export type TerminalSessionBindings = TerminalViewInputs & {
   /** Fits the terminal to its container; null while the container is hidden. */
-  fitVisibleTerminal: () => TerminalSize | null;
+  fitVisibleTerminal: (forAttach?: boolean) => TerminalSize | null;
   focusTerminalSoon: () => void;
   resolveFilePaths: (paths: string[]) => Promise<Map<string, string>>;
   scrollPage: (direction: "up" | "down", amount?: "full" | "half") => void;
@@ -972,8 +974,10 @@ export function syncTerminalDisplay(
   if (changed) {
     refs.followShared.current = follow;
     ui.setFollowing(follow);
-    refs.resizeSync.current?.reset();
+    if (follow) refs.resizeSync.current?.reset();
     if (!follow) {
+      // Keep the attach grid synced even if the owner event arrived
+      // before the first frame. Entering follow already reset older sizes.
       const size = fitVisibleTerminal();
       if (size) refs.resizeSync.current?.sendNow(size);
       return;
@@ -1608,9 +1612,9 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       touch.reset();
     }
     selectionBounds = bounds;
-    const size = fitVisibleTerminal();
-    if (!size) return;
     if (
+      bounds.width > 0 &&
+      bounds.height > 0 &&
       desiredTerminal.current &&
       !attachedTerminal.current &&
       !attachingTerminal.current
@@ -1618,7 +1622,8 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       ui.retryAttach();
       return;
     }
-    resizeSync.schedule(size);
+    const size = fitVisibleTerminal();
+    if (size) resizeSync.schedule(size);
   });
   ro.observe(container);
 

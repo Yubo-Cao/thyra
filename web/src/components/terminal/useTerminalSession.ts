@@ -101,8 +101,13 @@ export function useTerminalBindings(
         // prompt editor, when shown, is where typing goes.
         const editor = refs.promptEditor.current;
         if (editor?.hasFocus() || term.element.contains(activeElement)) return;
-        if (editor?.focus() || shouldAvoidVirtualKeyboard()) return;
-        term.focus();
+        refs.automaticFocus.current = true;
+        try {
+          if (editor?.focus() || shouldAvoidVirtualKeyboard()) return;
+          term.focus();
+        } finally {
+          refs.automaticFocus.current = false;
+        }
       }, 0);
     });
   }, [client, refs]);
@@ -111,23 +116,26 @@ export function useTerminalBindings(
   // a hidden container would collapse the terminal to a 2x1 minimum and leak a
   // bogus resize to the server, so callers must treat null as "keep the last
   // known size everywhere".
-  const fitVisibleTerminal = useCallback(() => {
-    const term = refs.term.current;
-    if (!term) return null;
-    if (!container || !container.isConnected) return null;
-    if (container.clientWidth === 0 || container.clientHeight === 0) {
-      return null;
-    }
-    // Another device sizes the pane: keep the grid at its size and scale it
-    // to fit. There is no size of ours to send.
-    if (refs.followShared.current) {
-      applyTerminalFollowScale(term, container, true, refs.followPan.current);
-      return null;
-    }
-    applyTerminalFollowScale(term, container, false);
-    term.fit();
-    return { cols: term.cols, rows: term.rows };
-  }, [container, refs]);
+  const fitVisibleTerminal = useCallback(
+    (forAttach = false) => {
+      const term = refs.term.current;
+      if (!term) return null;
+      if (!container || !container.isConnected) return null;
+      if (container.clientWidth === 0 || container.clientHeight === 0) {
+        return null;
+      }
+      // Another device sizes the pane: keep the grid at its size and scale it
+      // to fit. There is no size of ours to send.
+      if (refs.followShared.current && !forAttach) {
+        applyTerminalFollowScale(term, container, true, refs.followPan.current);
+        return null;
+      }
+      applyTerminalFollowScale(term, container, false);
+      term.fit();
+      return { cols: term.cols, rows: term.rows };
+    },
+    [container, refs],
+  );
   const scrollPage = useCallback(
     (direction: "up" | "down", amount: "full" | "half" = "full") => {
       const term = refs.term.current;
@@ -321,11 +329,12 @@ export function useTerminalAttach(
       attachTimeoutTerminal.current = terminalId;
       attachTimeouts.current = 0;
     }
-    const fitSize = fitVisibleTerminal();
+    const measuring = refs.controlMode.current && !document.hidden;
+    const fitSize = fitVisibleTerminal(measuring);
     // Wait until a sizing container has been laid out (non-zero bounds) before
     // attaching, rather than pushing a provisional 80x24 size that shrinks and
     // reflows the pane as soon as ResizeObserver reports its real dimensions.
-    if (!fitSize && !refs.followShared.current) {
+    if (!fitSize && (measuring || !refs.followShared.current)) {
       return;
     }
     attachingTerminal.current = terminalId;
@@ -349,7 +358,7 @@ export function useTerminalAttach(
       refs.presentation.current?.screenChanged();
       renderedTerminal.current = terminalId;
     }
-    if (refs.followShared.current) refs.resizeSync.current?.reset();
+    if (!fitSize) refs.resizeSync.current?.reset();
     else refs.resizeSync.current?.markAttached({ cols, rows });
     store.setTerminalEndpoint(client, terminalId, null);
     const attachStartedAt = performance.now();
@@ -382,6 +391,10 @@ export function useTerminalAttach(
             attachingTerminal.current = null;
           if (desiredTerminal.current !== terminalId) return;
           attachedTerminal.current = terminalId;
+          // A passive return can lose to a newer owner. Its proposed grid
+          // was never applied, so a later interaction must still fit it.
+          if (result?.controls_display === false)
+            refs.resizeSync.current?.reset();
           // Attaching a split focuses it in Herdr, even in the background.
           // Restore the current selection after each completed attach; use
           // current state so a late response cannot revive an old selection.

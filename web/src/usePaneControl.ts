@@ -26,11 +26,15 @@ import {
 import { workspaceCan } from "./capabilities";
 import {
   shouldTakeDisplay,
+  displayInteraction,
   assertPaneInputAllowed,
   paneControlClient,
   paneControlState,
 } from "./paneControl";
 import { store, useStoreSelector } from "./store";
+
+// Survives React unmounts on tab switches, scoped to this page's lifetime.
+const opened = new Set<string>();
 
 export const DEFAULT_VIEW_KEY = "terminalViewByDefault";
 
@@ -149,80 +153,27 @@ export function usePaneControl(
     [container, online],
   );
 
-  const takeOverOnInput = useCallback(() => {
-    if (foreground() && shouldTakeDisplay(accessRef.current))
-      void display("take", true).catch(() => {});
-  }, [display, foreground]);
+  const takeOverOnInput = useMemo(
+    () =>
+      displayInteraction(async () => {
+        if (foreground() && shouldTakeDisplay(accessRef.current))
+          await display("take", true);
+      }),
+    [display, foreground],
+  );
 
-  // Do not subscribe ownership changes to activation. Losing a display
-  // is never a reason to take it back, nor is a fit or a keyboard resize.
-  const opened = useRef<string | null>(null);
   const activePane = useRef(active);
+  activePane.current = active;
+  const attachIntent = useRef<() => "take" | "join">(() => "join");
+  attachIntent.current = () => {
+    if (!activePane.current || opened.has(key)) return "join";
+    opened.add(key);
+    return "take";
+  };
   useEffect(() => {
-    if (!paneId || !container || !online || access.readOnly) return;
-    let cancelled = false;
-    let visible = !document.hidden;
-    let activated = false;
-    const activate = (action: "join" | "take") => {
-      if (
-        cancelled ||
-        !foreground() ||
-        accessRef.current.viewing ||
-        !accessRef.current.canSetDisplay
-      )
-        return;
-      activated = true;
-      void display(action, true).catch(() => {});
-    };
-    const reconnect = opened.current === key;
-    opened.current = key;
-    // Presence registration also supplies the first owner snapshot. Never
-    // let a late registration steal the pane after a hide or navigation.
-    if (!viewing)
-      void updateCollaborationPresence(client, store.get())
-        .then(() => {
-          if (visible && !activated)
-            activate(reconnect || !activePane.current ? "join" : "take");
-        })
-        .catch(() => {});
-    const leave = () => {
-      if (!visible) return;
-      visible = false;
-      if (!accessRef.current.viewing && client.isCurrent())
-        void display("release", true).catch(() => {});
-    };
-    const show = () => {
-      if (visible || document.hidden) return;
-      visible = true;
-      activate(activePane.current ? "take" : "join");
-    };
-    const visibility = () => (document.hidden ? leave() : show());
-    document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("pagehide", leave);
-    window.addEventListener("pageshow", show);
-    return () => {
-      cancelled = true;
-      document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("pagehide", leave);
-      window.removeEventListener("pageshow", show);
-    };
-  }, [
-    client,
-    container,
-    online,
-    paneId,
-    key,
-    display,
-    foreground,
-    attachEpoch,
-    access.readOnly,
-    viewing,
-  ]);
-
-  useEffect(() => {
-    if (active && !activePane.current) takeOverOnInput();
-    activePane.current = active;
-  }, [active, takeOverOnInput]);
+    if (paneId && online && !access.readOnly)
+      void updateCollaborationPresence(client, store.get()).catch(() => {});
+  }, [client, online, paneId, attachEpoch, access.readOnly]);
 
   // Share the in-flight guard between the buttons and a burst of queued
   // input. Keep the guarded client stable so claim updates never recreate
@@ -265,7 +216,7 @@ export function usePaneControl(
             await display(action);
             if (current()) {
               save(false);
-              if (!foreground()) await display("release", true);
+              opened.add(key);
             }
           }
           return;
@@ -315,6 +266,7 @@ export function usePaneControl(
         () => accessRef.current,
         () => localScroll.current,
         () => void changeRef.current("claim"),
+        () => attachIntent.current(),
       ),
     [client],
   );

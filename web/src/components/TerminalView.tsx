@@ -8,6 +8,7 @@ import { promptDraftImageUrl } from "../workspaceFileUrl";
 import { shortcutMatches } from "../shortcutPreferences";
 import type { TerminalEngine, TerminalTheme } from "../terminalEngine";
 import { Keyboard } from "lucide-react";
+import { listenForPaneActivity } from "../paneControl";
 import { usePaneControl } from "../usePaneControl";
 import { paneDisplayName } from "../paneIdentity";
 import { Button } from "./ui/Button";
@@ -496,6 +497,8 @@ export function TerminalView({
       closeTerminalInput();
   }, [closeTerminalInput, control.access.viewOnly, control.error, refs]);
   const { canResize, display } = control.access;
+  refs.controlMode.current =
+    control.access.canSetDisplay && !control.access.viewing;
   const ownsDisplay = display?.mine === true;
   useLayoutEffect(() => {
     refs.mayResize.current = canResize;
@@ -522,22 +525,16 @@ export function TerminalView({
   useEffect(() => {
     const main = container?.parentElement;
     if (!main) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (
+    return listenForPaneActivity(
+      main,
+      takeOverOnInput,
+      () => refs.automaticFocus.current || !document.hasFocus(),
+      (event) =>
+        MODIFIER_KEYS.has(event.key) ||
         shortcutMatches(event, "terminal.remoteMic") ||
-        shortcutMatches(event, "voice.pushToTalk")
-      )
-        return;
-      if (!MODIFIER_KEYS.has(event.key)) takeOverOnInput();
-    };
-    const listeners = new AbortController();
-    const options = { capture: true, signal: listeners.signal };
-    main.addEventListener("keydown", onKey, options);
-    main.addEventListener("beforeinput", takeOverOnInput, options);
-    main.addEventListener("compositionstart", takeOverOnInput, options);
-    main.addEventListener("paste", takeOverOnInput, options);
-    return () => listeners.abort();
-  }, [container, takeOverOnInput]);
+        shortcutMatches(event, "voice.pushToTalk"),
+    );
+  }, [container, refs, takeOverOnInput]);
   const [previewMode, setPreviewMode] = useState<TerminalPreviewMode>(
     loadTerminalPreviewMode,
   );
@@ -701,13 +698,12 @@ export function TerminalView({
     // during the very same event. Only reassert an already-active cursor.
     const refocus = (event: PointerEvent) => {
       if (event.target instanceof Node && container.contains(event.target)) {
-        takeOverOnInput();
         focusEndpoint();
       }
     };
     window.addEventListener("pointerdown", refocus, true);
     return () => window.removeEventListener("pointerdown", refocus, true);
-  }, [container, focusEndpoint, isActivePane, takeOverOnInput]);
+  }, [container, focusEndpoint, isActivePane]);
   useEffect(() => {
     if (isActivePane) focusTerminalSoon();
   }, [focusTerminalSoon, isActivePane]);
@@ -835,6 +831,12 @@ export function TerminalView({
         detail: message,
       }),
   });
+  const recording =
+    (voiceTyping.recording && voiceTyping.state.phase !== "starting") ||
+    remoteMic.phase === "recording";
+  useEffect(() => {
+    if (recording) takeOverOnInput();
+  }, [recording, takeOverOnInput]);
   const voiceTypingDisabledReason = control.access.viewOnly
     ? t("This pane is view only")
     : s.status !== "connected" || s.connectionPaused || terminalAttachError

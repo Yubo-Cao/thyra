@@ -88,6 +88,7 @@ async function open(
     );
   const sent: string[] = [];
   let grid = "";
+  let first = "";
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
       if (typeof payload !== "string" || !payload.startsWith("{")) return;
@@ -100,7 +101,10 @@ async function open(
     socket.on("framereceived", ({ payload }) => {
       if (typeof payload !== "string" || !payload.startsWith("{")) return;
       const frame = JSON.parse(payload).terminal;
-      if (frame?.width) grid = frame.width + "x" + frame.height;
+      if (frame?.width) {
+        grid = frame.width + "x" + frame.height;
+        first ||= grid;
+      }
     });
   });
   await page.goto(url);
@@ -110,7 +114,7 @@ async function open(
     console.error(await page.locator("body").innerText(), sent);
     throw error;
   }
-  return { page, sent, grid: () => grid, close: () => context.close() };
+  return { page, sent, first, grid: () => grid, close: () => context.close() };
 }
 
 try {
@@ -201,6 +205,10 @@ try {
     "open takeover",
     () => desktop.grid() !== wide && desktop.grid() === other.grid(),
   );
+  assert.equal(other.first, other.grid());
+  assert(
+    !other.sent.includes("take") && !other.sent.includes("terminal.resize"),
+  );
   await other.page.locator(".terminal-view").click();
   const owned = other.grid();
   desktop.sent.length = 0;
@@ -236,9 +244,22 @@ try {
   await other.page.keyboard.type("z");
   await controlled(other.page);
   await until("typing takeover", () => desktop.grid() === owned);
+  desktop.sent.length = 0;
   await other.close();
+  await following(desktop.page);
+  await desktop.page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  assert.equal(desktop.grid(), owned);
+  assert(
+    !desktop.sent.includes("take") && !desktop.sent.includes("terminal.resize"),
+  );
+  await desktop.page.locator(".terminal-view").click();
   await controlled(desktop.page);
-  await until("disconnect handoff", () => desktop.grid() === wide);
+  await until("active desktop", () => desktop.grid() === wide);
   // Exercise the shared display menu, including pinning and withdrawing
   // while following. With both clients in View, the last grid stays put.
   const displayOption = async (page: Page, name: string) => {
