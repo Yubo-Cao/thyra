@@ -82,12 +82,13 @@ final class OpenTerminal: Identifiable {
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
-         settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false) {
+         settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false, paneID: String? = nil) {
+        self.paneID = paneID
         self.settings = settings ?? recorder?.settings
         self.recorder = recorder ?? PaneRecorder(settings: settings)
         self.paneMode = paneMode
         self.id = id
-        let window = WindowSession(backend, restored: restored)
+        let window = WindowSession(backend, restored: restored, paneID: paneID)
         session = window
         outbox = CommandOutbox { entry in try await window.deliver(entry) }
         title = backend.descriptor.title
@@ -98,6 +99,7 @@ final class OpenTerminal: Identifiable {
                                   requestRepaint: { Task { await pane.requestRepaint() } })
             updateBandwidthMode()
             Task { [weak self] in
+                await pane.setIdentityHandler { [weak self] id, _, _ in self?.paneID = id }
                 await pane.setLinkQualityHandler { [weak self] quality in
                     guard let self else { return }
                     let recovered = !linkQuality.connected && quality.connected
@@ -222,7 +224,9 @@ actor WindowSession: TerminalSession {
     private var mode = ThyraSession.DisplayMode.control
     private var presentationRevision = 0
     private let restored: Bool
-    init(_ backend: any TerminalSession, restored: Bool = false) {
+    private let initialPaneID: String?
+    init(_ backend: any TerminalSession, restored: Bool = false, paneID: String? = nil) {
+        initialPaneID = paneID
         self.backend = backend
         self.restored = restored
     }
@@ -238,7 +242,7 @@ actor WindowSession: TerminalSession {
         let starting = startup ?? Task {
             if let pane = backend as? ThyraSession {
                 ready = true
-                await pane.preparePresentation(active: presented, mode: mode, restored: restored)
+                await pane.preparePresentation(active: presented, mode: mode, restored: restored, paneID: initialPaneID)
             }
             try await Logger.start(backend, size: size)
         }
@@ -505,12 +509,12 @@ final class AppEnvironment {
     func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true,
               paneMode: ThyraSession.DisplayMode? = nil, paneID: String? = nil) {
         do {
+            let identity = descriptor.kind == .thyra
+                ? paneID ?? destinations.first { $0.contains(descriptor) }?.panes.first { $0.id == descriptor.target }?.paneID
+                : nil
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
-                                   settings: settings, restored: !prepare)
-            if descriptor.kind == .thyra {
-                tab.paneID = paneID ?? destinations.first { $0.contains(descriptor) }?.panes.first { $0.id == descriptor.target }?.paneID
-            }
+                                   settings: settings, restored: !prepare, paneID: identity)
             tabs.append(tab)
             select(tab.id, prepare: prepare)
             panel = nil

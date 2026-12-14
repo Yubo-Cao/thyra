@@ -80,6 +80,34 @@ private final class Viewer {
 
 @MainActor
 struct ClosureTests {
+    @Test(arguments: [false, true])
+    func restoredIdentityNeverAttachesToAReusedTerminal(removed: Bool) async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        await session.preparePresentation(active: true, mode: .control, restored: true, paneID: "a")
+        async let started: Void = session.start(size: .default)
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        let reused = stagePane("b", terminal: "t")
+        if removed {
+            try await peer.list([reused])
+            try await peer.list([reused])
+            try await started
+            #expect(await session.closure == .paneClosed(pane: "a", workspace: nil))
+        } else {
+            try await peer.list([reused, stagePane("a", terminal: "u")])
+            try await peer.attach("u", pane: "a", display: .join)
+            try await started
+            async let close: Void = session.close()
+            try await peer.detach("u")
+            await close
+        }
+    }
+
     @Test(arguments: ["terminal_gone", "pane.exited", "pane_closed", "workspace.closed"])
     func confirmsOwnRemovalAndStopsPresence(hint: String) async throws {
         let viewer = try await Viewer(heartbeat: .milliseconds(500))

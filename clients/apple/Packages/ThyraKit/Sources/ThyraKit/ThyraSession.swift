@@ -195,8 +195,9 @@ public actor ThyraSession: TerminalSession {
         try await connection.setMinimumFrameInterval(milliseconds: milliseconds, terminal: terminal, in: context)
     }
 
-    public func preparePresentation(active: Bool, mode: DisplayMode, restored: Bool = false) {
+    public func preparePresentation(active: Bool, mode: DisplayMode, restored: Bool = false, paneID: String? = nil) {
         guard !started else { return }
+        pane = paneID
         openedControl = restored
         self.mode = mode
         presentation = active ? .active : .parked
@@ -255,6 +256,11 @@ public actor ThyraSession: TerminalSession {
                     if terminal != record.terminal_id { assembler = TerminalStream() }
                     terminal = record.terminal_id
                     await emit(record)
+                } else if resolve, let pane {
+                    // A saved terminal number may already belong to a different
+                    // pane. Confirm identity before letting the outbox resume.
+                    await confirmGone(in: next, hint: pane, streamEnded: true)
+                    return
                 }
                 let caps = await connection.hello?.capabilities
                 guard context == next, !closed, !Task.isCancelled else { return }
@@ -502,9 +508,10 @@ public actor ThyraSession: TerminalSession {
             return
         }
         guard !closed, context == scope, (try? await connection.context()) == scope else { return }
-        let live = records.first { $0.pane_id == pane }
-            ?? records.first { $0.pane_id == hint }
-            ?? records.first { $0.terminal_id == terminal }
+        let live = records.first { record in
+            if let identity = pane ?? hint { return record.pane_id == identity }
+            return record.terminal_id == terminal
+        }
         guard let live else {
             await finish(reason: "terminal_gone", cause: "terminal_gone",
                          classification: .paneClosed(pane: pane ?? hint ?? terminal, workspace: workspace))
