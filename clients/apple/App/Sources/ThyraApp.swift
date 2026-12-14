@@ -63,7 +63,9 @@ private struct WindowAppearanceFixture: ViewModifier {
         if args.contains("--test-window-style") {
             content
                 .overlay(alignment: .bottomTrailing) {
-                    if !args.contains("--navigation-frames") {
+                    // Fixed-appearance captures must leave the bottom-trailing
+                    // mic reachable, including on devices with no home inset.
+                    if !args.contains("--navigation-frames") && !args.contains("--stage-test") {
                         Button { dark.toggle() } label: {
                             Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("appearance.toggle")

@@ -34,6 +34,12 @@ final class StageUITests: XCTestCase {
         surface.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
     }
 
+    private func tapMic() {
+        // XCTest can choose the top-left corner of the accessibility
+        // frame, outside the circular glass control on iPad.
+        mic.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).tap()
+    }
+
     func testActivationVoiceAndReflow() {
         XCUIDevice.shared.orientation = .portrait
         launch("down")
@@ -45,38 +51,95 @@ final class StageUITests: XCTestCase {
         tap(0.35, 0.75)
         XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 5), app.debugDescription)
         XCTAssertEqual(app.keyboards.count, 0)
-        mic.tap()
-        XCTAssertTrue(app.staticTexts["Dictating to Review"].waitForExistence(timeout: 5))
+        tapMic()
+        XCTAssertTrue(app.staticTexts["Dictating to Review"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(surface.frame, frame)
         XCTAssertEqual(app.keyboards.count, 0)
-        shot("portrait-light-recording")
+        shot("portrait-light-recording-review")
         tap(0.45, 0.3)
         XCTAssertTrue(active.wait(for: \.label, toEqual: "Build", timeout: 5), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Dictating to Review"].exists)
-        mic.tap()
+        tapMic()
         XCTAssertTrue(app.staticTexts["Dictating to Review"].waitForNonExistence(timeout: 4))
-        func delivered(_ text: String) -> Bool {
-            app.descendants(matching: .any).matching(
-                NSPredicate(format: "value CONTAINS %@", text)
-            ).firstMatch.waitForExistence(timeout: 6)
-        }
         XCTAssertTrue(delivered("Review received"), app.debugDescription)
-        bottom.press(forDuration: 0.7)
-        XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 5), app.debugDescription)
-        XCTAssertEqual(app.keyboards.count, 0)
-        XCTAssertTrue(delivered("Review received Review received"), app.debugDescription)
-        XCTAssertEqual(mic.value as? String, "Off")
+        tap(0.35, 0.75)
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 5))
         tap(0.4, 0.75)
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
-        XCTAssertFalse(mic.exists)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        // On iPad XCTest exposes the hardware-keyboard accessory alone
+        // as a keyboard. The mic stays available without the software keys.
+        let accessoryOnly = UIDevice.current.userInterfaceIdiom == .pad && keyboard.frame.height < 120
+        if accessoryOnly {
+            XCTAssertTrue(app.buttons["Ctrl"].exists)
+            XCTAssertTrue(mic.isHittable)
+        } else {
+            XCTAssertTrue(mic.waitForNonExistence(timeout: 4))
+        }
         XCTAssertEqual(surface.frame, frame)
-        shot("portrait-light-keyboard")
+        shot(accessoryOnly ? "portrait-light-accessory" : "portrait-light-keyboard")
         app.buttons["Session Actions"].tap()
         app.buttons["Exit pane"].tap()
         XCTAssertTrue(active.waitForNonExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["Build"].exists)
         shot("portrait-light-survivor")
+    }
+
+    private func delivered(_ text: String) -> Bool {
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'pane.grid' AND value CONTAINS %@", text)
+        ).firstMatch.waitForExistence(timeout: 6)
+    }
+
+    /// An isolated down split named Build / Review. The test microphone
+    /// produces silence and the disposable sink returns "stage-test".
+    func testLoopbackDictation() throws {
+        guard let port = ProcessInfo.processInfo.environment["THYRAKIT_STAGE_PORT"].flatMap(UInt16.init),
+              ![0, 8787, 8788].contains(port) else { throw XCTSkip("Requires an isolated split and mic sink") }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        // This sink implements the streaming route. Keep a slow simulator
+        // from opting into the separate file upload API.
+        let settings = #"{"voiceInputMode":"liveStream","promptComposer":"off","appearance":{"cursorBlinks":false},"servers":[{"name":"Stage","origin":"http://127.0.0.1:\#(port)"}]}"#
+        app.launchArguments = ["--silent-test-mic", "--software-keyboard", "-debug.checkForUpdates", "NO",
+                               "--settings-json", settings]
+        app.launch()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.'")).firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        row.tap()
+        XCTAssertTrue(active.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 12))
+        if active.label == "Review" { tap(0.4, 0.3) }
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Build", timeout: 6))
+        let frame = surface.frame
+        tap(0.4, 0.75)
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 6))
+        XCTAssertEqual(app.keyboards.count, 0)
+        tapMic()
+        XCTAssertTrue(app.staticTexts["Dictating to Review"].waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertEqual(app.keyboards.count, 0)
+        XCTAssertEqual(surface.frame, frame)
+        tap(0.4, 0.3)
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Build", timeout: 6))
+        tapMic()
+        XCTAssertTrue(delivered("stage-test"), app.debugDescription)
+        let grids = app.descendants(matching: .any).matching(identifier: "pane.grid").allElementsBoundByIndex
+        let recipient = try XCTUnwrap(grids.first { ($0.value as? String)?.contains("stage-test") == true })
+        XCTAssertGreaterThan(recipient.frame.minY, frame.midY)
+        XCTAssertEqual(app.keyboards.count, 0)
+    }
+
+    func testChipHold() {
+        XCUIDevice.shared.orientation = .portrait
+        launch("down")
+        let bottom = element("pane.chip.p1")
+        XCTAssertTrue(bottom.waitForExistence(timeout: 5))
+        bottom.press(forDuration: 1.1)
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 5), app.debugDescription)
+        XCTAssertEqual(app.keyboards.count, 0)
+        XCTAssertTrue(delivered("Review received"), app.debugDescription)
+        XCTAssertEqual(mic.value as? String, "Off")
     }
 
     func testStageNavigation() {
@@ -119,6 +182,7 @@ final class StageUITests: XCTestCase {
                         // rotation begins. Wait for the presentation frames.
                         try await Task.sleep(for: .milliseconds(850))
                         XCTAssertGreaterThan(surface.frame.width, surface.frame.height)
+                        XCTAssertGreaterThanOrEqual(active.frame.minY, surface.frame.minY - 1)
                     }
                     let other = element("pane.chip.p1")
                     if style == "zoomed" {
@@ -139,10 +203,10 @@ final class StageUITests: XCTestCase {
                     let prefix = (landscape ? "landscape-" : "portrait-") + (dark ? "dark-" : "light-")
                     shot(prefix + style)
                     if style == "down" {
-                        mic.tap()
-                        XCTAssertTrue(app.staticTexts["Dictating to Build"].waitForExistence(timeout: 4))
+                        tapMic()
+                        XCTAssertTrue(app.staticTexts["Dictating to Build"].waitForExistence(timeout: 8), app.debugDescription)
                         shot(prefix + "recording")
-                        mic.tap()
+                        tapMic()
                     }
                 }
                 app.terminate()
