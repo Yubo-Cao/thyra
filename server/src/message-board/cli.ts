@@ -6,12 +6,20 @@ const schemas = [
   {
     name: "leave_message",
     description:
-      "Persist a message in the owner's inbox. Use update_message to pin it.",
+      "Persist a message in the owner's inbox. Set reply_requested or choices to ask a question. Look up the returned id with get_message for the owner reply.",
     inputSchema: {
       type: "object",
       properties: {
         title: { type: "string" },
         body: { type: "string" },
+        priority: { enum: ["low", "normal", "high"] },
+        reply_requested: { type: "boolean" },
+        choices: {
+          type: "array",
+          items: { type: "string", maxLength: 80 },
+          minItems: 1,
+          maxItems: 8,
+        },
         author_label: { type: "string" },
         idempotency_key: { type: "string" },
         source: {
@@ -41,6 +49,16 @@ const schemas = [
         },
       },
       required: ["title", "body"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_message",
+    description: "Read one inbox message, including reply if answered.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
       additionalProperties: false,
     },
   },
@@ -75,6 +93,7 @@ const schemas = [
 ];
 const methods: Record<string, string> = {
   leave_message: "create",
+  get_message: "get",
   list_messages: "list",
   update_message: "update",
 };
@@ -164,7 +183,7 @@ export async function runMessageBoardCommand(
         : args[1];
       if (!method)
         throw new Error(
-          "expected mcp, leave_message, list_messages, update_message, token-issue, tokens, or token-revoke",
+          "expected mcp, leave_message, get_message, list_messages, update_message, token-issue, tokens, or token-revoke",
         );
       console.log(
         JSON.stringify(await remote(method, JSON.parse(args[2] ?? "{}"))),

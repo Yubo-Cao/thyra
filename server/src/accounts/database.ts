@@ -247,6 +247,21 @@ const MIGRATIONS: readonly Migration[] = [
     expires_at INTEGER NOT NULL, revoked_at INTEGER
   );
   `,
+  [
+    addColumn("board_messages", "priority", "TEXT NOT NULL DEFAULT 'normal'"),
+    addColumn("board_messages", "choices", "TEXT"),
+    addColumn(
+      "board_messages",
+      "reply_requested",
+      "INTEGER NOT NULL DEFAULT 0",
+    ),
+    addColumn("board_messages", "reply", "TEXT"),
+    `CREATE TABLE IF NOT EXISTS notification_devices (
+      token TEXT PRIMARY KEY, owner TEXT NOT NULL, device_id TEXT NOT NULL,
+      profile_id TEXT NOT NULL, environment TEXT NOT NULL, bundle_id TEXT NOT NULL,
+      preferences TEXT NOT NULL, UNIQUE(owner, device_id)
+    )`,
+  ],
 ];
 
 export function defaultDatabasePath(

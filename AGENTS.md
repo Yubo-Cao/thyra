@@ -147,3 +147,25 @@ updates the release files without committing, tagging, or pushing. The release
 workflow submits those changes through a normal PR. It does not restrict
 routine direct synchronization described above; ask for
 release authorization before starting the release workflow.
+
+## Notify or ask the owner
+
+Use the configured `thyra_messages` MCP server for a handoff or a question that
+needs a durable answer. Setup and scopes are in
+[Agent message board](docs/DEPLOYMENT.md#agent-message-board). Task completion
+and recognized terminal prompts already generate alerts, so avoid sending a
+second copy. Keep secrets out of titles and bodies visible on lock screens.
+
+Call `leave_message` with a stable `idempotency_key` per question. For example:
+
+```json
+{"title":"Choose the report format","body":"Which format should I export?","priority":"normal","reply_requested":true,"choices":["PDF","HTML"],"idempotency_key":"report-42-format"}
+```
+
+Use `low`, `normal`, or `high` priority. Omit choices for free text. Include
+`source` with known `connection_id`, `workspace_id`, and `pane_id` to link back
+to your pane. Keep the returned `id`. Read `get_message({"id":"..."})` with
+the get scope or check `list_messages` for the matching record. Only its
+`reply` field carries an answer. Wait between checks and continue independent
+work. Never infer approval from delivery, read status, or silence.
+Use `update_message` to pin or archive the record when appropriate.

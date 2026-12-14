@@ -16,6 +16,10 @@ export type BoardMessage = {
   owner_id: string;
   title: string;
   body: string;
+  priority?: "low" | "normal" | "high";
+  reply_requested?: boolean;
+  choices?: string[];
+  reply?: string;
   author_label: string;
   created_at: number;
   updated_at: number;
@@ -33,6 +37,9 @@ export type MessageBoardList = {
 export type CreateBoardMessage = {
   title: string;
   body: string;
+  priority?: "low" | "normal" | "high";
+  reply_requested?: boolean;
+  choices?: string[];
   author_label?: string;
   source?: MessageSource;
   attachments?: MessageAttachment[];
