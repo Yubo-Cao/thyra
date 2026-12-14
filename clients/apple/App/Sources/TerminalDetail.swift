@@ -5,31 +5,30 @@ import ThyraKit
 
 struct TerminalDetail: View {
     let model: AppEnvironment
-    let compact: Bool
+    @Environment(\.windowLayout) private var layout
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.verticalSizeClass) private var height
     @State private var keyboardVisible = false
 
     private var fullScreenTyping: Bool {
-        UIDevice.current.userInterfaceIdiom == .phone && height == .compact && keyboardVisible
+        layout.phone && layout.vertical == .compact && keyboardVisible
             && !model.settings.value.softKeys.isEmpty
     }
 
     var body: some View {
-        let windowScheme = scheme
+        let showTabs = layout.regular && model.settings.value.showSessionTabs
         let paper = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark).paper
         Group {
             if model.showTerminal, let current = model.current {
-                let paneBar = compact && current.session.descriptor.kind == .thyra
+                let paneBar = current.session.descriptor.kind == .thyra
                 VStack(spacing: 0) {
-                    if paneBar && !fullScreenTyping { compactPaneBar(current) }
-                    if !compact { strip }
-                    TerminalPage(tab: current, model: model, scheme: windowScheme)
+                    if paneBar && !fullScreenTyping { paneBarView(current) }
+                    if showTabs { strip.frame(height: PaneBar.tabsHeight) }
+                    TerminalPage(tab: current, model: model, scheme: scheme)
                 }
                 .background(paper.ignoresSafeArea())
                 .toolbarBackground(paper, for: .navigationBar)
-                .navigationTitle(compact ? current.title : "Terminal")
+                .navigationTitle(current.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(fullScreenTyping || paneBar ? .hidden : .automatic, for: .navigationBar)
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -42,23 +41,15 @@ struct TerminalDetail: View {
                 }
                 .toolbar {
                     if !paneBar {
-                        if compact {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("Connections", systemImage: "chevron.backward") { model.perform("home") }
-                            }
+                        ToolbarItemGroup(placement: .topBarLeading) {
+                            Button("Connections", systemImage: "chevron.backward") { model.perform("home") }
+                            if layout.chromeExtras { sidebarButton }
                         }
                         ToolbarItem(placement: .principal) { status(current) }
                         ToolbarItemGroup(placement: .topBarTrailing) {
-                            if current.session.backend is ThyraSession {
-                                VoiceToolbarButton(tab: current).id(current.id)
-                            }
-                            if current.session.descriptor.kind == .thyra {
-                                Button("File Inspector", systemImage: "folder") { model.perform("inspector") }
-                                    .accessibilityIdentifier("terminal.files")
-                            }
                             Button("Workspace Overview", systemImage: "square.grid.2x2") { model.perform("overview") }
                                 .accessibilityIdentifier("workspace.overview")
-                            if !compact {
+                            if layout.chromeExtras {
                                 Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette }
                             }
                             sessionMenu(current)
@@ -67,30 +58,30 @@ struct TerminalDetail: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    if !compact { Color.clear.frame(height: 34) }
+                    Color.clear.frame(height: PaneBar.height)
+                    if showTabs { Color.clear.frame(height: PaneBar.tabsHeight) }
                     PanePlaceholder(driver: model.navigation)
+                        .accessibilityIdentifier("terminal.placeholder")
+                        .onGeometryChange(for: CGSize.self) { $0.size } action: { model.paneSize = $0 }
                 }
                 .background(paper)
-                .navigationTitle("Terminal")
-                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(.hidden, for: .navigationBar)
             }
         }
     }
 
     private func status(_ current: OpenTerminal) -> some View {
         VStack(spacing: 0) {
-            if compact {
-                Text(current.title).font(.subheadline.weight(.semibold))
-            }
+            Text(current.title).font(layout.regular ? .headline : .subheadline.weight(.semibold))
             HStack(spacing: 5) {
                 Circle().fill(
                     current.ended
                         ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
                 )
                 .frame(width: 7, height: 7)
-                Text(current.status ?? (current.controlsPane ? "Controlled here" : "Connected"))
+                Text(current.status ?? (current.controlsPane ? "Controlled here" : current.session.backend is ThyraSession ? "Viewing" : "Connected"))
                     .fontWeight(.medium).layoutPriority(1)
-                if !compact || current.session.descriptor.kind != .thyra {
+                if current.session.descriptor.kind != .thyra {
                     Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
                 }
                 if let activity = current.agent, activity != "unknown" { Text(activity) }
@@ -100,42 +91,60 @@ struct TerminalDetail: View {
         .lineLimit(1).minimumScaleFactor(0.72)
     }
 
+    private var sidebarButton: some View {
+        Button { model.perform("sidebar") } label: {
+            Label("Toggle Sidebar", systemImage: "sidebar.leading")
+                .frame(width: 42, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("terminal.sidebar")
+        .hoverEffect(.highlight).help("Toggle Sidebar ⌃⌘S")
+    }
+
     // A native bar can drop its principal item completely when the microphone
     // picker and all three trailing actions are present. Keep the same inline
     // bar height as the measured placeholder and let the title use the gap.
-    private func compactPaneBar(_ current: OpenTerminal) -> some View {
+    private func paneBarView(_ current: OpenTerminal) -> some View {
         HStack(spacing: 6) {
             HStack(spacing: 0) {
                 Button { model.perform("home") } label: {
                     Label("Connections", systemImage: "chevron.backward")
                         .frame(width: 42, height: 44).contentShape(Rectangle())
-                }
-                if current.session.backend is ThyraSession {
-                    VoiceToolbarButton(tab: current).id(current.id)
-                }
+                }.hoverEffect(.highlight).help("Connections ⇧⌘H")
+                if layout.chromeExtras { sidebarButton }
+                if current.session.backend is ThyraSession { VoiceToolbarButton(tab: current).id(current.id) }
             }
-            .foregroundStyle(.tint).glassEffect()
-            status(current).frame(maxWidth: .infinity)
+            .foregroundStyle(.tint).glassEffect(.regular.interactive())
+            status(current).onDrag { current.dragItem() }.frame(maxWidth: .infinity)
             HStack(spacing: 0) {
                 Button { model.perform("inspector") } label: {
                     Label("File Inspector", systemImage: "folder")
                         .frame(width: 42, height: 44).contentShape(Rectangle())
-                }.accessibilityIdentifier("terminal.files")
+                }.accessibilityIdentifier("terminal.files").hoverEffect(.highlight).help("File Inspector ⇧⌘I")
                 Button { model.perform("overview") } label: {
                     Label("Workspace Overview", systemImage: "square.grid.2x2")
                         .frame(width: 42, height: 44).contentShape(Rectangle())
-                }.accessibilityIdentifier("workspace.overview")
-                sessionMenu(current)
+                }.accessibilityIdentifier("workspace.overview").hoverEffect(.highlight).help("Workspace Overview ⇧⌘O")
+                if layout.chromeExtras {
+                    Button { model.panel = .palette } label: {
+                        Label("Command Palette", systemImage: "magnifyingglass")
+                            .frame(width: 42, height: 44).contentShape(Rectangle())
+                    }.hoverEffect(.highlight).help("Command Palette ⇧⌘P")
+                }
+                sessionMenu(current).hoverEffect(.highlight).help("Session Actions")
             }
-            .foregroundStyle(.tint).glassEffect()
+            .foregroundStyle(.tint).glassEffect(.regular.interactive())
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
-        .padding(.horizontal, 16).frame(height: 54, alignment: .top)
+        .padding(.horizontal, layout.phone ? 16 : layout.margin).frame(height: PaneBar.height, alignment: .top)
     }
 
     private func sessionMenu(_ current: OpenTerminal) -> some View {
         Menu {
-            if compact { Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette } }
+            if layout.chromeExtras {
+                Button(model.sidebarShown ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.leading") {
+                    model.perform("sidebar")
+                }
+            } else { Button("Command Palette", systemImage: "magnifyingglass") { model.panel = .palette } }
             Button("Connections", systemImage: "house") { model.perform("home") }
             if let pane = model.pane(for: current), let server = current.session.descriptor.profileID {
                 Button("Conversation", systemImage: "bubble.left.and.bubble.right") {
@@ -146,7 +155,7 @@ struct TerminalDetail: View {
             Button("New Session", systemImage: "plus") { model.panel = .picker }
             Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
             Button("Clear Terminal", systemImage: "clear") { model.perform("clear") }
-            if !compact {
+            if UIApplication.shared.supportsMultipleScenes {
                 Button("Move to New Window", systemImage: "macwindow.badge.plus") {
                     openWindow(value: current.id)
                 }
@@ -189,20 +198,8 @@ struct TerminalDetail: View {
                             in: .rect(cornerRadius: 5)
                         )
                         .id(tab.id)
-                        .onDrag {
-                            let activity = NSUserActivity(activityType: TerminalWindow.transferType)
-                            activity.title = tab.title
-                            activity.userInfo = ["tab": tab.id.uuidString]
-                            activity.targetContentIdentifier = TerminalWindow.transferType + "/" + tab.id.uuidString
-                            return NSItemProvider(object: activity)
-                        }
-                        .contextMenu {
-                            PaneModeActions(model: model, tab: tab)
-                            Button("Move to New Window", systemImage: "macwindow.badge.plus") {
-                                openWindow(value: tab.id)
-                            }
-                            Button("Close Session", systemImage: "xmark", role: .destructive) { model.close(tab.id) }
-                        }
+                        .onDrag { tab.dragItem() }
+                        .contextMenu { SessionActions(model: model, tab: tab) }
                     }
                     Button("New Session", systemImage: "plus") { model.panel = .picker }
                         .labelStyle(.iconOnly).frame(width: 30, height: 30)
@@ -212,6 +209,30 @@ struct TerminalDetail: View {
             .background(TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark).paper)
             .onChange(of: model.selected) { if let id = model.selected { proxy.scrollTo(id) } }
         }
+    }
+}
+
+extension OpenTerminal {
+    func dragItem() -> NSItemProvider {
+        let activity = NSUserActivity(activityType: TerminalWindow.transferType)
+        activity.title = title
+        activity.userInfo = ["tab": id.uuidString]
+        activity.targetContentIdentifier = TerminalWindow.transferType + "/" + id.uuidString
+        return NSItemProvider(object: activity)
+    }
+}
+
+struct SessionActions: View {
+    let model: AppEnvironment
+    let tab: OpenTerminal
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        PaneModeActions(model: model, tab: tab)
+        if UIApplication.shared.supportsMultipleScenes {
+            Button("Move to New Window", systemImage: "macwindow.badge.plus") { openWindow(value: tab.id) }
+        }
+        Button("Close Session", systemImage: "xmark", role: .destructive) { model.close(tab.id) }
     }
 }
 
@@ -245,8 +266,9 @@ private struct TerminalPage: View {
 
     var body: some View {
         PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
-                          inputSuspended: model.overview)
+                          inputSuspended: model.inputSuspended)
             .accessibilityIdentifier("terminal.surface")
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { model.paneSize = $0 }
             .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
             .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
             .accessibilityAction(named: "Connections") { model.perform("home") }
@@ -276,7 +298,13 @@ private struct TerminalPage: View {
 /// Measure the eventual terminal inset without ever mounting a session.
 private struct PanePlaceholder: UIViewRepresentable {
     let driver: NavigationDriver
-    func makeUIView(context: Context) -> UIView { UIView() }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        #if DEBUG
+        view.isAccessibilityElement = ProcessInfo.processInfo.arguments.contains("--measure-frame")
+        #endif
+        return view
+    }
     func updateUIView(_ view: UIView, context: Context) { driver.placeholder = view }
 }
 
@@ -291,7 +319,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
         parent.windowModel = model
         model.navigation.install(on: parent.view, model: model)
-        parent.compact = UIDevice.current.userInterfaceIdiom == .phone || context.environment.horizontalSizeClass == .compact
+
         parent.configure(tab, eligible: model.active && model.panel == nil
                          && model.credentials.requests.isEmpty && model.error == nil && !tab.ended)
         let appearance = model.settings.value.appearance
@@ -370,7 +398,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
         controller.inputSuspended = inputSuspended
-        controller.onCancelSuspension = { [weak model] in model?.navigation.dismissOverview() }
+        controller.onCancelSuspension = { [weak model] in model?.cancelSuspension() }
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
@@ -404,7 +432,6 @@ private final class ShortcutHost: UIViewController {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     weak var windowModel: AppEnvironment?
-    var compact = false
     private weak var departing: OpenTerminal?
     private var withdrawal: Task<Void, Never>?
     private weak var openTab: OpenTerminal?
@@ -462,13 +489,13 @@ private final class ShortcutHost: UIViewController {
     }
 
     @objc private func goBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
-        guard compact, gesture.state == .ended,
+        guard gesture.state == .ended,
               gesture.translation(in: view).x + gesture.velocity(in: view).x * 0.15 > 80 else { return }
         windowModel?.perform("home")
     }
 
     @objc private func switchTab(_ swipe: UISwipeGestureRecognizer) {
-        guard compact, let model = windowModel,
+        guard let model = windowModel, model.layout.singleFingerSwipe,
               let index = model.tabs.firstIndex(where: { $0.id == model.selected }) else { return }
         let next = index + (swipe.direction == .left ? 1 : -1)
         if model.tabs.indices.contains(next) { model.select(model.tabs[next].id) }
@@ -504,7 +531,13 @@ private final class ShortcutHost: UIViewController {
 
     override var keyCommands: [UIKeyCommand]? {
         guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
-        return AppCommand.all.compactMap { item in
+        var commands = [UIKeyCommand]()
+        if model.inputSuspended {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(dismissOverlay))
+            escape.wantsPriorityOverSystemBehavior = true
+            commands.append(escape)
+        }
+        return commands + AppCommand.all.compactMap { item in
             guard
                 let chord = Chord(
                     model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)
@@ -523,6 +556,8 @@ private final class ShortcutHost: UIViewController {
             return command
         }
     }
+
+    @objc private func dismissOverlay() { windowModel?.cancelSuspension() }
 
     @objc private func handleShortcut(_ command: UIKeyCommand) {
         if let id = command.propertyList as? String { windowModel?.perform(id) }

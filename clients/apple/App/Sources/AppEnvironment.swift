@@ -314,6 +314,33 @@ final class AppEnvironment {
     }()
     var tabs: [OpenTerminal] = []
     var selected: UUID?
+    var layout = WindowLayout() {
+        didSet {
+            if !layout.chromeExtras || (oldValue.canPinSidebar && !layout.canPinSidebar && sidebarPinned) {
+                sidebarShown = false
+            }
+        }
+    }
+    var sidebarShown = false
+    var sidebarPinned = false
+    var docked: Bool { sidebarShown && sidebarPinned && layout.canPinSidebar }
+    var sidebarOverlay: Bool { sidebarShown && !docked }
+    // Add the pane closing transition here when it owns the keyboard.
+    var inputSuspended: Bool { overview || sidebarOverlay }
+    var homeSearchRequest = 0
+    var sceneActive = false
+    var paneSize = CGSize.zero
+    var paneAspect: CGFloat { CardMetrics.aspect(pane: paneSize) }
+
+    func dismissSidebarOverlay() {
+        if sidebarOverlay { sidebarShown = false }
+    }
+
+    func cancelSuspension() {
+        if sidebarOverlay { sidebarShown = false }
+        else if overview { navigation.dismissOverview() }
+    }
+
     var overview = false
     var switching = false
     var showTerminal = false
@@ -400,6 +427,7 @@ final class AppEnvironment {
                 if prepare { await tab.session.prepareViewer() }
             }
         }
+        dismissSidebarOverlay()
         if selected != id && !switching { previews.remember(current) }
         if selected == id && showTerminal { current?.focusPane() }
         else { Logger.log("tab.select", session: tab.session.id) }
@@ -416,7 +444,7 @@ final class AppEnvironment {
             else if showTerminal { select(tabs[min(i, tabs.count - 1)].id) }
             else { selected = tabs[min(i, tabs.count - 1)].id }
         }
-        if tabs.isEmpty { showTerminal = false }
+        if tabs.isEmpty { dismissSidebarOverlay(); showTerminal = false }
         return old
     }
     func close(_ id: UUID) {
@@ -437,6 +465,13 @@ final class AppEnvironment {
         if let selected = archive.selected { select(selected) }
     }
     func perform(_ command: String) {
+        if command == "sidebar" {
+            guard showTerminal, !switching else { return }
+            overview = false
+            if layout.chromeExtras { sidebarShown.toggle() }
+            else { navigation.showHome() }
+            return
+        }
         if command == "overview" {
             if overview {
                 navigation.dismissOverview()
@@ -457,6 +492,7 @@ final class AppEnvironment {
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()
         case "find":
+            if !showTerminal { homeSearchRequest += 1; return }
             guard let tab = current, let controller = tab.controller as? TerminalViewController else { return }
             if let pane = tab.session.backend as? ThyraSession {
                 Task {

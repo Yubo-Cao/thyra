@@ -57,6 +57,7 @@ struct AppSettings: Codable, Equatable {
     var keybindings = AppCommand.bindings
     var prefix = "ctrl+opt+cmd"
     var defaultPaneMode = ThyraSession.DisplayMode.control
+    var showSessionTabs = false
     var keepAwake = true
     var hapticBell = true
     var microphone = MicrophoneChoice.automatic
@@ -64,7 +65,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
-        case defaultPaneMode, microphone
+        case defaultPaneMode, microphone, showSessionTabs
     }
     private enum LegacyKey: CodingKey { case useHeadsetMicrophone }
     init(from decoder: Decoder) throws {
@@ -119,6 +120,7 @@ struct AppSettings: Codable, Equatable {
             if try legacy.decodeIfPresent(Bool.self, forKey: .useHeadsetMicrophone) == false { microphone = .builtIn }
         }
         prefix = try values.decodeIfPresent(String.self, forKey: .prefix) ?? prefix
+        showSessionTabs = try values.decodeIfPresent(Bool.self, forKey: .showSessionTabs) ?? false
         keepAwake = try values.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? keepAwake
     }
     private enum AppearanceKey: String, CodingKey {

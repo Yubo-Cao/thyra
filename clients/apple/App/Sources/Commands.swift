@@ -21,6 +21,7 @@ struct AppCommand: Identifiable, Hashable {
             .init(id: "workspaceNext", title: "Next Workspace", chord: "cmd+ctrl+right"),
             .init(id: "inspector", title: "File Inspector", chord: "cmd+shift+i"),
             .init(id: "home", title: "Connections", chord: "cmd+shift+h"),
+            .init(id: "sidebar", title: "Toggle Sidebar", chord: "cmd+ctrl+s"),
             .init(id: "overview", title: "Workspace Overview", chord: "cmd+shift+o"),
             .init(id: "larger", title: "Increase Font Size", chord: "cmd++"),
             .init(id: "smaller", title: "Decrease Font Size", chord: "cmd+-"),
@@ -106,8 +107,8 @@ struct TerminalCommands: Commands {
         CommandGroup(replacing: .newItem) { item(.newSession) }
         CommandGroup(replacing: .appSettings) { item(.settings) }
         CommandMenu("Terminal") {
-            if let window, window.overview {
-                Button("Return to Terminal") { window.navigation.dismissOverview() }
+            if let window, window.inputSuspended {
+                Button("Return to Terminal") { window.cancelSuspension() }
                     .keyboardShortcut(.cancelAction)
             }
             ForEach(AppCommand.all.filter { $0 != .newSession && $0 != .settings }) { command in item(command) }

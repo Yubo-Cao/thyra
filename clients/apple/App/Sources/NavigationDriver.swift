@@ -174,6 +174,7 @@ final class NavigationDriver: NSObject {
     /// Reading an anchor never creates, selects, presents or sizes a session.
     @discardableResult
     private func begin(_ value: Route, closing: Bool = false, selection: SessionPreview? = nil) -> Bool {
+        model?.dismissSidebarOverlay()
         guard let model, overlay == nil, model.panel == nil, model.credentials.requests.isEmpty,
               let pane = model.showTerminal ? surface : placeholder,
               let window = pane.window, !pane.bounds.isEmpty else { return false }

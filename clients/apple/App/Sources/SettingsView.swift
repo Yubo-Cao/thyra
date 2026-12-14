@@ -32,6 +32,11 @@ struct SettingsView: View {
                     Text("Bar").tag(TerminalAppearance.CursorStyle.bar)
                     Text("Underline").tag(TerminalAppearance.CursorStyle.underline)
                 }
+                if model.layout.regular {
+                    Toggle("Show Session Tabs", isOn: Binding(get: { store.value.showSessionTabs }, set: { value in
+                        store.edit { $0.showSessionTabs = value }
+                    }))
+                }
                 Toggle("Blink Cursor", isOn: appearance(\.cursorBlinks))
                 Toggle("Haptic Bell", isOn: Binding(get: { store.value.hapticBell }, set: { value in
                     store.edit { $0.hapticBell = value }

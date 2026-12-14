@@ -4,6 +4,18 @@ final class TerminalScene: UIWindowScene {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 }
 
+// Let SwiftUI supply the scene delegate while opting out of
+// the system three-finger editing panel in every terminal window.
+extension NotificationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = nil
+        if session.role == .windowApplication { configuration.sceneClass = TerminalScene.self }
+        return configuration
+    }
+}
+
 /// Keep both destinations measured in their real window, including safe areas,
 /// split columns and scroll offsets. Only UIKit properties change during tracking.
 struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
@@ -13,7 +25,7 @@ struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
     @ViewBuilder let content: () -> Content
 
     func makeUIViewController(context: Context) -> UIViewController {
-        let host = NavigationHost(rootView: content().tint(.terminalAccent))
+        let host = NavigationHost(rootView: LayerContent(driver: driver, content: content()))
         host.view.backgroundColor = .systemBackground
         let container = NavigationContainer()
         container.view.backgroundColor = route == .overview ? .systemGroupedBackground : .systemBackground
@@ -28,6 +40,16 @@ struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
 
     func updateUIViewController(_ host: UIViewController, context: Context) {
         driver.sync(host.view, visible: visible)
+    }
+}
+
+// Each layer owns a separate SwiftUI root. Observe the same window value
+// across that UIKit boundary without replacing the host or resetting scroll.
+private struct LayerContent<Content: View>: View {
+    let driver: NavigationDriver
+    let content: Content
+    var body: some View {
+        content.tint(.terminalAccent).environment(\.windowLayout, driver.model?.layout ?? WindowLayout())
     }
 }
 
