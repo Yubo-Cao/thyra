@@ -359,27 +359,16 @@ export function createLegacyConnectionRuntime(args: {
     const result = await herdr.call("pane.list", {}, 5000);
     const panes = (result as { panes?: unknown } | null)?.panes;
     if (!Array.isArray(panes)) throw new Error("invalid pane.list result");
-    return panes.map((pane): PaneTerminal => {
-      const record = (pane ?? {}) as {
-        pane_id?: unknown;
-        terminal_id?: unknown;
-        workspace_id?: unknown;
-      };
-      if (
-        typeof record.pane_id === "string" &&
-        record.pane_id.length > 0 &&
-        typeof record.terminal_id === "string" &&
-        record.terminal_id.length > 0
-      )
-        return {
-          paneId: record.pane_id,
-          terminalId: record.terminal_id,
-          workspaceId:
-            typeof record.workspace_id === "string"
-              ? record.workspace_id
-              : undefined,
-        };
-      throw new Error("invalid pane.list entry");
+    // Incomplete rows can confirm presence, but cannot establish a mapping.
+    const id = (value: unknown) =>
+      typeof value === "string" && value.length > 0 ? value : undefined;
+    return panes.flatMap((pane): PaneTerminal[] => {
+      const paneId = id(pane?.pane_id);
+      const terminalId = id(pane?.terminal_id);
+      const workspaceId = id(pane?.workspace_id);
+      return paneId || terminalId || workspaceId
+        ? [{ paneId, terminalId, workspaceId }]
+        : [];
     });
   }
   const closedWorkspaces = new Map<string, number>();
@@ -430,8 +419,9 @@ export function createLegacyConnectionRuntime(args: {
     // Herdr errors surface as the attach error; "no pane found" then means
     // Herdr really has no such terminal (e.g. renumbered by a live handoff).
     lookupPaneId: async (terminalId) =>
-      (await listPaneTerminals()).find((pane) => pane.terminalId === terminalId)
-        ?.paneId ?? null,
+      (await listPaneTerminals()).find(
+        (pane) => pane.paneId && pane.terminalId === terminalId,
+      )?.paneId ?? null,
     listPaneTerminals,
     safeSend: args.safeSend,
     dropCoalesced: dropCoalescedMessage,

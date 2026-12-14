@@ -94,10 +94,10 @@ type SharedTerminalSession = {
   idleTimer: ReturnType<typeof setTimeout> | null;
 };
 
-/** A pane's terminal as Herdr lists it now. */
+/** Identifiers confirmed by one row of Herdr's pane.list. */
 export type PaneTerminal = {
-  paneId: string;
-  terminalId: string;
+  paneId?: string;
+  terminalId?: string;
   workspaceId?: string;
 };
 
@@ -453,16 +453,16 @@ export function createTerminalBridge(args: {
   ): TerminalFate {
     if (panes.some((pane) => pane.terminalId === terminalId))
       return { kind: "live" };
-    const current = paneId
-      ? panes.find((pane) => pane.paneId === paneId)
-      : undefined;
-    return current
-      ? {
-          kind: "replaced",
-          paneId: current.paneId,
-          terminalId: current.terminalId,
-        }
-      : { kind: "gone", paneId };
+    if (paneId) {
+      const current = panes.find(
+        (pane) => pane.paneId === paneId && pane.terminalId,
+      );
+      if (current?.terminalId)
+        return { kind: "replaced", paneId, terminalId: current.terminalId };
+      if (panes.some((pane) => pane.paneId === paneId))
+        return { kind: "unknown" };
+    }
+    return { kind: "gone", paneId };
   }
 
   async function resolveTerminalFate(
@@ -707,7 +707,15 @@ export function createTerminalBridge(args: {
       }
       retireViewers(terminalId, fate, viewers);
     }
-    const live = new Set(panes.map((pane) => pane.terminalId));
+    const live = new Set<string>();
+    const incomplete = new Set<string>();
+    for (const pane of panes) {
+      if (pane.terminalId) live.add(pane.terminalId);
+      else if (pane.paneId) incomplete.add(pane.paneId);
+    }
+    if (incomplete.size)
+      for (const [id, pane] of knownPanes)
+        if (incomplete.has(pane)) live.add(id);
     for (const shared of Array.from(warmTerminals))
       if (candidates.has(shared.terminalId) && !live.has(shared.terminalId))
         closeShared(shared);

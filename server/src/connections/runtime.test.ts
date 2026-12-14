@@ -1,3 +1,4 @@
+import type { ServerWebSocket } from "bun";
 import { expect, jest, mock, spyOn, test } from "bun:test";
 import { revokeClosedWorkspace } from "../app/connections";
 import { createLegacyConnectionRuntime } from "./runtime";
@@ -201,6 +202,66 @@ test("exit bursts forget panes immediately and revoke an implicitly closed works
     expect(invalidate).toHaveBeenCalledTimes(2);
   } finally {
     jest.useRealTimers();
+    await runtime.stop();
+  }
+});
+
+test("partial pane rows protect only the identities they name", async () => {
+  const events: unknown[] = [];
+  const closures: unknown[] = [];
+  const runtime = createLegacyConnectionRuntime({
+    config: {
+      socketPath: "/tmp/unused-partial-control.sock",
+      clientSocketPath: "/tmp/unused-partial-client.sock",
+      hasExplicitSocketPath: true,
+      hasExplicitClientSocketPath: true,
+    },
+    safeSend: (_, payload) => {
+      const { terminal_closed } = JSON.parse(payload);
+      if (terminal_closed) closures.push(terminal_closed);
+      return true;
+    },
+    clientLabel: () => "test",
+    markRpcError: () => {},
+    onEvent: (event) => events.push(event),
+  });
+  runtime.herdr.call = async () => ({
+    panes: [
+      null,
+      {},
+      { workspace_id: "w2", pane_id: "p2", terminal_id: 3 },
+      { workspace_id: "w3", pane_id: "", terminal_id: "t3" },
+      { workspace_id: "w4", pane_id: "p4", terminal_id: "new" },
+    ],
+  });
+  try {
+    for (const id of [1, 2, 3, 4])
+      await runtime.terminalBridge.handleTerminalRpc(
+        {} as ServerWebSocket<unknown>,
+        String(id),
+        "terminal.attach",
+        {
+          terminal_id: "t" + id,
+          pane_id: "p" + id,
+          preserve_size: true,
+        },
+      );
+    expect(closures).toEqual([
+      { terminal_id: "t1", pane_id: "p1", reason: "terminal_gone" },
+      {
+        terminal_id: "t4",
+        pane_id: "p4",
+        reason: "terminal_replaced",
+        replacement_terminal_id: "new",
+      },
+    ]);
+    for (const workspace of ["w1", "w2", "w3", "w4"])
+      runtime.terminalBridge.paneRemoved("old", "pane.exited", workspace);
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    expect(events).toEqual([
+      { event: "workspace.closed", data: { workspace_id: "w1" } },
+    ]);
+  } finally {
     await runtime.stop();
   }
 });
