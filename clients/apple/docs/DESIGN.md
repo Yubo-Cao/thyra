@@ -62,20 +62,25 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 
 ## UI
 
+- Home lists workspaces by server, recent sessions, SSH hosts and the on-device shell.
+  Use search to narrow the list, pull to refresh, tap a workspace to resume or expand it to pick a pane.
+  iPad places recent sessions and hosts in a second column.
 - iPad: `NavigationSplitView` (sidebar: Thyra servers -> workspaces -> tabs -> panes with agent state;
   SSH hosts; Local), terminal in the detail column, multiple windows (one session per window scene is allowed),
   Stage Manager, external keyboard first. Full keyboard capture while a terminal is focused, except a
   configurable app prefix (default Ctrl+Opt+Cmd) and Cmd+T/Cmd+W/Cmd+number/Cmd+comma.
-- iPhone: `NavigationStack` with the same sidebar as the root list; the terminal is full screen with a
+- iPhone: the terminal is full screen with a
   soft-key bar (Esc, Ctrl, Alt, Tab, arrows, |, ~, /, -) above the keyboard; pinch to change font size.
 - Swipe horizontally with two or three fingers to cycle workspace sessions (Control-Command-Left/Right).
   Within a single workspace the gesture walks panes. SSH and local shells use open tabs. On compact
   screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.
   The window animates snapshots and reads terminal.preview_text for unmounted cards. Selection waits
   until the spring settles. An interrupted transition keeps its original owner.
-- Swipe up with four fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
+- Swipe up with three fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
   Tap a card to return to its most recently used pane. Swipe down, tap outside or press Escape to close.
-  Pinch with four fingers or choose Connections to return home. Recent sessions stay open.
+  Pinch with three fingers or choose Connections to return home. Recent sessions stay open.
+  The overview and home measure their destinations while hidden. A top-aligned snapshot moves between
+  the pane and the matching card or row. Only a committed selection can mount a new renderer.
 - New Workspace creates a shell. New Session adds a shell or a structured Claude Code or Codex
   conversation. The server launcher chooses the executable and arguments. Reopen a conversation
   from Session Actions. Each window follows the pane's sequenced transcript and approvals.

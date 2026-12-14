@@ -17,112 +17,160 @@ struct SourceIcon: View {
 struct Sidebar: View {
     let model: AppEnvironment
 
+    var home = false
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var search = ""
+
     var body: some View {
-        List {
-            if !model.settings.value.servers.isEmpty {
-                QuickStart(model: model).listRowSeparator(.hidden)
+        let index = HomeIndex(model, search: search)
+        let wide = home && width == .regular && UIDevice.current.userInterfaceIdiom == .pad
+        Group {
+            if index.sections.isEmpty {
+                ContentUnavailableView.search(text: search)
+            } else if wide {
+                HStack(alignment: .top, spacing: 24) {
+                    column(index, sections: index.sections.filter { $0 == .workspaces })
+                    column(index, sections: index.sections.filter { $0 != .workspaces })
+                        .frame(maxWidth: 370)
+                }.padding(.horizontal, 16)
+            } else {
+                column(index, sections: index.sections)
             }
-            if !model.tabs.isEmpty {
-                Section("Recent Sessions") {
-                    ForEach(model.recent) { tab in
-                        Button {
-                            model.select(tab.id)
-                        } label: {
-                            HStack {
-                                AgentMark(brand: model.pane(for: tab)?.brand ?? .shell)
-                                Text(tab.title).lineLimit(1)
-                                Spacer()
-                                if model.selected == tab.id {
-                                    Image(systemName: "checkmark").font(.caption.weight(.bold))
+        }
+        .navigationTitle("Thyra")
+        .navigationBarTitleDisplayMode(home ? .large : .inline)
+        .searchable(
+            text: $search, placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "Workspaces, sessions and hosts"
+        )
+        .toolbar { actions }
+        .accessibilityHidden(home == model.showTerminal || model.overview)
+    }
+
+    private func column(_ index: HomeIndex, sections: [HomeIndex.Section]) -> some View {
+        List {
+            ForEach(sections, id: \.self) { section in
+                switch section {
+                case .workspaces:
+                    if !index.groups.isEmpty {
+                        HStack {
+                            Text("Workspaces").font(.title3.bold())
+                            Spacer()
+                            QuickStart(model: model)
+                        }.listRowSeparator(.hidden)
+                    } else {
+                        Button("Add Thyra Server", systemImage: "server.rack") {
+                            model.panel = .server(.init(name: "", origin: URL(string: "https://localhost")!))
+                        }.listRowSeparator(.hidden)
+                    }
+                    ForEach(index.groups) { group in
+                        ServerRows(model: model, server: group.server, items: home ? group.items : nil)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 12))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
+                case .recent:
+                    Section("Recent Sessions") {
+                        ForEach(index.recent) { tab in
+                            Button {
+                                model.select(tab.id)
+                            } label: {
+                                HStack {
+                                    AgentMark(brand: model.pane(for: tab)?.brand ?? .shell)
+                                    Text(tab.title).lineLimit(1)
+                                    Spacer()
+                                    if model.selected == tab.id {
+                                        Image(systemName: "checkmark").font(.caption.weight(.bold))
+                                    }
                                 }
+                            }
+                            .foregroundStyle(model.selected == tab.id ? Color.terminalAccent : .primary)
+                            .contextMenu { PaneModeActions(model: model, tab: tab) }
+                            .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
+                        }
+                    }
+                    .listRowSeparator(.hidden)
+                case .hosts:
+                    Section("SSH Hosts") {
+                        ForEach(index.hosts) { host in
+                            HStack {
+                                Button {
+                                    model.open(.ssh(host))
+                                } label: {
+                                    HStack {
+                                        SourceIcon(symbol: "network", color: .indigo)
+                                        VStack(alignment: .leading) {
+                                            Text(host.name)
+                                            Text(host.user.isEmpty ? host.host : "\(host.user)@\(host.host)")
+                                                .foregroundStyle(.secondary).font(.caption).lineLimit(1)
+                                        }
+                                    }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                Menu {
+                                    Button("Edit Host", systemImage: "pencil") { model.panel = .host(host) }
+                                    Button("Ports & VS Code", systemImage: "arrow.left.arrow.right") {
+                                        model.panel = .ports(host)
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                }.accessibilityLabel("Actions for \(host.name)")
                             }
                         }
-                        .foregroundStyle(model.selected == tab.id ? Color.terminalAccent : .primary)
-                        .contextMenu { PaneModeActions(model: model, tab: tab) }
-                        .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
+                        if index.hosts.isEmpty {
+                            Button {
+                                model.panel = .host(.init(name: "", host: "", user: ""))
+                            } label: {
+                                Label("Add SSH Host", systemImage: "plus.circle")
+                            }
+                        }
                     }
-                }
-                .listRowSeparator(.hidden)
-            }
-
-            ForEach(model.settings.value.servers) { server in
-                ServerRows(model: model, server: server)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
                     .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
-            Section("SSH Hosts") {
-                ForEach(model.settings.value.hosts) { host in
-                    HStack {
+                case .device:
+                    Section("On This Device") {
                         Button {
-                            model.open(.ssh(host))
+                            model.open(.localShell)
                         } label: {
                             HStack {
-                                SourceIcon(symbol: "network", color: .indigo)
-                                VStack(alignment: .leading) {
-                                    Text(host.name)
-                                    Text(host.user.isEmpty ? host.host : "\(host.user)@\(host.host)")
-                                        .foregroundStyle(.secondary).font(.caption).lineLimit(1)
-                                }
-                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        Menu {
-                            Button("Edit Host", systemImage: "pencil") { model.panel = .host(host) }
-                            Button("Ports & VS Code", systemImage: "arrow.left.arrow.right") {
-                                model.panel = .ports(host)
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }.accessibilityLabel("Actions for \(host.name)")
+                                SourceIcon(symbol: "apple.terminal", color: .primary)
+                                Text("Local Shell")
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(
+                                    .tertiary)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("open.local")
                     }
-                }
-                if model.settings.value.hosts.isEmpty {
-                    Button {
-                        model.panel = .host(.init(name: "", host: "", user: ""))
-                    } label: {
-                        Label("Add SSH Host", systemImage: "plus.circle")
-                    }
-                }
-            }
-            .listRowSeparator(.hidden)
-            Section("On This Device") {
-                Button {
-                    model.open(.localShell)
-                } label: {
-                    HStack {
-                        SourceIcon(symbol: "apple.terminal", color: .primary)
-                        Text("Local Shell")
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("open.local")
-            }
-            .listRowSeparator(.hidden)
+                    .listRowSeparator(.hidden)
 
+                }
+            }
+        }
+        .refreshable {
+            guard !model.fake else { return }
+            for tree in model.workspaces.values { await tree.refreshWorkspaces() }
         }
         .environment(\.defaultMinListRowHeight, sidebarRowHeight)
         .font(.subheadline)
         .listStyle(.plain)
         .listSectionSpacing(.compact)
         .scrollContentBackground(.hidden)
-        .navigationTitle("Thyra")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button("Settings", systemImage: "gearshape") { model.panel = .settings }.accessibilityIdentifier(
-                    "settings")
-                Menu {
-                    Button("New Session", systemImage: "plus.rectangle.on.rectangle") { model.panel = .picker }
-                    Button("Add Thyra Server", systemImage: "server.rack") {
-                        model.panel = .server(.init(name: "", origin: URL(string: "https://localhost")!))
-                    }
-                    Button("Add SSH Host", systemImage: "network") {
-                        model.panel = .host(.init(name: "", host: "", user: ""))
-                    }
-                    Button("Import ~/.ssh/config", systemImage: "square.and.arrow.down") { model.panel = .importHosts }
-                } label: {
-                    Label("Add", systemImage: "plus")
+    }
+
+    @ToolbarContentBuilder private var actions: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button("Settings", systemImage: "gearshape") { model.panel = .settings }.accessibilityIdentifier(
+                "settings")
+            Menu {
+                Button("New Workspace", systemImage: "folder.badge.plus") { model.start(nil) }
+                Button("New Session", systemImage: "plus.rectangle.on.rectangle") { model.panel = .picker }
+                Button("Add Thyra Server", systemImage: "server.rack") {
+                    model.panel = .server(.init(name: "", origin: URL(string: "https://localhost")!))
                 }
+                Button("Add SSH Host", systemImage: "network") {
+                    model.panel = .host(.init(name: "", host: "", user: ""))
+                }
+                Button("Import ~/.ssh/config", systemImage: "square.and.arrow.down") { model.panel = .importHosts }
+            } label: {
+                Label("Add", systemImage: "plus")
             }
         }
     }
@@ -131,6 +179,7 @@ struct Sidebar: View {
 private struct ServerRows: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
+    var items: [WorkspaceDestination]?
     @State private var collapsed = false
 
     var body: some View {
@@ -143,7 +192,7 @@ private struct ServerRows: View {
                 Text(server.name).font(.subheadline.bold())
                 Text(server.origin.host ?? server.origin.absoluteString).font(.footnote).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
-                if tree?.state == .connected {
+                if tree?.state == .connected || model.fake && tree != nil {
                     Image(systemName: "checkmark.circle.fill").font(.footnote)
                         .foregroundStyle(Color.terminalAccent).accessibilityLabel("Connected")
                 }
@@ -160,8 +209,17 @@ private struct ServerRows: View {
         .contextMenu { Button("Edit Server", systemImage: "pencil") { model.panel = .server(server) } }
         .swipeActions { Button("Edit") { model.panel = .server(server) }.tint(.terminalAccent) }
         if let tree, !collapsed {
-            if tree.state != .connected { ServerStatus(tree: tree, fake: model.fake) }
-            ServerTree(model: model, server: server, tree: tree)
+            if tree.state != .connected && !model.fake { ServerStatus(tree: tree, fake: model.fake) }
+            if let items {
+                ForEach(items) { HomeWorkspace(model: model, item: $0, tree: tree) }
+                if items.isEmpty && tree.state == .connected {
+                    Button("New Workspace", systemImage: "folder.badge.plus") {
+                        model.panel = .launch(nil, .init(server: server.id, workspace: ""))
+                    }
+                }
+            } else {
+                ServerTree(model: model, server: server, tree: tree)
+            }
         }
     }
 }

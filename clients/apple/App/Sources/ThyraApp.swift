@@ -94,7 +94,7 @@ struct TerminalWindow: View {
         .accessibilityHidden(model.overview || !model.showTerminal)
         .overlay {
             NavigationLayer(driver: model.navigation, route: .home, visible: !model.showTerminal) {
-                NavigationStack { Sidebar(model: model) }
+                NavigationStack { Sidebar(model: model, home: true) }
             }
             .ignoresSafeArea(.container)
             .allowsHitTesting(!model.showTerminal && !model.overview)

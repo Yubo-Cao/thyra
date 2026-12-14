@@ -39,12 +39,10 @@ struct QuickStart: View {
         HStack(spacing: 8) {
             ForEach(LaunchKind.allCases, id: \.self) { kind in
                 Button { model.start(kind) } label: {
-                    VStack(spacing: 5) {
-                        AgentMark(brand: kind.brand)
-                        Text(kind.rawValue).font(.caption.weight(.medium)).lineLimit(2).minimumScaleFactor(0.85)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 58)
-                    .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 14))
+                    AgentMark(brand: kind.brand)
+                        .frame(width: 44, height: 44)
+                        .background(Color.terminalAccent.opacity(0.08), in: .rect(cornerRadius: 8))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel("New " + kind.rawValue)
                 .accessibilityIdentifier("launch." + kind.brand.rawValue)

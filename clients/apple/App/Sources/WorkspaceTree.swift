@@ -81,28 +81,39 @@ private struct WorkspaceRows: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("workspace." + workspace.id)
             if !collapsed {
-                ForEach(workspace.tabs) { tab in
-                    let title = sidebarText(tab.title)
-                    if tab.panes.count != 1 {
-                        HStack(spacing: 6) {
-                            Image(systemName: "rectangle.topthird.inset.filled").foregroundStyle(.secondary)
-                                .frame(width: 19).accessibilityHidden(true)
-                            Text(title).lineLimit(1)
-                        }
-                        .font(.footnote.weight(.semibold))
-                        .padding(.leading, 24)
-                        .frame(maxWidth: .infinity, minHeight: sidebarRowHeight, alignment: .leading)
-                        .accessibilityAddTraits(.isHeader)
-                    }
-                    ForEach(tab.panes) { pane in
-                        PaneRow(
-                            model: model, server: server, tree: tree, pane: pane, tabTitle: title,
-                            single: tab.panes.count == 1)
-                    }
-                }
+                WorkspacePanes(model: model, server: server, tree: tree, workspace: workspace)
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct WorkspacePanes: View {
+    let model: AppEnvironment
+    let server: ThyraServerProfile
+    let tree: ThyraWorkspaceModel
+    let workspace: ThyraWorkspaceModel.Workspace
+
+    var body: some View {
+        ForEach(workspace.tabs) { tab in
+            let title = sidebarText(tab.title)
+            if tab.panes.count != 1 {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.topthird.inset.filled").foregroundStyle(.secondary)
+                        .frame(width: 19).accessibilityHidden(true)
+                    Text(title).lineLimit(1)
+                }
+                .font(.footnote.weight(.semibold))
+                .padding(.leading, 24)
+                .frame(maxWidth: .infinity, minHeight: sidebarRowHeight, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(tab.panes) { pane in
+                PaneRow(
+                    model: model, server: server, tree: tree, pane: pane, tabTitle: title,
+                    single: tab.panes.count == 1)
+            }
+        }
     }
 }
 

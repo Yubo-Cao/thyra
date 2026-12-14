@@ -1,0 +1,141 @@
+import SessionKit
+import SwiftUI
+import ThyraKit
+
+/// Keep server and workspace order stable as timestamps and agent states change.
+struct HomeIndex {
+    enum Section: Equatable { case workspaces, recent, hosts, device }
+    struct Group: Identifiable {
+        let server: ThyraServerProfile
+        let items: [WorkspaceDestination]
+        var id: UUID { server.id }
+    }
+    let groups: [Group]
+    let recent: [OpenTerminal]
+    let hosts: [SSHHostProfile]
+    let sections: [Section]
+
+    @MainActor init(_ model: AppEnvironment, search: String) {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ text: String) -> Bool { query.isEmpty || text.localizedCaseInsensitiveContains(query) }
+        groups = model.settings.value.servers.compactMap { server in
+            let all = matches(server.name + " " + (server.origin.host ?? ""))
+            let items = (model.workspaces[server.id]?.workspaces ?? []).filter { workspace in
+                all || matches(workspace.title) || workspace.tabs.contains { tab in
+                    matches(tab.title) || tab.panes.contains { matches($0.title + " " + $0.agentDescription) }
+                }
+            }
+            guard all || !items.isEmpty else { return nil }
+            return Group(server: server, items: items.map { WorkspaceDestination(server: server, workspace: $0) })
+        }
+        recent = model.recent.filter { matches($0.title) }
+        hosts = model.settings.value.hosts.filter { matches($0.name + " " + $0.host + " " + $0.user) }
+        var order: [Section] = []
+        if query.isEmpty || !groups.isEmpty { order.append(.workspaces) }
+        if !recent.isEmpty { order.append(.recent) }
+        if query.isEmpty || !hosts.isEmpty { order.append(.hosts) }
+        if matches("Local Shell") { order.append(.device) }
+        sections = order
+    }
+}
+
+struct HomeWorkspace: View {
+    let model: AppEnvironment
+    let item: WorkspaceDestination
+    let tree: ThyraWorkspaceModel
+    @State private var expanded = false
+    @State private var draft = ""
+    @State private var rename = false
+    @State private var close = false
+
+    var body: some View {
+        let workspace = item.workspace
+        let panes = item.panes
+        let title = sidebarText(workspace.title)
+        let live = tree.state == .connected || model.fake
+        let activity = PaneActivity.summary(workspace).first?.activity ?? .classify(panes.first?.state)
+        HStack(spacing: 4) {
+            Button { model.navigation.zoom(item) } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.body.weight(.semibold))
+                        HStack(spacing: 5) {
+                            if live, activity != .unknown {
+                                ActivityMark(activity: activity).accessibilityHidden(true)
+                                Text(activity.rawValue)
+                            } else if !live { Text("Offline") }
+                            if !live || activity != .unknown { separator }
+                            Text("\(workspace.tabs.count) \(workspace.tabs.count == 1 ? "tab" : "tabs")")
+                            if let date = panes.compactMap(\.lastActivity).max() {
+                                separator
+                                Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                                    .monospacedDigit()
+                                    .accessibilityLabel("Last activity \(date.formatted(.relative(presentation: .numeric)))")
+                            }
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 4) {
+                        ForEach(panes.prefix(3)) { pane in
+                            AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
+                        }
+                        if panes.count > 3 { Text("+\(panes.count - 3)").font(.caption) }
+                    }
+                }
+                .lineLimit(1)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .background(ZoomAnchor(driver: model.navigation, id: item.id, route: .home))
+            }
+            .disabled(panes.isEmpty)
+            .accessibilityIdentifier("home." + workspace.id)
+            Button { expanded.toggle() } label: {
+                TreeChevron(collapsed: !expanded).frame(width: 44, height: 48).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Tabs in " + title)
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("New Tab", systemImage: "plus.rectangle") { model.start(.shell, in: item) }
+            Button("Rename Workspace", systemImage: "pencil") { draft = title; rename = true }
+            Button("Close Workspace", systemImage: "xmark", role: .destructive) { close = true }
+        }
+        .swipeActions(allowsFullSwipe: false) {
+            Button("Close", role: .destructive) { close = true }
+            Button("Rename") { draft = title; rename = true }.tint(.terminalAccent)
+        }
+        .swipeActions(edge: .leading) {
+            Button("New Tab", systemImage: "plus") { model.start(.shell, in: item) }.tint(.terminalAccent)
+        }
+        .alert("Rename Workspace", isPresented: $rename) {
+            TextField("Workspace name", text: $draft)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { change { try await tree.renameWorkspace(workspace.id, title: sidebarText(draft)) } }
+                .disabled(sidebarText(draft).isEmpty)
+        }
+        .alert("Close \(title)?", isPresented: $close) {
+            Button("Cancel", role: .cancel) {}
+            Button("Close Workspace", role: .destructive) { change { try await tree.closeWorkspace(workspace.id) } }
+        } message: { Text("This closes the workspace on \(item.server.name) for everyone.") }
+        if expanded {
+            WorkspacePanes(model: model, server: item.server, tree: tree, workspace: workspace)
+                .buttonStyle(.plain)
+        }
+    }
+
+    private var separator: some View {
+        Circle().frame(width: 2, height: 2).accessibilityHidden(true)
+    }
+
+    private func change(_ action: @escaping @MainActor () async throws -> Void) {
+        Task {
+            guard model.workspaces[item.server.id] === tree, tree.state == .connected else {
+                model.error = "Reconnect to \(item.server.name) to change this workspace."
+                return
+            }
+            do { try await action() } catch { model.error = error.localizedDescription }
+        }
+    }
+}

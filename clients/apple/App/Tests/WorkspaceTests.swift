@@ -43,3 +43,30 @@ import ThyraKit
     #expect(WorkspaceDestination.neighbor(in: [a, b], of: .localShell, forward: false)?.id == b.id)
     #expect(WorkspaceDestination.neighbor(in: [a, b], of: nil, forward: true)?.id == a.id)
 }
+
+@MainActor @Test func homeGroupsByProfileBeforeRecentHostsAndDevice() throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let settings = SettingsStore(file: file, seed: Data(#"""
+        {"servers":[{"name":"Studio","origin":"https://one.invalid"},{"name":"Lab","origin":"https://two.invalid"}],
+         "hosts":[{"name":"SSH","host":"box.invalid"}]}
+        """#.utf8))
+    let model = AppEnvironment(settings: settings, fake: true)
+    for server in settings.value.servers {
+        let pane = ThyraWorkspaceModel.Pane(id: "p", title: server.name + " tests")
+        model.workspace(server).restoreSnapshot([.init(id: "w", title: "Work", tabs: [
+            .init(id: "t", title: "Shell", panes: [pane])
+        ])])
+        model.showPane(pane, on: server)
+    }
+    let index = HomeIndex(model, search: "")
+    #expect(index.sections == [.workspaces, .recent, .hosts, .device])
+    #expect(index.groups.map { $0.server.name } == ["Studio", "Lab"])
+    #expect(Set(index.groups.flatMap(\.items).map(\.id)).count == 2)
+    #expect(index.recent.map(\.title) == ["Lab tests", "Studio tests"])
+    let result = HomeIndex(model, search: "studio TESTS")
+    #expect(result.groups.map { $0.server.name } == ["Studio"])
+    #expect(result.recent.count == 1)
+    #expect(HomeIndex(model, search: "box.invalid").sections == [.hosts])
+    #expect(HomeIndex(model, search: "missing").sections.isEmpty)
+}
