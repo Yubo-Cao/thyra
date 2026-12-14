@@ -17,6 +17,7 @@ extension ThyraConnection {
         var following: Bool?
         var foreignOwner = false
         var revision = 0
+        var resizes = 0
         var announced: UUID?
         var lastSize: TerminalSize?
         var frameSize: TerminalSize?
@@ -82,6 +83,10 @@ extension ThyraConnection {
         } else if !display.foreignOwner && !display.canResize {
             handedBack(shared, terminal: terminal, in: scope)
         }
+    }
+
+    func displayActivity(_ viewer: UUID, terminal: String) -> (controls: Bool, resizes: Int) {
+        (controlsGrid(viewer, terminal: terminal), attachments[terminal]?.display.resizes ?? 0)
     }
 
     func controlsGrid(_ viewer: UUID, terminal: String) -> Bool {
@@ -184,6 +189,7 @@ extension ThyraConnection {
         guard attachments[terminal] === shared, display.canResize, let viewer = display.windows.last,
               shared.viewers.contains(viewer), let size = display.sizes[viewer], size != display.lastSize else { return }
         display.lastSize = size
+        display.resizes += 1
         defer { announce(display, in: scope) }
         do {
             let reply = try await call(.terminalResize,

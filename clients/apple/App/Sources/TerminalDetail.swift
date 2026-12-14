@@ -12,7 +12,7 @@ struct TerminalDetail: View {
     @State private var reader: OpenTerminal?
 
     private var fullScreenTyping: Bool {
-        layout.phone && layout.vertical == .compact && keyboardVisible
+        model.current?.stage == nil && layout.phone && layout.vertical == .compact && keyboardVisible
             && !model.settings.value.softKeys.isEmpty
     }
 
@@ -25,16 +25,17 @@ struct TerminalDetail: View {
                 VStack(spacing: 0) {
                     if paneBar && !fullScreenTyping { paneBarView(current) }
                     if showTabs { strip.frame(height: PaneBar.tabsHeight) }
-                    TerminalPage(tab: current, model: model, scheme: scheme)
+                    TerminalPage(tab: current, model: model, scheme: scheme, keyboardVisible: keyboardVisible)
                 }
                 .background(paper.ignoresSafeArea())
                 .toolbarBackground(paper, for: .navigationBar)
                 .navigationTitle(current.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(fullScreenTyping || paneBar ? .hidden : .automatic, for: .navigationBar)
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
                     Logger.log("keyboard.show")
-                    keyboardVisible = true
+                    let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+                    keyboardVisible = (frame?.height ?? 0) >= 120
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                     Logger.log("keyboard.hide")
@@ -87,7 +88,7 @@ struct TerminalDetail: View {
                         ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
                 )
                 .frame(width: 7, height: 7)
-                Text(current.status ?? (current.controlsPane ? "Controlled here" : current.session.backend is ThyraSession ? "Viewing" : "Connected"))
+                Text(current.status ?? ((current.stage.map { !$0.follows } ?? current.controlsPane) ? "Controlled here" : current.session.backend is ThyraSession ? "Viewing" : "Connected"))
                     .fontWeight(.medium).layoutPriority(1)
                 if current.session.descriptor.kind != .thyra {
                     Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
@@ -129,7 +130,7 @@ struct TerminalDetail: View {
                         .frame(width: 42, height: 44).contentShape(Rectangle())
                 }.hoverEffect(.highlight).help("Connections ⇧⌘H")
                 if layout.chromeExtras { sidebarButton }
-                if current.session.backend is ThyraSession { VoiceToolbarButton(tab: current).id(current.id) }
+                if current.pane != nil || current.stage != nil { VoiceToolbarButton(tab: current.voiceTarget).id(current.id) }
             }
             .foregroundStyle(.tint).glassEffect(.regular.interactive())
             status(current).onDrag { current.dragItem() }.frame(maxWidth: .infinity)
@@ -174,6 +175,11 @@ struct TerminalDetail: View {
                 }
             }
             Button("Read Output as Markdown", systemImage: "doc.richtext") { reader = current }
+            #if DEBUG
+            if model.fake, let stage = current.stage {
+                Button("Exit pane") { stage.memberClosed(paneID: stage.active) }
+            }
+            #endif
             PaneModeActions(model: model, tab: current)
             Button("New Session", systemImage: "plus") { model.panel = .picker }
             Button("Find in Scrollback", systemImage: "text.magnifyingglass") { model.perform("find") }
@@ -203,7 +209,7 @@ struct TerminalDetail: View {
                                 model.select(tab.id)
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: "apple.terminal").foregroundStyle(.secondary)
+                                    Image(systemName: tab.stage == nil ? "apple.terminal" : "rectangle.split.2x1").foregroundStyle(.secondary)
                                     Text(tab.title).lineLimit(1).frame(maxWidth: 200)
                                 }
                                 .padding(.leading, 8).frame(minHeight: 30).contentShape(Rectangle())
@@ -265,8 +271,9 @@ struct PaneModeActions: View {
 
     var body: some View {
         if tab.session.backend is ThyraSession && !tab.ended {
-            Section(tab.controlsPane ? "Controlled here" : "Viewing") {
-                if !tab.controlsPane {
+            let follows = tab.stage?.follows ?? !tab.controlsPane
+            Section(follows ? "Viewing" : "Controlled here") {
+                if follows {
                     Button("Take control", systemImage: "arrow.up.left.and.arrow.down.right") {
                         tab.chooseMode(.control)
                         if model.selected != tab.id || !model.showTerminal { model.select(tab.id) }
@@ -285,20 +292,44 @@ private struct TerminalPage: View {
     let tab: OpenTerminal
     let model: AppEnvironment
     let scheme: ColorScheme
+    let keyboardVisible: Bool
     @State private var bannerHeight: CGFloat = 0
+    @State private var composerHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
-                              inputSuspended: model.inputSuspended)
+            Group {
+                if let stage = tab.stage, stage.projection == nil {
+                    Color.clear.overlay { ProgressView() }
+                } else {
+                    PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
+                                      inputSuspended: model.inputSuspended)
+                }
+            }
+                .modifier(StageMeasurement(stage: tab.stage, appearance: model.settings.value.appearance))
+                .ignoresSafeArea(.keyboard, edges: tab.stage == nil ? [] : .bottom)
                 .accessibilityIdentifier("terminal.surface")
                 .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
                 .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
                 .accessibilityAction(named: "Connections") { model.perform("home") }
                 .overlay(alignment: .top) { overlays }
-                .overlay(alignment: .bottomTrailing) { ComposerLauncher(tab: tab) }
-            AgentPromptComposer(tab: tab).id(tab.id).layoutPriority(1)
-                .disabled(model.inputSuspended)
+                .overlay(alignment: .bottomTrailing) {
+                    ComposerLauncher(tab: tab).padding(.bottom, tab.stage != nil && !keyboardVisible ? 72 : 0)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if let stage = tab.stage, !keyboardVisible, !model.inputSuspended, !model.switching {
+                        StageControls(stage: stage, tab: tab).padding(.bottom, composerHeight).transition(.opacity)
+                    }
+                }
+                .animation(.easeOut(duration: 0.14), value: keyboardVisible)
+            if tab.stage == nil { composer }
+        }
+        .overlay(alignment: .bottom) {
+            if tab.stage != nil {
+                VoiceIndicator(tab: tab.voiceTarget).id(tab.voiceTarget.session.id)
+                    .padding(.bottom, composerHeight + (keyboardVisible ? 8 : 84))
+                composer.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
+            }
         }
         // Cards and zooms use the whole pane below the bar. Only the
         // measurement extends behind the keyboard, leaving input visible.
@@ -309,12 +340,18 @@ private struct TerminalPage: View {
         }
     }
 
+    private var composer: some View {
+        AgentPromptComposer(tab: tab).id(tab.session.id).layoutPriority(1)
+            .disabled(model.inputSuspended)
+    }
+
     private var overlays: some View {
         VStack(spacing: 4) {
             LinkQualityPill(tab: tab)
-            if tab.session.backend is ThyraSession {
-                VoiceIndicator(tab: tab).id(tab.id)
-                if !tab.controlsPane && !tab.awaitingControl && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
+            if tab.pane != nil || tab.stage != nil {
+                if tab.stage == nil { VoiceIndicator(tab: tab).id(tab.session.id) }
+                if tab.pane != nil && (tab.stage?.follows ?? !tab.controlsPane) && !tab.awaitingControl && !tab.ended
+                    && tab.status == nil && tab.voiceTarget.recorder.phase == .idle {
                     HStack(spacing: 10) {
                         Text("Viewing")
                             .font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -396,7 +433,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         let appearance = model.settings.value.appearance
         let host: UIViewController
         #if DEBUG
-            if let fake = tab.session.backend as? FakeSession {
+            if tab.binding == nil, let fake = tab.session.backend as? FakeSession {
                 let content = AnyView(
                     FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
                         tab?.receive(.status(nil))
@@ -461,7 +498,36 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
             model.paneController = controller
             let start: ContinuousClock.Instant? = controller.session !== tab.session ? .now : nil
-            controller.showPane(binding)
+            if let stage = tab.stage {
+                controller.showStage(active: stage.active, frames: stage.visible,
+                                     bindings: stage.members.compactMapValues(\.binding), scale: stage.scale) { id, tile in
+                    guard let member = stage.members[id] else { return }
+                    tile.appearance = appearance
+                    tile.inputSuspended = inputSuspended
+                    tile.isFollowingPane = false
+                    tile.remotePaneSize = member.remotePaneSize
+                    tile.activate = { [weak stage] in stage?.activate(id) }
+                    tile.onEvent = { [weak member] event in member?.receive(event) }
+                    tile.onFontSizeChange = surface.onFontSizeChange
+                    tile.onOpenURL = { [weak member, weak model] url in
+                        if let member { model?.openTerminalLink(url, in: member) }
+                    }
+                    if let pane = member.pane {
+                        tile.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
+                        tile.resolvePaneLink = { [weak pane] row, col in
+                            guard let link = await pane?.resolveLink(row: row, column: col),
+                                  let target = link.uri ?? link.url else { return nil }
+                            return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
+                        }
+                    }
+                    if tile.header == nil {
+                        tile.header = UIHostingConfiguration {
+                            StageHeader(stage: stage, paneID: id)
+                        }.margins(.all, 0).background { Color.clear }.makeContentView()
+                    }
+                }
+                surface.isFollowingPane = false
+            } else { controller.showPane(binding) }
             if let start { Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now)) }
         } else {
             controller = tab.controller as? TerminalViewController
@@ -476,10 +542,10 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
-            controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
+            controller.paneOverlayHeight = tab.stage != nil ? 30 : (tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight)
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
             controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
-            let voice = VoiceButton(tab: tab)
+            let voice = VoiceButton(tab: tab.voiceTarget)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
                 button.accessibilityIdentifier = "terminal.accessoryMicrophone"
@@ -494,7 +560,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
             }
             controller.toggleMicrophone = { [weak tab] in
-                if let tab, tab.recorder.canToggle(tab) { tab.recorder.handle(.toggle, tab: tab) }
+                if let tab = tab?.voiceTarget, tab.recorder.canToggle(tab) { tab.recorder.handle(.toggle, tab: tab) }
             }
         }
         return controller
@@ -509,11 +575,14 @@ private final class ShortcutHost: UIViewController {
     private weak var departing: OpenTerminal?
     private var withdrawal: Task<Void, Never>?
     private weak var openTab: OpenTerminal?
+    private weak var openStage: TabStage?
     private let presenter = UUID()
     private var eligible = false
     private var visible = false
 
     func configure(_ openTab: OpenTerminal?, eligible: Bool) {
+        let stage = openTab?.stage
+        if openStage !== stage { openStage?.present(false, from: presenter) }
         if self.openTab !== openTab {
             if departing === openTab {
                 withdrawal?.cancel()
@@ -521,7 +590,7 @@ private final class ShortcutHost: UIViewController {
             }
             if let old = self.openTab {
                 if old.binding != nil { old.controller = nil }
-                if old.controlsPane, eligible, openTab?.binding != nil {
+                if openStage == nil, old.controlsPane, eligible, openTab?.binding != nil {
                     // Keep at most one previous owner through a quick round trip.
                     withdraw()
                     departing = old
@@ -529,9 +598,10 @@ private final class ShortcutHost: UIViewController {
                         do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                         self?.withdraw()
                     }
-                } else { old.present(false, from: presenter) }
+                } else if openStage == nil { old.present(false, from: presenter) }
             }
         }
+        openStage = stage
         self.openTab = openTab
         self.eligible = eligible
         updatePresentation()
@@ -598,9 +668,10 @@ private final class ShortcutHost: UIViewController {
         let key = viewIfLoaded?.window?.isKeyWindow == true
         // Do not park and reattach through an audio permission prompt.
         // A hidden tab or background scene must still withdraw immediately.
-        if visible, eligible, !key, let openTab, openTab.recorder.phase == .starting { return }
+        if visible, eligible, !key, let openTab, openTab.voiceTarget.recorder.phase == .starting { return }
         if !visible || !eligible || !key { withdraw() }
-        openTab?.present(visible && eligible && key, from: presenter)
+        if let openStage { openStage.present(visible && eligible && key, from: presenter) }
+        else { openTab?.present(visible && eligible && key, from: presenter) }
     }
 
     override var keyCommands: [UIKeyCommand]? {
@@ -612,6 +683,7 @@ private final class ShortcutHost: UIViewController {
             commands.append(escape)
         }
         return commands + AppCommand.all.compactMap { item in
+            if item.id.hasPrefix("pane"), model.current?.stage == nil { return nil }
             guard
                 let chord = Chord(
                     model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)

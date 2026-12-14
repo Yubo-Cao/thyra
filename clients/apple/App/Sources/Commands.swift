@@ -20,6 +20,10 @@ struct AppCommand: Identifiable, Hashable {
             .init(id: "next", title: "Next Session", chord: "cmd+shift+]"),
             .init(id: "workspacePrevious", title: "Previous Workspace", chord: "cmd+ctrl+left"),
             .init(id: "workspaceNext", title: "Next Workspace", chord: "cmd+ctrl+right"),
+            .init(id: "paneLeft", title: "Activate Left Pane", chord: "prefix+left"),
+            .init(id: "paneRight", title: "Activate Right Pane", chord: "prefix+right"),
+            .init(id: "paneUp", title: "Activate Upper Pane", chord: "prefix+up"),
+            .init(id: "paneDown", title: "Activate Lower Pane", chord: "prefix+down"),
             .init(id: "inspector", title: "File Inspector", chord: "cmd+shift+i"),
             .init(id: "home", title: "Connections", chord: "cmd+shift+h"),
             sidebar,
@@ -45,6 +49,8 @@ struct Chord: Equatable {
         guard let last = pieces.popLast() else { return nil }
         let key: Character
         switch last {
+        case "up": key = KeyEquivalent.upArrow.character
+        case "down": key = KeyEquivalent.downArrow.character
         case "left": key = KeyEquivalent.leftArrow.character
         case "right": key = KeyEquivalent.rightArrow.character
         default:
@@ -82,6 +88,8 @@ struct Chord: Equatable {
     // constants for the same physical arrows.
     var commandInput: String {
         switch key {
+        case KeyEquivalent.upArrow.character: UIKeyCommand.inputUpArrow
+        case KeyEquivalent.downArrow.character: UIKeyCommand.inputDownArrow
         case KeyEquivalent.leftArrow.character: UIKeyCommand.inputLeftArrow
         case KeyEquivalent.rightArrow.character: UIKeyCommand.inputRightArrow
         default: String(key)
@@ -90,6 +98,8 @@ struct Chord: Equatable {
 
     func matches(_ event: TerminalKey) -> Bool {
         var text = event.key.lowercased()
+        if text == "arrowup" { text = UIKeyCommand.inputUpArrow }
+        if text == "arrowdown" { text = UIKeyCommand.inputDownArrow }
         if text == "arrowleft" { text = UIKeyCommand.inputLeftArrow }
         if text == "arrowright" { text = UIKeyCommand.inputRightArrow }
         var flags = event.modifiers

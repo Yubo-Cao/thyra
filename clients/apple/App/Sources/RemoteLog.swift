@@ -16,6 +16,13 @@ struct RemoteLogEvent: Sendable {
     var retry: Duration?
     var grid: TerminalSize?
     var closeCode: Int?
+    struct Stage: Encodable, Sendable {
+        let tab: UUID
+        let from: UUID?
+        let took: Bool?
+        let resized: Bool?
+    }
+    var stage: Stage?
 }
 
 /// Only literal event names and typed fields. Never pass terminal contents, targets,
@@ -96,6 +103,7 @@ struct RemoteLogContext: Sendable {
         let columns: Int?
         let rows: Int?
         let websocket_close: Int?
+        let stage: RemoteLogEvent.Stage?
     }
 
     func encode(_ event: RemoteLogEvent) throws -> Data {
@@ -109,7 +117,7 @@ struct RemoteLogContext: Sendable {
             error_domain: event.failure.map { String($0.domain.prefix(128)) },
             error_description: event.failure.map { String($0.description.prefix(256)) },
             retry_ms: event.retry.map { $0 / .milliseconds(1) }, columns: event.grid?.columns, rows: event.grid?.rows,
-            websocket_close: event.closeCode)
+            websocket_close: event.closeCode, stage: event.stage)
         return try JSONEncoder().encode(record)
     }
 }

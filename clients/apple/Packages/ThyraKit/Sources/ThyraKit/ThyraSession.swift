@@ -815,6 +815,11 @@ public actor ThyraSession: TerminalSession {
         await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit, in: context)
     }
 
+    /// Snapshot the actual wire resize count for stage activation diagnostics.
+    public func displayActivity() async -> (controls: Bool, resizes: Int) {
+        await connection.displayActivity(id, terminal: terminal)
+    }
+
     public func resume() async { await connection.resume() }
     public func close() async { await finish(reason: nil, cause: "local close") }
 
