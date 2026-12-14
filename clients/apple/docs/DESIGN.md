@@ -99,7 +99,8 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   Touching the screen finishes the effect and delivers that touch to the destination.
   Selection and display control wait for a session tap. Background exits leave navigation alone.
   Unsent text can be copied. A late transcript can also be inserted explicitly into a named pane.
-  Only a failed stream that exhausted its silent retries offers Reconnect.
+  Startup and stream failures retry silently. When retries are exhausted or the
+  connection subscription ends, the error and Reconnect appear on the affected tab.
 - New Workspace creates a shell. New Session opens a shell or Cursor in the terminal,
   or starts a Claude Code or Codex conversation. The server launcher chooses the executable and arguments. Reopen a conversation
   from Session Actions. Each window follows the pane's sequenced transcript and approvals.

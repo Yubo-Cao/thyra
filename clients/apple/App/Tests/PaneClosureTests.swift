@@ -124,6 +124,21 @@ struct PaneClosureTests {
         #expect((other.session.backend as? FakeSession)?.input == "")
     }
 
+    @Test func startupAndListenerErrorsPreserveTheirReasonAndAllowRetry() throws {
+        let model = try fixture()
+        for reason in ["Server unavailable", "The Thyra connection closed"] {
+            let tab = try #require(model.current)
+            tab.receive(.exited(code: nil, reason: reason))
+            #expect(tab.canReconnect && tab.status == reason)
+            tab.receive(TerminalViewController.reconnectRequested)
+            #expect(model.current !== tab && model.current?.paneID == tab.paneID)
+            #expect(model.current?.canReconnect == false)
+        }
+        let tab = try #require(model.current)
+        try exit(tab)
+        #expect(!tab.canReconnect && tab.status == "Pane closed")
+    }
+
     @Test func missingNotificationFallsBackAndStreamRetryReplacesOnlyTheFailedBackend() throws {
         let model = try fixture()
         let tab = try #require(model.current)

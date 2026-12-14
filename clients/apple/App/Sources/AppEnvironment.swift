@@ -152,6 +152,11 @@ final class OpenTerminal: Identifiable {
         }
     }
 
+    var canReconnect: Bool {
+        guard !gone, case .streamEnded = closure else { return false }
+        return true
+    }
+
     func markGone() {
         gone = true
         ended = true
@@ -251,7 +256,17 @@ final class OpenTerminal: Identifiable {
         case .exited(let code, let reason):
             ended = true
             if session.descriptor.kind == .thyra {
-                status = reason == "terminal_gone" ? "Pane closed" : "Disconnected"
+                if reason == "terminal_gone" {
+                    status = "Pane closed"
+                } else {
+                    // Also handle a startup error delivered directly by the renderer.
+                    if closure == nil { closed(.streamEnded("connection_closed")) }
+                    switch reason {
+                    case nil, "", "stream_closed": status = "Disconnected"
+                    case "terminal_configuration_changed": status = "Terminal configuration changed"
+                    default: status = reason
+                    }
+                }
                 return
             }
             status = reason ?? code.map { "Exited (\($0))" } ?? "Disconnected"

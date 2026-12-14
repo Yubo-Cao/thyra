@@ -327,6 +327,65 @@ struct ClosureTests {
         try await viewer.verifyRecovery(on: peer)
     }
 
+    @Test func finishedSubscriptionOffersRecoveryWithoutDeclaringPaneLoss() async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        await viewer.connection.close()
+        await viewer.verifyExit(reason: ThyraClient.Failure.disconnected.localizedDescription,
+                                closure: .streamEnded("connection_closed"))
+    }
+
+    @Test func startupWaitsForThreeHandshakeRetriesBeforeExiting() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")),
+            options: .init(initialRetry: .milliseconds(10), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        async let started: Void = session.start(size: .default)
+        for _ in 0...3 {
+            let peer = try await server.accept()
+            #expect(await session.closure == nil)
+            try await peer.send(ThyraRPC.BridgeHello(hello: false, bridge_protocol_version: 2,
+                default_connection_id: "local", capabilities: .init()))
+            peer.close()
+        }
+        do {
+            try await started
+            Issue.record("An invalid handshake cannot open the terminal")
+        } catch {
+            #expect(error as? ThyraClient.Failure == .invalidHello)
+        }
+        #expect(await session.closure == .streamEnded("startup"))
+    }
+
+    @Test func startupRetriesFailedAttachmentsPassivelyAndPreservesTheError() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        await session.preparePresentation(active: true, mode: .control)
+        async let started: Void = session.start(size: .default)
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        try await peer.list([stagePane()])
+        for attempt in 0...3 {
+            let attach = try await peer.request(.terminalAttach)
+            #expect(attach.params?["display"] == .string(attempt == 0 ? "take" : "join"))
+            #expect(await session.closure == nil)
+            try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: attach.id,
+                error: .init(message: "Unavailable \(attempt)")))
+            try await peer.detach("t")
+        }
+        try await started
+        var events: [SessionEvent] = []
+        for await event in session.events { events.append(event) }
+        #expect(events.last == .exited(code: nil, reason: "Unavailable 3"))
+        #expect(await session.closure == .streamEnded("startup"))
+    }
+
     @Test func attachErrorDoesNotRacePastConfirmation() async throws {
         let server = try LoopbackWebSocket { _ in true }
         defer { server.stop() }

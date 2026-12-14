@@ -313,7 +313,7 @@ private struct TerminalPage: View {
 
     private var overlays: some View {
         VStack(spacing: 4) {
-            if case .streamEnded = tab.closure, !tab.gone {
+            if tab.canReconnect {
                 Button("Reconnect") { tab.receive(TerminalViewController.reconnectRequested) }
                     .buttonStyle(.glass)
                     .padding(.top, 8)
