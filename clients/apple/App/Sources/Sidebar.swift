@@ -249,7 +249,7 @@ private struct ServerRows: View {
                 LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 20, alignment: .top),
                                          count: columns), spacing: 24) {
                     ForEach(items) { item in
-                        VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }
+                        VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }.transition(.workspace())
                     }
                     if canCreate && !separate {
                         Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
@@ -257,6 +257,7 @@ private struct ServerRows: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                 if canCreate && separate {
                     Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
                         Label("New Workspace", systemImage: "plus")
@@ -266,7 +267,8 @@ private struct ServerRows: View {
                     }.buttonStyle(.plain)
                 }
             } else if let items {
-                ForEach(items) { HomeWorkspace(model: model, item: $0, tree: tree) }
+                ForEach(items) { HomeWorkspace(model: model, item: $0, tree: tree).transition(.workspace()) }
+                    .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                 if items.isEmpty && tree.state == .connected {
                     Button("New Workspace", systemImage: "folder.badge.plus") {
                         model.panel = .launch(nil, .init(server: server.id, workspace: ""))

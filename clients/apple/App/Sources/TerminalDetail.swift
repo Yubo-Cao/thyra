@@ -478,7 +478,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             controller.remotePaneSize = tab.remotePaneSize
             controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
-            controller.holdPaneSize = tab.recorder.phase != .idle || tab.recorder.error != nil
+            controller.holdPaneSize = model.switching || tab.recorder.phase != .idle || tab.recorder.error != nil
             let voice = VoiceButton(tab: tab)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
@@ -587,7 +587,7 @@ private final class ShortcutHost: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         visible = false
-        if windowModel?.navigation.surface === view { windowModel?.navigation.abort() }
+        if windowModel?.navigation.surface === view { windowModel?.navigation.cancelSurface() }
         for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
@@ -610,6 +610,9 @@ private final class ShortcutHost: UIViewController {
             let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(dismissOverlay))
             escape.wantsPriorityOverSystemBehavior = true
             commands.append(escape)
+            let cancel = UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(dismissOverlay))
+            cancel.wantsPriorityOverSystemBehavior = true
+            commands.append(cancel)
         }
         return commands + AppCommand.all.compactMap { item in
             guard
@@ -624,6 +627,7 @@ private final class ShortcutHost: UIViewController {
             let command = UIKeyCommand(
                 title: item.title, action: #selector(handleShortcut(_:)), input: chord.commandInput,
                 modifierFlags: flags, propertyList: item.id)
+            if ["overview", "home", "sidebar"].contains(item.id) { command.repeatBehavior = .nonRepeatable }
             command.discoverabilityTitle = item.title
             command.allowsAutomaticMirroring = false
             command.wantsPriorityOverSystemBehavior = true

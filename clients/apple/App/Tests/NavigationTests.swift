@@ -74,10 +74,10 @@ import Testing
 }
 
 @Test func interruptedSpringCatchesTheDisplayedFrame() {
-    let first = NavigationSpring(start: 0.21, target: 1, velocity: 1.5)
+    let first = MotionSpring(start: 0.21, target: 1, velocity: 1.5)
     let value = first.value(after: 0.06)
     let caught = NavigationMotion(start: value, minimum: 0)
-    let reversed = NavigationSpring(start: caught.progress(0, extent: 200), target: 0, velocity: -1)
+    let reversed = MotionSpring(start: caught.progress(0, extent: 200), target: 0, velocity: -1)
     #expect(value > 0.21 && value < 1)
     #expect(abs(reversed.value(after: 0) - value) < 0.00001)
     #expect(abs(reversed.value(after: 0.42)) < 0.003)
@@ -119,7 +119,7 @@ import Testing
         if !UIAccessibility.isReduceMotionEnabled {
             #expect(moving.superview?.superview?.alpha == (hasFace ? 1 : 0))
         }
-        model.navigation.abort()
+        model.navigation.cancelSurface()
         #expect((home.content === homeFace) == hasFace)
         #expect(card.content === overviewFace)
         #expect(!model.switching && !model.showTerminal && selection == model.selected)

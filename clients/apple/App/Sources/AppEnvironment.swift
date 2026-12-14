@@ -408,8 +408,7 @@ final class AppEnvironment {
     var sidebarPinned = false
     var docked: Bool { sidebarShown && sidebarPinned && layout.canPinSidebar }
     var sidebarOverlay: Bool { sidebarShown && !docked }
-    // Add the pane closing transition here when it owns the keyboard.
-    var inputSuspended: Bool { overview || sidebarOverlay }
+    var inputSuspended: Bool { overview || sidebarOverlay || switching }
     var homeSearchRequest = 0
     var sceneActive = false
     var paneSize = CGSize.zero
@@ -420,7 +419,8 @@ final class AppEnvironment {
     }
 
     func cancelSuspension() {
-        if sidebarOverlay { sidebarShown = false }
+        if switching { navigation.reverse() }
+        else if sidebarOverlay { sidebarShown = false }
         else if overview { navigation.dismissOverview() }
     }
 
@@ -544,14 +544,16 @@ final class AppEnvironment {
         let old = tabs.remove(at: i)
         previews.forget(id)
         if selected == id {
-            if tabs.isEmpty { selected = nil }
-            else if showTerminal { select(tabs[min(i, tabs.count - 1)].id) }
-            else { selected = tabs[min(i, tabs.count - 1)].id }
+            let next = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)]
+            if showTerminal { navigation.present(tab: next, replacing: old) }
+            else { selected = next?.id }
+            previews.forget(id)
         }
         if tabs.isEmpty { dismissSidebarOverlay(); showTerminal = false }
         return old
     }
     func close(_ id: UUID) {
+        if navigation.enqueueIfMoving({ $0.close(id) }) { return }
         guard let tab = take(id) else { return }
         Task { await tab.session.close() }
     }
@@ -569,17 +571,14 @@ final class AppEnvironment {
         if let selected = archive.selected { select(selected) }
     }
     func perform(_ command: String) {
+        if command == "overview" { navigation.toggleOverview(); return }
+        if command == "home" { navigation.showHome(); return }
+        if navigation.enqueueIfMoving({ $0.perform(command) }) { return }
         if command == "sidebar" {
-            guard showTerminal, !switching else { return }
+            guard showTerminal else { return }
             overview = false
             if layout.chromeExtras { sidebarShown.toggle() }
             else { navigation.showHome() }
-            return
-        }
-        if command == "overview" {
-            if overview {
-                navigation.dismissOverview()
-            } else { navigation.showOverview() }
             return
         }
         overview = false
@@ -590,8 +589,6 @@ final class AppEnvironment {
                 enter(next)
             }
         case "inspector": inspect()
-        case "home":
-            navigation.showHome()
         case "new": panel = .picker
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()

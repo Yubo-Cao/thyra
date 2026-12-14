@@ -522,7 +522,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if !exited { connection?.scroll(lines, target: target) }
     }
 
-    func cancelScroll() {
+    public func cancelScroll() {
         gestures?.cancelScroll()
         connection?.cancelScroll()
     }
@@ -674,6 +674,24 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if let url = TerminalLink.url(target) { onOpenURL(url) }
     }
 
+    private func showBadge(_ visible: Bool) {
+        guard visible == badge.isHidden || badge.alpha != (visible ? 1 : 0) else { return }
+        let small = UIAccessibility.isReduceMotionEnabled ? CGAffineTransform.identity
+            : CGAffineTransform(scaleX: 0.9, y: 0.9)
+        if badge.isHidden {
+            badge.alpha = 0
+            badge.transform = small
+            badge.isHidden = false
+        }
+        UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.95,
+                       initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+            self.badge.alpha = visible ? 1 : 0
+            self.badge.transform = visible ? .identity : small
+        } completion: { finished in
+            if finished && !visible { self.badge.isHidden = true }
+        }
+    }
+
     func receive(_ event: SessionEvent) {
         switch event {
         case .title(let title): self.title = title
@@ -681,7 +699,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             if !exited {
                 status.text = message
                 reconnect.isHidden = true
-                badge.isHidden = message?.isEmpty != false
+                showBadge(message?.isEmpty == false)
             }
         case .bell: flash()
         case .exited(let code, let reason):
@@ -695,7 +713,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             let exit = SessionExit(kind: session.descriptor.kind, code: code, reason: reason)
             exit.log()
             status.text = "[exited] " + exit.message
-            badge.isHidden = false
+            showBadge(true)
             reconnect.isHidden = false
             UIAccessibility.post(notification: .announcement, argument: status.text)
         case .reset:

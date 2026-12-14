@@ -91,6 +91,7 @@ struct WorkspaceOverview: View {
                                     WorkspaceCard(model: model, item: item, route: .overview)
                                 }
                                 .disabled(item.panes.isEmpty)
+                                .transition(.workspace())
                                 .accessibilityIdentifier("overview." + item.workspace.id)
                             }
                             Button { model.start(nil) } label: {
@@ -99,11 +100,12 @@ struct WorkspaceOverview: View {
                         }
                         .buttonStyle(.plain)
                         .padding(layout.regular ? layout.margin : 18)
+                        .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                         .onChange(of: active, initial: true) { _, value in
-                            if let value { scroll.scrollTo(value) }
+                            if let value, !model.switching { withAnimation(SpringParameters.chrome) { scroll.scrollTo(value) } }
                         }
                         .onChange(of: model.overview) {
-                            if !model.overview, let active { scroll.scrollTo(active) }
+                            if !model.overview, !model.switching, let active { scroll.scrollTo(active) }
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)

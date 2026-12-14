@@ -49,7 +49,7 @@ final class PreviewCache {
     }
 
     @discardableResult func remember(_ tab: OpenTerminal?, route: Route = .overview) -> UIView? {
-        guard let tab, let view = tab.controller?.viewIfLoaded, let window = view.window,
+        guard let tab, tab.binding?.hasRepaint != false, let view = tab.controller?.viewIfLoaded, let window = view.window,
               view.bounds.width > 1, view.bounds.height > 1 else { return nil }
         let scale = view.traitCollection.displayScale
         func cost(_ size: CGSize) -> Int { Int(size.width * size.height * scale * scale * 4) }
@@ -157,7 +157,10 @@ struct NeighborPreview: View {
     @State private var text = ""
 
     var body: some View {
-        PreviewImage(model: model, preview: preview, text: text)
-            .task { text = await preview.text(in: model) ?? "" }
+        ZStack {
+            PreviewImage(model: model, preview: preview, text: text).id(text).transition(.opacity)
+        }
+        .animation(.smooth(duration: 0.2), value: text)
+        .task { text = await preview.text(in: model) ?? "" }
     }
 }

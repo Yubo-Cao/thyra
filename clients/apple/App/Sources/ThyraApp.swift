@@ -132,10 +132,11 @@ struct TerminalWindow: View {
             model.sceneActive = phase == .active
             // System permission prompts briefly interrupt a visible scene.
             // Only an actual background transition hands back its display.
-            if phase != .active { model.navigation.abort() }
+            if phase == .background { model.navigation.finishImmediately() }
             if phase != .inactive { model.foreground(phase == .active) }
             if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
         }
+        .onChange(of: model.panel) { if model.panel != nil { model.navigation.finishImmediately() } }
         .onChange(of: model.settings.value.servers) { model.reconcileServers() }
         .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
         .onChange(of: model.settings.value.keepAwake) { WindowDirectory.shared.refreshIdleTimer() }

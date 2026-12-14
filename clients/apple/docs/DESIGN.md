@@ -83,7 +83,10 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   Within a single workspace the gesture walks panes. SSH and local shells use open tabs. On compact
   screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.
   The window animates snapshots and reads terminal.preview_text for unmounted cards. Selection waits
-  until the spring settles. An interrupted transition keeps its original owner.
+  until the spring settles. An interrupted transition keeps its original owner. Escape or
+  Command-period reverses a zoom. Other input during motion is discarded. Only painted
+  renderers can be snapshotted. A card covers a new renderer until its first repaint or
+  a one-second deadline.
 - Swipe up with three fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
   Tap a card to return to its most recently used pane. Swipe down, tap outside or press Escape to close.
   Pinch with three fingers or choose Connections to return home. Recent sessions stay open.

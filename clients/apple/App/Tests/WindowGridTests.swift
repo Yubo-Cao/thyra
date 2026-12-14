@@ -309,7 +309,7 @@ final class WindowGridTests: XCTestCase {
             model.overview = true
             model.navigation.zoom(destination)
             XCTAssertTrue(model.switching)
-            model.navigation.abort()
+            model.navigation.cancelSurface()
             model.overview = false
             XCTAssertEqual(model.tabs.map(\.id), before)
             XCTAssertTrue(model.current === tab)
