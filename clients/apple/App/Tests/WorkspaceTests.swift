@@ -10,8 +10,8 @@ import ThyraKit
     #expect(LaunchKind.cursor.view == .terminal)
     #expect(LaunchKind.shell.agent == nil)
     #expect(LaunchKind.shell.view == .terminal)
-    #expect(LaunchKind.claude.view == .gui)
-    #expect(LaunchKind.codex.view == .gui)
+    #expect(LaunchKind.claude.view == .terminal)
+    #expect(LaunchKind.codex.view == .terminal)
 }
 
 @Test func workspaceCommandsParseArrowNamesAndMatchHardwareKeys() throws {
