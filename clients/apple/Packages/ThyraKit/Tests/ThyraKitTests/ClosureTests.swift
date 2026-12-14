@@ -181,6 +181,35 @@ struct ClosureTests {
         #expect(viewer.identities == ["w/a/t", moved ? "next/x/u" : "w/a/u"])
     }
 
+    @Test func fileLookupFollowsPaneIdentityWithinWorkspace() async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        async let original = viewer.session.resolveFile("main.swift")
+        let pending = try await peer.request(.fileResolve)
+        #expect(pending.params?["pane_id"] == .string("a"))
+
+        // Keep the socket, workspace and terminal unchanged across the move.
+        let change = ThyraRPC.PaneMovedEvent(previous_pane_id: "a", previous_workspace_id: "w",
+            previous_tab_id: "tab", pane: stagePane("x", tab: "two"))
+        try await peer.event("pane.moved", convert(change))
+        try await peer.detach("t")
+        try await peer.attach("t", pane: "x", display: .join)
+        try await peer.reply(pending, result: ThyraRPC.FileResolveResult(workspace_id: "w", checkout_path: "/root",
+            files: [.init(absolute_path: "/root/old/main.swift", candidate: "main.swift", path: "old/main.swift")]))
+        let stale = await original
+        #expect(stale == nil)
+
+        async let current = viewer.session.resolveFile("main.swift")
+        let retry = try await peer.request(.fileResolve)
+        #expect(retry.params?["pane_id"] == .string("x"))
+        try await peer.reply(retry, result: ThyraRPC.FileResolveResult(workspace_id: "w", checkout_path: "/root",
+            files: [.init(absolute_path: "/root/new/main.swift", candidate: "main.swift", path: "new/main.swift")]))
+        let resolved = await current
+        #expect(resolved == "/root/new/main.swift")
+        try await viewer.verifyRecovery(on: peer)
+    }
+
     @Test func livePaneAfterExitHintKeepsItsStream() async throws {
         let viewer = try await Viewer()
         defer { viewer.stop() }

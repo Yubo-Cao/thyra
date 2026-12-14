@@ -874,11 +874,12 @@ extension ThyraSession {
 
     public func resolveFile(_ path: String) async -> String? {
         guard let context, attached, let workspace, !path.isEmpty else { return nil }
+        let requestedPane = pane
         let admin = await connection.hello?.principal?.role == .admin
-        let resolved = await Self.resolveFile(path, workspace: workspace, pane: pane, admin: admin) { [connection] params in
+        let resolved = await Self.resolveFile(path, workspace: workspace, pane: requestedPane, admin: admin) { [connection] params in
             try await connection.call(.fileResolve, params, as: ThyraRPC.FileResolveResult.self, in: context)
         }
-        guard self.context == context, self.workspace == workspace, attached else { return nil }
+        guard self.context == context, self.workspace == workspace, pane == requestedPane, attached else { return nil }
         return resolved
     }
 
