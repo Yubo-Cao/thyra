@@ -1,7 +1,7 @@
 import Compression
 import Foundation
 
-extension ThyraRPC.TerminalHistoryViewport: @retroactive Equatable {
+extension ThyraRPC.TerminalHistoryViewport: Equatable {
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.revision == rhs.revision &&
             lhs.top == rhs.top &&
