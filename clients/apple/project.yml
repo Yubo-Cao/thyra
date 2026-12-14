@@ -19,13 +19,38 @@ packages:
   ThyraKit: { path: Packages/ThyraKit }
   SSHKit: { path: Packages/SSHKit }
   LocalShell: { path: Packages/LocalShell }
+# xcodegen generate --spec project-push.yml opts into this extension, embedding
+# and both App Group entitlements. Plain generation keeps wildcard OTA signing.
+targetTemplates:
+  NotificationService:
+    type: app-extension
+    platform: iOS
+    sources: [NotificationService, PushShared]
+    dependencies: [{ package: ThyraKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fun.yubo.thyra.NotificationService
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    entitlements:
+      path: NotificationService/Service.entitlements
+      properties:
+        com.apple.security.application-groups: [group.fun.yubo.thyra]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: Thyra Notifications
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        PushRelayOrigin: $(PUSH_RELAY_ORIGIN)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
 targets:
   Thyra:
     type: application
     platform: iOS
-    sources: [App/Sources]
-    # Push (aps-environment: development) needs an explicit App ID + profile with the Push capability;
-    # the team wildcard profile cannot carry it. Re-add the property once that profile exists.
+    sources: [App/Sources, PushShared]
     entitlements:
       path: App/Thyra.entitlements
     dependencies:

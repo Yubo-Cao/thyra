@@ -4,3 +4,6 @@
 /App/Info.plist
 /App/Thyra.entitlements
 *.ipa
+
+/NotificationService/Info.plist
+/NotificationService/Service.entitlements

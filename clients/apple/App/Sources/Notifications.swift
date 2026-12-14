@@ -10,6 +10,8 @@ struct NotificationOptions: Codable, Equatable {
     var approval = true
     var messages = true
 
+    var enabled: Bool { finished || input || approval || messages }
+
     var wire: ThyraRPC.NotificationPreferences {
         .init(agent_finished: finished, agent_needs_input: input, agent_needs_approval: approval, message: messages)
     }
@@ -29,6 +31,18 @@ struct NotificationResponse: Sendable {
     let push: ThyraRPC.NotificationPush
     let action: String
     let text: String?
+    var grant: PushGrant? = nil
+
+    // Remote userInfo is controlled by the provider. Only the authenticated record
+    // may supply a route, and the displayed prompt must match that record.
+    static func verified(_ content: UNNotificationContent, remote: Bool,
+                         grants: () throws -> [PushGrant] = PushVault.grants) -> (ThyraRPC.NotificationPush, PushGrant?)? {
+        if !remote { return decode(content.userInfo).map { ($0, nil) } }
+        guard let (grant, alert) = try? PushVault.open(content.userInfo, grants: grants), let push = alert.push,
+              content.title == alert.sender, content.subtitle == alert.title, content.body == alert.body,
+              content.categoryIdentifier == alert.category else { return nil }
+        return (push, grant)
+    }
 
     static func decode(_ info: [AnyHashable: Any]) -> ThyraRPC.NotificationPush? {
         guard let value = info["thyra"], JSONSerialization.isValidJSONObject(value),
@@ -75,19 +89,35 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
-        NotificationInbox.shared.token = token.map { String(format: "%02x", $0) }.joined()
+        PushRelay.shared.token = token.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
+                     fetchCompletionHandler complete: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard let (_, alert) = try? PushVault.open(info), let push = alert.push, push.notification == nil else {
+            complete(.noData)
+            return
+        }
+        NotificationInbox.shared.badge(push.profile_id, push.badge)
+        complete(.newData)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification)
         async -> UNNotificationPresentationOptions {
-        guard let push = NotificationResponse.decode(notification.request.content.userInfo) else { return [] }
-        return await NotificationInbox.shared.present(push)
+        let request = notification.request
+        let remote = request.trigger is UNPushNotificationTrigger
+        guard let (push, _) = NotificationResponse.verified(request.content, remote: remote) else {
+            return remote ? [.banner, .list, .sound] : []
+        }
+        return await NotificationInbox.shared.present(push, remote: remote)
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let push = NotificationResponse.decode(response.notification.request.content.userInfo) else { return }
+        let request = response.notification.request
+        guard let (push, grant) = NotificationResponse.verified(request.content, remote: request.trigger is UNPushNotificationTrigger)
+        else { return }
         let item = NotificationResponse(push: push, action: response.actionIdentifier,
-                                        text: (response as? UNTextInputNotificationResponse)?.userText)
+                                        text: (response as? UNTextInputNotificationResponse)?.userText, grant: grant)
         await NotificationInbox.shared.receive(item)
     }
 }
@@ -100,7 +130,6 @@ private final class NotificationInbox {
         .flatMap { try? JSONDecoder().decode(NotificationOptions.self, from: $0) } ?? NotificationOptions() {
         didSet { UserDefaults.standard.set(try? JSONEncoder().encode(options), forKey: Self.optionsKey) }
     }
-    var token: String?
     var allowed = false
     private var asking = false
     private var badges: [String: Int] = [:]
@@ -126,56 +155,81 @@ private final class NotificationInbox {
         } else {
             allowed = [.authorized, .provisional, .ephemeral].contains(settings.authorizationStatus)
         }
+        #if PUSH_RELAY
         if allowed { UIApplication.shared.registerForRemoteNotifications() }
+        #endif
     }
 
     func update(_ model: AppEnvironment) async {
         guard !model.fake else { return }
         let trees = model.workspaces.values.filter { $0.state == .connected }
+        #if !PUSH_RELAY
         guard !trees.isEmpty else { return }
+        #endif
         if model.active { await request() }
         guard !Task.isCancelled else { return }
         badges = badges.filter { id, _ in model.settings.value.servers.contains { $0.id.uuidString == id } }
         for tree in trees {
             let id = tree.serverID.uuidString
+            guard let profile = model.settings.value.servers.first(where: { $0.id == tree.serverID }) else { continue }
             tree.onNotification = { [weak self] push in
                 guard push.profile_id == id else { return }
-                self?.local(push)
+                self?.local(push, sender: profile.name)
             }
             let windows = WindowDirectory.shared.windows.allObjects.filter(\.active)
             let viewing = windows.compactMap { $0.viewingPane(server: tree.serverID) }
             let prefs = allowed ? options : NotificationOptions(finished: false, input: false, approval: false, messages: false)
+            var subscription: ThyraRPC.RelaySubscription?
+            #if PUSH_RELAY
+            if let grant = PushRelay.shared.grant(for: profile) {
+                subscription = try? grant.subscription(relay: PushVault.relay)
+            }
+            #endif
             let params = ThyraRPC.BridgeNotificationsRegisterParams(
-                device_id: device, profile_id: id, token: token, environment: .sandbox,
-                bundle_id: Bundle.main.bundleIdentifier ?? "fun.yubo.thyra", preferences: prefs.wire,
+                device_id: device, profile_id: id, subscription: subscription, preferences: prefs.wire,
                 foreground: !windows.isEmpty, viewing: viewing)
-            if let result = try? await tree.registerNotifications(params), !Task.isCancelled {
-                badge(id, result.badge)
+            do {
+                let result = try await tree.registerNotifications(params)
+                if !Task.isCancelled { badge(id, result.badge) }
+                if subscription != nil && prefs.enabled && !result.relay {
+                    PushRelay.shared.notice = profile.name + " has Web Push disabled."
+                }
+            } catch {
+                if !Task.isCancelled && subscription != nil {
+                    PushRelay.shared.notice = "Registration failed on " + profile.name + ". Check its relay origin and reconnect."
+                }
             }
         }
         drain()
     }
 
-    private func badge(_ profile: String, _ value: Int) {
+    func badge(_ profile: String, _ value: Int) {
         badges[profile] = value
         let count = badges.values.reduce(0, +)
         Task { try? await UNUserNotificationCenter.current().setBadgeCount(count) }
     }
 
-    private func local(_ push: Push) {
+    private func local(_ push: Push, sender: String) {
         badge(push.profile_id, push.badge)
-        guard let event = push.notification, allowed, options.allows(event.kind), !seen.contains(event.id),
+        guard let event = push.notification, allowed, options.allows(event.kind), !seen.contains(push.profile_id + "/" + event.id),
               let content = try? NotificationResponse.content(push) else { return }
-        seen = Array((seen + [event.id]).suffix(128))
-        UNUserNotificationCenter.current().add(.init(identifier: event.id, content: content, trigger: nil))
+        let key = push.profile_id + "/" + event.id
+        seen = Array((seen + [key]).suffix(128))
+        content.subtitle = sender
+        UNUserNotificationCenter.current().add(.init(identifier: key, content: content, trigger: nil))
     }
 
-    func present(_ push: Push) -> UNNotificationPresentationOptions {
+    func present(_ push: Push, remote: Bool) -> UNNotificationPresentationOptions {
         let windows = WindowDirectory.shared.windows.allObjects
         guard let server = UUID(uuidString: push.profile_id),
               windows.contains(where: { $0.workspaces[server] != nil }) else { return [] }
         badge(push.profile_id, push.badge)
         guard let event = push.notification, options.allows(event.kind) else { return [] }
+        if remote {
+            let key = push.profile_id + "/" + event.id
+            guard !seen.contains(key) else { return [] }
+            seen = Array((seen + [key]).suffix(128))
+        }
         if let pane = event.target?.pane_id, windows.contains(where: { $0.viewingPane(server: server) == pane }) { return [] }
         return event.priority == .low ? [.banner, .list] : [.banner, .list, .sound]
     }
@@ -191,9 +245,16 @@ private final class NotificationInbox {
                   let model = WindowDirectory.shared.windows.allObjects.first(where: {
                       $0.active && $0.workspaces[server]?.state == .connected
                   }), let tree = model.workspaces[server], let event = response.push.notification else { continue }
-            responses.removeAll { $0.push.notification?.id == event.id }
+            responses.removeAll { $0.push.profile_id == response.push.profile_id && $0.push.notification?.id == event.id }
             Task {
                 do {
+                    if let grant = response.grant {
+                        guard let profile = model.settings.value.servers.first(where: { $0.id == server }),
+                              PushRelay.shared.grant(for: profile)?.id == grant.id,
+                              try await tree.notificationKey() == grant.applicationServerKey else {
+                            throw WebPushError.wrongProfile
+                        }
+                    }
                     if response.action == UNNotificationDefaultActionIdentifier {
                         model.panel = nil
                         if let target = event.target, let profile = model.settings.value.servers.first(where: { $0.id == server }) {
@@ -230,14 +291,14 @@ struct NotificationHost: ViewModifier {
     private struct Subscription: Equatable {
         var active: Bool
         var panes: [UUID: String]
-        var token: String?
+        var revision: Int
         var options: NotificationOptions
     }
 
     func body(content: Content) -> some View {
         let panes = model.workspaces.filter { $0.value.state == .connected }.keys
         let subscription = Subscription(active: model.active, panes: Dictionary(uniqueKeysWithValues:
-            panes.map { ($0, model.viewingPane(server: $0) ?? "") }), token: inbox.token, options: inbox.options)
+            panes.map { ($0, model.viewingPane(server: $0) ?? "") }), revision: PushRelay.shared.revision, options: inbox.options)
         content.task(id: subscription) { await inbox.update(model) }
             .sheet(item: Binding(get: { inbox.message?.model === model ? inbox.message : nil },
                                  set: { inbox.message = $0 })) { item in
@@ -247,6 +308,7 @@ struct NotificationHost: ViewModifier {
 }
 
 struct NotificationSettings: View {
+    let model: AppEnvironment
     @Bindable private var inbox = NotificationInbox.shared
     var body: some View {
         Section("Notifications") {
@@ -254,6 +316,9 @@ struct NotificationSettings: View {
             Toggle("Questions", isOn: $inbox.options.input)
             Toggle("Approvals", isOn: $inbox.options.approval)
             Toggle("Messages", isOn: $inbox.options.messages)
+            #if PUSH_RELAY
+            NavigationLink("Push Senders") { GrantSettings(model: model) }
+            #endif
             if !inbox.allowed, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                 Link("Notification Settings", destination: url)
             }

@@ -8,10 +8,12 @@ ROOT=$PWD
 DIST=$ROOT/dist
 LOG=$DIST/ota-build.log
 mkdir -p "$DIST"
+PUSH=0
+if [[ "${THYRA_OTA_PUSH:-0}" == 1 ]]; then PUSH=1; fi
 
 if [[ -n "${SSH_CONNECTION:-}" && -z "${THYRA_OTA_IN_GUI:-}" ]]; then
   rm -f "$DIST/.done" "$DIST/.failed"
-  osascript -e "tell application \"Terminal\" to do script \"THYRA_OTA_IN_GUI=1 '$ROOT/scripts/ota-build.sh' > '$LOG' 2>&1 && touch '$DIST/.done' || touch '$DIST/.failed'; exit\"" >/dev/null
+  osascript -e "tell application \"Terminal\" to do script \"THYRA_OTA_IN_GUI=1 THYRA_OTA_PUSH=$PUSH THYRA_OTA_DERIVED='$ROOT/build/ota-dd' '$ROOT/scripts/ota-build.sh' > '$LOG' 2>&1 && touch '$DIST/.done' || touch '$DIST/.failed'; exit\"" >/dev/null
   echo "building in the GUI session; log: $LOG"
   for _ in $(seq 1 1800); do
     [[ -e "$DIST/.done" ]] && { tail -3 "$LOG"; exit 0; }
@@ -23,7 +25,11 @@ fi
 
 BUILD=$(git rev-list --count HEAD)
 COMMIT=$(git rev-parse --short HEAD)
-xcodegen generate >/dev/null
+if [[ "$PUSH" == 1 ]]; then
+  xcodegen generate --spec project-push.yml >/dev/null
+else
+  xcodegen generate >/dev/null
+fi
 rm -rf "$DIST/Thyra.xcarchive" "$DIST/export"
 xcodebuild -project Thyra.xcodeproj -scheme Thyra -configuration Release \
   -destination generic/platform=iOS -archivePath "$DIST/Thyra.xcarchive" \

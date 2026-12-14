@@ -1,0 +1,24 @@
+include:
+  - project.yml
+settings:
+  base:
+    PUSH_RELAY_ORIGIN: https://push.thyra.yubo.fun
+    PUSH_ENVIRONMENT: development
+targets:
+  Thyra:
+    dependencies:
+      - target: NotificationService
+        embed: true
+    entitlements:
+      properties:
+        aps-environment: $(PUSH_ENVIRONMENT)
+        com.apple.security.application-groups: [group.fun.yubo.thyra]
+    info:
+      properties:
+        PushRelayOrigin: $(PUSH_RELAY_ORIGIN)
+        UIBackgroundModes: [remote-notification]
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PUSH_RELAY
+  NotificationService:
+    templates: [NotificationService]

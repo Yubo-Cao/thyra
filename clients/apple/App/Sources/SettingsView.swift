@@ -51,7 +51,7 @@ struct SettingsView: View {
             } footer: {
                 Text("Control sizes new panes to this window. View keeps the other device's size, even when you type.")
             }
-            NotificationSettings()
+            NotificationSettings(model: model)
             Section("Host Microphone") {
                 NavigationLink {
                     MicrophonePicker(store: store)
