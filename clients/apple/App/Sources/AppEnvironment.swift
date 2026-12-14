@@ -47,7 +47,8 @@ final class OpenTerminal: Identifiable {
     private(set) var paneMode: ThyraSession.DisplayMode
     private(set) var controlsPane = false
     private(set) var remotePaneSize: TerminalSize?
-    @ObservationIgnored private var presenter: UUID?
+    private var presenter: UUID?
+    var presented: Bool { presenter != nil }
     @ObservationIgnored private var presentationRevision = 0
     let recorder: PaneRecorder
     var voiceAgent: String?

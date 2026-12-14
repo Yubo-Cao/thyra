@@ -2,4 +2,5 @@
 /build/
 /dist/
 /App/Info.plist
+/App/Thyra.entitlements
 *.ipa
