@@ -24,11 +24,7 @@ final class PolishUITests: XCTestCase {
         }
         XCTAssertTrue(surface.waitForExistence(timeout: 5))
         drag(0.8, 0.6, -0.58, 0)
-        let selected = UIDevice.current.userInterfaceIdiom == .pad
-            ? app.buttons["pane.p1"] : app.staticTexts["Borealis"].firstMatch
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            XCTAssertTrue(selected.wait(for: \.isSelected, toEqual: true, timeout: 6))
-        } else { XCTAssertTrue(selected.waitForExistence(timeout: 6)) }
+        XCTAssertTrue(app.staticTexts["Borealis"].firstMatch.waitForExistence(timeout: 6))
         let card = app.buttons["overview.w1"]
         drag(0.7, 0.36, 0, -0.3)
         XCTAssertTrue(card.waitForExistence(timeout: 5), app.debugDescription)
@@ -36,6 +32,21 @@ final class PolishUITests: XCTestCase {
         shot("Overview")
         card.tap()
         XCTAssertTrue(card.waitForNonExistence(timeout: 4))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            app.buttons["terminal.sidebar"].tap()
+            let cedar = app.buttons["pane.p2"]
+            XCTAssertTrue(cedar.waitForExistence(timeout: 5))
+            cedar.tap()
+            XCTAssertTrue(cedar.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Cedar"].firstMatch.waitForExistence(timeout: 5))
+            // Exercise the other entry point and the scrim. Keyboard
+            // shortcuts need the real grid responder in SmokeUITests.
+            app.buttons["Session Actions"].tap()
+            app.buttons["Show Sidebar"].tap()
+            XCTAssertTrue(cedar.waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: 0.35)).tap()
+            XCTAssertTrue(cedar.waitForNonExistence(timeout: 5))
+        }
         app.buttons["terminal.files"].tap()
         XCTAssertTrue(app.staticTexts["README.md"].waitForExistence(timeout: 5))
         shot("Files")
@@ -53,7 +64,9 @@ final class PolishUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         app.buttons["workspace.newSession"].tap()
         XCTAssertTrue(app.navigationBars["New Session"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Cursor"].exists)
+        let option = app.buttons["Cursor"].firstMatch
+        if !option.isHittable { app.swipeUp() }
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
         shot("NewSession")
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(overview.waitForExistence(timeout: 4))
@@ -64,7 +77,9 @@ final class PolishUITests: XCTestCase {
         XCTAssertTrue(cursor.isHittable)
         shot("Home")
         cursor.tap()
-        XCTAssertTrue(app.buttons["Cursor"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.navigationBars["New Session"].waitForExistence(timeout: 5))
+        if !option.isHittable { app.swipeUp() }
+        XCTAssertTrue(option.wait(for: \.isSelected, toEqual: true, timeout: 5))
     }
 
     func testZoomFrames() {
