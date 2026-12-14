@@ -36,6 +36,9 @@ struct ThyraApp: App {
     var body: some Scene {
         WindowGroup("Thyra", for: UUID.self) { $route in
             TerminalWindow(settings: settings, portPool: portPool, fake: fake, incoming: route)
+                #if DEBUG
+                .modifier(WindowAppearanceFixture())
+                #endif
         }
         .handlesExternalEvents(matching: [TerminalWindow.transferType])
         .commands { TerminalCommands() }
@@ -47,6 +50,29 @@ struct ThyraApp: App {
         }
     }
 }
+
+#if DEBUG
+// Set a real window trait. The simulator can acknowledge an appearance
+// change without propagating it to an existing scene.
+private struct WindowAppearanceFixture: ViewModifier {
+    private let args = ProcessInfo.processInfo.arguments
+    @State private var dark = ProcessInfo.processInfo.arguments.contains("--dark-window")
+
+    func body(content: Content) -> some View {
+        if args.contains("--test-window-style") {
+            content
+                .overlay(alignment: .bottomTrailing) {
+                    if !args.contains("--navigation-frames") {
+                        Button { dark.toggle() } label: {
+                            Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("appearance.toggle")
+                    }
+                }
+                .preferredColorScheme(dark ? .dark : .light)
+        } else { content }
+    }
+}
+#endif
 
 struct TerminalWindow: View {
     static let transferType = "fun.yubo.thyra.move-terminal"

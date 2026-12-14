@@ -73,6 +73,10 @@ final class PolishUITests: XCTestCase {
             let app = XCUIApplication()
             app.launchArguments = ["--fake-sessions", "--navigation-test", "--navigation-frames", "--settings-json",
                 #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#]
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                app.launchArguments.append("--test-window-style")
+                if style == "dark" { app.launchArguments.append("--dark-window") }
+            }
             app.launch()
             let terminal = app.textFields["terminal." + style]
             XCTAssertTrue(terminal.waitForExistence(timeout: 12))
