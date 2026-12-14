@@ -57,7 +57,8 @@ public actor ThyraSession: TerminalSession {
     private var openedControl = false
     private var controlHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var presentation = Presentation.watching
-    private var frameSize: TerminalSize?
+    /// Last accepted wire grid. Adopt this request before activating a follower.
+    public private(set) var frameSize: TerminalSize?
     private var scrollPosition: TerminalScrollPosition?
     private var frameSizeHandler: (@MainActor @Sendable (TerminalSize) -> Void)?
     private var following = true
@@ -87,6 +88,35 @@ public actor ThyraSession: TerminalSession {
 
     /// Warm only the transport. The first terminal request needs a mounted grid.
     public func prepareViewer() async { _ = try? await connection.connect() }
+
+    public enum Role: Sendable { case lead, follower }
+    public private(set) var role: Role = .lead
+    private var surface: TerminalSize?
+
+    /// Set before start, or change roles on an attached stage. Promotion is
+    /// local only. Call focus() separately on an explicit activation.
+    public func setRole(_ role: Role) async {
+        guard !closed, self.role != role else { return }
+        self.role = role
+        if role == .follower {
+            openedControl = true
+            if let context { await connection.demote(viewer: id, terminal: terminal, in: context) }
+            await updateControl(false)
+        }
+    }
+
+    /// Whole-tab grid to send on the next controlling attach. Set nil when
+    /// leaving the split stage. This never resizes an existing stream.
+    public func setSurface(_ surface: TerminalSize?) { self.surface = surface?.clamped }
+
+    /// Update the next display request without sending a resize.
+    public func adoptRequest(size: TerminalSize) { self.size = size.clamped }
+
+    /// Throttle a live tile (typically 100 ms). Use zero for full rate.
+    public func setMinimumFrameInterval(milliseconds: Int) async throws {
+        guard let context, attached else { throw ThyraClient.Failure.disconnected }
+        try await connection.setMinimumFrameInterval(milliseconds: milliseconds, terminal: terminal, in: context)
+    }
 
     public func preparePresentation(active: Bool, mode: DisplayMode, restored: Bool = false) {
         guard !started else { return }
@@ -149,9 +179,10 @@ public actor ThyraSession: TerminalSession {
                     attaching = nil
                     return
                 }
-                let controlling = presentation == .active && mode == .control
+                let controlling = role == .lead && presentation == .active && mode == .control
                 let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (openedControl ? .join : .take) : nil
-                let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size, context: next, display: intent)
+                let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,
+                                                             context: next, display: intent, surface: controlling ? surface : nil)
                 guard context == next, !closed else { throw CancellationError() }
                 if controlling { openedControl = true }
                 attached = true
@@ -159,11 +190,13 @@ public actor ThyraSession: TerminalSession {
                 previouslyAttached = true
                 retry = ThyraConnection.Retry()
                 output.yield(.status(nil))
-                if presentation == .active && mode == .control {
+                if presentation == .parked {
+                    await park(in: next)
+                } else if role == .follower {
+                    await connection.demote(viewer: id, terminal: terminal, in: next)
+                } else if presentation == .active && mode == .control {
                     await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: !negotiated && intent != .join, in: next)
                     openedControl = true
-                } else if presentation == .parked {
-                    await park(in: next)
                 } else if controlling && mode == .view {
                     await connection.releaseDisplay(viewer: id, terminal: terminal, in: next)
                 }
@@ -357,6 +390,7 @@ public actor ThyraSession: TerminalSession {
     }
 
     public func resize(_ size: TerminalSize) async {
+        guard role == .lead else { return }
         let grid = size.clamped
         guard grid != self.size else { return }
         self.size = grid
@@ -396,7 +430,7 @@ public actor ThyraSession: TerminalSession {
     /// the display, even when a speculative attach has already completed.
     public func setActive(_ active: Bool, mode: DisplayMode) async {
         guard !closed, (presentation == .active) != active || self.mode != mode else { return }
-        let leavingControl = presentation == .active && self.mode == .control
+        let leavingControl = role == .lead && presentation == .active && self.mode == .control
         let explicit = presentation == .active && self.mode == .view && mode == .control
         self.mode = mode
         presentation = active ? .active : .parked
@@ -422,7 +456,7 @@ public actor ThyraSession: TerminalSession {
     }
 
     private func updateControl(_ value: Bool) async {
-        let controls = value && presentation == .active && mode == .control && attached
+        let controls = role == .lead && value && presentation == .active && mode == .control && attached
         guard controls != controlsDisplay else { return }
         controlsDisplay = controls
         await controlHandler?(controls)
@@ -478,7 +512,7 @@ public actor ThyraSession: TerminalSession {
     /// Explicit interaction only. Layout, recorder traffic and reconnect
     /// notifications must not be mistaken for keyboard focus.
     public func focus(explicit: Bool = false) async {
-        guard let context, attached, presentation == .active, mode == .control else { return }
+        guard role == .lead, let context, attached, presentation == .active, mode == .control else { return }
         openedControl = true
         await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit, in: context)
     }

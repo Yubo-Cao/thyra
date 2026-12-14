@@ -1,0 +1,121 @@
+import Foundation
+import SessionKit
+import Testing
+@testable import ThyraKit
+
+extension LoopbackWebSocket.Peer {
+    func hello(generation: Int? = nil) async throws {
+        try await send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
+            participant_id: "phone", capabilities: .init(connection_runtime_generation: generation != nil)))
+        if let generation {
+            let list = try await request(.connectionsList)
+            try await reply(list, result: ThyraRPC.ConnectionsListResult(default_connection_id: "local", connections: [
+                .init(id: "local", label: "Test", source: "local", is_default: true,
+                      state: .init(rawValue: "connected"), generation: generation)
+            ]))
+        }
+    }
+
+    func presence(_ pane: String) async throws {
+        let rpc = try await request(.collaborationUpdate)
+        #expect(rpc.params?["pane_id"] == .string(pane))
+        try await reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+            participants: [], pane_claims: [], display_owners: [], lease_ttl_ms: 45000)))
+    }
+
+    func attach(_ terminal: String, pane: String, display: ThyraRPC.TerminalAttachParamsDisplay?,
+                surface: TerminalSize? = nil) async throws {
+        let rpc = try await request(.terminalAttach)
+        let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
+        #expect(params.terminal_id == terminal && params.pane_id == pane)
+        #expect(params.display == display && params.preserve_size == (display == nil))
+        #expect(params.surface_cols == surface?.columns && params.surface_rows == surface?.rows)
+        try await reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: display != nil))
+        if display != nil { try await presence(pane) }
+    }
+
+    func detach(_ terminal: String) async throws {
+        let rpc = try await request(.terminalDetach)
+        #expect(rpc.params?["terminal_id"] == .string(terminal))
+        try await reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+    }
+
+    func list(_ panes: [ThyraRPC.Pane]) async throws {
+        let rpc = try await request(.paneList)
+        try await reply(rpc, result: ThyraRPC.PaneListResult(panes: panes))
+    }
+}
+
+struct StageSessionTests {
+    @Test func promotesAtFrameGridAndDemotesWithoutRelease() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")),
+                                               options: .init(monitorPath: false))
+        let a = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        let b = try ThyraSession(descriptor: .init(kind: .thyra, target: "u", title: ""), connection: connection)
+        let surface = TerminalSize(columns: 84, rows: 64)
+        let grid = TerminalSize(columns: 81, rows: 30)
+        let (frames, frame) = AsyncStream<TerminalSize>.makeStream()
+        let (follow, flag) = AsyncStream<Bool>.makeStream()
+        async let exercise: Void = {
+            await a.preparePresentation(active: true, mode: .control)
+            await a.setSurface(surface)
+            try await a.start(size: grid)
+            await b.preparePresentation(active: true, mode: .control)
+            await b.setRole(.follower)
+            await b.setSurface(surface)
+            await b.setFrameSizeHandler { frame.yield($0) }
+            try await b.start(size: .default)
+            await b.resize(.init(columns: 123, rows: 45))
+            await b.focus(explicit: true)
+            await b.setActive(true, mode: .view)
+            await b.setActive(true, mode: .control)
+            try await b.setMinimumFrameInterval(milliseconds: 100)
+            for await size in frames { #expect(size == grid); break }
+            #expect(await b.frameSize == grid)
+            await a.setRole(.follower)
+            await a.focus()
+            await b.adoptRequest(size: grid)
+            await b.setRole(.lead)
+            await b.focus()
+            await b.setFollowHandler { flag.yield($0) }
+            for await following in follow where following { break }
+            await b.resize(.init(columns: 95, rows: 40))
+            await a.close()
+            await b.close()
+        }()
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        try await peer.list([stagePane(), stagePane("b", terminal: "u")])
+        try await peer.attach("t", pane: "a", display: .take, surface: surface)
+        try await peer.attach("u", pane: "b", display: nil)
+        let stream = try await peer.request(.terminalStream)
+        #expect(stream.params?["terminal_id"] == .string("u"))
+        #expect(stream.params?["min_frame_interval_ms"] == .number(100))
+        try await peer.reply(stream, result: ThyraRPC.TerminalStreamResult(ok: true))
+        func sendFrame(follow: Bool) async throws {
+            let value = ThyraRPC.ByteFrame(terminal_id: "u", width: grid.columns, height: grid.rows,
+                                           full: true, follow: follow, bytes: "")
+            try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(value)))
+        }
+        try await sendFrame(follow: false)
+        try await peer.presence("b")
+        let display = try await peer.request(.terminalDisplay)
+        #expect(display.params?["action"] == .string("take") && display.params?["automatic"] == .bool(true))
+        #expect(display.params?["pane_id"] == .string("b"))
+        let owner = ThyraRPC.CollaborationDisplayOwner(pane_id: "b", participant_id: "phone", pinned: false, since_unix_ms: 1)
+        try await peer.reply(display, result: ThyraRPC.TerminalDisplayResult(display_owners: [owner]))
+        let focus = try await peer.request(.terminalFocus)
+        #expect(focus.params?["terminal_id"] == .string("u"))
+        try await peer.reply(focus, result: ThyraRPC.TerminalFocusResult(ok: true))
+        let foreign = ThyraRPC.CollaborationDisplayOwner(pane_id: "b", participant_id: "desktop", pinned: true, since_unix_ms: 2)
+        try await peer.event("collaboration.display", convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [foreign])))
+        try await sendFrame(follow: true)
+        try await peer.detach("t")
+        try await peer.detach("u")
+        try await exercise
+    }
+}

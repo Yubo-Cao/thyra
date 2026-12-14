@@ -7,6 +7,7 @@ extension ThyraConnection {
     /// Passive viewers share the stream, never a place in this list.
     final class PaneDisplay {
         var windows: [UUID] = []
+        var followers: Set<UUID> = []
         var sizes: [UUID: TerminalSize] = [:]
         var pane: String?
         var registered = false
@@ -18,6 +19,7 @@ extension ThyraConnection {
         var revision = 0
         var announced: UUID?
         var lastSize: TerminalSize?
+        var frameSize: TerminalSize?
         var operation: Task<Void, Never>?
     }
 
@@ -41,8 +43,9 @@ extension ThyraConnection {
             // before there is a local leader. Keep this evidence across a take.
             // While sizing, remember the last request. A delayed surface
             // or a split rounding down one cell must never re-arm a resize.
-            if !display.canResize, frame.width > 0, frame.height > 0 {
-                display.lastSize = TerminalSize(columns: frame.width, rows: frame.height)
+            if frame.width > 0, frame.height > 0 {
+                display.frameSize = TerminalSize(columns: frame.width, rows: frame.height)
+                if !display.canResize { display.lastSize = display.frameSize }
             }
             guard !display.windows.isEmpty else { return }
             let previous = display.following
@@ -96,6 +99,7 @@ extension ThyraConnection {
                  take: Bool = true, explicit: Bool = false, in scope: Context) async {
         guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
         let display = shared.display
+        display.followers.remove(viewer)
         display.sizes[viewer] = size
         display.pane = pane
         // A lease refresh must preserve the ordering of local windows.
@@ -206,7 +210,7 @@ extension ThyraConnection {
         }
         guard display.windows.allSatisfy({ $0 == viewer }) else { return }
         await display.operation?.value
-        guard attachments[terminal] === shared, display.windows.allSatisfy({ $0 == viewer }) else { return }
+        guard attachments[terminal] === shared, !display.followers.contains(viewer), display.windows.allSatisfy({ $0 == viewer }) else { return }
         relinquish(display, in: scope)
         display.registered = false
         report(.init("display.release", "view"), to: viewer)
@@ -214,8 +218,25 @@ extension ThyraConnection {
                             as: ThyraRPC.TerminalDisplayResult.self, in: scope)
     }
 
+    /// Relinquish local sizing only. The viewer remains attached, the
+    /// server-side display stays sticky and no input claim is released.
+    func demote(viewer: UUID, terminal: String, in scope: Context) {
+        guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
+        let display = shared.display
+        display.followers.insert(viewer)
+        display.windows.removeAll { $0 == viewer }
+        display.sizes[viewer] = nil
+        if display.windows.isEmpty {
+            display.canResize = false
+            display.following = nil
+            display.lastSize = display.frameSize
+        }
+        announce(display, in: scope)
+    }
+
     func withdraw(_ viewer: UUID, from shared: SharedAttachment, terminal: String, scope: Context) async {
         let display = shared.display
+        let follower = display.followers.remove(viewer) != nil
         display.sizes.removeValue(forKey: viewer)
         // A parked leader leaves the other scenes watching at the same grid.
         // A local interaction or the returning leader can resume sizing.
@@ -228,7 +249,7 @@ extension ThyraConnection {
         await display.operation?.value
         guard display.windows.isEmpty, let pane = display.pane else { return }
         // Parking drops only the input claim. Display ownership survives.
-        if display.sentInput, display.windows.isEmpty {
+        if !follower, display.sentInput, display.windows.isEmpty {
             display.sentInput = false
             _ = try? await call(.collaborationRelease, ThyraRPC.CollaborationReleaseParams(pane_id: pane),
                                 as: ThyraRPC.CollaborationReleaseResult.self, in: scope)

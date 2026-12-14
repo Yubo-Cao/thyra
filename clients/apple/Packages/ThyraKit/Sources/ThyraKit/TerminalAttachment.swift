@@ -15,13 +15,14 @@ extension ThyraConnection {
 
     @discardableResult
     func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, display: ThyraRPC.TerminalAttachParamsDisplay? = nil,
-                refreshForNewViewer: Bool = true) async throws -> Bool {
+                surface: TerminalSize? = nil, refreshForNewViewer: Bool = true) async throws -> Bool {
         guard try self.context() == context else { throw Failure.disconnected }
         let intent = hello?.participant_id == nil ? nil : display
         if let intent {
             report(.init(intent == .take ? "display.take" : "display.join", "attach", size: size), to: viewer)
         }
         let params = ThyraRPC.TerminalAttachParams(terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
+                                                   surface_cols: surface?.columns, surface_rows: surface?.rows,
                                                    preserve_size: intent == nil, display: intent, frame_delta: true,
                                                    encoding: hello?.capabilities.terminal_stream_ansi == true ? .ansi : nil)
         func applyGrant(_ result: ThyraRPC.TerminalAttachResult, to state: PaneDisplay) -> Bool {
@@ -38,7 +39,7 @@ extension ThyraConnection {
             if let retiring = existing.retiring {
                 await retiring.value
                 return try await attach(viewer: viewer, terminal: terminal, pane: pane, size: size,
-                                        context: context, display: display, refreshForNewViewer: refreshForNewViewer)
+                                        context: context, display: display, surface: surface, refreshForNewViewer: refreshForNewViewer)
             }
             existing.viewers.insert(viewer)
             try await existing.attach.value
@@ -104,6 +105,12 @@ extension ThyraConnection {
         _ = try? await call(.terminalDetach, ThyraRPC.TerminalDetachParams(terminal_id: terminal),
                             as: ThyraRPC.TerminalDetachResult.self, in: context)
         if attachments[terminal] === shared { attachments.removeValue(forKey: terminal) }
+    }
+
+    func setMinimumFrameInterval(milliseconds: Int, terminal: String, in context: Context) async throws {
+        let params = ThyraRPC.TerminalStreamParams(min_frame_interval_ms: milliseconds, terminal_id: terminal)
+        let result = try await call(.terminalStream, params, as: ThyraRPC.TerminalStreamResult.self, in: context)
+        guard result.ok else { throw Failure.unexpectedResponse }
     }
 
     func focus(terminal: String, pane: String?, in context: Context) async throws {
