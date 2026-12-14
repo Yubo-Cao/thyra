@@ -100,14 +100,6 @@ final class OpenTerminal: Identifiable {
         applyPresentation()
     }
 
-    func pausePendingClaim() {
-        if awaitingControl { settle?.cancel() }
-    }
-
-    func resumePendingClaim() {
-        if awaitingControl, presenter != nil, !controlsPane { applyPresentation(debounce: true) }
-    }
-
     func chooseMode(_ mode: ThyraSession.DisplayMode) {
         if mode == paneMode {
             if mode == .control { focusPane(explicit: true) }
@@ -316,13 +308,7 @@ final class AppEnvironment {
     let navigation = NavigationDriver()
     var tabs: [OpenTerminal] = []
     var selected: UUID?
-    var overview = false {
-        didSet {
-            guard overview != oldValue else { return }
-            if overview { current?.pausePendingClaim() }
-            else { current?.resumePendingClaim() }
-        }
-    }
+    var overview = false
     var switching = false
     var showTerminal = false
     var home = false
