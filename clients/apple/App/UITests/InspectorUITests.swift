@@ -107,7 +107,8 @@ final class InspectorUITests: XCTestCase {
         shot("QuickLook")
         action("Share")
         let activity = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@",
-            ["Copy", "AirDrop", "Save to Files", "Add to Reading List"])).firstMatch
+            ["Copy", "AirDrop", "Save to Files", "Add to Reading List", "\u{62F7}\u{8D1D}", "\u{590D}\u{5236}",
+             "\u{9694}\u{7A7A}\u{6295}\u{9001}", "\u{5B58}\u{50A8}\u{5230}\u{201C}\u{6587}\u{4EF6}\u{201D}"])).firstMatch
         XCTAssertTrue(activity.waitForExistence(timeout: 90), app.debugDescription)
         try await Task.sleep(for: .milliseconds(800))
         shot("Share")
@@ -116,7 +117,9 @@ final class InspectorUITests: XCTestCase {
         launch(dark: dark)
         openCode()
         action("Download")
-        XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 90), app.debugDescription)
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@",
+            ["Save", "\u{4FDD}\u{5B58}", "\u{5B58}\u{50A8}", "\u{50A8}\u{5B58}"])).firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 90), app.debugDescription)
         try await Task.sleep(for: .milliseconds(800))
         shot("Download")
         XCTAssertFalse(app.buttons["inspector.actions"].firstMatch.isHittable)

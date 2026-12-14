@@ -14,8 +14,12 @@ struct InspectorDocument: View {
     @State private var source: Bool
     @State private var revision = 0
     @State private var temporary: TemporaryFile?
-    @State private var exporting: TemporaryFile?
-    @State private var sharing = false
+    private struct Export: Identifiable {
+        let id = UUID()
+        let file: TemporaryFile
+        let share: Bool
+    }
+    @State private var exporting: Export?
     @State private var downloading = false
     @State private var reloading = false
     @State private var issue: String?
@@ -80,7 +84,7 @@ struct InspectorDocument: View {
             InspectorPage(model: model, files: files, location: item)
         }
         .toolbar { actions }
-        .sheet(item: $exporting) { FileExport($0, share: sharing) }
+        .sheet(item: $exporting) { FileExport($0.file, share: $0.share) }
         .sheet(item: $page) { PortBrowser(page: $0) }
         .sheet(isPresented: $state.conflict) {
             VStack(spacing: 16) {
@@ -213,8 +217,7 @@ struct InspectorDocument: View {
     private func export(share: Bool) {
         Task {
             await fetch()
-            sharing = share
-            exporting = temporary
+            if let temporary { exporting = Export(file: temporary, share: share) }
         }
     }
     private func reload() {
