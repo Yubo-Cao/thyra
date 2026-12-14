@@ -21,10 +21,15 @@ struct UnsentText: Identifiable {
     var text = ""
     var transcript = false
 
-    mutating func append(_ input: String) {
+    private(set) var collectingKeys = false
+
+    mutating func append(_ input: String, keystrokes: Bool = false) {
         let remaining = 4096 - text.utf8.count
         guard remaining > 0 else { return }
-        var bytes = input.utf8.prefix(remaining)
+        let separator = !text.isEmpty && !(keystrokes && collectingKeys) && text.last?.isNewline != true
+        let chunk = separator ? "\n" + input : input
+        collectingKeys = keystrokes
+        var bytes = chunk.utf8.prefix(remaining)
         while !bytes.isEmpty {
             if let valid = String(bytes: bytes, encoding: .utf8) { text += valid; return }
             bytes = bytes.dropLast()
@@ -47,13 +52,14 @@ extension AppEnvironment {
         let departure = PaneDeparture(tab: tab, key: key, workspace: previous, index: tab.workspaceIndex,
                                       revision: tree?.refreshRevision ?? 0, visible: visible)
         tab.markGone()
+        // Preserve submission order, but cancel tail-first so removing a
+        // blocked head cannot start delivery of the next queued command.
+        let pending = tab.outbox.entries.filter { $0.state != .delivered }
+        for item in pending { stash(item.text, for: tab.id) }
+        for item in pending.reversed() { tab.outbox.cancel(item.id) }
+        stash(tab.composerDraft, for: tab.id)
         if let screen = tab.controller as? TerminalViewController, screen.session === tab.session {
-            screen.stopPaneInput { [weak self, id = tab.id] text in self?.stash(text, for: id) }
-        }
-        if !tab.composerDraft.isEmpty { stash(tab.composerDraft, for: tab.id) }
-        for item in tab.outbox.entries.reversed() where item.state != .delivered {
-            stash(item.text, for: tab.id)
-            tab.outbox.cancel(item.id)
+            screen.stopPaneInput { [weak self, id = tab.id] text in self?.stash(text, for: id, keystrokes: true) }
         }
         tab.recorder.paneClosed { [weak self, id = tab.id] text in
             self?.stash(text, for: id, transcript: true)
@@ -152,13 +158,13 @@ extension AppEnvironment {
         Task { await tab.session.close() }
     }
 
-    func stash(_ text: String, for id: UUID, transcript: Bool = false) {
+    func stash(_ text: String, for id: UUID, transcript: Bool = false, keystrokes: Bool = false) {
         guard !text.isEmpty else { return }
         if let index = unsent.firstIndex(where: { $0.id == id && $0.transcript == transcript }) {
-            unsent[index].append(text)
+            unsent[index].append(text, keystrokes: keystrokes)
         } else {
             var value = UnsentText(id: id, transcript: transcript)
-            value.append(text)
+            value.append(text, keystrokes: keystrokes)
             unsent.append(value)
         }
     }

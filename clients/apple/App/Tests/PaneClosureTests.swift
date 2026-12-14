@@ -20,9 +20,14 @@ struct PaneClosureTests {
         session.submit()
     }
 
+    private func selectionTimes(_ model: AppEnvironment) -> [UUID: ContinuousClock.Instant] {
+        Dictionary(uniqueKeysWithValues: model.tabs.map { ($0.id, $0.lastSelected) })
+    }
+
     @Test func queuedExitsCoalesceWithoutPresentingAnotherSession() async throws {
         let model = try fixture("--other-tabs")
         let tab = try #require(model.current)
+        let before = selectionTimes(model)
         model.switching = true
         try exit(tab)
         try exit(model.tabs.first { $0.paneID == "p2" })
@@ -39,14 +44,17 @@ struct PaneClosureTests {
         model.drainClosures()
         #expect(model.overview && !model.showTerminal && model.selected == nil)
         #expect(model.departures.isEmpty && !model.closing)
-        #expect(model.tabs.count == 1 && model.tabs.allSatisfy { !$0.presented && !$0.controlsPane })
+        #expect(model.tabs.count == 1 && model.tabs.allSatisfy { before[$0.id] == $0.lastSelected })
         let item = try #require(model.destinations.first { $0.workspace.id == "w1" })
         #expect(model.expanded(item, on: .overview))
         #expect(item.panes.map(\.paneID) == ["p3"])
+        model.showPane(item.panes[0], on: item.server)
+        #expect(model.current?.paneID == "p3" && model.tabs.count == 2)
     }
 
     @Test func completingTheOverviewGestureKeepsTheSurvivingSessionsExpanded() async throws {
         let model = try fixture("--other-tabs")
+        let before = selectionTimes(model)
         model.switching = true
         try exit(model.current)
         await model.closureTask?.value
@@ -56,7 +64,7 @@ struct PaneClosureTests {
         let item = try #require(model.destinations.first { $0.workspace.id == "w1" })
         #expect(model.expanded(item, on: .overview))
         #expect(model.overview && !model.showTerminal && model.selected == nil)
-        #expect(model.tabs.allSatisfy { !$0.presented && !$0.controlsPane })
+        #expect(model.tabs.allSatisfy { before[$0.id] == $0.lastSelected })
     }
 
     @Test func switchingAwayBeforeConfirmationDoesNotStealTheNewSelection() async throws {
@@ -107,6 +115,21 @@ struct PaneClosureTests {
         model.navigation.finishImmediately()
         #expect(!model.closing && model.ghost == nil)
         #expect(model.tabs.isEmpty && !model.showTerminal)
+    }
+
+    @Test func recoverCommandsThenDraftThenContinuousKeystrokes() throws {
+        let model = try fixture()
+        let tab = try #require(model.current)
+        tab.outbox.enqueue("ls -la")
+        tab.outbox.enqueue("make test")
+        tab.composerDraft = "git st"
+        try exit(tab)
+        model.stash("a", for: tab.id, keystrokes: true)
+        model.stash("bc", for: tab.id, keystrokes: true)
+        model.stash("one", for: tab.id, transcript: true)
+        model.stash("two", for: tab.id, transcript: true)
+        #expect(tab.outbox.entries.isEmpty)
+        #expect(model.unsent.map(\.text) == ["ls -la\nmake test\ngit st\nabc", "one\ntwo"])
     }
 
     @Test func unsentTextAndLateSpeechStayWithTheOriginalPane() async throws {
