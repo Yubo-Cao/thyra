@@ -34,6 +34,10 @@ import {
   validateRemoteSocketPath,
   validateSshDestination,
 } from "./sshProfileValidation";
+import {
+  decodeBinaryTerminalFrame,
+  type TerminalCompression,
+} from "./terminalBinaryCodec";
 
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
@@ -151,7 +155,13 @@ export function parseConnectionSummary(
 }
 
 /** Browser callbacks flatten the connection scope onto the pushed payload. */
-export type TerminalPush = Scope & TerminalFrame;
+export type TerminalPush = Scope &
+  TerminalFrame & {
+    /** Present for binary 0x01 terminal frames; decoded lazily by the stream. */
+    binary_payload?: Uint8Array;
+    compression?: TerminalCompression;
+    dict_reset?: boolean;
+  };
 export type TerminalClipboardPush = Scope & TerminalClipboard;
 export type TerminalClosedPush = Scope & TerminalClosed;
 
@@ -202,6 +212,11 @@ export interface ConnectionClient {
    * caller decides whether that matters.
    */
   notify?(method: string, params?: Record<string, unknown>): boolean;
+  /**
+   * Sends a one-way binary protocol frame (e.g. 0x02 compact terminal frame
+   * ack). False when the client or socket cannot accept it right now.
+   */
+  sendBinary?(bytes: Uint8Array<ArrayBuffer>): boolean;
   /**
    * Changes when the bridge moves to another socket without reconnecting
    * (WebSocket to data channel). The bridge orders pipelined requests per
@@ -531,6 +546,22 @@ export class Bridge {
           return false;
         }
       },
+      sendBinary: (bytes) => {
+        const ws = this.ws;
+        if (
+          !isCurrent() ||
+          !ws ||
+          ws.readyState !== WebSocket.OPEN ||
+          ws.bufferedAmount > MAX_WS_BUFFERED_BYTES
+        )
+          return false;
+        try {
+          ws.send(bytes);
+          return true;
+        } catch {
+          return false;
+        }
+      },
       call: (method, params = {}, options) => {
         const fail = (code: BridgeErrorCode, message: string) =>
           Promise.reject(new BridgeError(code, message));
@@ -602,6 +633,7 @@ export class Bridge {
     let ws: WebSocket;
     try {
       ws = new WebSocket(wsUrl());
+      ws.binaryType = "arraybuffer";
     } catch {
       this.handleDisconnect(null, {
         code: "disconnected",
@@ -639,7 +671,27 @@ export class Bridge {
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
       this.lastMessageAt = performance.now();
-      this.onMessage(ev.data);
+      const data = ev.data;
+      if (typeof data === "string") {
+        this.onMessage(data);
+        return;
+      }
+      if (data instanceof ArrayBuffer) {
+        this.onBinaryMessage(new Uint8Array(data));
+        return;
+      }
+      if (ArrayBuffer.isView(data)) {
+        this.onBinaryMessage(
+          new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+        );
+        return;
+      }
+      if (typeof Blob !== "undefined" && data instanceof Blob) {
+        void data.arrayBuffer().then((buf) => {
+          if (this.ws !== ws) return;
+          this.onBinaryMessage(new Uint8Array(buf));
+        });
+      }
     };
     ws.onerror = () => {
       // onclose will handle reconnect.
@@ -978,6 +1030,53 @@ export class Bridge {
   onMessageBoardCreated(cb: (id: string) => void): () => void {
     this.messageBoardHandlers.add(cb);
     return () => this.messageBoardHandlers.delete(cb);
+  }
+
+  private onBinaryMessage(bytes: Uint8Array) {
+    if (!this.helloAcceptedForSocket || bytes.length < 2 || bytes[0] !== 1) {
+      return;
+    }
+    let decoded: ReturnType<typeof decodeBinaryTerminalFrame>;
+    try {
+      decoded = decodeBinaryTerminalFrame(bytes);
+    } catch {
+      return;
+    }
+    const requiresRuntimeGeneration =
+      this._hello?.capabilities?.connection_runtime_generation === true;
+    const runtimeGen = requiresRuntimeGeneration
+      ? this.runtimeGenerations.get(decoded.connection_id)
+      : undefined;
+    if (requiresRuntimeGeneration && runtimeGen === undefined) {
+      return;
+    }
+    const push: TerminalPush = {
+      connection_id: decoded.connection_id,
+      ...(requiresRuntimeGeneration
+        ? { connection_generation: runtimeGen }
+        : {}),
+      terminal_id: decoded.terminal_id,
+      width: decoded.width,
+      height: decoded.height,
+      full: decoded.full,
+      follow: decoded.follow,
+      mouse_reporting: decoded.mouse_reporting,
+      ...(decoded.frame_seq !== undefined
+        ? { frame_seq: decoded.frame_seq }
+        : {}),
+      ...(decoded.base_seq !== undefined ? { base_seq: decoded.base_seq } : {}),
+      ...(decoded.chunk_index !== undefined
+        ? { chunk_index: decoded.chunk_index, chunk_total: decoded.chunk_total }
+        : {}),
+      ...(decoded.link_frame !== undefined
+        ? { link_frame: decoded.link_frame }
+        : {}),
+      ...(decoded.history !== undefined ? { history: decoded.history } : {}),
+      binary_payload: decoded.payload,
+      compression: decoded.compression,
+      dict_reset: decoded.dict_reset,
+    };
+    this.terminalHandlers.forEach((handler) => handler(push));
   }
 
   private onMessage(raw: string, repliesOnly = false) {

@@ -82,3 +82,34 @@ test("a resync is requested with a reply on every bridge", () => {
     ["terminal.frame_ack", { terminal_id: "t1", resync: true }],
   ]);
 });
+
+test("uses compact binary 0x02 ack when terminal_binary_frames is supported", () => {
+  const binaries: Uint8Array[] = [];
+  const notes: unknown[][] = [];
+  const calls: unknown[][] = [];
+  acknowledgeTerminalFrame(
+    {
+      connectionId: "local",
+      serverRuntimeGeneration: 3,
+      supports: (cap) =>
+        cap === "terminal_binary_frames" || cap === "terminal_frame_ack_notify",
+      sendBinary: (bytes) => {
+        binaries.push(bytes);
+        return true;
+      },
+      notify: (m, p) => {
+        notes.push([m, p]);
+        return true;
+      },
+      call: async (m, p) => {
+        calls.push([m, p]);
+      },
+    },
+    "t1",
+    42,
+  );
+  expect(binaries).toHaveLength(1);
+  expect(binaries[0]![0]).toBe(2);
+  expect(notes).toEqual([]);
+  expect(calls).toEqual([]);
+});

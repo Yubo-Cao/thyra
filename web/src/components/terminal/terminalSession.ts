@@ -38,6 +38,7 @@ import {
   TerminalFrameDecoder,
   TerminalResyncRetry,
 } from "../../terminalFrameDecoder";
+import { TerminalBinaryStreamDecoder } from "../../terminalBinaryCodec";
 import {
   acknowledgeTerminalFrame,
   requestTerminalResync,
@@ -1242,6 +1243,22 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
         },
       },
       (paint) => requestAnimationFrame(paint),
+      () => {
+        const terminalId = desiredTerminal.current;
+        if (
+          !terminalId ||
+          session.disposed ||
+          !client.isCurrent() ||
+          (attachedTerminal.current !== terminalId &&
+            attachingTerminal.current !== terminalId)
+        )
+          return;
+        const stream = frameStream(terminalId);
+        stream.binaryDecoder.markLost();
+        refs.resumeFrame.current = null;
+        requestTerminalResync(client, terminalId);
+        stream.resync.arm();
+      },
     );
   const smoothScroll = createTerminalSmoothScroll({
     term,
@@ -1372,27 +1389,43 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     );
   const frameStreams = new Map<
     string,
-    { decoder: TerminalFrameDecoder; resync: TerminalResyncRetry }
+    {
+      decoder: TerminalFrameDecoder;
+      binaryDecoder: TerminalBinaryStreamDecoder;
+      resync: TerminalResyncRetry;
+    }
   >();
   const frameStream = (terminalId: string) => {
     let stream = frameStreams.get(terminalId);
     if (!stream) {
       const decoder = new TerminalFrameDecoder();
-      const resync = new TerminalResyncRetry(decoder, () => {
-        // Only a terminal still being shown has a stream to ask; a later
-        // attach starts with a full frame anyway.
-        if (
-          session.disposed ||
-          !client.isCurrent() ||
-          desiredTerminal.current !== terminalId ||
-          (attachedTerminal.current !== terminalId &&
-            attachingTerminal.current !== terminalId)
-        )
-          return false;
-        requestTerminalResync(client, terminalId);
-        return true;
-      });
-      stream = { decoder, resync };
+      const binaryDecoder = new TerminalBinaryStreamDecoder();
+      const resync = new TerminalResyncRetry(
+        {
+          get awaitingResync() {
+            return decoder.awaitingResync || binaryDecoder.awaitingResync;
+          },
+          resyncRequested(now) {
+            decoder.resyncRequested(now);
+            binaryDecoder.resyncRequested(now);
+          },
+        },
+        () => {
+          // Only a terminal still being shown has a stream to ask; a later
+          // attach starts with a full frame anyway.
+          if (
+            session.disposed ||
+            !client.isCurrent() ||
+            desiredTerminal.current !== terminalId ||
+            (attachedTerminal.current !== terminalId &&
+              attachingTerminal.current !== terminalId)
+          )
+            return false;
+          requestTerminalResync(client, terminalId);
+          return true;
+        },
+      );
+      stream = { decoder, binaryDecoder, resync };
       frameStreams.set(terminalId, stream);
     }
     return stream;
@@ -1402,7 +1435,34 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     if (!current(frame)) return;
     let text: string | null = null;
     let parts: TerminalFrameParts | undefined;
-    if (frame.frame_seq !== undefined) {
+    let incremental = false;
+    if (
+      frame.binary_payload !== undefined ||
+      (frame.frame_seq !== undefined && frame.bytes !== undefined)
+    ) {
+      const { binaryDecoder, resync } = frameStream(frame.terminal_id);
+      const decoded = binaryDecoder.decode(frame);
+      if (decoded.kind === "frame") {
+        if (decoded.complete) {
+          refs.resumeFrame.current = {
+            terminalId: frame.terminal_id,
+            seq: decoded.seq,
+          };
+        }
+      } else if (decoded.kind === "resync") {
+        refs.resumeFrame.current = null;
+      }
+      if (decoded.kind === "none") return;
+      if (decoded.kind === "resync") {
+        requestTerminalResync(client, frame.terminal_id);
+        resync.arm();
+        return;
+      }
+      acknowledgeTerminalFrame(client, frame.terminal_id, decoded.seq);
+      if (resync.armed) resync.cancel();
+      text = decoded.text;
+      incremental = decoded.incremental;
+    } else if (frame.frame_seq !== undefined) {
       const { decoder, resync } = frameStream(frame.terminal_id);
       const decoded = decoder.decode(frame);
       refs.resumeFrame.current =
@@ -1456,6 +1516,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       frame.link_frame,
       parts,
       graphicsStore.update(frame.graphics),
+      incremental,
     );
     bindings.focusTerminalSoon();
   });
@@ -1484,6 +1545,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     // wars between two clients so they cannot evict each other forever.
     touch.reset();
     presentation.reset();
+    refs.resumeFrame.current = null;
     attachWatchdog.cancel();
     attachedTerminal.current = null;
     attachingTerminal.current = null;

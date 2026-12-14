@@ -381,7 +381,7 @@ public actor ThyraSession: TerminalSession {
             guard scope == context, frame.terminalID == terminal, presentation != .parked else { return }
             let result = assembler.apply(frame)
             await render(result, width: frame.width, height: frame.height, link: frame.linkFrame,
-                         follow: frame.follow, history: nil, in: scope)
+                         follow: frame.follow, history: frame.history, in: scope)
         case .invalidFrame(let scope, let target):
             guard scope == context, target == terminal, presentation != .parked else { return }
             if assembler.loseBase() == .resync { requestFullFrame(in: scope) }

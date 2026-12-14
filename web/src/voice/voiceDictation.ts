@@ -1,5 +1,6 @@
 import vadWasmUrl from "@echogarden/fvad-wasm/fvad.wasm?url";
 import { t } from "../i18n";
+import { encodeVoiceAdpcm } from "./adpcm";
 import type { VoiceCaptureOptions } from "./voiceCapture.worklet";
 import { encodeVoiceWav, VOICE_SAMPLE_RATE } from "./voiceSegmenter";
 import type { VoiceCleanupMode } from "./voicePreferences";
@@ -37,6 +38,8 @@ type VoiceStatus = {
   available: boolean;
   provider?: string;
   error?: string;
+  encodings?: string[];
+  gzip?: boolean;
   cleanup?: { available: boolean; model?: string };
 };
 
@@ -63,16 +66,36 @@ export async function voiceStatus(): Promise<VoiceStatus> {
   return (await response.json()) as VoiceStatus;
 }
 
-async function transcribe(wav: Uint8Array, attempt = 0): Promise<string> {
+function encodeDictationAudio(
+  samples: Float32Array,
+  preferAdpcm: boolean,
+): { bytes: Uint8Array; contentType: string } {
+  if (preferAdpcm && samples.length > 0) {
+    return {
+      bytes: encodeVoiceAdpcm(samples),
+      contentType: "audio/x-thyra-adpcm",
+    };
+  }
+  return {
+    bytes: encodeVoiceWav(samples),
+    contentType: "audio/wav",
+  };
+}
+
+async function transcribe(
+  audio: Uint8Array,
+  contentType = "audio/wav",
+  attempt = 0,
+): Promise<string> {
   const response = await fetch("/api/voice/transcribe", {
     method: "POST",
     credentials: "same-origin",
-    headers: { "content-type": "audio/wav" },
-    body: new Blob([new Uint8Array(wav)], { type: "audio/wav" }),
+    headers: { "content-type": contentType },
+    body: new Blob([new Uint8Array(audio)], { type: contentType }),
   });
   if (response.status === 429 && attempt < 3) {
     await new Promise((resolve) => setTimeout(resolve, 800 * (attempt + 1)));
-    return transcribe(wav, attempt + 1);
+    return transcribe(audio, contentType, attempt + 1);
   }
   const body = (await response.json().catch(() => ({}))) as {
     text?: string;
@@ -222,12 +245,14 @@ function capture(
     void context.close();
   };
 
+  const preferAdpcm = status.encodings?.includes("adpcm") === true;
+
   const enqueue = (samples: Float32Array) => {
     spoken.push(samples);
-    const wav = encodeVoiceWav(samples);
+    const { bytes, contentType } = encodeDictationAudio(samples, preferAdpcm);
     callbacks.onPending(++pending);
     queue = queue
-      .then(() => transcribe(wav))
+      .then(() => transcribe(bytes, contentType))
       .then(
         (text) => {
           if (text) callbacks.onText(text);
@@ -284,7 +309,8 @@ function capture(
     }
     callbacks.onPending(++pending);
     try {
-      return (await transcribe(encodeVoiceWav(joined))) || null;
+      const { bytes, contentType } = encodeDictationAudio(joined, preferAdpcm);
+      return (await transcribe(bytes, contentType)) || null;
     } catch (error) {
       console.warn(
         "voice: whole-dictation pass failed; keeping segments",

@@ -1,6 +1,16 @@
 import Compression
 import Foundation
 
+extension ThyraRPC.TerminalHistoryViewport: Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision &&
+            lhs.top == rhs.top &&
+            lhs.total == rhs.total &&
+            lhs.cols == rhs.cols &&
+            lhs.rows == rhs.rows
+    }
+}
+
 struct DecodedBinaryFrame: Sendable, Equatable {
     let connectionID: String
     let terminalID: String
@@ -10,6 +20,7 @@ struct DecodedBinaryFrame: Sendable, Equatable {
     let follow: Bool
     let mouseReporting: Bool
     let linkFrame: String?
+    let history: ThyraRPC.TerminalHistoryViewport?
     let frameSeq: Int?
     let baseSeq: Int?
     let chunkIndex: Int?
@@ -64,6 +75,7 @@ enum BinaryTerminalCodec {
         private let chunkIndex: Int?
         private let chunkTotal: Int?
         private let linkFrame: String?
+        private let history: ThyraRPC.TerminalHistoryViewport?
         private let payload: Data
 
         init(_ data: Data) throws {
@@ -71,7 +83,7 @@ enum BinaryTerminalCodec {
             guard try cursor.byte() == 1 else { throw Failure.invalidHeader }
             flags = try cursor.byte()
             ext = flags & 0x80 != 0 ? try cursor.byte() : 0
-            guard ext & ~7 == 0 else { throw Failure.invalidHeader }
+            guard ext & ~15 == 0 else { throw Failure.invalidHeader }
             width = try cursor.u16()
             height = try cursor.u16()
             connectionID = try cursor.string()
@@ -90,6 +102,16 @@ enum BinaryTerminalCodec {
                 chunkTotal = nil
             }
             linkFrame = ext & 2 != 0 ? try cursor.string() : nil
+            if ext & 8 != 0 {
+                let revision = try cursor.u32()
+                let top = try cursor.u32()
+                let total = try cursor.u32()
+                let cols = try cursor.u16()
+                let rows = try cursor.u16()
+                history = .init(revision: revision, top: top, total: total, cols: cols, rows: rows)
+            } else {
+                history = nil
+            }
             payload = data[cursor.offset...]
         }
 
@@ -100,9 +122,9 @@ enum BinaryTerminalCodec {
                                              seq: frameSeq, baseSeq: baseSeq, reset: reset)
             return DecodedBinaryFrame(connectionID: connectionID, terminalID: terminalID,
                                       width: width, height: height, full: flags & 1 != 0, follow: flags & 2 != 0,
-                                      mouseReporting: ext & 1 != 0, linkFrame: linkFrame, frameSeq: frameSeq,
-                                      baseSeq: baseSeq, chunkIndex: chunkIndex, chunkTotal: chunkTotal,
-                                      dictReset: reset, bytes: bytes)
+                                      mouseReporting: ext & 1 != 0, linkFrame: linkFrame, history: history,
+                                      frameSeq: frameSeq, baseSeq: baseSeq, chunkIndex: chunkIndex,
+                                      chunkTotal: chunkTotal, dictReset: reset, bytes: bytes)
         }
     }
 

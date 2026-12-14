@@ -356,12 +356,16 @@ export function useTerminalAttach(
         terminalScreens.keep?.(renderedTerminal.current, term);
       term.reset();
       refs.presentation.current?.screenChanged();
+      refs.resumeFrame.current = null;
       renderedTerminal.current = terminalId;
     }
     if (!fitSize) refs.resizeSync.current?.reset();
     else refs.resizeSync.current?.markAttached({ cols, rows });
     store.setTerminalEndpoint(client, terminalId, null);
     const attachStartedAt = performance.now();
+    const useBinaryDeltaV2 =
+      client.supports?.("terminal_stream_delta_v2") === true &&
+      client.supports?.("terminal_binary_frames") === true;
     const rpc: ProtocolClient = client;
     rpc
       .call("terminal.attach", {
@@ -369,8 +373,21 @@ export function useTerminalAttach(
         ...(refs.paneId.current ? { pane_id: refs.paneId.current } : {}),
         cols,
         rows,
-        // Receive endpoint frames as acknowledged row updates.
-        frame_delta: true,
+        // Use binary delta-v2 + adaptive dictionary compression when the bridge
+        // supports it; otherwise fall back to acknowledged row updates.
+        ...(useBinaryDeltaV2
+          ? {
+              encoding: "ansi" as const,
+              delta_v2: true,
+              binary: true,
+              ...(client.supports?.("terminal_stream_chunked")
+                ? { chunk_bytes: 2048 }
+                : {}),
+              ...(client.supports?.("terminal_stream_adaptive")
+                ? { adaptive: true }
+                : {}),
+            }
+          : { frame_delta: true }),
         resume_seq:
           refs.resumeFrame.current?.terminalId === terminalId
             ? refs.resumeFrame.current.seq
