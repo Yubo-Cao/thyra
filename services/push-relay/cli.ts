@@ -21,11 +21,25 @@ async function main() {
   const [command = "serve", file] = process.argv.slice(2);
   if (command === "send-test" && file) {
     const { subscription, vapidDetails } = await Bun.file(file).json();
-    await webpush.sendNotification(
+    const endpoint = new URL(subscription.endpoint);
+    if (
+      endpoint.protocol !== "https:" &&
+      !(endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1")
+    )
+      throw new Error("Expected HTTPS");
+    const details = webpush.generateRequestDetails(
       subscription,
       JSON.stringify({ title: "Test", body: "Web Push is working" }),
       { vapidDetails, TTL: 60 },
     );
+    const response = await fetch(details.endpoint, {
+      method: details.method,
+      headers: details.headers,
+      body: Uint8Array.from(details.body),
+      redirect: "error",
+      signal: AbortSignal.timeout(12000),
+    });
+    if (response.status !== 201) throw new Error("Delivery rejected");
     console.log("Accepted");
     return;
   }

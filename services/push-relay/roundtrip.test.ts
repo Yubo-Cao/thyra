@@ -23,14 +23,14 @@ test.skipIf(process.platform !== "darwin")(
     };
     const store = openStore(":memory:");
     const received = Promise.withResolvers<string>();
-    let dispatch: ReturnType<typeof createRelay>;
+
     const relay = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch: (req) => dispatch(req),
+      fetch: (req): Promise<Response> => dispatch(req),
     });
     const origin = relay.url.origin;
-    dispatch = createRelay({
+    const dispatch = createRelay({
       origin,
       store,
       send: async (_, delivery) => {

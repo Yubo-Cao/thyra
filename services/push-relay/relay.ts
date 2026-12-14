@@ -116,8 +116,8 @@ export function createRelay(options: {
     const id = path.slice(6);
     if (!opaque(id)) return response(404);
     const sub = store.lookup(id);
-    if (!sub) return response(404);
-    if (sub.gone || !sub.token) return response(410);
+    if (!sub) return response(store.retired(id) ? 410 : 404);
+    if (!sub.token) return response(410);
     const headers = req.headers;
     const seconds = Math.floor(now() / 1000);
     if (!authorized(headers.get("authorization"), sub.sender, origin, seconds))

@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test, expect, afterEach } from "bun:test";
 import { randomBytes } from "node:crypto";
 import webpush from "web-push";
@@ -56,7 +59,7 @@ async function fixture(limits = defaults) {
   const store = openStore(":memory:");
   cleanup.push(() => store.db.close());
   const deliveries: Delivery[] = [];
-  let now = Date.now(),
+  let now = Math.floor(Date.now() / 3600000) * 3600000,
     invalid = false;
   const relay = createRelay({
     store,
@@ -205,4 +208,46 @@ test("per-subscription bucket refills, sender quota spans endpoints", async () =
   f.advance(60);
   expect(await f.post()).toBe(429);
   expect(await f.post(third)).toBe(429);
+});
+
+test("daily limits survive restart, reset at UTC midnight and never revive revoked grants", () => {
+  const dir = mkdtempSync(join(tmpdir(), "push-db-"));
+  const dbPath = join(dir, "db");
+  let store = openStore(dbPath);
+  try {
+    const id = random(),
+      second = random();
+    store.register(device, secret, token);
+    store.grant(device, id, sender.publicKey);
+    store.grant(device, second, sender.publicKey);
+    const limits = {
+      subscription: { ...defaults.subscription, daily: 1 },
+      sender: defaults.sender,
+    };
+    expect(store.reserve(store.lookup(id)!, limits, 86399000)).toBe(true);
+    store.db.close();
+    store = openStore(dbPath);
+    expect(store.reserve(store.lookup(id)!, limits, 86399999)).toBe(false);
+    expect(store.reserve(store.lookup(second)!, limits, 86399999)).toBe(true);
+    expect(store.reserve(store.lookup(id)!, limits, 86400000)).toBe(true);
+    store.revoke(device, id);
+    expect(store.lookup(id)).toBeNull();
+    expect(store.grant(device, id, sender.publicKey)).toBe(false);
+  } finally {
+    store.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+test("badge refreshes are silent, use the background push type and respect TTL zero", async () => {
+  const f = await fixture();
+  expect(
+    await f.post(f.id, { "X-Thyra-Badge": "1", TTL: "0", Urgency: "high" }),
+  ).toBe(201);
+  const [delivery] = f.deliveries;
+  expect(delivery).toMatchObject({
+    priority: "5",
+    expiration: 0,
+    background: true,
+  });
+  expect(JSON.parse(delivery.body).aps).toEqual({ "content-available": 1 });
 });

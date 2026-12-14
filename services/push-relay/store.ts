@@ -10,7 +10,6 @@ type Subscription = {
   device: string;
   sender: string;
   token: string | null;
-  gone: number;
 };
 
 export function openStore(path: string) {
@@ -24,9 +23,10 @@ export function openStore(path: string) {
     );
     CREATE TABLE IF NOT EXISTS subscriptions (
       id TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(id), sender TEXT NOT NULL,
-      gone INTEGER NOT NULL DEFAULT 0, pushes INTEGER NOT NULL DEFAULT 0, last INTEGER
+      pushes INTEGER NOT NULL DEFAULT 0, last INTEGER
     );
-    CREATE INDEX IF NOT EXISTS by_device ON subscriptions(device,gone);
+    CREATE INDEX IF NOT EXISTS by_device ON subscriptions(device);
+    CREATE TABLE IF NOT EXISTS retired (hash TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS buckets (
       id TEXT PRIMARY KEY, tokens REAL NOT NULL, updated INTEGER NOT NULL, used INTEGER NOT NULL
     );
@@ -37,9 +37,17 @@ export function openStore(path: string) {
   const list = db.query<
     { id: string; pushes: number; last: number | null },
     [string]
-  >("SELECT id,pushes,last FROM subscriptions WHERE device=? AND gone=0");
+  >("SELECT id,pushes,last FROM subscriptions WHERE device=?");
   const bucket = db.query<Bucket, [string]>("SELECT * FROM buckets WHERE id=?");
   const write = db.prepare("INSERT OR REPLACE INTO buckets VALUES(?,?,?,?)");
+  const tombstone = db.query("SELECT 1 FROM retired WHERE hash=?");
+  function retire(id: string) {
+    // Retain only a non-routing digest, so stale clients receive 410 and
+    // a device cannot reissue a revoked endpoint.
+    db.run("INSERT INTO retired VALUES(?)", [digest(id)]);
+    db.run("DELETE FROM subscriptions WHERE id=?", [id]);
+    db.run("DELETE FROM buckets WHERE id=?", ["sub:" + id]);
+  }
   function charge(id: string, limit: Limit, now: number) {
     const old = bucket.get(id);
     const tokens = old
@@ -85,25 +93,24 @@ export function openStore(path: string) {
     },
     list: (device: string) => list.all(device),
     lookup: (id: string) => find.get(id),
+    retired: (id: string) => !!tombstone.get(digest(id)),
     grant: db.transaction(
       (device: string, id: string, sender: string, replaces?: string) => {
+        if (
+          tombstone.get(digest(id)) ||
+          !db
+            .query("SELECT 1 FROM devices WHERE id=? AND token IS NOT NULL")
+            .get(device)
+        )
+          return false;
         const existing = find.get(id);
         if (existing)
-          return (
-            existing.device === device &&
-            existing.sender === sender &&
-            !existing.gone
-          );
+          return existing.device === device && existing.sender === sender;
         if (replaces) {
           const old = find.get(replaces);
-          if (
-            !old ||
-            old.device !== device ||
-            old.sender !== sender ||
-            old.gone
-          )
+          if (!old || old.device !== device || old.sender !== sender)
             return false;
-          db.run("UPDATE subscriptions SET gone=1 WHERE id=?", [replaces]);
+          retire(replaces);
         }
         if (list.all(device).length >= 64) return false;
         db.run("INSERT INTO subscriptions(id,device,sender) VALUES(?,?,?)", [
@@ -114,12 +121,9 @@ export function openStore(path: string) {
         return true;
       },
     ),
-    revoke(device: string, id: string) {
-      db.run("UPDATE subscriptions SET gone=1 WHERE device=? AND id=?", [
-        device,
-        id,
-      ]);
-    },
+    revoke: db.transaction((device: string, id: string) => {
+      if (find.get(id)?.device === device) retire(id);
+    }),
     unregistered: db.transaction((device: string, token: string) => {
       // A concurrent token refresh must survive a late response for an old token.
       if (
@@ -127,7 +131,7 @@ export function openStore(path: string) {
           .prepare("UPDATE devices SET token=NULL WHERE id=? AND token=?")
           .run(device, token).changes
       )
-        db.run("UPDATE subscriptions SET gone=1 WHERE device=?", [device]);
+        for (const { id } of list.all(device)) retire(id);
     }),
     reserve: db.transaction(
       (
@@ -136,7 +140,7 @@ export function openStore(path: string) {
         now: number,
       ) => {
         const a = charge("sub:" + sub.id, limits.subscription, now);
-        const b = charge("key:" + sub.sender, limits.sender, now);
+        const b = charge("key:" + digest(sub.sender), limits.sender, now);
         if (!a || !b) return false;
         a();
         b();
@@ -152,7 +156,7 @@ export function openStore(path: string) {
     stats: () =>
       db
         .query(
-          "SELECT (SELECT count(*) FROM devices WHERE token IS NOT NULL) devices, count(*) FILTER(WHERE gone=0) subscriptions, coalesce(sum(pushes),0) pushes FROM subscriptions",
+          "SELECT (SELECT count(*) FROM devices WHERE token IS NOT NULL) devices, count(*) subscriptions, coalesce(sum(pushes),0) pushes FROM subscriptions",
         )
         .get(),
   };
