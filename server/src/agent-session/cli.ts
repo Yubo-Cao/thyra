@@ -1,7 +1,4 @@
-import {
-  AGENT_SESSION_KINDS,
-  type AgentSessionKind,
-} from "../../../shared/agentSession";
+import { isAgentSessionKind } from "../../../shared/agentSession";
 import { agentServiceEnvironment, agentSessionArgs } from "./default-args";
 import { createHerdrReporter, herdrSocketRequest } from "./herdr-report";
 import { type AgentHost, startAgentHost } from "./host";
@@ -18,10 +15,6 @@ THYRA_AGENT_CLAUDE_ARGS or THYRA_AGENT_CODEX_ARGS, from the environment or
 Thyra's service environment file. Codex given no approval or sandbox choice
 runs in full access (--yolo).`;
 
-function isKind(value: string | undefined): value is AgentSessionKind {
-  return (AGENT_SESSION_KINDS as readonly string[]).includes(value ?? "");
-}
-
 /** `thyra agent <kind> [args...]`: host one agent session in this pane. */
 export async function runAgentCommand(argv: string[]): Promise<number | null> {
   if (argv[0] !== "agent") return null;
@@ -30,7 +23,7 @@ export async function runAgentCommand(argv: string[]): Promise<number | null> {
     console.log(USAGE);
     return 0;
   }
-  if (!isKind(kind)) {
+  if (!isAgentSessionKind(kind)) {
     console.error(USAGE);
     return 2;
   }

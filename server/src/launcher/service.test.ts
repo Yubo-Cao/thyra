@@ -8,6 +8,7 @@ import {
   shellWord,
 } from "./service";
 
+const CURSOR_COMMAND = "cursor-agent --model gemini-4-neon-xhigh --yolo";
 const NOW = 1_800_000_000_000;
 const HOME = "/home/me";
 
@@ -170,6 +171,12 @@ describe("launcher.get", () => {
         command: "codex",
         default_command: "codex",
       },
+      {
+        id: "cursor",
+        label: "Cursor",
+        command: CURSOR_COMMAND,
+        default_command: CURSOR_COMMAND,
+      },
     ]);
   });
 
@@ -291,6 +298,35 @@ describe("launcher.launch view", () => {
       view: "terminal",
     });
     expect(sent(explicit.calls)).toBe("codex");
+  });
+
+  test.each(["/opt/thyra", null])(
+    "Cursor falls back to its terminal command with agent host %s",
+    async (agentHostCommand) => {
+      const { service, calls } = harness({ agentHostCommand });
+      const result = await service.call("launcher.launch", {
+        path: "~/repo",
+        agent: "cursor",
+        view: "gui",
+      });
+      expect(sent(calls)).toBe(CURSOR_COMMAND);
+      expect(result).toMatchObject({ agent: "cursor", view: "terminal" });
+    },
+  );
+
+  test("Cursor respects a connection override and resets to the default", async () => {
+    const { service, calls, settings } = harness();
+    const params = { path: "~/repo", agent: "cursor", view: "terminal" };
+    await service.call("launcher.commands.set", {
+      commands: { cursor: " agent --yolo " },
+    });
+    expect(settings()?.commands).toEqual({ cursor: "agent --yolo" });
+    await service.call("launcher.launch", params);
+    expect(sent(calls)).toBe("agent --yolo");
+    await service.call("launcher.commands.set", { commands: { cursor: null } });
+    calls.length = 0;
+    await service.call("launcher.launch", params);
+    expect(sent(calls)).toBe(CURSOR_COMMAND);
   });
 
   test("the gui view runs this executable's agent host with the command's arguments", async () => {
@@ -426,6 +462,7 @@ describe("launcher settings", () => {
     expect(updated.agents.map((agent: any) => agent.command)).toEqual([
       "c",
       "x",
+      CURSOR_COMMAND,
     ]);
     expect(settings()?.commands).toEqual({ claude: "c", codex: "x" });
     expect(

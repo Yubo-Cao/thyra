@@ -1,3 +1,7 @@
+import {
+  isAgentSessionKind,
+  type AgentSessionKind,
+} from "../../../shared/agentSession";
 import type { LauncherLaunchResult } from "../../../shared/protocol/generated";
 import { dirname } from "node:path";
 import { agentSessionDefaultArgs } from "../agent-session/default-args";
@@ -10,7 +14,6 @@ import {
   emptyLauncherSettings,
   isLauncherAgentId,
   LAUNCHER_AGENTS,
-  type LauncherAgentId,
   type LauncherFolder,
   type LauncherSettings,
   liveFolderWeights,
@@ -60,7 +63,7 @@ export type LauncherView = "gui" | "terminal";
  */
 export function agentSessionCommand(
   hostCommand: string,
-  agent: LauncherAgentId,
+  agent: AgentSessionKind,
   configured: string,
   defaultArgs = "",
 ): string {
@@ -95,7 +98,7 @@ export function createLauncherService(args: {
    */
   agentHostCommand?: () => string | null;
   /** Arguments for a `gui` launch whose configured command gives none. */
-  agentSessionArgs?: (agent: LauncherAgentId) => string;
+  agentSessionArgs?: (agent: AgentSessionKind) => string;
   now?: () => number;
 }) {
   const now = args.now ?? Date.now;
@@ -364,11 +367,12 @@ export function createLauncherService(args: {
     const agent = params.agent;
     if (!isLauncherAgentId(agent))
       throw new Error("launcher.launch requires a known agent");
-    const view = params.view ?? "terminal";
-    if (view !== "gui" && view !== "terminal")
+    const requestedView = params.view ?? "terminal";
+    if (requestedView !== "gui" && requestedView !== "terminal")
       throw new Error('launcher.launch view must be "gui" or "terminal"');
-    const hostCommand = view === "gui" ? args.agentHostCommand?.() : null;
-    if (view === "gui" && !hostCommand)
+    const session = requestedView === "gui" && isAgentSessionKind(agent);
+    const hostCommand = session ? args.agentHostCommand?.() : null;
+    if (session && !hostCommand)
       throw new Error(
         "Agent sessions are only available on the default local connection",
       );
@@ -378,14 +382,15 @@ export function createLauncherService(args: {
       launcherSettings(await args.readSettings()),
       agent,
     );
-    const command = hostCommand
-      ? agentSessionCommand(
-          hostCommand,
-          agent,
-          configured,
-          args.agentSessionArgs?.(agent),
-        )
-      : configured;
+    const command =
+      session && hostCommand
+        ? agentSessionCommand(
+            hostCommand,
+            agent,
+            configured,
+            args.agentSessionArgs?.(agent),
+          )
+        : configured;
     const { workspaces, panes } = await topology();
     // Several workspaces can share a checkout. Never silently redirect an
     // explicit launch if the user-selected workspace disappeared.
@@ -431,7 +436,7 @@ export function createLauncherService(args: {
       ...created,
       path,
       agent,
-      view,
+      view: session ? "gui" : "terminal",
       command,
       pane_id: paneId,
       reused_workspace: workspaceId !== null,
@@ -481,7 +486,7 @@ export function createLauncherService(args: {
    */
   async function launchBeside(
     params: {
-      agent: LauncherAgentId;
+      agent: AgentSessionKind;
       paneId: string;
       cwd: string;
       args: readonly string[];

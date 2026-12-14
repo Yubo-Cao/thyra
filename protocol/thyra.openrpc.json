@@ -217,7 +217,7 @@
           "name": "agent",
           "schema": {
             "type": "string",
-            "enum": ["claude", "codex"]
+            "enum": ["claude", "codex", "cursor"]
           },
           "required": true
         },
@@ -5673,7 +5673,7 @@
           },
           "agent": {
             "type": "string",
-            "enum": ["claude", "codex"]
+            "enum": ["claude", "codex", "cursor"]
           },
           "view": {
             "type": "string",

@@ -2133,6 +2133,7 @@ public enum ThyraRPC {
         public init(rawValue: String) { self.rawValue = rawValue }
         public static let `claude` = Self(rawValue: "claude")
         public static let `codex` = Self(rawValue: "codex")
+        public static let `cursor` = Self(rawValue: "cursor")
     }
 
     public struct LauncherLaunchParamsView: RawRepresentable, Codable, Hashable, Sendable {

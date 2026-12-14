@@ -12,6 +12,10 @@
 export const AGENT_SESSION_KINDS = ["claude", "codex"] as const;
 export type AgentSessionKind = (typeof AGENT_SESSION_KINDS)[number];
 
+export function isAgentSessionKind(value: unknown): value is AgentSessionKind {
+  return AGENT_SESSION_KINDS.some((kind) => kind === value);
+}
+
 export type AgentSessionStatus =
   /** The agent process is starting and cannot take a prompt yet. */
   | "starting"

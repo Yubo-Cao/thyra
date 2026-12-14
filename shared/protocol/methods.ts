@@ -71,7 +71,7 @@ export interface Methods {
   "launcher.launch": {
     params: {
       path: string;
-      agent: "claude" | "codex";
+      agent: "claude" | "codex" | "cursor";
       view?: "gui" | "terminal";
       workspace_id?: string;
     };

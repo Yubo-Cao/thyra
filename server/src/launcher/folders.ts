@@ -7,6 +7,11 @@
 export const LAUNCHER_AGENTS = [
   { id: "claude", label: "Claude", defaultCommand: "claude" },
   { id: "codex", label: "Codex", defaultCommand: "codex" },
+  {
+    id: "cursor",
+    label: "Cursor",
+    defaultCommand: "cursor-agent --model gemini-4-neon-xhigh --yolo",
+  },
 ] as const;
 
 export type LauncherAgentId = (typeof LAUNCHER_AGENTS)[number]["id"];
