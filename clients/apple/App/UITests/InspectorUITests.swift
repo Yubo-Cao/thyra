@@ -6,12 +6,17 @@ final class InspectorUITests: XCTestCase {
     private var style = "light"
     private var device: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
-    private func launch(dark: Bool = false) {
+    private func launch(dark: Bool = false, viewer: Bool = false) {
         continueAfterFailure = false
         style = dark ? "dark" : "light"
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["--fake-sessions", "--navigation-test", "--inspector-test", "--test-window-style",
-            "--settings-json", #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#]
+            "--settings-json", #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#]
+        if viewer {
+            app.launchArguments.append("--viewer")
+            app.launchEnvironment["THYRAKIT_RESOLVE_PORT"] = ProcessInfo.processInfo.environment["THYRAKIT_RESOLVE_PORT"]
+        }
+        app.launchArguments.append("--software-keyboard")
         if dark { app.launchArguments.append("--dark-window") }
         app.launch()
         XCTAssertTrue(app.buttons["terminal.insertImage"].waitForExistence(timeout: 15))
@@ -30,17 +35,42 @@ final class InspectorUITests: XCTestCase {
         button.tap()
     }
     private func action(_ title: String) { press("inspector.actions"); press(title) }
+    private func tapGrid(x: CGFloat, y: CGFloat = 9) {
+        let grid = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 8))
+        grid.coordinate(withNormalizedOffset: .zero).withOffset(.init(dx: x, dy: y)).tap()
+    }
     private func openCode() {
-        press("Sources/App.swift:12:5")
+        tapGrid(x: 60)
+        let code = app.descendants(matching: .any).matching(identifier: "inspector.code").firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Line 12, Col 5"].waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(app.staticTexts["swift"].exists)
+        XCTAssertEqual(code.value as? String, "Text(name) at column 5")
     }
     func testImagePaste() {
         launch()
         press("terminal.insertImage")
         press("Paste Image")
+        assertImage()
+    }
+    func testAccessoryImage() {
+        launch()
+        tapGrid(x: 80, y: 125)
+        press("terminal.accessoryImage")
+        press("Paste Image")
+        assertImage()
+    }
+    func testViewerLink() {
+        launch(viewer: true)
+        openCode()
+        press("inspector.actions")
+        XCTAssertTrue(app.buttons["Download"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Open in VS Code"].exists)
+    }
+    private func assertImage() {
         XCTAssertTrue(app.staticTexts["pane.attach_image p0"].waitForExistence(timeout: 6), app.debugDescription)
-        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == %@", "'/tmp/Atlas preview.png'")).firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["'/tmp/Atlas preview.png'"].waitForExistence(timeout: 6))
     }
     func testEditLight() async throws { try await edit(false) }
     func testEditDark() async throws { try await edit(true) }
@@ -101,7 +131,7 @@ final class InspectorUITests: XCTestCase {
     func testPreviewDark() async throws { try await preview(true) }
     private func preview(_ dark: Bool) async throws {
         launch(dark: dark)
-        press("Guide.pdf")
+        tapGrid(x: 233)
         XCTAssertTrue(app.buttons["inspector.actions"].waitForExistence(timeout: 10))
         try await waitForPDF()
         shot("QuickLook")

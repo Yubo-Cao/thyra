@@ -274,6 +274,13 @@ private struct TerminalPage: View {
                 .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
                 .accessibilityAction(named: "Connections") { model.perform("home") }
                 .overlay(alignment: .top) { overlays }
+                #if DEBUG
+                .overlay(alignment: .bottomLeading) {
+                    if let fake = tab.session.backend as? FakeSession, fake.inspectorTest {
+                        VStack { Text(fake.history.last ?? ""); Text(fake.input) }.allowsHitTesting(false)
+                    }
+                }
+                #endif
                 .overlay(alignment: .bottomTrailing) { ComposerLauncher(tab: tab) }
             AgentPromptComposer(tab: tab).id(tab.id).layoutPriority(1)
         }
@@ -360,11 +367,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         let appearance = model.settings.value.appearance
         let host: UIViewController
         #if DEBUG
-            if let fake = tab.session.backend as? FakeSession {
+            if let fake = tab.session.backend as? FakeSession, !fake.inspectorTest {
                 let content = AnyView(
-                    FakeConsole(session: fake, appearance: appearance) { [weak model, weak tab] url in
-                        if let tab { model?.openTerminalLink(url, in: tab) }
-                    }.task { [weak tab] in
+                    FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
                         tab?.receive(.status(nil))
                     }.environment(\.colorScheme, scheme))
                 let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
@@ -440,11 +445,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         controller.inputSuspended = inputSuspended
         controller.onCancelSuspension = { [weak model] in model?.navigation.dismissOverview() }
         surface.configure(controller)
-        if let pane = tab.session.backend as? ThyraSession {
-            controller.remotePaneSize = tab.remotePaneSize
-            controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
-            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
-            controller.holdPaneSize = model.inspecting || tab.recorder.phase != .idle || tab.recorder.error != nil
+        if tab.session.descriptor.kind == .thyra {
             let voice = VoiceButton(tab: tab)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
@@ -452,7 +453,21 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 controller.accessoryLeadingButton = button
             }
             if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
+            controller.loadViewIfNeeded()
             model.installImageButton(on: controller)
+        }
+        #if DEBUG
+        if let fake = tab.session.backend as? FakeSession, fake.inspectorTest {
+            controller.resolvePaneLink = { _, _ in nil }
+            controller.resolvePaneFile = { [weak fake] path in await fake?.resolveFile(path) }
+            controller.pasteToPane = { [weak fake] text in await fake?.send(Data(text.utf8)) }
+        }
+        #endif
+        if let pane = tab.session.backend as? ThyraSession {
+            controller.remotePaneSize = tab.remotePaneSize
+            controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
+            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
+            controller.holdPaneSize = model.inspecting || tab.recorder.phase != .idle || tab.recorder.error != nil
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
             controller.resolvePaneLink = { [weak pane] row, col in
@@ -621,7 +636,6 @@ private final class ShortcutHost: UIViewController {
         @Bindable var session: FakeSession
         @FocusState private var typing: Bool
         let appearance: TerminalAppearance
-        let openLink: (URL) -> Void
         var body: some View {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -634,15 +648,6 @@ private final class ShortcutHost: UIViewController {
                                 }.padding(.top, 8)
                             } else {
                                 Text(line).foregroundStyle(.secondary)
-                            }
-                        }
-                        if ProcessInfo.processInfo.arguments.contains("--inspector-test") {
-                            ForEach(["Sources/App.swift:12:5", "Guide.pdf"], id: \.self) { token in
-                                Button(token) {
-                                    if let parsed = TerminalPath(token), let url = parsed.url(resolved: "/Studio/Atlas/" + parsed.path) {
-                                        openLink(url)
-                                    }
-                                }
                             }
                         }
                         HStack(spacing: 8) {

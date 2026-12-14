@@ -27,7 +27,39 @@
             }
             (events, output) = AsyncStream.makeStream()
         }
-        func start(size: TerminalSize) async throws { output.yield(.status(nil)) }
+        var inspectorTest = ProcessInfo.processInfo.arguments.contains("--inspector-test")
+        func start(size: TerminalSize) async throws {
+            output.yield(.status(nil))
+            if inspectorTest {
+                output.yield(.output(Data("Sources/App.swift:12:5  Guide.pdf\r\n".utf8)))
+            }
+        }
+
+        func resolveFile(_ path: String) async -> String? {
+            await ThyraSession.resolveFile(path, workspace: "w1", pane: descriptor.target,
+                                           admin: !ProcessInfo.processInfo.arguments.contains("--viewer")) { params in
+                if let port = ProcessInfo.processInfo.environment["THYRAKIT_RESOLVE_PORT"].flatMap(UInt16.init) {
+                    struct Call: Encodable {
+                        let method = "file.resolve"
+                        let id = "link"
+                        let params: ThyraRPC.FileResolveParams
+                    }
+                    struct Reply: Decodable { let result: ThyraRPC.FileResolveResult }
+                    var request = URLRequest(url: URL(string: "https://127.0.0.1:\(port)/resolve")!)
+                    request.httpMethod = "POST"
+                    request.httpBody = try JSONEncoder().encode(Call(params: params))
+                    let (data, _) = try await URLSession.shared.data(for: request)
+                    return try JSONDecoder().decode(Reply.self, from: data).result
+                }
+                guard params.pane_id == "p0", params.workspace_id == "w1", params.scope == nil,
+                      let candidate = params.paths.first,
+                      let absolute = ["Sources/App.swift": "/Studio/Atlas/Module/Sources/App.swift",
+                                      "Guide.pdf": "/Studio/Atlas/Module/Guide.pdf"][candidate]
+                else { throw URLError(.badServerResponse) }
+                return .init(workspace_id: params.workspace_id, checkout_path: "/Studio/Atlas",
+                             files: [.init(absolute_path: absolute, candidate: candidate, path: candidate)])
+            }
+        }
         func resize(_ size: TerminalSize) async {}
         func send(_ data: Data) async {
             for ch in String(decoding: data, as: UTF8.self) {

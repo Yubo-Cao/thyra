@@ -89,6 +89,13 @@ private final class CodeTheme: Runestone.Theme {
         let id = UUID().uuidString
         let color = view.tintColor ?? UIColor.systemBlue
         view.highlightedRanges = [.init(id: id, range: target.highlight, color: color.withAlphaComponent(0.28))]
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--inspector-test"), let mark = view.highlightedRanges.first {
+            view.isAccessibilityElement = !view.isEditable
+            let line = (view.text as NSString).substring(with: mark.range).trimmingCharacters(in: .whitespacesAndNewlines)
+            view.accessibilityValue = "\(line) at column \(view.selectedRange.location - mark.range.location + 1)"
+        }
+        #endif
         Task { [weak view] in
             try? await Task.sleep(for: .milliseconds(650))
             guard let view, view.highlightedRanges.first?.id == id else { return }
@@ -158,6 +165,12 @@ public struct CodeView: UIViewRepresentable {
     }
     public func updateUIView(_ view: Runestone.TextView, context: Context) {
         if view.isEditable != editing {
+            #if DEBUG
+            // Expose Runestone's text input to UI automation while editing.
+            if ProcessInfo.processInfo.arguments.contains("--inspector-test") {
+                view.isAccessibilityElement = !editing
+            }
+            #endif
             view.isEditable = editing
             if editing { view.becomeFirstResponder() }
             else { view.resignFirstResponder() }
