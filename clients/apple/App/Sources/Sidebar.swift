@@ -269,7 +269,10 @@ private struct ServerRows: View {
                 }
             } else if let items {
                 ForEach(items) { item in
+                    // List cross-fades inserted rows underneath their moving neighbours.
+                    // Keep the moving title legible as it passes over session previews.
                     HomeWorkspace(model: model, item: item, tree: tree)
+                        .background(Color(uiColor: .systemBackground))
                         .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
                     // A separate List row keeps the header pinned while the
                     // disclosure animates. Resizing the header centers it over
