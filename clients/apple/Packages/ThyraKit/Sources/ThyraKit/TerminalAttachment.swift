@@ -4,18 +4,24 @@ import SessionKit
 extension ThyraConnection {
     final class SharedAttachment {
         var viewers: Set<UUID>
-        let display = PaneDisplay()
+        let display: PaneDisplay
+        var ended = false
         var retiring: Task<Void, Never>?
         let attach: Task<Void, any Error>
-        init(viewer: UUID, attach: Task<Void, any Error>) {
+        init(viewer: UUID, display: PaneDisplay, attach: Task<Void, any Error>) {
+            self.display = display
             viewers = [viewer]
             self.attach = attach
         }
     }
 
+    func streamEnded(terminal: String, in scope: Context) -> Bool {
+        (try? context()) != scope || attachments[terminal]?.ended == true
+    }
+
     @discardableResult
     func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, display: ThyraRPC.TerminalAttachParamsDisplay? = nil,
-                refreshForNewViewer: Bool = true, resumeSeq: Int? = nil, lowBandwidth: Bool = false,
+                surface: TerminalSize? = nil, refreshForNewViewer: Bool = true, resumeSeq: Int? = nil, lowBandwidth: Bool = false,
                 theme: ThyraRPC.HostTheme? = nil) async throws -> Bool {
         guard try self.context() == context else { throw Failure.disconnected }
         let caps = hello?.capabilities
@@ -23,18 +29,6 @@ extension ThyraConnection {
         if let intent {
             report(.init(intent == .take ? "display.take" : "display.join", "attach", size: size), to: viewer)
         }
-        let bundled = caps?.terminal_attach_host_theme == true ? theme : nil
-        let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
-        let params = ThyraRPC.TerminalAttachParams(
-            terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
-            preserve_size: intent == nil, display: intent, host_theme: bundled, frame_delta: true,
-            resume_seq: canResume && attachments[terminal] == nil ? resumeSeq : nil,
-            encoding: caps?.terminal_stream_ansi == true ? .ansi : nil,
-            delta_v2: caps?.terminal_stream_delta_v2 == true ? true : nil,
-            chunk_bytes: caps?.terminal_stream_chunked == true ? (lowBandwidth ? 1536 : 2048) : nil,
-            binary: caps?.terminal_binary_frames == true ? true : nil,
-            adaptive: caps?.terminal_stream_adaptive == true ? true : nil)
-        if let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
         func applyGrant(_ result: ThyraRPC.TerminalAttachResult, to state: PaneDisplay) -> Bool {
             guard let granted = result.controls_display, intent != nil else { return false }
             state.registered = true
@@ -45,24 +39,45 @@ extension ThyraConnection {
             report(.init("display.attach", granted ? "controlled" : "follow", size: size), to: viewer)
             return true
         }
-        if let existing = attachments[terminal] {
+        while let existing = attachments[terminal], existing.retiring != nil || existing.ended {
             if let retiring = existing.retiring {
                 await retiring.value
-                return try await attach(viewer: viewer, terminal: terminal, pane: pane, size: size,
-                                        context: context, display: display, refreshForNewViewer: refreshForNewViewer,
-                                        resumeSeq: resumeSeq, lowBandwidth: lowBandwidth, theme: theme)
+            } else {
+                // The close belongs to every viewer of this stream. Another
+                // scene can still be processing its push when we retry. Drain
+                // only this generation before opening the replacement.
+                for stale in existing.viewers where attachments[terminal] === existing {
+                    await detach(viewer: stale, terminal: terminal, context: context)
+                }
             }
+            try Task.checkCancellation()
+            guard try self.context() == context else { throw Failure.disconnected }
+        }
+        let bundled = caps?.terminal_attach_host_theme == true ? theme : nil
+        let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
+        let params = ThyraRPC.TerminalAttachParams(
+            terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
+            surface_cols: surface?.columns, surface_rows: surface?.rows,
+            preserve_size: intent == nil, display: intent, host_theme: bundled, frame_delta: true,
+            resume_seq: canResume && attachments[terminal] == nil ? resumeSeq : nil,
+            encoding: caps?.terminal_stream_ansi == true ? .ansi : nil,
+            delta_v2: caps?.terminal_stream_delta_v2 == true ? true : nil,
+            chunk_bytes: caps?.terminal_stream_chunked == true ? (lowBandwidth ? 1536 : 2048) : nil,
+            binary: caps?.terminal_binary_frames == true ? true : nil,
+            adaptive: caps?.terminal_stream_adaptive == true ? true : nil)
+        if let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
+        if let existing = attachments[terminal] {
             existing.viewers.insert(viewer)
             try await existing.attach.value
             // Other scenes keep receiving their stream. Gate this scene's first
             // base until a fresh take has established the new geometry.
-            guard attachments[terminal] === existing else { throw Failure.disconnected }
+            guard attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
             let state = existing.display
             var negotiated = false
             if intent == .take || (intent == .join && state.windows.isEmpty) {
                 if let bundled { rememberTheme(bundled, in: context) }
                 let result = try await call(.terminalAttach, params, as: ThyraRPC.TerminalAttachResult.self, in: context)
-                guard result.ok, attachments[terminal] === existing else { throw Failure.disconnected }
+                guard result.ok, attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
                 negotiated = applyGrant(result, to: state)
                 if negotiated && intent == .take {
                     state.windows.removeAll { $0 == viewer }
@@ -71,23 +86,28 @@ extension ThyraConnection {
             } else if let bundled { reportTheme(bundled, viewer: viewer, in: context) }
             routeFrames(for: viewer, to: terminal)
             if refreshForNewViewer { try await acknowledge(.init(resyncTerminalID: terminal), in: context) }
+            guard attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
             return negotiated
         }
         routeFrames(for: viewer, to: terminal)
         let reply = try begin(.terminalAttach, params, in: context)
         if let bundled { rememberTheme(bundled, in: context) }
+        let state = PaneDisplay()
+        state.pane = pane
         let ready = Task {
             let result = try await reply.value(ThyraRPC.TerminalAttachResult.self)
-            guard result.ok, let current = attachments[terminal] else { throw Failure.unexpectedResponse }
-            _ = applyGrant(result, to: current.display)
+            guard result.ok, let current = attachments[terminal], current.display === state, !current.ended else {
+                throw Failure.unexpectedResponse
+            }
+            _ = applyGrant(result, to: state)
         }
-        let shared = SharedAttachment(viewer: viewer, attach: ready)
-        shared.display.pane = pane
+        let shared = SharedAttachment(viewer: viewer, display: state, attach: ready)
         attachments[terminal] = shared
         try await ready.value
-        if intent != nil, let pane, attachments[terminal] === shared {
+        if intent != nil, let pane, attachments[terminal] === shared, !shared.ended {
             _ = try? await updatePresence(pane, in: context)
         }
+        guard attachments[terminal] === shared, !shared.ended else { throw Failure.disconnected }
         return shared.display.registered
     }
 
@@ -125,6 +145,12 @@ extension ThyraConnection {
         _ = try? await call(.terminalDetach, ThyraRPC.TerminalDetachParams(terminal_id: terminal),
                             as: ThyraRPC.TerminalDetachResult.self, in: context)
         if attachments[terminal] === shared { attachments.removeValue(forKey: terminal) }
+    }
+
+    func setMinimumFrameInterval(milliseconds: Int, terminal: String, in context: Context) async throws {
+        let params = ThyraRPC.TerminalStreamParams(min_frame_interval_ms: milliseconds, terminal_id: terminal)
+        let result = try await call(.terminalStream, params, as: ThyraRPC.TerminalStreamResult.self, in: context)
+        guard result.ok else { throw Failure.unexpectedResponse }
     }
 
     func focus(terminal: String, pane: String?, in context: Context) async throws {

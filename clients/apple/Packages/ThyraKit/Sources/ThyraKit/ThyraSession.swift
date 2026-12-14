@@ -7,6 +7,50 @@ public actor ThyraSession: TerminalSession {
     public nonisolated let events: AsyncStream<SessionEvent>
     public nonisolated let prefersSemanticKeys = true
 
+    /// Only a confirmed removal permits navigation. A stream ending leaves
+    /// the pane's fate unknown. The associated reason is a diagnostic code.
+    public enum Closure: Sendable, Equatable {
+        case paneClosed(pane: String, workspace: String?)
+        case streamEnded(String)
+    }
+
+    /// Nil during transport loss and join retries. Only a final remote
+    /// classification is retained here.
+    public private(set) var closure: Closure?
+    /// True during transport loss or stream recovery. A parked session
+    /// recovers on socket readiness without attaching a terminal.
+    public private(set) var isReconnecting = false
+    private var reconnectingHandler: (@MainActor @Sendable (Bool) -> Void)?
+    private var closureHandler: (@MainActor @Sendable (Closure) -> Void)?
+    private var identityHandler: (@MainActor @Sendable (String, String, String?) -> Void)?
+    private var streamRetries: [ContinuousClock.Instant] = []
+    private var retryReason: String?
+
+    /// Delivers the current state immediately, then each transition.
+    public func setReconnectingHandler(_ handler: (@MainActor @Sendable (Bool) -> Void)?) async {
+        reconnectingHandler = handler
+        await handler?(isReconnecting)
+    }
+
+    private func updateReconnecting(_ value: Bool) async {
+        guard isReconnecting != value else { return }
+        isReconnecting = value
+        await reconnectingHandler?(value)
+    }
+
+    /// Late subscribers also receive the final classification. Local close
+    /// does not produce a remote closure.
+    public func setClosureHandler(_ handler: (@MainActor @Sendable (Closure) -> Void)?) async {
+        closureHandler = handler
+        if let closure { await handler?(closure) }
+    }
+
+    /// Reports stable pane ID, current terminal ID and workspace ID, in order.
+    public func setIdentityHandler(_ handler: (@MainActor @Sendable (String, String, String?) -> Void)?) async {
+        identityHandler = handler
+        if let pane { await handler?(pane, terminal, workspace) }
+    }
+
     private let output: AsyncStream<SessionEvent>.Continuation
     private let connection: ThyraConnection
     private let report: @Sendable (ThyraDiagnostic) -> Void
@@ -91,7 +135,8 @@ public actor ThyraSession: TerminalSession {
     private var openedControl = false
     private var controlHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var presentation = Presentation.watching
-    private var frameSize: TerminalSize?
+    /// Last accepted wire grid. Adopt this request before activating a follower.
+    public private(set) var frameSize: TerminalSize?
     private var scrollPosition: TerminalScrollPosition?
     private var frameSizeHandler: (@MainActor @Sendable (TerminalSize) -> Void)?
     private var following = true
@@ -122,6 +167,34 @@ public actor ThyraSession: TerminalSession {
     /// Warm only the transport. The first terminal request needs a mounted grid.
     public func prepareViewer() async { _ = try? await connection.connect() }
 
+    public enum Role: Sendable { case lead, follower }
+    public private(set) var role: Role = .lead
+    private var surface: TerminalSize?
+
+    /// Set before start, or change roles on an attached stage. Promotion is
+    /// local only. Call focus() separately on an explicit activation.
+    public func setRole(_ role: Role) async {
+        guard !closed, self.role != role else { return }
+        self.role = role
+        if role == .follower {
+            if let context { await connection.demote(viewer: id, terminal: terminal, in: context) }
+            await updateControl(false)
+        }
+    }
+
+    /// Whole-tab grid to send on the next controlling attach. Set nil when
+    /// leaving the split stage. This never resizes an existing stream.
+    public func setSurface(_ surface: TerminalSize?) { self.surface = surface?.clamped }
+
+    /// Update the next display request without sending a resize.
+    public func adoptRequest(size: TerminalSize) { self.size = size.clamped }
+
+    /// Throttle a live tile (typically 100 ms). Use zero for full rate.
+    public func setMinimumFrameInterval(milliseconds: Int) async throws {
+        guard let context, attached else { throw ThyraClient.Failure.disconnected }
+        try await connection.setMinimumFrameInterval(milliseconds: milliseconds, terminal: terminal, in: context)
+    }
+
     public func preparePresentation(active: Bool, mode: DisplayMode, restored: Bool = false) {
         guard !started else { return }
         openedControl = restored
@@ -140,7 +213,7 @@ public actor ThyraSession: TerminalSession {
             try await connection.connect()
             let context = try await connection.context()
             guard !closed else { throw CancellationError() }
-            let initial = activate(context)
+            let initial = await activate(context)
             listener = Task { [weak self] in
                 for await update in updates {
                     guard let self else { return }
@@ -155,11 +228,12 @@ public actor ThyraSession: TerminalSession {
         }
     }
 
-    private func activate(_ next: ThyraConnection.Context) -> Task<Void, any Error> {
+    private func activate(_ next: ThyraConnection.Context, resolve: Bool = true) async -> Task<Void, any Error> {
         if next == context, let attaching { return attaching }
         if presentation == .parked {
             context = next
             attaching = nil
+            await updateReconnecting(false)
             return Task {}
         }
         context = next
@@ -174,29 +248,32 @@ public actor ThyraSession: TerminalSession {
         let task = Task {
             do {
                 // pane_id and terminal_id can differ, and a replacement terminal keeps its pane.
-                let record = try? await connection.resolve(terminal: terminal, pane: pane, in: next)
-                guard context == next, !closed else { throw CancellationError() }
+                let record = resolve ? (try? await connection.resolve(terminal: terminal, pane: pane, in: next)) : nil
+                guard context == next, !closed, !Task.isCancelled else { return }
                 if let record {
                     pane = record.pane_id
                     if terminal != record.terminal_id { assembler = TerminalStream() }
                     terminal = record.terminal_id
-                    emit(record)
+                    await emit(record)
                 }
                 let caps = await connection.hello?.capabilities
-                guard context == next, !closed else { throw CancellationError() }
+                guard context == next, !closed, !Task.isCancelled else { return }
                 if presentation == .parked {
                     attaching = nil
+                    await updateReconnecting(false)
                     return
                 }
-                let controlling = presentation == .active && mode == .control
-                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (openedControl ? .join : .take) : nil
+                let controlling = role == .lead && presentation == .active && mode == .control
+                let rejoining = openedControl || retryReason != nil
+                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (rejoining ? .join : .take) : nil
                 let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
                 assembler.restart(resuming: canResume)
                 let requestedBandwidth = lowBandwidth
                 let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,
-                                                             context: next, display: intent, resumeSeq: assembler.lastSeq,
+                                                             context: next, display: intent, surface: controlling ? surface : nil,
+                                                             resumeSeq: assembler.lastSeq,
                                                              lowBandwidth: requestedBandwidth, theme: viewerTheme)
-                guard context == next, !closed else { throw CancellationError() }
+                guard context == next, !closed, !Task.isCancelled else { return }
                 if controlling { openedControl = true }
                 attached = true
                 // Settings may have changed during an unusually long attach.
@@ -213,47 +290,57 @@ public actor ThyraSession: TerminalSession {
                 }
                 report(.init("session.connected", previouslyAttached ? "reattached" : "attached"))
                 previouslyAttached = true
+                retryReason = nil
                 retry = ThyraConnection.Retry()
+                await updateReconnecting(false)
+                guard context == next, !closed, !Task.isCancelled else { return }
                 output.yield(.status(nil))
                 if qualityHandler != nil { await reportQuality(currentLinkQuality()) }
-                if presentation == .active && mode == .control {
+                if presentation == .parked {
+                    await park(in: next)
+                } else if role == .follower {
+                    await connection.demote(viewer: id, terminal: terminal, in: next)
+                } else if presentation == .active && mode == .control {
                     await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: !negotiated && intent != .join, in: next)
                     openedControl = true
-                } else if presentation == .parked {
-                    await park(in: next)
                 } else if controlling && mode == .view {
                     await connection.releaseDisplay(viewer: id, terminal: terminal, in: next)
                 }
             } catch {
-                if !closed, context == next {
-                    report(.init("session.status", "terminal.attach", error: error))
-                    output.yield(.status(error.localizedDescription))
-                    if previouslyAttached {
-                        await connection.detach(viewer: id, terminal: terminal, context: next)
-                        scheduleRetry(in: next)
-                    }
-                }
-                throw error
+                // A terminal_closed push can precede the failed attach reply.
+                // Its handler (or the next socket's ready) owns recovery.
+                let ended = await connection.streamEnded(terminal: terminal, in: next)
+                guard !ended, !closed, context == next, !Task.isCancelled else { return }
+                report(.init("session.status", "terminal.attach", error: error))
+                guard previouslyAttached || isReconnecting else { throw error }
+                await connection.detach(viewer: id, terminal: terminal, context: next)
+                if let retryReason { await retryStream(reason: retryReason, in: next) }
+                else { await scheduleRetry(in: next) }
             }
         }
         attaching = task
         return task
     }
 
-    private func scheduleRetry(in failed: ThyraConnection.Context) {
+    private func scheduleRetry(in failed: ThyraConnection.Context) async {
         guard context == failed, !closed else { return }
-        let delay = retry.next(initial: .seconds(1))
+        retryTask?.cancel()
+        // Stream-only retries stay silent until the rolling budget is spent.
+        if retryReason == nil { output.yield(.status("Reconnecting")) }
+        let delay = retry.next(initial: .milliseconds(250))
         report(.init("session.reconnecting", "retry attach", delay: delay))
         retryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
             await self?.retryAttach(in: failed)
         }
+        await updateReconnecting(true)
     }
 
-    private func retryAttach(in failed: ThyraConnection.Context) {
+    private func retryAttach(in failed: ThyraConnection.Context) async {
         guard context == failed, !closed else { return }
         attaching = nil
-        _ = activate(failed)
+        retryTask = nil
+        _ = await activate(failed)
     }
 
     private func receive(_ update: ThyraConnection.Update) async {
@@ -274,13 +361,20 @@ public actor ThyraSession: TerminalSession {
                 await updateControl(controls)
             }
         case .offline(let status):
+            attaching?.cancel()
+            attaching = nil
+            retryTask?.cancel()
+            retryTask = nil
+            retryReason = nil
+            streamRetries.removeAll()
             context = nil
             attached = false
             resync?.cancel()
             output.yield(.status(status))
+            await updateReconnecting(true)
             await updateControl(false)
         case .ready(let context, _):
-            _ = activate(context)
+            _ = await activate(context)
         case .push(let push):
             if case .controlMessage(let message) = push, case .pauseConnectionControl(let pause) = message.control {
                 report(.init("session.status", "pause_connection"))
@@ -295,16 +389,16 @@ public actor ThyraSession: TerminalSession {
                 await render(result, width: frame.width, height: frame.height, link: frame.linkFrame,
                              follow: frame.follow == true, history: frame.history, in: context)
             case .closedMessage(let message) where message.terminal_closed.terminal_id == terminal:
-                if let replacement = message.terminal_closed.replacement_terminal_id, replacement != terminal {
-                    await connection.detach(viewer: id, terminal: terminal, context: context)
-                    guard !closed, self.context == context else { return }
-                    assembler = TerminalStream()
-                    terminal = replacement
-                    pane = message.terminal_closed.pane_id ?? pane
-                    self.context = nil
-                    _ = activate(context)
-                } else { await finish(reason: message.terminal_closed.reason, cause: ThyraDiagnostic.exitReason(message.terminal_closed.reason)) }
-            case .herdrEventMsg(let event): receive(event)
+                let end = message.terminal_closed
+                if let replacement = end.replacement_terminal_id, replacement != terminal {
+                    await follow(replacement, paneID: end.pane_id ?? pane, in: context)
+                } else if end.reason == "terminal_gone" || end.reason == "terminal_replaced" {
+                    await confirmGone(in: context, hint: end.pane_id, streamEnded: true)
+                } else if retryTask == nil {
+                    await retireStream(in: context)
+                    await retryStream(reason: end.reason ?? "stream_closed", in: context)
+                }
+            case .herdrEventMsg(let event): await receive(event, in: context)
             default: break
             }
         }
@@ -354,17 +448,109 @@ public actor ThyraSession: TerminalSession {
         }
     }
 
-    private func emit(_ record: ThyraRPC.Pane) {
+    private func retireStream(in scope: ThyraConnection.Context) async {
+        attaching?.cancel()
+        attaching = nil
+        retryTask?.cancel()
+        retryTask = nil
+        resync?.cancel()
+        attached = false
+        // A remote close retires the decoder dictionary as well as the
+        // attachment. Never resume a replacement from that sequence.
+        assembler = TerminalStream()
+        linkFrame = nil
+        await updateControl(false)
+        await connection.detach(viewer: id, terminal: terminal, context: scope)
+    }
+
+    private func retryStream(reason: String, in scope: ThyraConnection.Context) async {
+        guard context == scope, !closed, (try? await connection.context()) == scope else { return }
+        let now = ContinuousClock.now
+        streamRetries.removeAll { $0.duration(to: now) >= .seconds(30) }
+        guard streamRetries.count < 3 else {
+            await finish(reason: reason, cause: ThyraDiagnostic.exitReason(reason), classification: .streamEnded(reason))
+            return
+        }
+        streamRetries.append(now)
+        retryReason = reason
+        await scheduleRetry(in: scope)
+    }
+
+    private func follow(_ replacement: String, paneID: String?, in scope: ThyraConnection.Context) async {
+        await retireStream(in: scope)
+        guard context == scope, !closed else { return }
+        terminal = replacement
+        pane = paneID
+        retryReason = nil
+        await updateReconnecting(true)
+        if let pane { await identityHandler?(pane, terminal, workspace) }
+        guard context == scope, !closed else { return }
+        _ = await activate(scope, resolve: false)
+    }
+
+    /// An event is a hint, including terminal_gone. Only a successful,
+    /// post-hint list on the same socket and runtime can confirm absence.
+    private func confirmGone(in scope: ThyraConnection.Context, hint: String?, streamEnded: Bool) async {
+        let records: [ThyraRPC.Pane]
+        do {
+            records = try await connection.panes(in: scope, fresh: true)
+        } catch {
+            guard !closed, context == scope else { return }
+            await retireStream(in: scope)
+            retryReason = nil
+            await scheduleRetry(in: scope)
+            return
+        }
+        guard !closed, context == scope, (try? await connection.context()) == scope else { return }
+        let live = records.first { $0.pane_id == pane }
+            ?? records.first { $0.pane_id == hint }
+            ?? records.first { $0.terminal_id == terminal }
+        guard let live else {
+            await finish(reason: "terminal_gone", cause: "terminal_gone",
+                         classification: .paneClosed(pane: pane ?? hint ?? terminal, workspace: workspace))
+            return
+        }
+        if live.terminal_id != terminal {
+            workspace = live.workspace_id
+            await follow(live.terminal_id, paneID: live.pane_id, in: scope)
+        } else {
+            pane = live.pane_id
+            await emit(live)
+            if streamEnded {
+                await retireStream(in: scope)
+                await scheduleRetry(in: scope)
+            }
+        }
+    }
+
+    private func emit(_ record: ThyraRPC.Pane) async {
         workspace = record.workspace_id
+        await identityHandler?(record.pane_id, terminal, workspace)
         directory = record.foreground_cwd ?? record.cwd
         updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
         output.yield(.agentState(record.agent_status))
     }
 
-    private func receive(_ event: ThyraRPC.HerdrEventMsg) {
+    private func receive(_ event: ThyraRPC.HerdrEventMsg, in scope: ThyraConnection.Context) async {
         let target = pane ?? terminal
         switch event.name {
+        case "pane.exited", "pane.closed":
+            guard event.data["pane_id"] == .string(target) else { return }
+            await confirmGone(in: scope, hint: target, streamEnded: false)
+        case "workspace.closed":
+            guard let workspace, event.data["workspace_id"] == .string(workspace) else { return }
+            await confirmGone(in: scope, hint: pane, streamEnded: false)
+        case "pane.moved":
+            guard let move = try? convert(event.data, to: ThyraRPC.PaneMovedEvent.self),
+                  move.previous_pane_id == target || move.pane.terminal_id == terminal else { return }
+            let record = move.pane
+            if record.terminal_id != terminal || record.pane_id != pane {
+                workspace = record.workspace_id
+                await follow(record.terminal_id, paneID: record.pane_id, in: scope)
+            } else {
+                await emit(record)
+            }
         case "pane.agent_status_changed":
             guard let status = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
                   status.pane_id == target else { return }
@@ -378,7 +564,7 @@ public actor ThyraSession: TerminalSession {
             if let status = agent.final_status { output.yield(.agentState(status)) }
         default:
             if let value = event.data["pane"], let record = try? convert(value, to: ThyraRPC.Pane.self),
-               record.pane_id == target { emit(record) }
+               record.pane_id == target { await emit(record) }
             else if event.data["pane_id"] == .string(target) {
                 if case .string(let title) = event.data["label"] ?? event.data["title"] { output.yield(.title(title)) }
             }
@@ -469,6 +655,7 @@ public actor ThyraSession: TerminalSession {
     }
 
     public func resize(_ size: TerminalSize) async {
+        guard role == .lead else { return }
         let grid = size.clamped
         guard grid != self.size else { return }
         self.size = grid
@@ -508,7 +695,7 @@ public actor ThyraSession: TerminalSession {
     /// the display, even when a speculative attach has already completed.
     public func setActive(_ active: Bool, mode: DisplayMode) async {
         guard !closed, (presentation == .active) != active || self.mode != mode else { return }
-        let leavingControl = presentation == .active && self.mode == .control
+        let leavingControl = role == .lead && presentation == .active && self.mode == .control
         let explicit = presentation == .active && self.mode == .view && mode == .control
         self.mode = mode
         presentation = active ? .active : .parked
@@ -534,7 +721,7 @@ public actor ThyraSession: TerminalSession {
     }
 
     private func updateControl(_ value: Bool) async {
-        let controls = value && presentation == .active && mode == .control && attached
+        let controls = role == .lead && value && presentation == .active && mode == .control && attached
         guard controls != controlsDisplay else { return }
         controlsDisplay = controls
         await controlHandler?(controls)
@@ -593,7 +780,7 @@ public actor ThyraSession: TerminalSession {
     /// Explicit interaction only. Layout, recorder traffic and reconnect
     /// notifications must not be mistaken for keyboard focus.
     public func focus(explicit: Bool = false) async {
-        guard let context, attached, presentation == .active, mode == .control else { return }
+        guard role == .lead, let context, attached, presentation == .active, mode == .control else { return }
         openedControl = true
         await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit, in: context)
     }
@@ -601,12 +788,16 @@ public actor ThyraSession: TerminalSession {
     public func resume() async { await connection.resume() }
     public func close() async { await finish(reason: nil, cause: "local close") }
 
-    private func finish(reason: String?, cause: StaticString, error: (any Error)? = nil) async {
+    private func finish(reason: String?, cause: StaticString, error: (any Error)? = nil,
+                        classification: Closure? = nil) async {
         guard !closed else { return }
         closed = true
         attached = false
         assembler = TerminalStream()
         qualityHandler = nil
+        closure = classification
+        await updateReconnecting(false)
+        if let classification { await closureHandler?(classification) }
         attaching?.cancel()
         retryTask?.cancel()
         resync?.cancel()

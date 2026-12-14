@@ -150,7 +150,7 @@ public actor ThyraConnection {
     private var subscribers: [UUID: Subscriber] = [:]
     private var pending: [String: Pending] = [:]
     private(set) var hello: ThyraRPC.BridgeHello?
-    private var paneRead: Task<[ThyraRPC.Pane], any Error>?
+    private var paneRead: (id: UUID, task: Task<[ThyraRPC.Pane], any Error>)?
     private var paneIndex: [String: ThyraRPC.Pane] = [:]
     private var generations: [String: Int] = [:]
     private var reportedTheme: (scope: Context, theme: ThyraRPC.HostTheme)?
@@ -558,17 +558,21 @@ public actor ThyraConnection {
 
     /// The workspace model and sessions share the same default runtime.
     /// Never carry routing information across a socket generation.
-    func panes(in scope: Context) async throws -> [ThyraRPC.Pane] {
+    /// A closure check must start after the hint. Older replies may still
+    /// satisfy their callers, but may neither refill the index nor clear a newer read.
+    func panes(in scope: Context, fresh: Bool = false) async throws -> [ThyraRPC.Pane] {
         guard try context() == scope else { throw Failure.disconnected }
-        if let paneRead { return try await paneRead.value }
+        if !fresh, let paneRead { return try await paneRead.task.value }
+        let id = UUID()
         let task = Task {
-            defer { if epoch == scope.epoch { paneRead = nil } }
+            defer { if paneRead?.id == id { paneRead = nil } }
             let result = try await call(.paneList, ThyraRPC.PaneListParams(), as: ThyraRPC.PaneListResult.self, in: scope)
             guard try context() == scope else { throw Failure.disconnected }
+            guard paneRead?.id == id else { return result.panes }
             paneIndex = Dictionary(result.panes.map { ($0.terminal_id, $0) }, uniquingKeysWith: { _, last in last })
             return result.panes
         }
-        paneRead = task
+        paneRead = (id, task)
         return try await task.value
     }
 
@@ -577,7 +581,8 @@ public actor ThyraConnection {
         if let cached = paneIndex[terminal], pane == nil || cached.pane_id == pane { return cached }
         // Restored windows, pane aliases, and runtime replacements need a fresh lookup.
         let records = try await panes(in: scope)
-        return records.first { $0.pane_id == pane || $0.terminal_id == terminal || $0.pane_id == terminal }
+        if let pane { return records.first { $0.pane_id == pane } }
+        return records.first { $0.terminal_id == terminal } ?? records.first { $0.pane_id == terminal }
     }
 
     func call<P: Encodable & Sendable, R: Decodable & Sendable>(
@@ -692,14 +697,16 @@ public actor ThyraConnection {
                 micTake?.receive(control)
                 return
             }
-            if case .frameMessage(let message) = push, let scope = try? context(), scope.matches(push) {
-                if case .byteFrame(let frame) = message.terminal {
-                    noteFrame(frame.terminal_id, index: frame.chunk_index, total: frame.chunk_total)
+            if let scope = try? context(), scope.matches(push) {
+                if case .frameMessage(let message) = push {
+                    if case .byteFrame(let frame) = message.terminal {
+                        noteFrame(frame.terminal_id, index: frame.chunk_index, total: frame.chunk_total)
+                    } else {
+                        noteFrame(message.terminal.terminal_id, index: nil, total: nil)
+                    }
                 } else {
-                    noteFrame(message.terminal.terminal_id, index: nil, total: nil)
+                    invalidatePanes(for: push)
                 }
-            } else if case .closedMessage(let message) = push, let scope = try? context(), scope.matches(push) {
-                forgetTerminal(message.terminal_closed.terminal_id)
             }
             observeDisplay(push)
             publish(.push(push))
@@ -710,6 +717,35 @@ public actor ThyraConnection {
                 lost(token, Failure.disconnected, operation: "runtime changed")
             }
         }
+    }
+
+    private func invalidatePanes(for push: ThyraRPC.ServerPush) {
+        switch push {
+        case .closedMessage(let message):
+            let terminal = message.terminal_closed.terminal_id
+            attachments[terminal]?.ended = true
+            paneIndex[terminal] = nil
+            forgetTerminal(terminal)
+        case .herdrEventMsg(let event):
+            switch event.name {
+            case "pane.exited", "pane.closed":
+                guard case .string(let pane) = event.data["pane_id"] else { return }
+                paneIndex = paneIndex.filter { $0.value.pane_id != pane }
+            case "workspace.closed":
+                guard case .string(let workspace) = event.data["workspace_id"] else { return }
+                paneIndex = paneIndex.filter { $0.value.workspace_id != workspace }
+            case "tab.closed":
+                guard case .string(let tab) = event.data["tab_id"] else { return }
+                paneIndex = paneIndex.filter { $0.value.tab_id != tab }
+            case "pane.moved":
+                guard let move = try? convert(event.data, to: ThyraRPC.PaneMovedEvent.self) else { return }
+                paneIndex = paneIndex.filter { $0.value.pane_id != move.previous_pane_id }
+                paneIndex[move.pane.terminal_id] = move.pane
+            default: return
+            }
+        default: return
+        }
+        paneRead = nil
     }
 
     private func complete(_ id: String, _ result: Result<Data, any Error>) {
@@ -749,9 +785,11 @@ public actor ThyraConnection {
             try await probe(token, foreground: false)
         }
         guard token == epoch else { throw Failure.disconnected }
-        // One presence lease covers all displays on this socket.
-        if let pane = attachments.values.first(where: { $0.display.registered })?.display.pane,
-           let scope = try? context() {
+        // Demoted tiles keep their sticky registration but no longer
+        // represent this socket's focus.
+        if let pane = attachments.values.first(where: {
+            !$0.ended && !$0.viewers.isEmpty && $0.display.registered && !$0.display.windows.isEmpty
+        })?.display.pane, let scope = try? context() {
             Task { _ = try? await updatePresence(pane, in: scope) }
         }
     }
@@ -827,7 +865,7 @@ public actor ThyraConnection {
         inputs.removeAll()
         generations.removeAll()
         paneIndex.removeAll()
-        paneRead?.cancel()
+        paneRead?.task.cancel()
         paneRead = nil
         guard wanted else { return }
         let delay: Duration = wake ? .zero : retry.next(initial: options.initialRetry)
