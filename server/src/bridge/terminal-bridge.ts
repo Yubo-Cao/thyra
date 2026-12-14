@@ -586,17 +586,31 @@ export function createTerminalBridge(args: {
   const retries = new Set<ReturnType<typeof setTimeout>>();
   let reconciling: Promise<void> | undefined;
 
+  let pendingReason: string | undefined;
   function scheduleReconcile(reason: string) {
-    if (disposed || trailing) return;
-    trailing = setTimeout(async () => {
-      // Keep collecting hints while a slow pane.list is in progress.
-      while (reconciling) await reconciling;
-      trailing = undefined;
-      const hints = pending;
-      pending = newHints();
-      await reconcileTerminals(reason, hints);
-    }, 50);
+    if (disposed || pendingReason) return;
+    pendingReason = reason;
+    // Batch events decoded from the same socket read without delaying an exit.
+    if (!trailing && !reconciling) queueMicrotask(flushHints);
+    else if (!trailing) armTrailing();
+  }
+
+  function armTrailing() {
+    trailing = setTimeout(flushHints, 50);
     trailing.unref?.();
+  }
+
+  async function flushHints() {
+    // Keep collecting hints until a fresh snapshot can start.
+    while (reconciling) await reconciling;
+    trailing = undefined;
+    if (disposed || !pendingReason) return;
+    const reason = pendingReason;
+    const hints = pending;
+    pendingReason = undefined;
+    pending = newHints();
+    armTrailing();
+    await reconcileTerminals(reason, hints);
   }
 
   function paneRemoved(

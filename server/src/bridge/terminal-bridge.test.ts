@@ -2589,9 +2589,11 @@ describe("pane removal", () => {
       f.bridge.paneRemoved("p1", "pane.exited");
       f.session.emit("pane_missing", "p1");
       expect(f.forget).toHaveBeenCalledWith("p1");
-      await advance(50);
+      await advance(0);
       expect(f.list).toHaveBeenCalledTimes(1);
       expect(f.session.isClosed).toBe(true);
+      await advance(50);
+      expect(f.list).toHaveBeenCalledTimes(1);
       const gone = {
         terminal_id: "t1",
         reason: "terminal_gone",
@@ -2623,7 +2625,7 @@ describe("pane removal", () => {
     const f = await fixture();
     try {
       f.bridge.paneRemoved("p1", "pane.exited");
-      await advance(50);
+      await advance(0);
       await advance(249);
       expect(f.list).toHaveBeenCalledTimes(1);
       await advance(1);
@@ -2631,6 +2633,24 @@ describe("pane removal", () => {
       expect(f.list).toHaveBeenCalledTimes(2);
       expect(f.closed()).toEqual([]);
       expect(f.session.isClosed).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test("later hints share one trailing read after a fast leading read", async () => {
+    const f = await fixture();
+    try {
+      f.bridge.paneRemoved(undefined, "tab.closed");
+      await advance(0);
+      expect(f.list).toHaveBeenCalledTimes(1);
+      f.bridge.paneRemoved("p2", "pane.closed");
+      await advance(49);
+      f.bridge.paneRemoved("p3", "pane.closed");
+      expect(f.list).toHaveBeenCalledTimes(1);
+      await advance(1);
+      await advance(1000);
+      expect(f.list).toHaveBeenCalledTimes(2);
     } finally {
       f.dispose();
     }
@@ -2644,8 +2664,9 @@ describe("pane removal", () => {
         .mockReturnValueOnce(first.promise)
         .mockResolvedValue([{ paneId: "p1", terminalId: "t2" }]);
       f.bridge.paneRemoved(undefined, "tab.closed");
-      await advance(50);
+      await advance(0);
       f.bridge.paneRemoved("p1", "pane.exited");
+      f.bridge.paneRemoved("p2", "pane.closed");
       await advance(50);
       expect(f.list).toHaveBeenCalledTimes(1);
       first.resolve(live);

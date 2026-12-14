@@ -165,10 +165,10 @@ test("exit bursts forget panes immediately and revoke an implicitly closed works
     expect(removed).toHaveBeenCalledWith("p1", "pane.exited", "w1");
     expect(forget).toHaveBeenCalledWith("p1");
     expect(forget).toHaveBeenCalledTimes(3);
-    jest.advanceTimersByTime(49);
-    expect(list).not.toHaveBeenCalled();
-    jest.advanceTimersByTime(1);
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+    expect(list).toHaveBeenCalledTimes(1);
     await closed.promise;
+    jest.advanceTimersByTime(50);
     expect(list).toHaveBeenCalledTimes(1);
     expect(events.at(-1)).toEqual({
       event: "workspace.closed",

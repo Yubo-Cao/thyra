@@ -107,7 +107,7 @@ viewers reattach for a fresh full frame rather than keep stale output. Herdr
 plugin popups are decoded to keep the surface in sync but not presented.
 Kitty graphics are not presented.
 
-Herdr can move a shell to another tab when its pane exits. The bridge groups pane exits, pane/tab/workspace closures and missing-surface hints into a single `pane.list` check after 50 ms. Only confirmed disappearance or replacement retires a viewed terminal and disconnects its endpoint. A live pane absent from a zoomed surface stays attached without a focus request. An exited pane still listed gets one more check after 250 ms.
+Herdr can move a shell to another tab when its pane exits. The bridge checks `pane.list` as soon as it receives a batch of pane exits, pane/tab/workspace closures or missing-surface hints. Later hints share one trailing check after 50 ms or when the in-flight check completes, whichever is later. Only confirmed disappearance or replacement retires a viewed terminal and disconnects its endpoint. A live pane absent from a zoomed surface stays attached without a focus request. An exited pane still listed gets one more check after 250 ms.
 When the last pane of an exiting workspace disappears, the bridge emits `workspace.closed` and revokes its grants and share links. It deduplicates native and inferred closures for five seconds per connection and workspace.
 
 A Herdr restart or live handoff keeps pane ids but gives every pane a new terminal id, and drops every endpoint stream.
