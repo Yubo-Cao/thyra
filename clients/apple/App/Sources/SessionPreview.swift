@@ -39,56 +39,105 @@ struct SessionPreview {
 
 @MainActor
 final class PreviewCache {
-    private let snapshots = NSCache<NSUUID, UIView>()
+    typealias Route = NavigationMotion.Route
+    private let snapshots = NSCache<NSString, UIView>()
+    private var lastRead: [WorkspaceDestination.ID: ContinuousClock.Instant] = [:]
+    var costLimit: Int { snapshots.totalCostLimit }
 
-    init() { snapshots.totalCostLimit = 48 * 1024 * 1024 }
-
-    @discardableResult func remember(_ tab: OpenTerminal?) -> UIView? {
-        guard let tab, let view = tab.controller?.viewIfLoaded, view.window != nil,
-              view.bounds.width > 1, view.bounds.height > 1,
-              let snapshot = view.snapshotView(afterScreenUpdates: false) else { return nil }
-        let scale = view.traitCollection.displayScale
-        snapshots.setObject(snapshot, forKey: tab.id as NSUUID,
-                            cost: Int(view.bounds.width * view.bounds.height * scale * scale * 4))
-        return snapshot
+    private func key(_ id: UUID, _ route: Route) -> NSString {
+        (id.uuidString + "." + route.rawValue) as NSString
     }
 
-    func snapshot(_ id: UUID?) -> UIView? { id.flatMap { snapshots.object(forKey: $0 as NSUUID) } }
+    @discardableResult func remember(_ tab: OpenTerminal?, route: Route = .overview) -> UIView? {
+        guard let tab, let view = tab.controller?.viewIfLoaded, let window = view.window,
+              view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        let scale = view.traitCollection.displayScale
+        func cost(_ size: CGSize) -> Int { Int(size.width * size.height * scale * scale * 4) }
+        snapshots.totalCostLimit = 12 * cost(window.bounds.size)
+        // Both destinations stay mounted. A snapshot view has only one parent.
+        for destination in [Route.home, .overview] {
+            if let snapshot = view.snapshotView(afterScreenUpdates: false) {
+                snapshots.setObject(snapshot, forKey: key(tab.id, destination), cost: cost(view.bounds.size))
+            }
+        }
+        return snapshot(tab.id, route: route)
+    }
+
+    func snapshot(_ id: UUID?, route: Route) -> UIView? {
+        id.flatMap { snapshots.object(forKey: key($0, route)) }
+    }
+
+    func forget(_ id: UUID) {
+        for route in Route.allCases { snapshots.removeObject(forKey: key(id, route)) }
+    }
+
+    // Share the deadline across scroll eviction, search, and route changes.
+    // A cancelled task cannot reserve the next read.
+    func waitForRead(_ id: WorkspaceDestination.ID) async throws {
+        while let last = lastRead[id], last + .seconds(5) > .now {
+            try await Task.sleep(until: last + .seconds(5), clock: .continuous)
+        }
+        try Task.checkCancellation()
+        let now = ContinuousClock.now
+        lastRead = lastRead.filter { now - $0.value < .seconds(5) }
+        lastRead[id] = now
+    }
+}
+
+extension SessionPreview {
+    func text(in model: AppEnvironment) async -> String? {
+        #if DEBUG
+        if model.fake, let session = model.tabs.first(where: { $0.id == tab })?.session.backend as? FakeSession {
+            return session.history.joined(separator: "\n")
+        }
+        #endif
+        guard !model.fake, let item = workspace, let pane, let tree = model.workspaces[item.server.id],
+              model.sceneActive, !Task.isCancelled else { return nil }
+        let font = PreviewImage.font(model.settings.value.appearance)
+        let lines = Int(ceil(model.paneSize.height / font.lineHeight))
+        return try? await tree.thumbnail(pane, lines: max(28, lines))
+    }
 }
 
 struct PreviewImage: View {
     let model: AppEnvironment
     let preview: SessionPreview
-    @State private var text = ""
+    var text = ""
     @Environment(\.colorScheme) private var scheme
 
+    static func font(_ appearance: TerminalAppearance) -> UIFont {
+        TerminalFonts.register()
+        let size = appearance.fontSize
+        let name = switch appearance.fontName {
+        case TerminalFonts.defaultName, "Maple Mono NF CN": "MapleMono-NF-Regular"
+        case "Courier New": "CourierNewPSMT"
+        default: appearance.fontName
+        }
+        return UIFont(name: name, size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
     var body: some View {
-        let theme = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark)
-        theme.paper.overlay {
+        let appearance = model.settings.value.appearance
+        let theme = TerminalTheme.resolve(appearance.theme, dark: scheme == .dark)
+        theme.paper.overlay(alignment: .topLeading) {
             if !text.isEmpty {
-                GeometryReader { geometry in
-                    Text(text).font(.system(size: max(5, geometry.size.width / 49), design: .monospaced))
-                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(theme.isDark ? Color.white : .black).padding(6)
-                }
+                Text(verbatim: text).font(Font(Self.font(appearance)))
+                    .lineLimit(nil).fixedSize().foregroundStyle(theme.isDark ? Color.white : .black).padding(14)
             } else {
-                GeometryReader { geometry in
-                    AgentMark(brand: preview.brand).scaleEffect(1.8)
-                        .position(x: geometry.size.width / 2, y: min(geometry.size.height / 2, geometry.size.width * 0.38))
-                }
+                AgentMark(brand: preview.brand).scaleEffect(1.8).padding(24)
             }
         }.clipped().accessibilityHidden(true)
-        .task(id: preview.pane?.id) {
-            #if DEBUG
-            if model.fake, let session = model.tabs.first(where: { $0.id == preview.tab })?.session.backend as? FakeSession {
-                text = session.history.joined(separator: "\n")
-                return
-            }
-            #endif
-            guard !model.fake, let item = preview.workspace, let pane = preview.pane,
-                  let tree = model.workspaces[item.server.id], item.contains(model.current?.session.descriptor) == false,
-                  let value = try? await tree.thumbnail(pane), !Task.isCancelled else { return }
-            text = value
-        }
+    }
+}
+
+/// Swiping to a neighbor may have no mounted card to borrow.
+struct NeighborPreview: View {
+    let model: AppEnvironment
+    let preview: SessionPreview
+    @State private var text = ""
+
+    var body: some View {
+        PreviewImage(model: model, preview: preview, text: text)
+            .task { text = await preview.text(in: model) ?? "" }
     }
 }

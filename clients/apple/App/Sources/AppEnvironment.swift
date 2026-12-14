@@ -439,6 +439,7 @@ final class AppEnvironment {
     func take(_ id: UUID) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id }) else { return nil }
         let old = tabs.remove(at: i)
+        previews.forget(id)
         if selected == id {
             if tabs.isEmpty { selected = nil }
             else if showTerminal { select(tabs[min(i, tabs.count - 1)].id) }

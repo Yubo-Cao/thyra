@@ -82,7 +82,7 @@ struct ZoomGeometry {
     static func fill(_ size: CGSize, in bounds: CGRect) -> CGRect {
         let scale = max(bounds.width / max(1, size.width), bounds.height / max(1, size.height))
         let width = size.width * scale
-        return CGRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: size.height * scale)
+        return CGRect(x: bounds.minX, y: bounds.minY, width: width, height: size.height * scale)
     }
 }
 
@@ -91,6 +91,9 @@ struct ZoomGeometry {
 final class PreviewSlot: UIView {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     var terminal: String?
+    var text: String?
+    var minimumScale: CGFloat = 0
+    var hasPreview: Bool { content != nil }
     var content: UIView? { subviews.first }
 
     func mount(_ view: UIView) {
@@ -109,9 +112,10 @@ final class PreviewSlot: UIView {
         super.layoutSubviews()
         guard let content else { return }
         let rect = ZoomGeometry.fill(content.bounds.size, in: bounds)
-        let scale = rect.width / max(1, content.bounds.width)
+        let scale = max(minimumScale, rect.width / max(1, content.bounds.width))
         content.transform = CGAffineTransform(scaleX: scale, y: scale)
-        content.center = CGPoint(x: rect.midX, y: rect.midY)
+        content.center = CGPoint(x: rect.minX + content.bounds.width * scale / 2,
+                                 y: rect.minY + content.bounds.height * scale / 2)
     }
 }
 
@@ -120,24 +124,33 @@ struct ZoomAnchor: UIViewRepresentable {
     let id: WorkspaceDestination.ID
     let route: NavigationMotion.Route
     var preview: SessionPreview?
+    var text = ""
 
     func makeUIView(context: Context) -> PreviewSlot { PreviewSlot() }
 
     func updateUIView(_ slot: PreviewSlot, context: Context) {
         driver.register(slot, id: id, route: route)
         guard let preview, let model = driver.model, !model.switching else { return }
-        if let saved = model.previews.snapshot(preview.tab) {
-            slot.terminal = preview.pane?.id
+        // Crop a little more at rest on large windows instead of shrinking
+        // terminal glyphs below ten points. Keep the original backing size.
+        slot.minimumScale = model.layout.cards ? min(1, 10 / model.settings.value.appearance.fontSize) : 0
+        slot.setNeedsLayout()
+        if let saved = model.previews.snapshot(preview.tab, route: route),
+           preview.tab == model.selected || text.isEmpty {
+            slot.terminal = preview.pane?.paneID
+            slot.text = nil
             if slot.content !== saved { slot.mount(saved) }
             return
         }
-        guard slot.terminal != preview.pane?.id || slot.content == nil else { return }
-        slot.terminal = preview.pane?.id
+        let measured = model.paneSize
+        let size = measured.width > 0 && measured.height > 0 ? measured : CGSize(width: 390, height: 700)
+        guard slot.terminal != preview.pane?.paneID || slot.text != text || slot.content?.bounds.size != size else { return }
+        slot.terminal = preview.pane?.paneID
+        slot.text = text
         let image = UIHostingConfiguration {
-            PreviewImage(model: model, preview: preview)
+            PreviewImage(model: model, preview: preview, text: text)
         }.margins(.all, 0).makeContentView()
-        let size = driver.surface?.bounds.size ?? CGSize(width: 390, height: 700)
-        image.bounds.size = size.width > 0 && size.height > 0 ? size : CGSize(width: 390, height: 700)
+        image.bounds.size = size
         slot.mount(image)
     }
 }
