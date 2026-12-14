@@ -141,14 +141,27 @@ struct TerminalWindow: View {
                 if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test"),
                    let server = model.settings.value.servers.first {
                     let samples = ["Atlas", "Borealis", "Cedar"].enumerated().map { i, title in
-                        let pane = ThyraWorkspaceModel.Pane(id: "p" + String(i), title: title,
+                        var pane = ThyraWorkspaceModel.Pane(id: "p" + String(i), title: title,
                             agent: ["claude", "codex", "shell"][i], state: ["working", "done", "idle"][i])
+                        pane.lastActivity = Date.now.addingTimeInterval(-Double([90, 1200, 7200][i]))
                         return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: [
                             .init(id: "t" + String(i), title: ["Review", "Tests", "Server"][i], panes: [pane])
                         ])
                     }
                     model.workspace(server).restoreSnapshot(samples)
-                    for item in samples.reversed() { model.showPane(item.tabs[0].panes[0], on: server) }
+                    let histories = [
+                        ["$ cd ~/Projects/atlas", "$ git status --short", " M Sources/Map.swift", " M Tests/MapTests.swift",
+                         "$ git diff --stat", " Sources/Map.swift     | 16 ++++++++++------", " Tests/MapTests.swift  | 12 ++++++++++++",
+                         " 2 files changed, 22 insertions(+), 6 deletions(-)"],
+                        ["$ cd ~/Projects/borealis", "$ swift test", "Building for debugging...", "Build complete! (1.83s)",
+                         "Test Suite 'SearchTests' passed", "Test Suite 'IndexTests' passed", "Executed 24 tests, with 0 failures"],
+                        ["$ cd ~/Projects/cedar", "$ bun run dev", "Starting development server", "Listening on localhost",
+                         "GET /                 200", "GET /assets/main.js   200", "GET /api/trees        200"]
+                    ]
+                    for (index, item) in samples.enumerated().reversed() {
+                        model.showPane(item.tabs[0].panes[0], on: server)
+                        (model.current?.session.backend as? FakeSession)?.history = histories[index]
+                    }
                 }
                 if model.fake, model.tabs.isEmpty, ProcessInfo.processInfo.arguments.contains("--preview-local") {
                     model.open(.localShell)

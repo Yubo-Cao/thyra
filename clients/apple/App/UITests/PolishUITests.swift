@@ -24,9 +24,14 @@ final class PolishUITests: XCTestCase {
         }
         XCTAssertTrue(surface.waitForExistence(timeout: 5))
         drag(0.8, 0.6, -0.58, 0)
+        let selected = UIDevice.current.userInterfaceIdiom == .pad
+            ? app.buttons["pane.p1"] : app.staticTexts["Borealis"].firstMatch
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            XCTAssertTrue(selected.wait(for: \.isSelected, toEqual: true, timeout: 6))
+        } else { XCTAssertTrue(selected.waitForExistence(timeout: 6)) }
         let card = app.buttons["overview.w1"]
         drag(0.7, 0.36, 0, -0.3)
-        XCTAssertTrue(card.waitForExistence(timeout: 4))
+        XCTAssertTrue(card.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(card.isSelected)
         shot("Overview")
         card.tap()
@@ -55,5 +60,43 @@ final class PolishUITests: XCTestCase {
         XCTAssertTrue(overview.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["launch.claude"].exists)
         shot("Home")
+    }
+
+    func testZoomFrames() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.appearance
+        defer { device.appearance = previous }
+        let platform = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        for (style, appearance) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
+            device.appearance = appearance
+            let app = XCUIApplication()
+            app.launchArguments = ["--fake-sessions", "--navigation-test", "--navigation-frames", "--settings-json",
+                #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#]
+            app.launch()
+            let terminal = app.textFields["terminal." + style]
+            XCTAssertTrue(terminal.waitForExistence(timeout: 12))
+            func capture(_ name: String) {
+                let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                shot.name = "\(platform)-\(style)-\(name)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            let step = app.buttons["navigation.step"]
+            for (name, target) in [("overview", "overview.w0"), ("home", "home.w0")] {
+                for percent in [0, 25, 50, 75, 100] {
+                    step.tap()
+                    capture("\(name)-\(percent)")
+                }
+                step.tap()
+                let entry = app.buttons[target]
+                XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+                capture(name)
+                entry.tap()
+                XCTAssertTrue(entry.waitForNonExistence(timeout: 6))
+                XCTAssertTrue(terminal.waitForExistence(timeout: 6))
+            }
+            app.terminate()
+        }
     }
 }
