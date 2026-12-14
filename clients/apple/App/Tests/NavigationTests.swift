@@ -125,3 +125,42 @@ import Testing
         #expect(!model.switching && !model.showTerminal && selection == model.selected)
     }
 }
+
+@MainActor @Test func landscapeCardsKeepThePromptAndLeadingColumns() {
+    let pane = UIView(frame: CGRect(x: 0, y: 0, width: 1376, height: 950))
+    let slot = PreviewSlot(frame: CGRect(x: 0, y: 0, width: 300, height: 300 * pane.bounds.height / pane.bounds.width))
+    slot.mount(pane)
+    slot.layoutIfNeeded()
+    let visible = slot.convert(slot.bounds, to: pane)
+    #expect(abs(visible.minX) < 0.01 && abs(visible.minY) < 0.01)
+    // Account for pixel rounding at the card edge. The last cell of the
+    // last row must be inside the clip, as well as the first cell.
+    #expect(visible.contains(CGPoint(x: 1376 - 4, y: 950 - 8)))
+    let output = (1...55).map(String.init).joined(separator: "\n") + "\n$ "
+    let rows = PreviewImage.rows(output, height: 950, lineHeight: 17)
+    #expect(rows.count == 55 && rows.first == "2" && rows.last == "$ ")
+}
+
+@MainActor @Test func previewFontUsesTerminalSizeRangeAndDisablesCodingLigatures() throws {
+    var appearance = layoutFixture().settings.value.appearance
+    appearance.fontSize = 4
+    let font = PreviewImage.font(appearance)
+    #expect(font.pointSize == 8)
+    #expect(font.fontName == "MapleMono-NF-Regular")
+    // Core Text normalizes some OpenType tags to numeric selectors. Test
+    // the shaped glyphs against the font's individual character glyphs.
+    let code = "a -> b != c === d => e"
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: code, attributes: [.font: font]))
+    let runs = try #require(CTLineGetGlyphRuns(line) as? [CTRun])
+    var actual: [CGGlyph] = []
+    for run in runs {
+        var glyphs = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+        CTRunGetGlyphs(run, CFRange(), &glyphs)
+        actual += glyphs
+    }
+    var expected = [CGGlyph](repeating: 0, count: code.utf16.count)
+    #expect(CTFontGetGlyphsForCharacters(font, Array(code.utf16), &expected, code.utf16.count))
+    #expect(actual == expected)
+    appearance.fontSize = 60
+    #expect(PreviewImage.font(appearance).pointSize == 48)
+}

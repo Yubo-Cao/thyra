@@ -92,7 +92,6 @@ final class PreviewSlot: UIView {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     var terminal: String?
     var text: String?
-    var minimumScale: CGFloat = 0
     var hasPreview: Bool { content != nil }
     var content: UIView? { subviews.first }
 
@@ -112,10 +111,9 @@ final class PreviewSlot: UIView {
         super.layoutSubviews()
         guard let content else { return }
         let rect = ZoomGeometry.fill(content.bounds.size, in: bounds)
-        let scale = max(minimumScale, rect.width / max(1, content.bounds.width))
+        let scale = rect.width / max(1, content.bounds.width)
         content.transform = CGAffineTransform(scaleX: scale, y: scale)
-        content.center = CGPoint(x: rect.minX + content.bounds.width * scale / 2,
-                                 y: rect.minY + content.bounds.height * scale / 2)
+        content.center = CGPoint(x: rect.midX, y: rect.midY)
     }
 }
 
@@ -131,10 +129,6 @@ struct ZoomAnchor: UIViewRepresentable {
     func updateUIView(_ slot: PreviewSlot, context: Context) {
         driver.register(slot, id: id, route: route)
         guard let preview, let model = driver.model, !model.switching else { return }
-        // Crop a little more at rest on large windows instead of shrinking
-        // terminal glyphs below ten points. Keep the original backing size.
-        slot.minimumScale = model.layout.cards ? min(1, 10 / model.settings.value.appearance.fontSize) : 0
-        slot.setNeedsLayout()
         if let saved = model.previews.snapshot(preview.tab, route: route),
            preview.tab == model.selected || text.isEmpty {
             slot.terminal = preview.pane?.paneID

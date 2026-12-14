@@ -106,13 +106,33 @@ final class PolishUITests: XCTestCase {
             }
             let step = app.buttons["navigation.step"]
             for (name, target) in [("overview", "overview.w0"), ("home", "home.w0")] {
+                var frames: [CGRect] = []
                 for percent in [0, 25, 50, 75, 100] {
                     step.tap()
+                    if name == "home" && platform == "iPad" {
+                        let face = app.descendants(matching: .any).matching(identifier: "navigation.face").firstMatch
+                        XCTAssertTrue(face.waitForExistence(timeout: 3))
+                        XCTAssertEqual(face.value as? String, "1.0")
+                        frames.append(face.frame)
+                    }
                     capture("\(name)-\(percent)")
                 }
                 step.tap()
                 let entry = app.buttons[target]
                 XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+                if let pane = frames.first, let card = frames.last {
+                    XCTAssertEqual(card.minX, entry.frame.minX, accuracy: 1)
+                    XCTAssertEqual(card.minY, entry.frame.minY, accuracy: 1)
+                    XCTAssertEqual(card.width, entry.frame.width, accuracy: 1)
+                    XCTAssertLessThan(card.height, entry.frame.height)
+                    for index in [2, 3] {
+                        let progress = CGFloat(index) / 4
+                        for key in [\CGRect.minX, \.minY, \.width, \.height] {
+                            let expected = pane[keyPath: key] * (1 - progress) + card[keyPath: key] * progress
+                            XCTAssertEqual(frames[index][keyPath: key], expected, accuracy: 1)
+                        }
+                    }
+                }
                 capture(name)
                 entry.tap()
                 XCTAssertTrue(entry.waitForNonExistence(timeout: 6))

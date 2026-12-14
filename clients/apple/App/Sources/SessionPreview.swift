@@ -94,8 +94,8 @@ extension SessionPreview {
         guard !model.fake, let item = workspace, let pane, let tree = model.workspaces[item.server.id],
               model.sceneActive, !Task.isCancelled else { return nil }
         let font = PreviewImage.font(model.settings.value.appearance)
-        let lines = Int(ceil(model.paneSize.height / font.lineHeight))
-        return try? await tree.thumbnail(pane, lines: max(28, lines))
+        let lines = Int(model.paneSize.height / font.lineHeight)
+        return try? await tree.thumbnail(pane, lines: lines > 0 ? lines : 28)
     }
 }
 
@@ -107,13 +107,27 @@ struct PreviewImage: View {
 
     static func font(_ appearance: TerminalAppearance) -> UIFont {
         TerminalFonts.register()
-        let size = appearance.fontSize
+        let size = min(48, max(8, appearance.fontSize))
         let name = switch appearance.fontName {
         case TerminalFonts.defaultName, "Maple Mono NF CN": "MapleMono-NF-Regular"
         case "Courier New": "CourierNewPSMT"
         default: appearance.fontName
         }
-        return UIFont(name: name, size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        // Match TerminalFontSet, including Maple's contextual coding ligatures.
+        let face = UIFont(name: name, size: size).flatMap { font in
+            name == "MapleMono-NF-Regular" || (name != "SF Mono" && font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace))
+                ? font : nil
+        } ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        let features = ["calt", "liga", "dlig", "clig"].map {
+            [kCTFontOpenTypeFeatureTag: $0, kCTFontOpenTypeFeatureValue: 0] as CFDictionary
+        }
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFeatureSettingsAttribute: features] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(face, 0, nil, descriptor) as UIFont
+    }
+
+    static func rows(_ text: String, height: CGFloat, lineHeight: CGFloat) -> ArraySlice<Substring> {
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            .suffix(max(1, Int(height / lineHeight)))
     }
 
     var body: some View {
@@ -121,8 +135,14 @@ struct PreviewImage: View {
         let theme = TerminalTheme.resolve(appearance.theme, dark: scheme == .dark)
         theme.paper.overlay(alignment: .topLeading) {
             if !text.isEmpty {
-                Text(verbatim: text).font(Font(Self.font(appearance)))
-                    .lineLimit(nil).fixedSize().foregroundStyle(theme.isDark ? Color.white : .black).padding(14)
+                let font = Self.font(appearance)
+                Canvas { context, size in
+                    let rows = Self.rows(text, height: size.height, lineHeight: font.lineHeight)
+                    for (index, row) in rows.enumerated() {
+                        let line = Text(verbatim: String(row)).font(Font(font)).foregroundColor(theme.isDark ? .white : .black)
+                        context.draw(line, at: CGPoint(x: 0, y: CGFloat(index) * font.lineHeight), anchor: .topLeading)
+                    }
+                }
             } else {
                 AgentMark(brand: preview.brand).scaleEffect(1.8).padding(24)
             }

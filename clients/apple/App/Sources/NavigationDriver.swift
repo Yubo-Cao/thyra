@@ -211,7 +211,6 @@ final class NavigationDriver: NSObject {
             let id = selection?.workspace?.id ?? model.destination(for: model.current)?.id
             let anchor = id.flatMap { value == .overview ? cards[$0]?.view : rows[$0]?.view }
             slot = anchor?.hasPreview == true ? anchor : nil
-            crop.minimumScale = slot?.minimumScale ?? 0
             let rect = anchor.map { $0.convert($0.bounds, to: window) }
             let center = CGRect(x: window.bounds.midX - 18, y: window.bounds.midY - 18, width: 36, height: 36)
             let end = rect.flatMap { window.bounds.intersects($0) ? $0 : nil } ?? center
@@ -294,7 +293,13 @@ final class NavigationDriver: NSObject {
             overlay?.isUserInteractionEnabled = false
         }
         if index == 5 { target = 1; complete() }
-        else { draw(CGFloat(index) / 4) }
+        else {
+            draw(CGFloat(index) / 4)
+            overlay?.accessibilityElementsHidden = false
+            crop.isAccessibilityElement = true
+            crop.accessibilityIdentifier = "navigation.face"
+            crop.accessibilityValue = slot == nil ? "row" : String(Double(page.alpha))
+        }
         step += 1
     }
     #endif
