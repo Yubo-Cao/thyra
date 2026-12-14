@@ -75,25 +75,49 @@ struct TerminalWindow: View {
     var body: some View {
         @Bindable var window = model
         Group {
-            if model.home || UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
+            if UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
                 NavigationStack {
-                    Sidebar(model: model)
-                        .navigationDestination(isPresented: $window.showTerminal) {
-                            TerminalDetail(model: model, compact: true)
-                        }
+                    TerminalDetail(model: model, compact: true)
                 }
             } else {
                 NavigationSplitView {
-                    Sidebar(model: model).navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 410)
+                    Group {
+                        if model.showTerminal { Sidebar(model: model) }
+                        else { Color.clear }
+                    }.navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 410)
                 } detail: {
                     TerminalDetail(model: model, compact: false)
                 }
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .accessibilityHidden(model.overview)
-        .overlay { if model.overview { WorkspaceOverview(model: model).allowsHitTesting(!model.switching) } }
+        .accessibilityHidden(model.overview || !model.showTerminal)
+        .overlay {
+            NavigationLayer(driver: model.navigation, route: .home, visible: !model.showTerminal) {
+                NavigationStack { Sidebar(model: model) }
+            }
+            .ignoresSafeArea(.container)
+            .allowsHitTesting(!model.showTerminal && !model.overview)
+            .accessibilityHidden(model.showTerminal || model.overview)
+        }
+        .overlay {
+            NavigationLayer(driver: model.navigation, route: .overview, visible: model.overview) {
+                WorkspaceOverview(model: model)
+            }
+            .ignoresSafeArea(.container)
+            .allowsHitTesting(model.overview)
+            .accessibilityHidden(!model.overview)
+        }
         .tint(.terminalAccent)
+        #if DEBUG
+        .overlay(alignment: .bottomTrailing) {
+            if model.fake && ProcessInfo.processInfo.arguments.contains("--navigation-frames") {
+                Button { model.navigation.advanceFrame() } label: {
+                    Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("navigation.step")
+            }
+        }
+        #endif
         .modifier(UpdateCheckBanner(model: model))
         .modifier(NotificationHost(model: model))
         .focusedSceneValue(\.terminalWindow, model)

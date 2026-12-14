@@ -47,7 +47,7 @@ extension AppEnvironment {
         overview = false
         let recent = tabs.filter { !$0.ended }.sorted { $0.lastSelected > $1.lastSelected }
         guard let pane = destination.destination(recent: recent.map({ $0.session.descriptor })) else { return }
-        if let current, openSession(for: pane, on: destination.server) === current { home = false; showTerminal = true }
+        if let current, openSession(for: pane, on: destination.server) === current { showTerminal = true }
         else { showPane(pane, on: destination.server) }
     }
 }
@@ -55,78 +55,75 @@ extension AppEnvironment {
 struct WorkspaceOverview: View {
     let model: AppEnvironment
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var contentHeight: CGFloat?
-    @State private var atTop = true
-
-    private func dismissSwipe(inCards: Bool) -> some Gesture {
-        DragGesture(minimumDistance: 12).onEnded { value in
-            guard !inCards || atTop else { return }
-            let movement = value.translation
-            guard movement.height > abs(movement.width) else { return }
-            if movement.height >= 60 || value.predictedEndTranslation.height > 100 {
-                model.overview = false
-            }
-        }
-    }
 
     var body: some View {
-        let destinations = model.destinations
+        let items = model.destinations
+        let active = model.destination(for: model.current)?.id
         GeometryReader { geometry in
-            ZStack {
-                Color.black.opacity(0.32).ignoresSafeArea()
-                    .onTapGesture { model.overview = false }
-                    .accessibilityHidden(true)
-                VStack(spacing: 8) {
-                    VStack(spacing: 8) {
-                        Capsule().fill(.tertiary).frame(width: 36, height: 5)
-                        HStack {
-                            Text("Workspaces").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                            Spacer()
-                            Button("Close Overview", systemImage: "xmark") { model.overview = false }
-                                .keyboardShortcut(.cancelAction)
-                                .labelStyle(.iconOnly).buttonStyle(.glass).frame(minWidth: 44, minHeight: 44)
+            let minimum: CGFloat = typeSize.isAccessibilitySize ? 290 : (geometry.size.width > 620 ? 235 : 152)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Text("Workspaces").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        .minimumScaleFactor(0.65).lineLimit(1)
+                        .onTapGesture { model.navigation.dismissOverview() }
+                    Spacer()
+                    Button("New Session", systemImage: "plus.rectangle.on.rectangle") { model.start(.shell) }
+                        .accessibilityIdentifier("workspace.newSession")
+                    Button("Return to Terminal", systemImage: "checkmark") { model.navigation.dismissOverview() }
+                        .keyboardShortcut(model.overview ? .cancelAction : nil)
+                }
+                .buttonStyle(.glass).labelStyle(.iconOnly).controlSize(.large)
+                .padding(.horizontal, 18).padding(.vertical, 14)
+                .background { Color.clear.contentShape(Rectangle()).onTapGesture { model.navigation.dismissOverview() } }
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        if items.isEmpty {
+                            ContentUnavailableView("No Workspaces", systemImage: "square.grid.2x2",
+                                description: Text("Connect to a Thyra server to see its workspaces."))
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 16, alignment: .top)],
+                                  spacing: 24) {
+                            ForEach(items) { item in
+                                Button { model.navigation.zoom(item) } label: {
+                                    WorkspaceCard(model: model, item: item, active: item.id == active)
+                                }
+                                .disabled(item.panes.isEmpty)
+                                .accessibilityIdentifier("overview." + item.workspace.id)
+                            }
+                            Button { model.start(nil) } label: {
+                                Rectangle().fill(Color.terminalAccent.opacity(0.08))
+                                    .aspectRatio(1.12, contentMode: .fit)
+                                    .clipShape(.rect(cornerRadius: ZoomGeometry.radius))
+                                    .overlay {
+                                        VStack(spacing: 10) {
+                                            Image(systemName: "plus").font(.title)
+                                            Text("New Workspace").font(.subheadline.weight(.medium))
+                                        }.foregroundStyle(Color.terminalAccent)
+                                    }
+                            }.accessibilityIdentifier("workspace.new")
+                        }
+                        .buttonStyle(.plain)
+                        .padding(18)
+                        .onChange(of: active, initial: true) { _, value in
+                            if let value { scroll.scrollTo(value) }
+                        }
+                        .onChange(of: model.overview) {
+                            if !model.overview, let active { scroll.scrollTo(active) }
                         }
                     }
-                    .contentShape(Rectangle())
-                    .simultaneousGesture(dismissSwipe(inCards: false))
-                    HStack {
-                        Button("New Workspace", systemImage: "folder.badge.plus") { model.start(nil) }
-                        Button("New Session", systemImage: "plus") { model.start(.shell) }
-                            .accessibilityIdentifier("workspace.newSession")
-                    }.font(.subheadline).buttonStyle(.bordered).controlSize(.regular)
-                    if destinations.isEmpty {
-                        ContentUnavailableView("No Workspaces", systemImage: "square.grid.2x2",
-                                               description: Text("Connect to a Thyra server to see its workspaces."))
-                    } else {
-                        ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 290 : (geometry.size.width > 620 ? 224 : 150)),
-                                                         spacing: 12, alignment: .top)], spacing: 12) {
-                                ForEach(destinations) { item in
-                                    Button { model.navigation.zoom(item) } label: {
-                                        WorkspaceCard(model: model, item: item, active: item.contains(model.current?.session.descriptor))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(item.panes.isEmpty)
-                                    .accessibilityIdentifier("overview." + item.workspace.id)
-                                }
-                            }.padding(2)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-                        }
-                        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y <= 0 } action: { _, top in atTop = top }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .frame(maxHeight: contentHeight)
-                        .simultaneousGesture(dismissSwipe(inCards: true))
+                    .scrollBounceBehavior(.basedOnSize)
+                    .background {
+                        Color.clear.contentShape(Rectangle()).onTapGesture { model.navigation.dismissOverview() }
                     }
                 }
-                .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 16)
-                .frame(maxWidth: destinations.isEmpty ? 510 : min(880, max(360, CGFloat(destinations.count) * 292)))
-                .frame(maxHeight: min(geometry.size.height * 0.86, (contentHeight ?? geometry.size.height) + 156))
-                .background(.regularMaterial, in: .rect(cornerRadius: 26))
-                .padding(.horizontal, 12)
-                .accessibilityAction(.escape) { model.overview = false }
-                .accessibilityAddTraits(.isModal)
             }
+            .frame(maxWidth: 1260, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity)
         }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .accessibilityAction(.escape) { model.navigation.dismissOverview() }
+        .accessibilityAddTraits(.isModal)
+        .accessibilityHidden(!model.overview)
     }
 }
 
@@ -137,39 +134,36 @@ private struct WorkspaceCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(sidebarText(item.server.name)).font(.caption).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+            Rectangle().fill(Color.terminalPaper)
+                .aspectRatio(1.12, contentMode: .fit)
+                .overlay {
+                    ZoomAnchor(driver: model.navigation, id: item.id, route: .overview,
+                               preview: SessionPreview(item, model: model))
+                }
+                .clipShape(.rect(cornerRadius: ZoomGeometry.radius))
+                .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+            HStack(spacing: 5) {
                 if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.terminalAccent) }
+                Text(sidebarText(item.workspace.title)).font(.headline)
             }
-            Text(sidebarText(item.workspace.title)).font(.headline)
-            PreviewImage(model: model, preview: SessionPreview(item, model: model))
-                .frame(height: 92)
-                .clipShape(.rect(cornerRadius: 9))
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.navigation.cardFrames[item.id] = $0 }
-                .onDisappear { model.navigation.cardFrames[item.id] = nil }
+            Text(sidebarText(item.server.name)).font(.caption).foregroundStyle(.secondary)
             ForEach(item.workspace.tabs) { tab in
-                VStack(alignment: .leading, spacing: 5) {
-                    let title = sidebarText(tab.title)
-                    Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline.weight(.medium))
+                HStack(spacing: 4) {
                     ForEach(tab.panes) { pane in
-                        HStack(spacing: 4) {
-                            AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
-                            let activity = PaneActivity.classify(pane.state ?? item.workspace.state)
-                            Text(activity == .unknown ? pane.sidebarTitle(tab: pane.agentDescription) : activity.rawValue)
-                                .font(.caption).foregroundStyle(.secondary)
-                            Spacer(minLength: 0)
-                            if activity != .unknown { ActivityMark(activity: activity) }
-                        }
+                        AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
+                    }
+                    let title = sidebarText(tab.title)
+                    Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline)
+                    Spacer(minLength: 0)
+                    ForEach(tab.panes) { pane in
+                        let activity = PaneActivity.classify(pane.state ?? item.workspace.state)
+                        if activity != .unknown { ActivityMark(activity: activity) }
                     }
                 }
             }
         }
         .lineLimit(1)
-        .padding(12).frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
-        .background(Color.terminalPaper, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(active ? Color.terminalAccent : Color.secondary.opacity(0.2),
-                                                            lineWidth: active ? 2 : 1) }
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(active ? .isSelected : [])
     }

@@ -39,24 +39,21 @@ struct SessionPreview {
 
 @MainActor
 final class PreviewCache {
-    private let images = NSCache<NSUUID, UIImage>()
+    private let snapshots = NSCache<NSUUID, UIView>()
 
-    init() { images.totalCostLimit = 24 * 1024 * 1024 }
+    init() { snapshots.totalCostLimit = 48 * 1024 * 1024 }
 
-    func remember(_ tab: OpenTerminal?) {
+    @discardableResult func remember(_ tab: OpenTerminal?) -> UIView? {
         guard let tab, let view = tab.controller?.viewIfLoaded, view.window != nil,
-              view.bounds.width > 1, view.bounds.height > 1 else { return }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = min(1, 720 / max(view.bounds.width, view.bounds.height))
-        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
-            if !view.drawHierarchy(in: view.bounds, afterScreenUpdates: false) {
-                view.layer.render(in: context.cgContext)
-            }
-        }
-        images.setObject(image, forKey: tab.id as NSUUID, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0))
+              view.bounds.width > 1, view.bounds.height > 1,
+              let snapshot = view.snapshotView(afterScreenUpdates: false) else { return nil }
+        let scale = view.traitCollection.displayScale
+        snapshots.setObject(snapshot, forKey: tab.id as NSUUID,
+                            cost: Int(view.bounds.width * view.bounds.height * scale * scale * 4))
+        return snapshot
     }
 
-    func image(_ id: UUID?) -> UIImage? { id.flatMap { images.object(forKey: $0 as NSUUID) } }
+    func snapshot(_ id: UUID?) -> UIView? { id.flatMap { snapshots.object(forKey: $0 as NSUUID) } }
 }
 
 struct PreviewImage: View {
@@ -68,20 +65,26 @@ struct PreviewImage: View {
     var body: some View {
         let theme = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark)
         theme.paper.overlay {
-            if let image = model.previews.image(preview.tab), text.isEmpty {
-                GeometryReader { area in
-                    Image(uiImage: image).resizable().frame(width: area.size.width,
-                        height: area.size.width * image.size.height / max(1, image.size.width))
-                }
-            } else if !text.isEmpty {
+            if !text.isEmpty {
                 GeometryReader { geometry in
                     Text(text).font(.system(size: max(5, geometry.size.width / 64), design: .monospaced))
                         .foregroundStyle(theme.isDark ? Color.white : .black).padding(6)
                 }
-            } else { AgentMark(brand: preview.brand).scaleEffect(1.5) }
+            } else {
+                GeometryReader { geometry in
+                    AgentMark(brand: preview.brand).scaleEffect(1.8)
+                        .position(x: geometry.size.width / 2, y: min(geometry.size.height / 2, geometry.size.width * 0.38))
+                }
+            }
         }.clipped().accessibilityHidden(true)
         .task(id: preview.pane?.id) {
-            guard let item = preview.workspace, let pane = preview.pane,
+            #if DEBUG
+            if model.fake, let session = model.tabs.first(where: { $0.id == preview.tab })?.session.backend as? FakeSession {
+                text = session.history.joined(separator: "\n")
+                return
+            }
+            #endif
+            guard !model.fake, let item = preview.workspace, let pane = preview.pane,
                   let tree = model.workspaces[item.server.id], item.contains(model.current?.session.descriptor) == false,
                   let value = try? await tree.thumbnail(pane), !Task.isCancelled else { return }
             text = value

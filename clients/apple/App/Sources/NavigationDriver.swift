@@ -1,39 +1,91 @@
 import SwiftUI
+import TerminalKit
 import UIKit
 
-/// A window-local overlay. The terminal and its first responder stay in place
-/// until the spring comes to rest. No SwiftUI state changes on touch samples.
+/// One progress value drives the clip, backing scale, shadow and chrome on
+/// every display tick. A touch stops the clock at the last displayed sample.
+struct NavigationSpring {
+    let start: CGFloat
+    let target: CGFloat
+    let velocity: CGFloat
+
+    func value(after t: CGFloat) -> CGFloat {
+        let delta = start - target
+        return target + exp(-16 * t) * (delta * cos(8 * t) + (velocity + 16 * delta) / 8 * sin(8 * t))
+    }
+}
+
 @MainActor
 final class NavigationDriver: NSObject {
     typealias Route = NavigationMotion.Route
+    typealias ID = WorkspaceDestination.ID
     weak var model: AppEnvironment?
     weak var surface: UIView?
-    var cardFrames: [WorkspaceDestination.ID: CGRect] = [:]
+    weak var placeholder: UIView?
+    private weak var grid: UIView?
+    private weak var home: UIView?
+    private weak var destination: UIView?
+    private weak var slot: PreviewSlot?
+    private struct Reference { weak var view: PreviewSlot? }
+    private var cards: [ID: Reference] = [:]
+    private var rows: [ID: Reference] = [:]
     private var overlay: UIView?
+    private let cover = UIView()
     private var page = UIView()
-    private let marker = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    private var crop = PreviewSlot()
+    private var geometry: ZoomGeometry?
+    private var preview: SessionPreview?
     private var route = Route.sessions
     private var motion = NavigationMotion()
     private var neighbors: [Int: SessionPreview] = [:]
-    private var animator: UIViewPropertyAnimator?
+    private var borrowed: [(PreviewSlot, UIView)] = []
+    private var clock: CADisplayLink?
+    private var spring: NavigationSpring?
+    private var since: CFTimeInterval = 0
     private var position: CGFloat = 0
     private var extent: CGFloat = 1
     private var target: CGFloat = 0
     private var caught = false
     private var source: UUID?
     private var reduced = false
-    private var icon: UIView?
+    private var fadeAt: CFTimeInterval?
     private let feedback = UISelectionFeedbackGenerator()
+    private var accessory: UIView? { (model?.current?.controller as? TerminalViewController)?.keyboardAccessory }
 
     func install(on surface: UIView, model: AppEnvironment) {
         guard self.surface !== surface else { return }
         self.surface = surface
         self.model = model
+        recognize(on: surface)
+    }
+
+    func install(layer view: UIView, route: Route) {
+        if route == .overview { grid = view; recognize(on: view, reversing: route) }
+        else { home = view }
+    }
+
+    func sync(_ view: UIView, visible: Bool) {
+        guard destination !== view else { return }
+        view.isHidden = !visible
+        view.alpha = visible ? 1 : 0
+        view.isUserInteractionEnabled = visible
+        view.accessibilityElementsHidden = !visible
+        view.accessibilityElements = visible ? nil : []
+        if view === grid { accessory?.alpha = visible ? 0 : 1 }
+    }
+
+    func register(_ slot: PreviewSlot, id: ID, route: Route) {
+        if route == .home { rows[id] = Reference(view: slot) }
+        else { cards[id] = Reference(view: slot) }
+    }
+
+    private func recognize(on view: UIView, reversing: Route? = nil) {
         let gesture = NavigationGesture(target: self, action: #selector(drag(_:)))
         gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         gesture.driver = self
         gesture.delegate = gesture
-        surface.addGestureRecognizer(gesture)
+        gesture.reversing = reversing
+        view.addGestureRecognizer(gesture)
     }
 
     private func adjacent(_ direction: Int, in model: AppEnvironment) -> SessionPreview? {
@@ -58,120 +110,196 @@ final class NavigationDriver: NSObject {
 
     private func thumbnail(_ preview: SessionPreview, frame: CGRect, caption: Bool) -> UIView {
         guard let model else { return UIView() }
-        let view = UIHostingConfiguration {
-            PreviewImage(model: model, preview: preview)
-                .overlay(alignment: .top) {
-                    if caption {
-                        HStack {
-                            AgentMark(brand: preview.brand)
-                            Text(preview.title).font(.headline).lineLimit(1)
-                        }.padding(.horizontal, 16).padding(.vertical, 10)
-                            .background(.regularMaterial, in: Capsule()).padding(12)
-                    }
+        let view = PreviewSlot(frame: frame)
+        let card = preview.workspace.flatMap { cards[$0.id]?.view }
+        // Reuse an already measured card. A two-workspace loop can put the
+        // same neighbor on both sides, so borrow a view only once.
+        let saved = model.previews.snapshot(preview.tab) ?? card?.content
+        if let saved, saved.superview == nil || saved.superview === card {
+            if let card, saved.superview === card { borrowed.append((card, saved)) }
+            view.mount(saved)
+        } else {
+            let image = UIHostingConfiguration {
+                PreviewImage(model: model, preview: preview)
+            }.margins(.all, 0).makeContentView()
+            image.frame = view.bounds
+            view.mount(image)
+        }
+        if caption {
+            let label = UIHostingConfiguration {
+                Color.clear.overlay(alignment: .top) {
+                    HStack {
+                        AgentMark(brand: preview.brand)
+                        Text(preview.title).font(.headline).lineLimit(1)
+                    }.padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule()).padding(12)
                 }
-        }.margins(.all, 0).makeContentView()
-        view.frame = frame
-        view.clipsToBounds = true
+            }.margins(.all, 0).makeContentView()
+            label.frame = view.bounds
+            view.addSubview(label)
+        }
         view.layer.cornerRadius = caption ? 18 : 0
         return view
     }
 
     func showOverview() {
-        guard overlay == nil else { return }
-        begin(.overview)
-        guard overlay != nil else { model?.overview = true; return }
-        settle(to: 1, velocity: 0)
+        guard let model, overlay == nil else { return }
+        if model.showTerminal && begin(.overview) { settle(to: 1, velocity: 0) }
+        else { model.overview = true }
     }
 
-    private func begin(_ value: Route) {
-        guard let model, let surface, let window = surface.window, model.panel == nil,
-              !model.overview, let tab = model.current, surface.bounds.width > 0 else { return }
-        source = tab.id
-        model.switching = true
-        route = value
-        reduced = UIAccessibility.isReduceMotionEnabled
-        let frame = surface.convert(surface.bounds, to: window)
-        let stage = UIView(frame: frame)
-        stage.isUserInteractionEnabled = false
+    func dismissOverview() {
+        guard let model else { return }
+        if overlay != nil {
+            if route == .overview && fadeAt == nil { settle(to: 0, velocity: 0) }
+        } else if model.showTerminal && begin(.overview, closing: true) {
+            settle(to: 0, velocity: 0)
+        } else { model.overview = false }
+    }
+
+    func showHome() {
+        guard let model, overlay == nil else { return }
+        if model.showTerminal && begin(.home) { settle(to: 1, velocity: 0) }
+        else { model.showTerminal = false }
+    }
+
+    func zoom(_ item: WorkspaceDestination) {
+        guard let model, overlay == nil else { return }
+        let selection = SessionPreview(item, model: model)
+        if begin(model.overview ? .overview : .home, closing: true, selection: selection) {
+            settle(to: 0, velocity: 0)
+        } else { selection.enter(model) }
+    }
+
+    /// Reading an anchor never creates, selects, presents or sizes a session.
+    @discardableResult
+    private func begin(_ value: Route, closing: Bool = false, selection: SessionPreview? = nil) -> Bool {
+        guard let model, overlay == nil, model.panel == nil, model.credentials.requests.isEmpty,
+              let pane = model.showTerminal ? surface : placeholder,
+              let window = pane.window, !pane.bounds.isEmpty else { return false }
+        let frame = pane.convert(pane.bounds, to: window)
+        let stage = UIView(frame: value == .sessions ? frame : window.bounds)
         stage.accessibilityElementsHidden = true
-        stage.clipsToBounds = value == .sessions
-        stage.backgroundColor = value == .overview ? .clear : .secondarySystemBackground
-        overlay = stage
-        page = UIView(frame: stage.bounds)
-        page.layer.shadowColor = UIColor.black.cgColor
-        page.layer.shadowPath = UIBezierPath(roundedRect: stage.bounds, cornerRadius: 24).cgPath
-        page.layer.shadowRadius = 20
-        page.layer.shadowOffset = CGSize(width: 0, height: 8)
-        let snapshot = surface.snapshotView(afterScreenUpdates: false) ?? UIView(frame: stage.bounds)
-        snapshot.frame = stage.bounds
-        snapshot.clipsToBounds = true
-        snapshot.layer.cornerCurve = .continuous
-        page.addSubview(snapshot)
-        stage.addSubview(page)
-        marker.alpha = 0.001
-        stage.addSubview(marker)
-        window.addSubview(stage)
-        motion = NavigationMotion(minimum: 0)
-        feedback.prepare()
-        switch value {
-        case .sessions:
+        stage.clipsToBounds = true
+        source = model.selected
+        route = value
+        preview = selection
+        reduced = UIAccessibility.isReduceMotionEnabled
+        motion = NavigationMotion(start: closing ? 1 : 0, origin: closing ? 1 : 0, minimum: 0)
+        page = UIView()
+        crop = PreviewSlot()
+        if value == .sessions {
+            stage.backgroundColor = .secondarySystemBackground
+            page.frame = stage.bounds
+            let snapshot = model.previews.remember(model.current) ?? UIView()
+            snapshot.frame = stage.bounds
+            snapshot.clipsToBounds = true
+            page.addSubview(snapshot)
             extent = frame.width + 12
             for sign in [-1, 1] {
                 guard let preview = adjacent(sign, in: model) else { continue }
                 neighbors[sign] = preview
-                let slot = stage.bounds.offsetBy(dx: -CGFloat(sign) * extent, dy: 0)
-                page.addSubview(thumbnail(preview, frame: slot, caption: true))
+                let rect = stage.bounds.offsetBy(dx: -CGFloat(sign) * extent, dy: 0)
+                page.addSubview(thumbnail(preview, frame: rect, caption: true))
             }
             motion.minimum = neighbors[-1] == nil ? 0 : -1
             motion.maximum = neighbors[1] == nil ? 0 : 1
-        case .overview:
-            extent = min(350, max(110, frame.height * 0.42))
-            model.previews.remember(tab)
-            model.overview = true
-        case .home:
-            extent = min(105, frame.width * 0.21)
-            let symbol = UIImageView(image: UIImage(systemName: "house.fill"))
-            symbol.tintColor = UIColor(Color.terminalAccent)
-            symbol.contentMode = .scaleAspectFit
-            symbol.frame = CGRect(x: frame.width / 2 - 26, y: frame.height / 2 - 26, width: 52, height: 52)
-            stage.insertSubview(symbol, belowSubview: page)
-            icon = symbol
+        } else {
+            destination = value == .overview ? grid : home
+            let id = selection?.workspace?.id ?? model.destination(for: model.current)?.id
+            let anchor = id.flatMap { value == .overview ? cards[$0]?.view : rows[$0]?.view }
+            slot = id.flatMap { cards[$0]?.view }
+            let rect = anchor.map { $0.convert($0.bounds, to: window) }
+            let center = CGRect(x: window.bounds.midX - 18, y: window.bounds.midY - 18, width: 36, height: 36)
+            let end = rect.flatMap { window.bounds.intersects($0) ? $0 : nil } ?? center
+            geometry = ZoomGeometry(pane: frame, card: end)
+            extent = value == .overview ? min(350, max(110, frame.height * 0.42)) : min(95, frame.width * 0.19)
+            let image: UIView
+            if closing {
+                image = slot?.content ?? model.previews.snapshot(selection?.tab ?? source)
+                    ?? selection.map { thumbnail($0, frame: pane.bounds, caption: false) }
+                    ?? pane.snapshotView(afterScreenUpdates: false) ?? UIView(frame: pane.bounds)
+            } else {
+                image = model.previews.remember(model.current) ?? UIView(frame: pane.bounds)
+            }
+            // The moving snapshot is the card face. Leaving a second image
+            // underneath produces doubled text before the two frames meet.
+            let still = reduced && closing && value == .overview ? slot?.snapshotView(afterScreenUpdates: false) : nil
+            if value == .overview { slot?.content?.removeFromSuperview() }
+            crop.mount(image)
+            if let still { slot?.mount(still) }
+            if reduced && !closing && value == .overview, let copy = pane.snapshotView(afterScreenUpdates: false) {
+                slot?.mount(copy)
+            }
+            page.layer.shadowColor = UIColor.black.cgColor
+            page.addSubview(crop)
+            if model.showTerminal {
+                cover.frame = pane.bounds
+                cover.backgroundColor = model.current?.controller?.view.backgroundColor ?? .systemBackground
+                cover.isUserInteractionEnabled = false
+                pane.addSubview(cover)
+            }
+            destination?.isHidden = false
+            destination?.isUserInteractionEnabled = false
         }
-        draw(0)
+        stage.addSubview(page)
+        recognize(on: stage, reversing: value)
+        window.addSubview(stage)
+        overlay = stage
+        model.switching = true
+        feedback.prepare()
+        draw(motion.start)
+        return true
     }
 
     private func draw(_ progress: CGFloat) {
-        guard let overlay else { return }
         position = progress
-        marker.transform = CGAffineTransform(translationX: progress * 100, y: 0)
         if route == .sessions {
             page.transform = CGAffineTransform(translationX: progress * extent, y: 0)
             page.subviews.first?.layer.cornerRadius = min(1, abs(progress) * 5) * 16
             return
         }
+        guard let geometry else { return }
         let p = min(1, max(0, progress))
-        let card = model.flatMap { $0.destination(for: $0.current) }.flatMap { cardFrames[$0.id] }
-        let end = route == .home ? 0.07 : min(0.58, (card?.width ?? overlay.bounds.width * 0.36) / overlay.bounds.width)
-        let scale = 1 - (1 - end) * progress
-        let dx = route == .overview ? (card?.midX ?? overlay.frame.midX) - overlay.frame.midX : 0
-        let dy = route == .overview ? (card?.midY ?? overlay.frame.midY) - overlay.frame.midY : 0
-        if !reduced {
-            page.transform = CGAffineTransform(translationX: dx * progress, y: dy * progress).scaledBy(x: scale, y: scale)
-            page.subviews.first?.layer.cornerRadius = min(60, p * 70)
-            page.layer.shadowOpacity = Float(p * 0.32)
-        }
-        page.alpha = reduced ? 1 - p : min(1, (1 - p) * 4)
-        icon?.alpha = p
+        let scale = reduced ? 1 : 0.93 + 0.07 * p
+        // Clear the old toolbar before bringing the new title into focus.
+        destination?.alpha = reduced ? p : min(1, p * 3.5)
+        destination?.subviews.first?.transform = CGAffineTransform(scaleX: scale, y: scale)
+        destination?.subviews.first?.alpha = reduced ? 1 : max(0, (p - 0.12) / 0.88)
+        accessory?.alpha = 1 - p
+        page.frame = geometry.frame(at: reduced ? 0 : progress)
+        crop.frame = page.bounds
+        crop.layer.cornerRadius = reduced ? 0 : p * ZoomGeometry.radius
+        crop.layoutIfNeeded()
+        page.layer.shadowPath = UIBezierPath(roundedRect: page.bounds, cornerRadius: crop.layer.cornerRadius).cgPath
+        page.layer.shadowOffset = CGSize(width: 0, height: 3 * p)
+        page.layer.shadowRadius = 6 + 14 * sin(.pi * p)
+        page.layer.shadowOpacity = reduced ? 0 : Float(0.30 * sin(.pi * p))
+        page.alpha = reduced ? 1 - p : (route == .home || slot == nil ? min(1, (1 - p) * 5) : 1)
     }
 
+    #if DEBUG
+    // Advance real geometry without racing the display clock in XCUITest.
+    private var step = 0
+    func advanceFrame() {
+        guard model?.fake == true else { return }
+        let index = step % 6
+        if index == 0 {
+            guard begin(step == 0 ? .overview : .home) else { return }
+            overlay?.isUserInteractionEnabled = false
+        }
+        if index == 5 { target = 1; complete() }
+        else { draw(CGFloat(index) / 4) }
+        step += 1
+    }
+    #endif
+
     func catchAnimation() {
-        guard let animator, animator.isRunning else { return }
-        animator.pauseAnimation()
-        let sample = marker.layer.presentation()?.affineTransform().tx
-        animator.stopAnimation(true)
-        self.animator = nil
-        motion.start = (sample ?? position * 100) / 100
-        draw(motion.start)
+        if fadeAt != nil { clear(); return }
+        guard let clock else { return }
+        clock.invalidate()
+        self.clock = nil
+        motion.start = position
         caught = true
     }
 
@@ -184,10 +312,13 @@ final class NavigationDriver: NSObject {
     @objc private func drag(_ gesture: NavigationGesture) {
         if gesture.state == .began, let value = gesture.route {
             if caught && route != value { abort() }
-            if overlay == nil { begin(value) }
+            if overlay == nil {
+                if gesture.reversing != nil && value != .overview { return }
+                begin(value, closing: model?.overview == true)
+            }
             caught = false
         }
-        guard overlay != nil, animator == nil else { return }
+        guard overlay != nil, clock == nil else { return }
         let progress = motion.progress(gesture.distance, extent: extent)
         let velocity = gesture.speed / extent
         switch gesture.state {
@@ -200,71 +331,87 @@ final class NavigationDriver: NSObject {
     }
 
     private func settle(to result: CGFloat, velocity: CGFloat) {
+        clock?.invalidate()
         target = result
-        let remaining = result - position
-        let speed = abs(remaining) > 0.01 ? max(-6, min(6, velocity / remaining)) : 0
-        let spring = UISpringTimingParameters(dampingRatio: 0.89, initialVelocity: CGVector(dx: speed, dy: speed))
-        let animator = reduced ? UIViewPropertyAnimator(duration: 0.14, curve: .easeOut)
-            : UIViewPropertyAnimator(duration: 0.46, timingParameters: spring)
-        animator.addAnimations { [weak self] in self?.draw(result) }
-        animator.addCompletion { [weak self] _ in self?.complete(result) }
-        self.animator = animator
-        animator.startAnimation()
+        since = CACurrentMediaTime()
+        spring = NavigationSpring(start: position, target: result, velocity: max(-5, min(5, velocity)))
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        clock = link
+        link.add(to: .main, forMode: .common)
     }
 
-    private func complete(_ result: CGFloat) {
-        guard let model, model.selected == source, model.panel == nil else { abort(); return }
-        if result != 0 { feedback.selectionChanged() }
-        let next = neighbors[Int(result)]
-        let stage = overlay
+    @objc private func tick(_ link: CADisplayLink) {
+        let now = link.targetTimestamp
+        if let fadeAt {
+            // Keep the final snapshot until the committed renderer has its own
+            // base. A stalled connection must still reveal its status and retry UI.
+            let ready = model?.current?.binding?.hasRepaint ?? true
+            if !ready && now - since < 1 { self.fadeAt = now + 0.035; return }
+            let alpha = 1 - max(0, now - fadeAt) / 0.13
+            overlay?.alpha = alpha
+            if alpha <= 0 { clear() }
+            return
+        }
+        guard let spring, model?.selected == source, model?.panel == nil else { abort(); return }
+        let elapsed = max(0, now - since)
+        let duration = reduced ? 0.16 : 0.42
+        if elapsed >= duration {
+            draw(target)
+            complete()
+        } else {
+            draw(reduced ? spring.start + (target - spring.start) * elapsed / duration : spring.value(after: elapsed))
+        }
+    }
+
+    private func complete() {
+        guard let model else { clear(); return }
+        if target != motion.origin { feedback.selectionChanged() }
+        let entry = route == .sessions ? neighbors[Int(target)] : (target == 0 ? preview : nil)
+        if route == .overview { model.overview = target == 1 }
+        if route == .home && target == 1 { model.showTerminal = false }
+        if let entry {
+            let change = entry.tab != source || !model.showTerminal
+            entry.enter(model)
+            if change && model.showTerminal {
+                since = CACurrentMediaTime()
+                fadeAt = since + 0.035
+                overlay?.isUserInteractionEnabled = false
+                cover.removeFromSuperview()
+                return
+            }
+        }
         clear()
-        switch route {
-        case .sessions: next?.enter(model)
-        case .overview: model.overview = result != 0
-        case .home: if result != 0 { model.perform("home") }
-        }
-        if result == 0 { stage?.removeFromSuperview() }
-        else {
-            UIView.animate(withDuration: 0.14, delay: 0.06, options: [.allowUserInteraction]) {
-                stage?.alpha = 0
-            } completion: { _ in stage?.removeFromSuperview() }
-        }
     }
 
     func abort() {
-        guard let overlay else { return }
-        animator?.stopAnimation(true)
-        overlay.removeFromSuperview()
-        if route == .overview { model?.overview = false }
+        guard overlay != nil else { return }
         clear()
     }
 
     private func clear() {
+        clock?.invalidate()
+        clock = nil
+        fadeAt = nil
+        spring = nil
+        if let image = crop.content, let slot { slot.mount(image) }
+        cover.removeFromSuperview()
+        overlay?.removeFromSuperview()
+        destination?.subviews.first?.transform = .identity
+        destination?.subviews.first?.alpha = 1
+        destination = nil
+        if let grid { sync(grid, visible: model?.overview == true) }
+        if let home { sync(home, visible: model?.showTerminal == false) }
         model?.switching = false
+        for (card, image) in borrowed { card.mount(image) }
+        borrowed.removeAll()
         neighbors.removeAll()
         page = UIView()
-        animator = nil
-        icon = nil
+        crop = PreviewSlot()
+        slot = nil
+        preview = nil
+        geometry = nil
         overlay = nil
         caught = false
-    }
-
-    func zoom(_ item: WorkspaceDestination) {
-        guard let model else { return }
-        let preview = SessionPreview(item, model: model)
-        if !UIAccessibility.isReduceMotionEnabled, let surface, let window = surface.window, let frame = cardFrames[item.id] {
-            let end = surface.convert(surface.bounds, to: window)
-            let ghost = thumbnail(preview, frame: end, caption: false)
-            ghost.isUserInteractionEnabled = false
-            ghost.accessibilityElementsHidden = true
-            ghost.transform = CGAffineTransform(translationX: frame.midX - end.midX, y: frame.midY - end.midY)
-                .scaledBy(x: frame.width / end.width, y: frame.height / end.height)
-            window.addSubview(ghost)
-            UIView.animate(springDuration: 0.4, bounce: 0.08) { ghost.transform = .identity } completion: { _ in
-                UIView.animate(withDuration: 0.12) { ghost.alpha = 0 } completion: { _ in ghost.removeFromSuperview() }
-            }
-        }
-        feedback.selectionChanged()
-        preview.enter(model)
     }
 }

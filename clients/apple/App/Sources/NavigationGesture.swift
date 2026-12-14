@@ -45,7 +45,11 @@ struct NavigationMotion {
     var maximum: CGFloat = 1
 
     func progress(_ distance: CGFloat, extent: CGFloat) -> CGFloat {
-        let value = start + distance / max(1, extent)
+        // Invert the rubber band before adding a new drag to a caught
+        // overshoot. A zero-distance catch must leave the page exactly still.
+        let bound = min(maximum, max(minimum, start))
+        let overshoot = start - bound
+        let value = bound + overshoot / max(0.01, 0.4 - 3 * abs(overshoot)) + distance / max(1, extent)
         let edge = min(maximum, max(minimum, value))
         let extra = value - edge
         return edge + extra * 0.4 / (1 + 3 * abs(extra))
@@ -68,6 +72,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
     private var intent = NavigationMotion.Intent()
     var reversing: NavigationMotion.Route?
     private var contacts = Set<UITouch>()
+    private var scrollingGrid = false
     private var origin = CGPoint.zero
     private var radius: CGFloat = 0
     private var timestamp: TimeInterval = 0
@@ -94,6 +99,16 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
             for touch in touches { ignore(touch, for: event) }
             return
         }
+        if contacts.isEmpty && reversing == .overview {
+            var ancestor = touches.first?.view
+            while let current = ancestor, current !== view {
+                if let scroll = current as? UIScrollView {
+                    scrollingGrid = scroll.contentOffset.y > -scroll.adjustedContentInset.top + 1
+                    break
+                }
+                ancestor = current.superview
+            }
+        }
         contacts.formUnion(touches)
         guard contacts.count <= 4 else { state = .failed; return }
         (origin, radius) = sample
@@ -119,7 +134,12 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
                                contraction: contraction, reversing: reversing) {
             case .pending: return
             case .yield: state = .failed; return
-            case .route(let value): route = value
+            case .route(let value):
+                if reversing == .overview && (value != .overview || (scrollingGrid && count == 1)) {
+                    state = .failed
+                    return
+                }
+                route = value
             }
         }
         let next: CGFloat = switch route {
@@ -148,6 +168,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
         driver?.resumeIfUnclaimed()
         intent = .init()
         contacts.removeAll()
+        scrollingGrid = false
         route = nil
         distance = 0
         speed = 0

@@ -20,7 +20,7 @@ struct TerminalDetail: View {
         let windowScheme = scheme
         let paper = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark).paper
         Group {
-            if let current = model.current {
+            if model.showTerminal, let current = model.current {
                 VStack(spacing: 0) {
                     if !compact { strip }
                     TerminalPage(tab: current, model: model, scheme: windowScheme)
@@ -39,6 +39,14 @@ struct TerminalDetail: View {
                     keyboardVisible = false
                 }
                 .toolbar {
+                    if compact {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Connections", systemImage: "chevron.backward") { model.perform("home") }
+                        }
+                        if current.session.backend is ThyraSession {
+                            ToolbarItem(placement: .topBarLeading) { VoiceToolbarButton(tab: current).id(current.id) }
+                        }
+                    }
                     ToolbarItem(placement: .principal) {
                         VStack(spacing: 0) {
                             if compact {
@@ -59,10 +67,10 @@ struct TerminalDetail: View {
                             }
                             .font(.caption).foregroundStyle(.secondary)
                         }
-                        .lineLimit(1)
+                        .lineLimit(1).minimumScaleFactor(0.75)
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        if current.session.backend is ThyraSession {
+                        if !compact && current.session.backend is ThyraSession {
                             VoiceToolbarButton(tab: current).id(current.id)
                         }
                         if current.session.descriptor.kind == .thyra {
@@ -101,14 +109,13 @@ struct TerminalDetail: View {
                     }
                 }
             } else {
-                ContentUnavailableView {
-                    Label("Open a terminal", systemImage: "apple.terminal")
-                } description: {
-                    Text("Choose a pane, an SSH host, or a local shell.")
-                } actions: {
-                    Button("New Session", systemImage: "plus") { model.panel = .picker }.buttonStyle(.glassProminent)
+                VStack(spacing: 0) {
+                    if !compact { Color.clear.frame(height: 34) }
+                    PanePlaceholder(driver: model.navigation)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.terminalPaper)
+                .background(paper)
+                .navigationTitle("Terminal")
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
     }
@@ -225,6 +232,13 @@ private struct TerminalPage: View {
     }
 }
 
+/// Measure the eventual terminal inset without ever mounting a session.
+private struct PanePlaceholder: UIViewRepresentable {
+    let driver: NavigationDriver
+    func makeUIView(context: Context) -> UIView { UIView() }
+    func updateUIView(_ view: UIView, context: Context) { driver.placeholder = view }
+}
+
 private struct PersistentSurface: UIViewControllerRepresentable {
     let tab: OpenTerminal
     let model: AppEnvironment
@@ -315,7 +329,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
         controller.inputSuspended = inputSuspended
-        controller.onCancelSuspension = { [weak model] in model?.overview = false }
+        controller.onCancelSuspension = { [weak model] in model?.navigation.dismissOverview() }
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
@@ -389,17 +403,27 @@ private final class ShortcutHost: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        let back = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(goBack(_:)))
+        back.edges = .left
+        back.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(back)
         func swipe(_ direction: UISwipeGestureRecognizer.Direction, touches: Int, action: Selector) {
             let gesture = UISwipeGestureRecognizer(target: self, action: action)
             gesture.direction = direction
             gesture.numberOfTouchesRequired = touches
             gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            if direction == .right { gesture.require(toFail: back) }
             view.addGestureRecognizer(gesture)
         }
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
             swipe(direction, touches: 1, action: #selector(switchTab(_:)))
-
         }
+    }
+
+    @objc private func goBack(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        guard compact, gesture.state == .ended,
+              gesture.translation(in: view).x + gesture.velocity(in: view).x * 0.15 > 80 else { return }
+        windowModel?.perform("home")
     }
 
     @objc private func switchTab(_ swipe: UISwipeGestureRecognizer) {

@@ -22,6 +22,7 @@ final class WindowGridTests: XCTestCase {
         let workspace = try XCTUnwrap(tree.workspaces.first { $0.title == name })
         let pane = try XCTUnwrap(workspace.tabs.first?.panes.first)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        XCTAssertEqual(scene.editingInteractionConfiguration, .none)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: NavigationStack {
             TerminalDetail(model: model, compact: false)
@@ -93,6 +94,25 @@ final class WindowGridTests: XCTestCase {
             try await tree.createTab(workspaceID: workspace.id)
             let other = try XCTUnwrap(tree.workspaces.first { $0.id == workspace.id }?.tabs.last?.panes.first)
             XCTAssertNotEqual(other.id, pane.id)
+            // A glance, including a cancelled card expansion, cannot borrow
+            // the real grid, start a viewer or take the neighboring pane.
+            let subset = ThyraWorkspaceModel.Workspace(id: workspace.id, title: name, tabs: [
+                .init(id: "preview", title: other.title, panes: [other])
+            ])
+            let destination = WorkspaceDestination(server: server, workspace: subset)
+            let before = model.tabs.map(\.id)
+            _ = try await tree.thumbnail(other)
+            model.overview = true
+            model.navigation.zoom(destination)
+            XCTAssertTrue(model.switching)
+            model.navigation.abort()
+            model.overview = false
+            XCTAssertEqual(model.tabs.map(\.id), before)
+            XCTAssertTrue(model.current === tab)
+            XCTAssertTrue(tab.controller === screen)
+            let presence = try await connection.call(.collaborationList, ThyraRPC.CollaborationListParams(),
+                as: ThyraRPC.CollaborationListResult.self, in: connection.context())
+            XCTAssertFalse((presence.snapshot.display_owners ?? []).contains { $0.pane_id == other.paneID })
             model.showPane(other, on: server)
             let transient = try XCTUnwrap(model.current)
             let start = ContinuousClock.now

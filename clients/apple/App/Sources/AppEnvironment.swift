@@ -305,13 +305,16 @@ final class AppEnvironment {
     }
 
     let previews = PreviewCache()
-    let navigation = NavigationDriver()
+    @ObservationIgnored lazy var navigation: NavigationDriver = {
+        let driver = NavigationDriver()
+        driver.model = self
+        return driver
+    }()
     var tabs: [OpenTerminal] = []
     var selected: UUID?
     var overview = false
     var switching = false
     var showTerminal = false
-    var home = false
     var panel: Panel?
     var error: String?
     var active = false
@@ -392,10 +395,9 @@ final class AppEnvironment {
                 if prepare { await tab.session.prepareViewer() }
             }
         }
-        if selected != id { previews.remember(current) }
-        if selected == id { current?.focusPane() }
+        if selected != id && !switching { previews.remember(current) }
+        if selected == id && showTerminal { current?.focusPane() }
         else { Logger.log("tab.select", session: tab.session.id) }
-        home = false
         overview = false
         tab.lastSelected = .now
         selected = id
@@ -406,7 +408,8 @@ final class AppEnvironment {
         let old = tabs.remove(at: i)
         if selected == id {
             if tabs.isEmpty { selected = nil }
-            else { select(tabs[min(i, tabs.count - 1)].id) }
+            else if showTerminal { select(tabs[min(i, tabs.count - 1)].id) }
+            else { selected = tabs[min(i, tabs.count - 1)].id }
         }
         if tabs.isEmpty { showTerminal = false }
         return old
@@ -431,8 +434,7 @@ final class AppEnvironment {
     func perform(_ command: String) {
         if command == "overview" {
             if overview {
-                navigation.abort()
-                overview = false
+                navigation.dismissOverview()
             } else { navigation.showOverview() }
             return
         }
@@ -445,8 +447,7 @@ final class AppEnvironment {
             }
         case "inspector": inspect()
         case "home":
-            home = true
-            showTerminal = false
+            navigation.showHome()
         case "new": panel = .picker
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()

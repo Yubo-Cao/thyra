@@ -1,0 +1,121 @@
+import SwiftUI
+
+final class TerminalScene: UIWindowScene {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+}
+
+/// Keep both destinations measured in their real window, including safe areas,
+/// split columns and scroll offsets. Only UIKit properties change during tracking.
+struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
+    let driver: NavigationDriver
+    let route: NavigationMotion.Route
+    let visible: Bool
+    @ViewBuilder let content: () -> Content
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let host = NavigationHost(rootView: content().tint(.terminalAccent))
+        host.view.backgroundColor = .systemBackground
+        let container = NavigationContainer()
+        container.view.backgroundColor = route == .overview ? .systemGroupedBackground : .systemBackground
+        container.addChild(host)
+        host.view.frame = container.view.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.view.addSubview(host.view)
+        host.didMove(toParent: container)
+        driver.install(layer: container.view, route: route)
+        return container
+    }
+
+    func updateUIViewController(_ host: UIViewController, context: Context) {
+        driver.sync(host.view, visible: visible)
+    }
+}
+
+private final class NavigationContainer: UIViewController {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+}
+
+private final class NavigationHost<Content: View>: UIHostingController<Content> {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+}
+
+struct ZoomGeometry {
+    static let radius: CGFloat = 10
+    let pane: CGRect
+    let card: CGRect
+
+    func frame(at progress: CGFloat) -> CGRect {
+        if progress == 0 { return pane }
+        if progress == 1 { return card }
+        // Past the card, resist further movement without inverting a tiny row.
+        let p = min(1, max(0, progress))
+        let extra = progress - p
+        let width = (pane.width + (card.width - pane.width) * p) * (1 - extra)
+        let height = (pane.height + (card.height - pane.height) * p) * (1 - extra)
+        return CGRect(x: pane.midX + (card.midX - pane.midX) * p - width / 2,
+                      y: pane.midY + (card.midY - pane.midY) * p - height / 2 - extra * 80,
+                      width: width, height: height)
+    }
+
+    static func fill(_ size: CGSize, in bounds: CGRect) -> CGRect {
+        let scale = max(bounds.width / max(1, size.width), bounds.height / max(1, size.height))
+        let width = size.width * scale
+        return CGRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: size.height * scale)
+    }
+}
+
+/// The same composited view moves between its measured slot and the window.
+/// Keep the backing view at native size. Changing its bounds would reflow text.
+final class PreviewSlot: UIView {
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+    var terminal: String?
+    var content: UIView? { subviews.first }
+
+    func mount(_ view: UIView) {
+        if content !== view {
+            content?.removeFromSuperview()
+            addSubview(view)
+        }
+        clipsToBounds = true
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = ZoomGeometry.radius
+        isUserInteractionEnabled = false
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let content else { return }
+        let rect = ZoomGeometry.fill(content.bounds.size, in: bounds)
+        let scale = rect.width / max(1, content.bounds.width)
+        content.transform = CGAffineTransform(scaleX: scale, y: scale)
+        content.center = CGPoint(x: rect.midX, y: rect.midY)
+    }
+}
+
+struct ZoomAnchor: UIViewRepresentable {
+    let driver: NavigationDriver
+    let id: WorkspaceDestination.ID
+    let route: NavigationMotion.Route
+    var preview: SessionPreview?
+
+    func makeUIView(context: Context) -> PreviewSlot { PreviewSlot() }
+
+    func updateUIView(_ slot: PreviewSlot, context: Context) {
+        driver.register(slot, id: id, route: route)
+        guard let preview, let model = driver.model, !model.switching else { return }
+        if let saved = model.previews.snapshot(preview.tab) {
+            slot.terminal = preview.pane?.id
+            if slot.content !== saved { slot.mount(saved) }
+            return
+        }
+        guard slot.terminal != preview.pane?.id || slot.content == nil else { return }
+        slot.terminal = preview.pane?.id
+        let image = UIHostingConfiguration {
+            PreviewImage(model: model, preview: preview)
+        }.margins(.all, 0).makeContentView()
+        let size = driver.surface?.bounds.size ?? CGSize(width: 390, height: 700)
+        image.bounds.size = size.width > 0 && size.height > 0 ? size : CGSize(width: 390, height: 700)
+        slot.mount(image)
+    }
+}

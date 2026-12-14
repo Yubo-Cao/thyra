@@ -1,3 +1,4 @@
+import UIKit
 import Testing
 @testable import Thyra
 
@@ -55,4 +56,31 @@ import Testing
     #expect(motion.destination(at: 0.1, velocity: -5, cancelled: true) == 1)
     #expect(motion.destination(at: 0.7, velocity: -2, cancelled: false) == 0)
     #expect(motion.destination(at: 0.7, velocity: 0, cancelled: false) == 1)
+}
+
+@Test func zoomMapsTheWholePaneAndClipsCenteredAtTheTop() {
+    let pane = CGRect(x: 330, y: 98, width: 800, height: 1100)
+    let card = CGRect(x: 20, y: 152, width: 240, height: 190)
+    let zoom = ZoomGeometry(pane: pane, card: card)
+    #expect(zoom.frame(at: 0) == pane)
+    #expect(zoom.frame(at: 1) == card)
+    #expect(zoom.frame(at: 0.5) == CGRect(x: 175, y: 125, width: 520, height: 645))
+    #expect(ZoomGeometry.fill(pane.size, in: pane) == pane)
+    #expect(ZoomGeometry.fill(pane.size, in: card) == CGRect(x: 20, y: 152, width: 240, height: 330))
+    let landscape = ZoomGeometry.fill(CGSize(width: 1200, height: 600), in: card)
+    #expect(landscape.minY == card.minY && landscape.midX == card.midX && landscape.height == card.height)
+    let extra = zoom.frame(at: 1.12)
+    #expect(extra.width > 0 && extra.width < card.width && extra.midY < card.midY)
+}
+
+@Test func interruptedSpringCatchesTheDisplayedFrame() {
+    let first = NavigationSpring(start: 0.21, target: 1, velocity: 1.5)
+    let value = first.value(after: 0.06)
+    let caught = NavigationMotion(start: value, minimum: 0)
+    let reversed = NavigationSpring(start: caught.progress(0, extent: 200), target: 0, velocity: -1)
+    #expect(value > 0.21 && value < 1)
+    #expect(abs(reversed.value(after: 0) - value) < 0.00001)
+    #expect(abs(reversed.value(after: 0.42)) < 0.003)
+    let overshoot = NavigationMotion(start: 1.07, minimum: 0)
+    #expect(abs(overshoot.progress(0, extent: 200) - 1.07) < 0.00001)
 }
