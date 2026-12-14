@@ -53,11 +53,19 @@ struct Sidebar: View {
                 switch section {
                 case .workspaces:
                     if !index.groups.isEmpty {
-                        HStack {
-                            Text("Workspaces").font(.title3.bold())
-                            Spacer()
-                            QuickStart(model: model)
-                        }.listRowSeparator(.hidden)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                Text("Workspaces").font(.title3.bold())
+                                Spacer(minLength: 0)
+                                QuickStart(model: model)
+                            }
+                            VStack(alignment: .leading) {
+                                Text("Workspaces").font(.title3.bold())
+                                QuickStart(model: model)
+                            }
+                        }
+                        .listRowInsets(.horizontal, 12)
+                        .listRowSeparator(.hidden)
                     } else {
                         Button("Add Thyra Server", systemImage: "server.rack") {
                             model.panel = .server(.init(name: "", origin: URL(string: "https://localhost")!))

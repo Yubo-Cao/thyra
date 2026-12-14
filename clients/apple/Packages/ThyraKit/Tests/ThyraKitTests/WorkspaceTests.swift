@@ -212,3 +212,61 @@ extension WorkspaceTests {
         #expect(!WorkspaceFiles.absolute("folder/src"))
     }
 }
+
+extension WorkspaceTests {
+    @Test @MainActor func cursorLaunchSendsTerminalViewAndReturnsCreatedPane() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1:\(port)")!))
+        let model = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        defer { model.disconnect() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let peer = try await server.accept()
+                defer { peer.close() }
+                try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
+                    default_connection_id: "local", capabilities: .init()))
+                var launched = false
+                while !Task.isCancelled {
+                    let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+                    switch ThyraRPC.Method(rawValue: rpc.method) {
+                    case .launcherLaunch:
+                        #expect(rpc.params?["agent"] == .string("cursor"))
+                        #expect(rpc.params?["view"] == .string("terminal"))
+                        launched = true
+                        try await peer.reply(rpc, result: ThyraRPC.LauncherLaunchResult(pane_id: "p"))
+                    case .workspaceList:
+                        try await peer.reply(rpc, result: ThyraRPC.WorkspaceListResult(workspaces: launched ? [
+                            .init(workspace_id: "w", number: 1, label: "Work", focused: true, pane_count: 1, tab_count: 1,
+                                  agent_status: "idle")
+                        ] : []))
+                    case .tabList:
+                        try await peer.reply(rpc, result: ThyraRPC.TabListResult(tabs: launched ? [
+                            .init(tab_id: "tab", workspace_id: "w", number: 1, label: "Cursor", focused: true,
+                                  pane_count: 1, agent_status: "idle")
+                        ] : []))
+                    case .paneList:
+                        try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: launched ? [
+                            .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab",
+                                  focused: true, agent_status: "idle", revision: 1)
+                        ] : []))
+                    case .agentList: try await peer.reply(rpc, result: ThyraRPC.AgentListResult(agents: []))
+                    default: throw ThyraClient.Failure.unexpectedResponse
+                    }
+                }
+            }
+            group.addTask {
+                await model.connect()
+                let result = try await model.launch(workspaceID: nil, agent: .cursor, view: .terminal)
+                #expect(result.pane.paneID == "p")
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw LoopbackWebSocket.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
+}

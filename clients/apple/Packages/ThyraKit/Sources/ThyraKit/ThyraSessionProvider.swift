@@ -381,12 +381,13 @@ public final class ThyraWorkspaceModel {
 
     /// Only the caller that still owns navigation should select the returned pane.
     public func launch(workspaceID: String?, title: String? = nil, path: String? = nil,
-                       agent: ThyraRPC.LauncherLaunchParamsAgent? = nil) async throws -> (pane: Pane, warning: String?) {
+                       agent: ThyraRPC.LauncherLaunchParamsAgent? = nil,
+                       view: ThyraRPC.LauncherLaunchParamsView = .gui) async throws -> (pane: Pane, warning: String?) {
         guard let context else { throw ThyraClient.Failure.disconnected }
         let created: String
         var warning: String?
         if let agent {
-            let params = ThyraRPC.LauncherLaunchParams(path: path ?? "~", agent: agent, view: .gui, workspace_id: workspaceID)
+            let params = ThyraRPC.LauncherLaunchParams(path: path ?? "~", agent: agent, view: view, workspace_id: workspaceID)
             let reply = try await connection.begin(.launcherLaunch, params, in: context, timeout: .seconds(45))
             let result = try await reply.value(ThyraRPC.LauncherLaunchResult.self)
             created = result.pane_id

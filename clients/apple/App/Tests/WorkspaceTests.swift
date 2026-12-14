@@ -5,6 +5,15 @@ import Testing
 import ThyraKit
 @testable import Thyra
 
+@Test func sessionLauncherRequestsTerminalForCursor() {
+    #expect(LaunchKind.cursor.agent == .cursor)
+    #expect(LaunchKind.cursor.view == .terminal)
+    #expect(LaunchKind.shell.agent == nil)
+    #expect(LaunchKind.shell.view == .terminal)
+    #expect(LaunchKind.claude.view == .gui)
+    #expect(LaunchKind.codex.view == .gui)
+}
+
 @Test func workspaceCommandsParseArrowNamesAndMatchHardwareKeys() throws {
     for (id, arrow, name) in [("workspacePrevious", UIKeyCommand.inputLeftArrow, "ArrowLeft"),
                               ("workspaceNext", UIKeyCommand.inputRightArrow, "ArrowRight")] {

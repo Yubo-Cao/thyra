@@ -81,8 +81,8 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   Pinch with three fingers or choose Connections to return home. Recent sessions stay open.
   The overview and home measure their destinations while hidden. A top-aligned snapshot moves between
   the pane and the matching card or row. Only a committed selection can mount a new renderer.
-- New Workspace creates a shell. New Session adds a shell or a structured Claude Code or Codex
-  conversation. The server launcher chooses the executable and arguments. Reopen a conversation
+- New Workspace creates a shell. New Session opens a shell or Cursor in the terminal,
+  or starts a Claude Code or Codex conversation. The server launcher chooses the executable and arguments. Reopen a conversation
   from Session Actions. Each window follows the pane's sequenced transcript and approvals.
 - The folder button or Shift-Command-I opens the pane's working directory and workspace files.
   A terminal path opens the corresponding preview, highlighting a supplied source line.

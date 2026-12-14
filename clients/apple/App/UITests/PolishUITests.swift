@@ -53,13 +53,18 @@ final class PolishUITests: XCTestCase {
         XCTAssertTrue(card.waitForExistence(timeout: 5))
         app.buttons["workspace.newSession"].tap()
         XCTAssertTrue(app.navigationBars["New Session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Cursor"].exists)
         shot("NewSession")
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(overview.waitForExistence(timeout: 4))
         drag(0.3, 0.34, 0, -0.25)
         XCTAssertTrue(overview.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["launch.claude"].exists)
+        let cursor = app.buttons["launch.cursor"]
+        XCTAssertTrue(cursor.isHittable)
         shot("Home")
+        cursor.tap()
+        XCTAssertTrue(app.buttons["Cursor"].wait(for: \.isSelected, toEqual: true, timeout: 5))
     }
 
     func testZoomFrames() {
