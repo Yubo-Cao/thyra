@@ -62,6 +62,7 @@ public final class ThyraWorkspaceModel {
         public var cwd: String?
         public var label: String?
         public var state: String?       // idle / working / blocked / done ...
+        public var lastActivity: Date?
         public var focused: Bool
         public init(id: String, title: String, agent: String? = nil, state: String? = nil, focused: Bool = false) {
             self.paneID = id
@@ -229,6 +230,12 @@ public final class ThyraWorkspaceModel {
 
     public func foreground() async { await connection.foreground() }
 
+    public func refreshWorkspaces() async {
+        guard state == .connected, let context else { await connect(); return }
+        do { try await reload(in: context) }
+        catch { if self.context == context { failed(error) } }
+    }
+
     public func resume() async { await connection.resume() }
 
     private func cancelRefresh() {
@@ -343,6 +350,9 @@ public final class ThyraWorkspaceModel {
                     pane.label = p.label
                     pane.agentID = agent?.agent ?? p.agent
                     pane.cwd = p.foreground_cwd ?? p.cwd
+                    if let ms = [agent?.last_activity_at, p.last_activity_at].compactMap({ $0 }).max(), ms > 0 {
+                        pane.lastActivity = Date(timeIntervalSince1970: Double(ms) / 1000)
+                    }
                     return pane
                 })
             })

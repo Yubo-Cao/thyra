@@ -18,12 +18,13 @@ struct WorkspaceTests {
         let panes = ["1", "2"].map { ThyraRPC.Pane(pane_id: "p" + $0, terminal_id: "t" + $0, workspace_id: "w", tab_id: $0,
                                                    focused: $0 == "2", agent_status: "idle", terminal_title_stripped: "Shell", revision: 1) }
         let agent = ThyraRPC.AgentInfo(pane_id: "p2", terminal_id: "t2", workspace_id: "w", tab_id: "2", focused: true,
-                                       agent_status: "working", display_agent: "Codex", revision: 2)
+                                       agent_status: "working", display_agent: "Codex", last_activity_at: 1234000, revision: 2)
         let tree = ThyraWorkspaceModel.tree([ws], tabs, panes, [agent])
         #expect(tree.first?.tabs.map(\.id) == ["2", "1"])
         let first = tree.first?.tabs.first?.panes.first
         #expect(first?.id == "t2" && first?.paneID == "p2")
         #expect(first?.agent == "Codex" && first?.state == "working")
+        #expect(first?.lastActivity == Date(timeIntervalSince1970: 1234))
         #expect(first?.focused == true && first?.title == "Shell")
         #expect(tree.first?.tabs.last?.panes.first?.state == "idle")
     }
