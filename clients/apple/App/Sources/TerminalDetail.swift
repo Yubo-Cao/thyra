@@ -186,7 +186,8 @@ private struct TerminalPage: View {
     @State private var bannerHeight: CGFloat = 0
 
     var body: some View {
-        PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight)
+        PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
+                          inputSuspended: model.overview)
             .accessibilityIdentifier("terminal.surface")
             .overlay(alignment: .top) {
                 if tab.session.backend is ThyraSession {
@@ -216,6 +217,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     let model: AppEnvironment
     let scheme: ColorScheme
     let bannerHeight: CGFloat
+    let inputSuspended: Bool
 
     func makeUIViewController(context: Context) -> ShortcutHost { ShortcutHost() }
     func updateUIViewController(_ parent: ShortcutHost, context: Context) {
@@ -298,7 +300,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         controller.onFocusChange = { [id = tab.session.id] focused in
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
-        controller.inputSuspended = model.overview
+        controller.inputSuspended = inputSuspended
+        controller.onCancelSuspension = { [weak model] in model?.overview = false }
         surface.configure(controller)
         if let pane = tab.session.backend as? ThyraSession {
             controller.remotePaneSize = tab.remotePaneSize
@@ -428,18 +431,7 @@ private final class ShortcutHost: UIViewController {
 
     override var keyCommands: [UIKeyCommand]? {
         guard let model = windowModel, model.panel == nil, model.credentials.requests.isEmpty else { return [] }
-        if model.overview {
-            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(closeOverview))
-            escape.wantsPriorityOverSystemBehavior = true
-            return [escape] + commands(model)
-        }
-        return commands(model)
-    }
-
-    @objc private func closeOverview() { windowModel?.overview = false }
-
-    private func commands(_ model: AppEnvironment) -> [UIKeyCommand] {
-        AppCommand.all.compactMap { item in
+        return AppCommand.all.compactMap { item in
             guard
                 let chord = Chord(
                     model.settings.value.keybindings[item.id] ?? item.chord, prefix: model.settings.value.prefix)

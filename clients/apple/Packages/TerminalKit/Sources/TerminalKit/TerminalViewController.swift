@@ -47,6 +47,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var inputSuspended = false {
         didSet { if inputSuspended && !oldValue { grid?.cancelRepeat() } }
     }
+    public var onCancelSuspension: () -> Void = {}
     public var hapticBell = false
     public var accessoryLeadingButton: UIButton? {
         didSet { if oldValue !== accessoryLeadingButton { installAccessory() } }
@@ -391,7 +392,12 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func send(_ key: TerminalKey) {
-        guard !inputSuspended, !exited, let grid else { return }
+        if inputSuspended {
+            // Raw hardware presses and the accessory bar both arrive here.
+            if key.key == "Escape", key.modifiers.isEmpty { onCancelSuspension() }
+            return
+        }
+        guard !exited, let grid else { return }
         cancelScroll()
         if session.prefersSemanticKeys { connection?.send(.key(key)); return }
         let mode = grid.terminalInputStateSnapshot()
@@ -415,6 +421,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     // The app's shortcuts continue through the surrounding responder chain.
     open override var keyCommands: [UIKeyCommand]? {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil else { return super.keyCommands }
+        if inputSuspended {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelSuspension))
+            escape.wantsPriorityOverSystemBehavior = true
+            return [escape]
+        }
         var commands = super.keyCommands ?? []
         var bindings: [(String, String, String, UIKeyModifierFlags, TerminalKey.Modifiers)] = [
             ("\t", "Tab", "Tab", [], []), ("\t", "Tab", "Tab", .shift, .shift),
@@ -437,6 +448,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         }
         return commands
     }
+
+    @objc private func cancelSuspension() { onCancelSuspension() }
 
     @objc private func systemBinding(_ command: UIKeyCommand) {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }

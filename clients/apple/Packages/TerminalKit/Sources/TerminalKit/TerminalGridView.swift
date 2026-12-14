@@ -80,6 +80,10 @@ final class TerminalGridView: TerminalView {
     }
 
     override func insertText(_ text: String) {
+        if let host, host.inputSuspended {
+            if text == "\u{1b}" { host.onCancelSuspension() }
+            return
+        }
         let enter = text == "\n" || text == "\r" || text == "\r\n"
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
             accessory.emit(.init(key: enter ? "Enter" : text))
@@ -142,6 +146,11 @@ final class TerminalGridView: TerminalView {
                 // The session contract puts modifiers on each stroke. SwiftTerm uses the
                 // modifier transitions themselves for Command-click and Shift-selection.
                 super.pressesBegan([press], with: event)
+                continue
+            }
+            if host.inputSuspended {
+                if host.isAppShortcut(physical) { next?.pressesBegan([press], with: event) }
+                else { host.send(physical) }
                 continue
             }
             if physical.modifiers == .control, physical.key.lowercased() == "m",

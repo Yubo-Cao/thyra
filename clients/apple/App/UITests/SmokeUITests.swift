@@ -209,8 +209,15 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         app.typeKey("o", modifierFlags: [.command, .shift])
         XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
-        app.typeKey(.escape, modifierFlags: [])
+        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08))
+        outside.tap()
         XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
+        app.buttons["workspace.overview"].tap()
+        XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 4))
+        let header = app.staticTexts["Workspaces"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        header.press(forDuration: 0.05, thenDragTo: header.withOffset(CGVector(dx: 0, dy: 120)))
+        XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
     }
 
     // A disposable POSIX shell. Keep the cursor over the result so VoiceOver's

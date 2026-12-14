@@ -58,6 +58,17 @@ struct WorkspaceOverview: View {
     @State private var contentHeight: CGFloat?
     @State private var atTop = true
 
+    private func dismissSwipe(inCards: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 12).onEnded { value in
+            guard !inCards || atTop else { return }
+            let movement = value.translation
+            guard movement.height > abs(movement.width) else { return }
+            if movement.height >= 60 || value.predictedEndTranslation.height > 100 {
+                model.overview = false
+            }
+        }
+    }
+
     var body: some View {
         let destinations = model.destinations
         GeometryReader { geometry in
@@ -66,13 +77,18 @@ struct WorkspaceOverview: View {
                     .onTapGesture { model.overview = false }
                     .accessibilityHidden(true)
                 VStack(spacing: 8) {
-                    Capsule().fill(.tertiary).frame(width: 36, height: 5)
-                    HStack {
-                        Text("Workspaces").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Spacer()
-                        Button("Close Overview", systemImage: "xmark") { model.overview = false }
-                            .labelStyle(.iconOnly).buttonStyle(.glass).frame(minWidth: 44, minHeight: 44)
+                    VStack(spacing: 8) {
+                        Capsule().fill(.tertiary).frame(width: 36, height: 5)
+                        HStack {
+                            Text("Workspaces").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            Button("Close Overview", systemImage: "xmark") { model.overview = false }
+                                .keyboardShortcut(.cancelAction)
+                                .labelStyle(.iconOnly).buttonStyle(.glass).frame(minWidth: 44, minHeight: 44)
+                        }
                     }
+                    .contentShape(Rectangle())
+                    .simultaneousGesture(dismissSwipe(inCards: false))
                     if destinations.isEmpty {
                         ContentUnavailableView("No Workspaces", systemImage: "square.grid.2x2",
                                                description: Text("Connect to a Thyra server to see its workspaces."))
@@ -94,6 +110,7 @@ struct WorkspaceOverview: View {
                         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y <= 0 } action: { _, top in atTop = top }
                         .scrollBounceBehavior(.basedOnSize)
                         .frame(maxHeight: contentHeight)
+                        .simultaneousGesture(dismissSwipe(inCards: true))
                     }
                 }
                 .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 16)
@@ -101,9 +118,6 @@ struct WorkspaceOverview: View {
                 .frame(maxHeight: min(geometry.size.height * 0.86, (contentHeight ?? geometry.size.height) + 102))
                 .background(.regularMaterial, in: .rect(cornerRadius: 26))
                 .padding(.horizontal, 12)
-                .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { value in
-                    if atTop, value.translation.height > max(60, abs(value.translation.width)) { model.overview = false }
-                })
                 .accessibilityAction(.escape) { model.overview = false }
                 .accessibilityAddTraits(.isModal)
             }
