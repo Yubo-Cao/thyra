@@ -30,7 +30,12 @@ export function editorUrl(
     url.searchParams.set(
       "payload",
       JSON.stringify([
-        ["openFile", file.line ? `${target}:${file.line}` : target],
+        [
+          "openFile",
+          file.line
+            ? `${target}:${file.line}${file.col ? `:${file.col}` : ""}`
+            : target,
+        ],
         ...(file.line ? [["gotoLineMode", "true"]] : []),
       ]),
     );
@@ -79,7 +84,18 @@ export async function openInEditor(
         {
           pinned: true,
           ...(file.line
-            ? { selection: { startLineNumber: file.line, startColumn: 1 } }
+            ? {
+                selection: {
+                  startLineNumber: file.line,
+                  startColumn: file.col ?? 1,
+                  ...(file.end_line
+                    ? {
+                        endLineNumber: file.end_line,
+                        endColumn: file.end_col ?? 1,
+                      }
+                    : {}),
+                },
+              }
             : {}),
         },
       ],

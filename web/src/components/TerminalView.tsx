@@ -725,7 +725,7 @@ export function TerminalView({
       }
     : baseShortcuts;
   const openPathInInspector = useCallback(
-    (path: string, line?: number) => {
+    (path: string, line?: number, location?: TerminalFileLinkMenuState) => {
       if (!connectionClient.isCurrent()) return;
       const workspaceId = refs.workspaceId.current;
       if (!workspaceId) {
@@ -743,6 +743,9 @@ export function TerminalView({
         paneId: refs.paneId.current ?? undefined,
         path,
         line,
+        col: location?.col,
+        end_line: location?.end_line,
+        end_col: location?.end_col,
       });
     },
     [connectionClient, refs, terminalIdentity],
@@ -1064,7 +1067,7 @@ export function TerminalView({
               term={termInstance}
               client={connectionClient}
               workspaceId={pane.workspace_id}
-              cwd={pane.cwd}
+              paneId={pane.pane_id}
               onOpen={(path) =>
                 onOpenWorkspaceFile?.({
                   connectionId: terminalIdentity.connectionId,

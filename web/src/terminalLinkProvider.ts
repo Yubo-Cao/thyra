@@ -1,3 +1,4 @@
+import type { SourceLocation } from "../../shared/sourceLocation";
 import type { TerminalLinkResolveResult as TerminalResolvedLink } from "../../shared/protocol/generated";
 export type { TerminalLinkResolveResult as TerminalResolvedLink } from "../../shared/protocol/generated";
 import type {
@@ -10,7 +11,7 @@ import {
   findTerminalHttpLinks,
   sanitizeTerminalHttpUrl,
   terminalHyperlinkUrl,
-  terminalFileUriPath,
+  terminalFileTarget,
 } from "./terminalLinks";
 import {
   findTerminalFileLinkCandidates,
@@ -130,11 +131,16 @@ function overlaps(a: TextRange, b: TextRange) {
 
 export type TerminalTouchLink =
   | { kind: "url"; value: string }
-  | { kind: "file"; value: string; line?: number };
+  | ({ kind: "file"; value: string } & SourceLocation);
 
 export function registerTerminalLinkProvider(
   term: TerminalEngine,
-  onPreviewPath?: (path: string, event: MouseEvent, line?: number) => void,
+  onPreviewPath?: (
+    path: string,
+    event: MouseEvent,
+    line?: number,
+    location?: SourceLocation,
+  ) => void,
   resolvePaths?: (paths: string[]) => Promise<Map<string, string>>,
   inferContinuations: () => boolean = () => false,
   upstream?: {
@@ -380,12 +386,18 @@ export function registerTerminalLinkProvider(
         )
           continue;
         accepted.push(candidate);
-        const { line } = candidate;
+        const { line, col, end_line, end_col } = candidate;
+        const location = {
+          ...(line ? { line } : {}),
+          ...(col ? { col } : {}),
+          ...(end_line ? { end_line } : {}),
+          ...(end_col ? { end_col } : {}),
+        };
         links.push({
           range,
           hover,
           text: candidate.path,
-          target: { kind: "file", value: path, ...(line ? { line } : {}) },
+          target: { kind: "file", value: path, ...location },
           activate(event) {
             event.preventDefault();
             if (
@@ -395,7 +407,7 @@ export function registerTerminalLinkProvider(
               !event.altKey
             ) {
               term.clearSelection?.();
-              onPreviewPath?.(path, event, line);
+              onPreviewPath?.(path, event, line, location);
             }
           },
         });
@@ -486,10 +498,17 @@ export function registerTerminalLinkProvider(
                 return;
               }
               const uri = link.uri ?? "";
-              const path = terminalFileUriPath(uri);
+              const file = terminalFileTarget(uri);
               const url = terminalHyperlinkUrl(uri);
-              const target: TerminalTouchLink | null = path
-                ? { kind: "file", value: path }
+              const target: TerminalTouchLink | null = file
+                ? {
+                    kind: "file",
+                    value: file.path,
+                    line: file.line,
+                    col: file.col,
+                    end_line: file.end_line,
+                    end_col: file.end_col,
+                  }
                 : url
                   ? { kind: "url", value: url }
                   : null;

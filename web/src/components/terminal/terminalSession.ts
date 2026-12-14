@@ -70,7 +70,7 @@ import {
   type TerminalResolvedLink,
   type TerminalTouchLink,
 } from "../../terminalLinkProvider";
-import { terminalFileUriPath, terminalHyperlinkUrl } from "../../terminalLinks";
+import { terminalFileTarget, terminalHyperlinkUrl } from "../../terminalLinks";
 import {
   type RenderState,
   TerminalEngine,
@@ -216,6 +216,9 @@ export type TerminalWorkspaceFileRequest = {
   paneId?: string;
   path: string;
   line?: number;
+  col?: number;
+  end_line?: number;
+  end_col?: number;
 };
 
 function createTerminalRefs(initial: {
@@ -1068,6 +1071,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     path: string,
     event: MouseEvent,
     line?: number,
+    location?: import("../../../../shared/sourceLocation").SourceLocation,
   ) => {
     // Mouse-reporting apps own their selection, so hasSelection alone cannot
     // distinguish a click from a drag ending inside the same link.
@@ -1088,13 +1092,16 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
         paneId: refs.paneId.current ?? undefined,
         path,
         line,
+        col: location?.col,
+        end_line: location?.end_line,
+        end_col: location?.end_col,
         workspaceId,
       });
   };
   // OSC 8 hyperlinks: local files open on a plain click, web links with the
   // link modifier; both only while the link's frame is still displayed.
   term.linkHandler = (uri, event) => {
-    const path = terminalFileUriPath(uri);
+    const path = terminalFileTarget(uri);
     if (
       (!path && !terminalLinkModifierMatches(event)) ||
       event.shiftKey ||
@@ -1103,7 +1110,8 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     )
       return;
     if (path) {
-      if (!term.hasSelection()) openFileInInspector(path, event);
+      if (!term.hasSelection())
+        openFileInInspector(path.path, event, path.line, path);
       return;
     }
     // The whole URI is the target: cutting it at prose punctuation, as for

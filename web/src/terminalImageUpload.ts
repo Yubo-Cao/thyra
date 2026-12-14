@@ -1,3 +1,4 @@
+import { AGENT_PROMPT_IMAGE_MAX_BYTES } from "../../shared/agentSession";
 import type { ConnectionClient } from "./api";
 import { connectionHttpPath } from "./connectionHttp";
 import { t } from "./i18n";
@@ -69,4 +70,33 @@ export async function uploadTerminalImage(
     throw new Error(t("image upload response did not include a path"));
   }
   return payload.path;
+}
+
+export async function uploadPaneImage(
+  client: ConnectionClient,
+  paneId: string,
+  file: File,
+) {
+  if (!client.isCurrent())
+    throw new Error(t("connection changed during upload"));
+  if (file.size > AGENT_PROMPT_IMAGE_MAX_BYTES)
+    throw new Error(t("Image upload failed ({status})", { status: 413 }));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let start = 0; start < bytes.length; start += 8192)
+    binary += String.fromCharCode(...bytes.subarray(start, start + 8192));
+  const image_base64 = btoa(binary);
+  const result = (await client.call("pane.attach_image", {
+    pane_id: paneId,
+    image_base64,
+  })) as { path: string };
+  if (
+    !client.isCurrent() ||
+    !result.path.startsWith("/") ||
+    /[\r\n\0]/.test(result.path)
+  )
+    throw new Error(t("image upload response did not include a path"));
+  return /^[\w./-]+$/.test(result.path)
+    ? result.path
+    : "'" + result.path.replace(/'/g, "'\\''") + "'";
 }

@@ -1,10 +1,13 @@
+import {
+  sourceLocation,
+  type SourceLocation,
+} from "../../shared/sourceLocation";
 import type { ResolvedWorkspaceFile as ResolvedTerminalFile } from "../../shared/protocol/generated";
 export type { ResolvedWorkspaceFile as ResolvedTerminalFile } from "../../shared/protocol/generated";
 
 const FILE_PATH_CANDIDATE_RE =
-  /(?:\/[A-Za-z0-9._~:@%+=,/-]+|\.\/[A-Za-z0-9._~:@%+=,-]+(?:\/[A-Za-z0-9._~:@%+=,-]+)*|[A-Za-z0-9._~@%+=,-]+(?:\/[A-Za-z0-9._~:@%+=,-]+)+)\/?/g;
+  /(?:\/[A-Za-z0-9._~:@%+=,#/\u2013-]+|[A-Za-z0-9._~@%+=,-]+\/[A-Za-z0-9._~:@%+=,#/\u2013-]+|[A-Za-z_.][A-Za-z0-9._@%+=,-]*(?:#L|:)[0-9LC:\u2013-]+)/g;
 const TRAILING_PROSE_RE = /[.,;:!?]+$/;
-const TRAILING_LOCATION_RE = /:(\d+)(?::\d+)?$/;
 // Unicode punctuation delimits prose, but ASCII path/URI punctuation does not.
 const PATH_BOUNDARY_RE = /[\s"'`([{<]/;
 const UNICODE_PUNCTUATION_RE = /\p{P}/u;
@@ -14,20 +17,20 @@ const DEFAULT_NEGATIVE_TTL_MS = 5_000;
 
 export type TextRange = { start: number; end: number };
 
-export type TerminalFileLinkCandidate = {
+export type TerminalFileLinkCandidate = SourceLocation & {
   path: string;
   start: number;
   end: number;
   absolute: boolean;
-  line?: number;
 };
 
 function overlapsRange(start: number, end: number, ranges: TextRange[]) {
   return ranges.some((range) => start < range.end && end > range.start);
 }
 
-function isSafePath(path: string) {
-  if (path.startsWith("~/")) return false;
+function isSafePath(path: string, line?: number) {
+  if (!path.includes("/"))
+    return !!line && path !== "." && path !== ".." && path !== "localhost";
   const absolute = path.startsWith("/");
   const explicitlyRelative = path.startsWith("./");
   const relative = path.startsWith("/")
@@ -57,8 +60,8 @@ export function findTerminalFileLinkCandidates(
       !(previous.charCodeAt(0) > 127 && UNICODE_PUNCTUATION_RE.test(previous))
     )
       continue;
-    const { path, line } = fileLocation(match[0]);
-    if (!isSafePath(path)) continue;
+    const { path, ...location } = fileLocation(match[0]);
+    if (!isSafePath(path, location.line)) continue;
     const end = start + path.length;
     if (overlapsRange(start, end, excludedRanges)) continue;
     candidates.push({
@@ -66,7 +69,7 @@ export function findTerminalFileLinkCandidates(
       start,
       end,
       absolute: path.startsWith("/"),
-      ...(line ? { line } : {}),
+      ...location,
     });
     if (candidates.length >= MAX_CANDIDATES_PER_LINE) break;
   }
@@ -75,7 +78,7 @@ export function findTerminalFileLinkCandidates(
 
 // Spaced paths: candidates that only become links once `file.resolve` finds
 // them, since whitespace alone cannot tell a path from the prose around it.
-const SPACED_WORD_RE = /[\p{L}\p{N}\p{M}._~:@%+=,/\\-]+/uy;
+const SPACED_WORD_RE = /[\p{L}\p{N}\p{M}._~:@%+=,#/\\\u2013-]+/uy;
 const SPACED_SEED_RE =
   /(?:^|(?<=[\s"'`([{<]))(?:[A-Za-z]:[\\/]|\.{0,1}\/|[\p{L}\p{N}._~@%+=,-]+[/\\])/gu;
 const QUOTED_RE = /(["'`])([^"'`\n]{1,512}?)\1/g;
@@ -87,12 +90,7 @@ const MAX_SPACED_WORDS = 6;
 
 function fileLocation(raw: string) {
   const token = raw.replace(TRAILING_PROSE_RE, "");
-  const match = TRAILING_LOCATION_RE.exec(token);
-  const number = Number(match?.[1]);
-  return {
-    path: match ? token.slice(0, match.index) : token,
-    line: Number.isSafeInteger(number) && number > 0 ? number : undefined,
-  };
+  return sourceLocation(token);
 }
 
 /** Absolute paths, explicit relatives and any name: never parent escapes. */
@@ -100,7 +98,7 @@ function isSafeSpacedPath(path: string) {
   if (
     !path ||
     path !== path.trim() ||
-    path.startsWith("~") ||
+    (path.startsWith("~") && !path.startsWith("~/")) ||
     URL_SCHEME_RE.test(path) ||
     /[\u0000-\u001f\u007f]/.test(path)
   )
@@ -129,7 +127,7 @@ export function findTerminalSpacedFileLinkCandidates(
 ): TerminalFileLinkCandidate[] {
   const candidates: TerminalFileLinkCandidate[] = [];
   const add = (start: number, raw: string) => {
-    const { path, line } = fileLocation(raw);
+    const { path, ...location } = fileLocation(raw);
     const end = start + path.length;
     if (
       candidates.length >= MAX_CANDIDATES_PER_LINE ||
@@ -143,7 +141,7 @@ export function findTerminalSpacedFileLinkCandidates(
       start,
       end,
       absolute: isAbsolutePath(path),
-      ...(line ? { line } : {}),
+      ...location,
     });
   };
   for (const match of text.matchAll(QUOTED_RE)) {

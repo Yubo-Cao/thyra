@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ConnectionClient } from "./api";
-import { uploadTerminalImage } from "./terminalImageUpload";
+import { uploadPaneImage, uploadTerminalImage } from "./terminalImageUpload";
 
 const originalFetch = globalThis.fetch;
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -28,6 +28,20 @@ afterEach(() => {
   } else {
     delete (globalThis as { window?: unknown }).window;
   }
+});
+
+test("pane uploads send bytes to the chosen pane and quote the returned path", async () => {
+  const target: ConnectionClient = {
+    ...client,
+    async call(method, params) {
+      expect(method).toBe("pane.attach_image");
+      expect(params).toEqual({ pane_id: "w:p", image_base64: btoa("image") });
+      return { path: "/tmp/My photo.png" };
+    },
+  };
+  expect(await uploadPaneImage(target, "w:p", image)).toBe(
+    "'/tmp/My photo.png'",
+  );
 });
 
 describe("terminal image upload responses", () => {

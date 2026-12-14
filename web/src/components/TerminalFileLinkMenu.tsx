@@ -14,6 +14,9 @@ export type TerminalFileLinkMenuState = {
   y: number;
   path: string;
   line?: number;
+  col?: number;
+  end_line?: number;
+  end_col?: number;
   workspaceId: string;
 };
 
@@ -26,7 +29,11 @@ export function TerminalFileLinkMenu({
 }: {
   state: TerminalFileLinkMenuState;
   client: ConnectionClient;
-  onPreview: (path: string, line?: number) => void;
+  onPreview: (
+    path: string,
+    line?: number,
+    location?: TerminalFileLinkMenuState,
+  ) => void;
   onWorkspace: (path: string) => void;
   onClose: () => void;
 }) {
@@ -74,7 +81,7 @@ export function TerminalFileLinkMenu({
             {
               id: "preview",
               label: t("Preview"),
-              onAction: () => onPreview(state.path, state.line),
+              onAction: () => onPreview(state.path, state.line, state),
             },
             ...(directory && !alreadyOpen
               ? [

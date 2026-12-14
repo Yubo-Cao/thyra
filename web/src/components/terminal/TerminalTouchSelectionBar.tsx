@@ -99,6 +99,9 @@ export function TerminalTouchSelectionBar({
                   onFileLinkMenu({
                     path: touchLink.value,
                     line: touchLink.line,
+                    col: touchLink.col,
+                    end_line: touchLink.end_line,
+                    end_col: touchLink.end_col,
                     workspaceId,
                     x: event.clientX,
                     y: event.clientY,

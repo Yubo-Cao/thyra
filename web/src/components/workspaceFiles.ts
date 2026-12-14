@@ -1,3 +1,4 @@
+import { isInstanceAdmin } from "../principal";
 import type { ConnectionClient } from "../api";
 import { connectionHttpPath } from "../connectionHttp";
 import { t } from "../i18n";
@@ -14,16 +15,21 @@ export async function readWorkspaceFile(
   workspaceId: string,
   path: string,
   inspector = false,
+  paneId?: string,
 ) {
   if (!client.isCurrent())
     throw new Error(t("connection changed during file preview"));
   const preview = (await client.call("file.read", {
     workspace_id: workspaceId,
     path,
+    pane_id: paneId,
     ...(inspector
       ? {
           inspector: true,
-          scope: isFilesystemPath(path) ? "filesystem" : undefined,
+          scope:
+            isInstanceAdmin() && isFilesystemPath(path)
+              ? "filesystem"
+              : undefined,
         }
       : {}),
   })) as FilePreview & { listing?: FileExplorerList };
@@ -36,11 +42,14 @@ export async function listWorkspacePreview(
   client: ConnectionClient,
   workspaceId: string,
   path: string,
+  paneId?: string,
 ) {
   const listing = (await client.call("file.list", {
     workspace_id: workspaceId,
     path,
-    scope: isFilesystemPath(path) ? "filesystem" : undefined,
+    pane_id: paneId,
+    scope:
+      isInstanceAdmin() && isFilesystemPath(path) ? "filesystem" : undefined,
     preview: true,
     show_hidden: true,
   })) as FileExplorerList;

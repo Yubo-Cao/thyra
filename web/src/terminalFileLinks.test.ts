@@ -53,7 +53,9 @@ describe("terminal file links", () => {
     ).toEqual(["src/app.tsx", "orbit/path/to/file.ts"]);
     expect(findTerminalFileLinkCandidates("prefix:src/app.tsx")).toEqual([]);
     expect(findTerminalFileLinkCandidates("../outside/file.txt")).toEqual([]);
-    expect(findTerminalFileLinkCandidates("~/outside/file.txt")).toEqual([]);
+    expect(findTerminalFileLinkCandidates("~/outside/file.txt")).toHaveLength(
+      1,
+    );
   });
 
   test.each([
@@ -85,7 +87,7 @@ describe("terminal file links", () => {
     ],
     ["see src/app.ts for more details.", []],
     ["don't stop, it's fine", []],
-    ["'../secret file.txt' and '~/x y.md'", []],
+    ["'../secret file.txt' and '~/x y.md'", ["~/x y.md"]],
   ])("reads spaced paths from context in %j", (text, paths) => {
     expect(
       findTerminalSpacedFileLinkCandidates(text).map(({ path }) => path),
@@ -189,4 +191,27 @@ describe("terminal file links", () => {
     complete([{ candidate: "same/file.txt", path: "alpha/file.txt" }]);
     expect(await retry).toEqual(new Map([["same/file.txt", "alpha/file.txt"]]));
   });
+});
+
+test("Codex locations include a basename, columns, ranges and home paths", () => {
+  expect(
+    findTerminalFileLinkCandidates(
+      "label (README.md:74) /tmp/a:42-44 ~/x/y.ts:42:5-44:10 src/a.rs:42\u201344 app.swift#L12C3 path:42-44 Makefile:42:5-44:10",
+    ).map(({ path, line, col, end_line, end_col }) => [
+      path,
+      line,
+      col,
+      end_line,
+      end_col,
+    ]),
+  ).toEqual([
+    ["README.md", 74, undefined, undefined, undefined],
+    ["/tmp/a", 42, undefined, 44, undefined],
+    ["~/x/y.ts", 42, 5, 44, 10],
+    ["src/a.rs", 42, undefined, 44, undefined],
+    ["app.swift", 12, 3, undefined, undefined],
+    ["path", 42, undefined, 44, undefined],
+    ["Makefile", 42, 5, 44, 10],
+  ]);
+  expect(findTerminalFileLinkCandidates("version 1.2 e.g.")).toEqual([]);
 });

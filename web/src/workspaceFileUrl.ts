@@ -140,6 +140,7 @@ export function workspaceRawFileUrl(
   workspaceId: string,
   path: string,
   version?: number,
+  paneId?: string,
 ) {
   const scope = /^(?:\/|[a-z]:\/)/i.test(path) ? "filesystem" : "workspace";
   const parts = path.split("/").filter((part) => part && part !== ".");
@@ -149,7 +150,9 @@ export function workspaceRawFileUrl(
       "/file/raw",
       client.serverRuntimeGeneration ?? "-",
       encodeURIComponent(workspaceId),
-      scope,
+      paneId && scope === "filesystem"
+        ? `pane-${encodeURIComponent(paneId)}`
+        : scope,
       "-",
     ].join("/"),
   );
@@ -167,7 +170,7 @@ export function rawPreviewPath(source: string, base: string) {
     const parts = encoded.map(decodeURIComponent);
     if (!parts.length || parts.some((part) => !part || /[/\\\0]/.test(part)))
       return null;
-    return `${prefix.endsWith("/filesystem/") && !/^[a-z]:$/i.test(parts[0]) ? "/" : ""}${parts.join("/")}`;
+    return `${(prefix.endsWith("/filesystem/") || prefix.includes("/pane-")) && !/^[a-z]:$/i.test(parts[0]) ? "/" : ""}${parts.join("/")}`;
   } catch {
     return null;
   }

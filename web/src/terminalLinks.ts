@@ -1,31 +1,48 @@
-/** OSC 8 file URIs are local paths, never network/UNC shares or shell schemes. */
-export function terminalFileUriPath(raw: string): string | null {
+import { sourceLocation } from "../../shared/sourceLocation";
+
+/** Treat editor URIs only as local paths; never launch a command or extension. */
+export function terminalFileTarget(raw: string) {
+  const file = /^file:\/\/(?:localhost)?\//i.test(raw);
+  const editor = /^(?:vscode(?:-insiders)?|cursor|windsurf):\/\/file\//i.test(
+    raw,
+  );
   if (
-    !/^file:\/\//i.test(raw) ||
+    (!file && !editor) ||
     raw !== raw.trim() ||
-    /[?#\u0000-\u001f\u007f-\u009f]/.test(raw)
+    /[?\\\u0000-\u001f\u007f-\u009f]/.test(raw)
   )
     return null;
   try {
-    const uri = new URL(raw);
+    const url = new URL(raw);
     if (
-      uri.protocol !== "file:" ||
-      (uri.hostname && uri.hostname !== "localhost") ||
-      uri.search ||
-      uri.hash
+      raw.includes("#") &&
+      !/^#L[1-9]\d*(?:C[1-9]\d*)?(?:[-\u2013]L?[1-9]\d*(?:C[1-9]\d*)?)?$/.test(
+        decodeURIComponent(url.hash),
+      )
     )
       return null;
-    const path = decodeURIComponent(uri.pathname);
+    const path = decodeURIComponent(url.pathname);
     if (
       !path.startsWith("/") ||
       path.startsWith("//") ||
       /[\\\u0000-\u001f\u007f-\u009f]/.test(path)
     )
       return null;
-    return /^\/[a-z]:\//i.test(path) ? path.slice(1) : path;
+    const local = /^\/[a-z]:\//i.test(path) ? path.slice(1) : path;
+    if (url.hash) {
+      const { line, col, end_line, end_col } = sourceLocation(
+        decodeURIComponent(url.hash),
+      );
+      return line ? { path: local, line, col, end_line, end_col } : null;
+    }
+    return sourceLocation(local);
   } catch {
     return null;
   }
+}
+
+export function terminalFileUriPath(raw: string) {
+  return terminalFileTarget(raw)?.path ?? null;
 }
 
 const HTTP_URL_START_RE = /https?:\/\//gi;

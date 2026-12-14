@@ -1,3 +1,4 @@
+import { isInstanceAdmin } from "../../principal";
 import type { ProtocolClient } from "../../api";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { normalizeTerminalFontFamily } from "../../appearance";
@@ -165,10 +166,25 @@ export function useTerminalBindings(
     () =>
       new TerminalFileResolutionCache(
         async (_scopeId, workspaceId, candidates) => {
-          const result = (await client.call("file.resolve", {
-            workspace_id: workspaceId,
-            paths: candidates,
-          })) as { files?: unknown };
+          const pane_id = refs.paneId.current;
+          const absolute = (path: string) =>
+            isInstanceAdmin() && /^(?:~?\/|[a-z]:[\\/])/i.test(path);
+          const batches = await Promise.all(
+            [false, true].map(async (host) => {
+              const paths = candidates.filter(
+                (path) => absolute(path) === host,
+              );
+              if (!paths.length) return [];
+              const result = (await client.call("file.resolve", {
+                workspace_id: workspaceId,
+                pane_id,
+                paths,
+                scope: host ? "filesystem" : undefined,
+              })) as { files?: unknown[] };
+              return result.files ?? [];
+            }),
+          );
+          const result = { files: batches.flat() };
           if (!client.isCurrent() || !Array.isArray(result?.files)) {
             return [];
           }
@@ -177,25 +193,36 @@ export function useTerminalBindings(
             const file = value as Record<string, unknown>;
             return typeof file.candidate === "string" &&
               typeof file.path === "string"
-              ? [{ candidate: file.candidate, path: file.path }]
+              ? [
+                  {
+                    candidate: file.candidate,
+                    path:
+                      typeof file.absolute_path === "string"
+                        ? file.absolute_path
+                        : file.path,
+                  },
+                ]
               : [];
           });
         },
         { isScopeCurrent: () => client.isCurrent() },
       ),
-    [client],
+    [client, refs],
   );
   const scopeKey = terminalConnectionKey(identity);
   const resolveFilePaths = useCallback(
     async (paths: string[]) => {
       const workspaceId = refs.workspaceId.current;
       if (!workspaceId) return new Map<string, string>();
+      const pane = refs.paneId.current;
       const resolved = await fileResolution.resolve(
-        scopeKey,
+        scopeKey + "\0" + pane,
         workspaceId,
         paths,
       );
-      return client.isCurrent() && refs.workspaceId.current === workspaceId
+      return client.isCurrent() &&
+        refs.paneId.current === pane &&
+        refs.workspaceId.current === workspaceId
         ? resolved
         : new Map<string, string>();
     },
