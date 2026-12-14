@@ -112,10 +112,36 @@ struct PromptBoxDetectorTests {
 
 extension PromptBoxDetectorTests {
     // Use the same sanitized captures as the web tests.
-    private func capture(_ name: String) throws -> [String] {
+    private func capture(_ name: String, columns: Int = 82) throws -> [String] {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let path = directory.appending(path: "../../../../../../web/src/promptBoxFixtures/\(name)-82.txt")
-        return try String(contentsOf: path, encoding: .utf8).components(separatedBy: "\n")
+        let path = directory.appending(path: "../../../../../../web/src/promptBoxFixtures/\(name)-\(columns).txt")
+        var rows = try String(contentsOf: path, encoding: .utf8).components(separatedBy: "\n")
+        if rows.last == "" { rows.removeLast() }
+        return rows
+    }
+
+    @Test func cursorHintAfterServerResolvesReverseVideo() throws {
+        let rows = try capture("cursor-auto")
+        let line = try #require(rows.first { $0.hasPrefix("  \u{2192} Plan") })
+        var cells = line.enumerated().map { index, glyph in
+            (text: String(glyph), dim: index == 2 || index == 3 || index >= 5, inverse: false)
+        }
+        #expect(PromptBoxDetector.undimmedLine(cells).isEmpty)
+        cells[5].dim = false
+        #expect(PromptBoxDetector.undimmedLine(cells).hasSuffix("Pl"))
+    }
+
+    @Test func compactCaptures() throws {
+        for (name, columns, index) in [("claude-landscape", 90, 5), ("codex-compact", 48, 16), ("cursor-compact", 48, 9)] {
+            let rows = try capture(name, columns: columns)
+            let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: 2,
+                                                           columns: columns, undimmed: { _ in [""] }))
+            #expect(box.inputTop == index && box.inputBottom == index)
+            if name == "claude-landscape" {
+                #expect(PromptBoxDetector.detect(rows: Array(rows.dropLast()), cursorRow: index - 1,
+                                                cursorCol: 0, columns: columns) == nil)
+            }
+        }
     }
 
     @Test func mobileCaptures() throws {

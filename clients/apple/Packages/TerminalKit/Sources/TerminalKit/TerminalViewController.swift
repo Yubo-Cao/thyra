@@ -460,7 +460,14 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         let scale = grid.convert(CGRect(x: 0, y: 0, width: 1, height: 1), to: view).height
         return grid.font.withSize(grid.font.pointSize * scale)
     }
-    public var terminalForeground: UIColor? { grid?.nativeForegroundColor }
+    public var promptBackground: UIColor? { grid?.inputBackground ?? view.backgroundColor }
+    public var terminalForeground: UIColor? {
+        // A TUI may paint a dark prompt even on a light terminal.
+        guard let paper = grid?.inputBackground else { return grid?.nativeForegroundColor }
+        var white: CGFloat = 0
+        guard paper.getWhite(&white, alpha: nil) else { return grid?.nativeForegroundColor }
+        return white < 0.5 ? .white : .black
+    }
     public var visibleSurface: CGRect {
         guard let surface = (viewport as UIView?) ?? grid else { return .zero }
         return surface.convert(surface.bounds, to: view)

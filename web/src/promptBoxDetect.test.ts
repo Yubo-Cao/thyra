@@ -87,6 +87,11 @@ describe("Claude Code prompt box", () => {
     });
   });
 
+  test("a clipped Claude rule alone is not an input", () => {
+    const { rows, cols } = screen("claude-landscape-90");
+    expect(detectClaudePromptBox(rows.slice(0, -1), cols)).toBeNull();
+  });
+
   test("a transcript `❯` line without rules is not the box", () => {
     const rows = ["❯ an earlier message", "", "⏺ reply", "", "", ""];
     expect(detectClaudePromptBox(rows, 40)).toBeNull();
@@ -428,6 +433,9 @@ describe("editor frame", () => {
 // removed by undimmedLine after scanning the unmodified rows.
 describe("phone-width prompt captures", () => {
   test.each([
+    ["claude", "claude-landscape-90", 5],
+    ["codex", "codex-compact-48", 16],
+    ["cursor", "cursor-compact-48", 9],
     ["claude", "claude-retry-82", 2],
     ["codex", "codex-inline-82", 9],
     ["cursor", "cursor-auto-82", 9],

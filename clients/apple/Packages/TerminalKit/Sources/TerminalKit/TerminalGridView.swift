@@ -71,7 +71,10 @@ final class TerminalGridView: TerminalView {
                       height: size.height / CGFloat(max(1, dimensions.rows)))
     }
 
+    private(set) var inputBackground: UIColor?
+
     func screenSummary(in container: UIView) -> TerminalScreenSummary {
+        inputBackground = nil
         let snapshot = terminalStateSnapshot()
         let rows = snapshot.visibleRows.map(\.text)
         let row = snapshot.cursor.row, col = snapshot.cursor.col
@@ -84,14 +87,17 @@ final class TerminalGridView: TerminalView {
                   let top = terminalContentSnapshot(region: .rows(0..<0))?.liveTopRow,
                   let input = terminalContentSnapshot(region: .rows(top + range.lowerBound ..< top + range.upperBound + 1)),
                   input.rows.map(\.text) == Array(rows[range]) else { return nil }
+            if let marker = input.rows.first?.cells.first(where: { !$0.isBlank }),
+               case .trueColor(let red, let green, let blue) = marker.attribute.bg {
+                inputBackground = UIColor(red: CGFloat(red) / 255, green: CGFloat(green) / 255,
+                                          blue: CGFloat(blue) / 255, alpha: 1)
+            }
             return input.rows.map { line in
-                let cells = line.cells.filter { $0.width != 0 }
-                return cells.enumerated().map { index, cell -> String in
+                PromptBoxDetector.undimmedLine(line.cells.compactMap { cell in
+                    guard cell.width != 0 else { return nil }
                     let style = cell.attribute.style
-                    if cell.isBlank || style.contains(.dim) || (style.contains(.inverse) &&
-                        index + 1 < cells.count && cells[index + 1].attribute.style.contains(.dim)) { return " " }
-                    return cell.text
-                }.joined().replacingOccurrences(of: " +$", with: "", options: .regularExpression)
+                    return (cell.isBlank ? " " : cell.text, style.contains(.dim), style.contains(.inverse))
+                })
             }
         }
         let frame = box.map { box in

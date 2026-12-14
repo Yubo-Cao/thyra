@@ -116,6 +116,17 @@ function detectClaudeRuledBox(
   rows: readonly string[],
   cols: number,
 ): PromptBoxRegion | null {
+  // Claude clips the bottom rule on a short landscape keyboard viewport.
+  const last = rows.length - 1;
+  if (
+    last > 0 &&
+    rows.length <= 8 &&
+    isFullRule(rows[last - 1], cols) &&
+    /^❯(?:\s|$)/.test(rows[last]) &&
+    !CURSOR_OPTION.test(rows[last])
+  ) {
+    return { top: last - 1, bottom: last, inputTop: last, inputBottom: last };
+  }
   // The lower rule is the last full-width rule with only footer below it.
   let bottom = -1;
   for (let row = rows.length - 1; row >= 0; row--) {

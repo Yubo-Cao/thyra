@@ -39,7 +39,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     var measure: (Int) -> Void = { _ in }
     private let marker = UILabel()
     private var lineHeight: CGFloat = 1
-    private var measured = 1
+    private var measured = 0
     private var sendButton: UIButton?
     private var microphone: UIButton?
 
@@ -118,7 +118,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
             style.maximumLineHeight = lineHeight
             typingAttributes = [.font: face, .paragraphStyle: style]
         }
-        backgroundColor = grid?.view.backgroundColor ?? .systemBackground
+        backgroundColor = grid?.promptBackground ?? .systemBackground
         textColor = grid?.terminalForeground ?? .label
         keyboardAppearance = grid?.traitCollection.userInterfaceStyle == .dark ? .dark : .light
         let box = tab.prompt.box

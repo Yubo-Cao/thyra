@@ -38,6 +38,21 @@ public struct TerminalScreenSummary: Sendable, Equatable {
 /// Scans *rendered* rows, never the incoming VT stream. Keep the layouts and
 /// footer limits in sync with web/src/promptBoxDetect.ts.
 public enum PromptBoxDetector {
+    // Herdr can materialize reverse video as two explicit RGB colors.
+    // Cursor's first placeholder glyph is then the only non-dim cell
+    // between its dim arrow gutter and the remainder of the hint.
+    static func undimmedLine(_ cells: [(text: String, dim: Bool, inverse: Bool)]) -> String {
+        cells.enumerated().map { index, cell -> String in
+            if cell.dim { return " " }
+            if index + 1 < cells.count, cells[index + 1].dim {
+                let cursorHint = index >= 2 && cells[index - 2].text == "\u{2192}"
+                    && cells[index - 2].dim && cells[index - 1].dim
+                if cell.inverse || cursorHint { return " " }
+            }
+            return cell.text
+        }.joined().rightTrimmed
+    }
+
     public static func detect(rows: [String], cursorRow: Int, cursorCol: Int) -> DetectedPromptBox? {
         // A text-only caller can supply padded rows. SwiftTerm drops unwritten
         // cells, so the live view supplies its actual terminal width instead.
@@ -86,6 +101,13 @@ public enum PromptBoxDetector {
     }
 
     private static func ruled(_ rows: [String], columns: Int) -> Region? {
+        // Claude clips the bottom rule on a short landscape keyboard viewport.
+        let last = rows.count - 1
+        if last > 0, rows.count <= 8, fullRule(rows[last - 1], columns: columns),
+           rows[last].matches(#"^❯(?:\s|$)"#), !rows[last].matches(pointerOption) {
+            return Region(kind: .claudeRuled, top: last - 1, bottom: last, inputTop: last,
+                          inputBottom: last, inputLeft: 2, right: columns)
+        }
         guard let bottom = rows.lastIndex(where: { fullRule($0, columns: columns) }), bottom >= 2,
               validFooter(rows[(bottom + 1)...], limit: 10),
               let top = rows[..<bottom].lastIndex(where: { fullRule($0, columns: columns) }),
