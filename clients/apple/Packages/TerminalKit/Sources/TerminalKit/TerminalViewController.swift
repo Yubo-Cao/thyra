@@ -202,17 +202,30 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             else { software = nil }
             phoneSizing.move(softwareVisible: software, hardware: hasHardwareKeyboard,
                              duration: .seconds(duration))
-            keyboardTask?.cancel()
-            if let deadline = phoneSizing.deadline() {
-                keyboardTask = Task { [weak self] in
-                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                    self?.viewIfLoaded?.setNeedsLayout()
-                }
-            }
+            scheduleKeyboardLayout()
         } else { keyboardSettles = .now + .seconds(duration) }
         resizeTask?.cancel()
         pendingSize = nil
         view.setNeedsLayout()
+    }
+
+    open override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        guard viewport != nil, traitCollection.userInterfaceIdiom == .phone else { return }
+        resizeTask?.cancel()
+        pendingSize = nil
+        phoneSizing.rotate(duration: .seconds(coordinator.transitionDuration))
+        scheduleKeyboardLayout()
+    }
+
+    private func scheduleKeyboardLayout() {
+        keyboardTask?.cancel()
+        if let deadline = phoneSizing.deadline() {
+            keyboardTask = Task { [weak self] in
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                self?.viewIfLoaded?.setNeedsLayout()
+            }
+        }
     }
 
     private func installGrid() {

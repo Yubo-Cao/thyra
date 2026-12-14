@@ -47,3 +47,21 @@ import Testing
     #expect(sizing.grid(transient, hardware: false, now: now + .milliseconds(420)) == nil)
     #expect(sizing.grid(transient, hardware: false, now: now + .milliseconds(500)) == original)
 }
+
+@Test func rotationAfterKeyboardDismissalDiscardsOldInsets() {
+    var sizing = PaneKeyboardSizing()
+    let now = ContinuousClock.now
+    let portrait = TerminalSize(columns: 48, rows: 38)
+    let transient = TerminalSize(columns: 90, rows: 2)
+    let landscape = TerminalSize(columns: 90, rows: 17)
+    sizing.move(softwareVisible: false, hardware: false, duration: .zero, now: now)
+    #expect(sizing.grid(portrait, hardware: false, now: now + .milliseconds(200)) == portrait)
+    sizing.rotate(duration: .milliseconds(300), now: now + .milliseconds(300))
+    #expect(sizing.grid(transient, hardware: false, now: now + .milliseconds(450)) == nil)
+    #expect(sizing.grid(landscape, hardware: false, now: now + .milliseconds(710)) == landscape)
+    sizing.move(softwareVisible: nil, hardware: false, duration: .zero, now: now + .seconds(1))
+    // A new width can also arrive without a rotation callback.
+    let narrow = TerminalSize(columns: 48, rows: 2)
+    #expect(sizing.grid(narrow, hardware: false, now: now + .seconds(2)) == narrow)
+    #expect(sizing.grid(portrait, hardware: false, now: now + .seconds(3)) == portrait)
+}

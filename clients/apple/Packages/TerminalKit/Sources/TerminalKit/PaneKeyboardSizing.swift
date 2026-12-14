@@ -19,6 +19,13 @@ struct PaneKeyboardSizing {
         settlingUntil = max(settlingUntil ?? deadline, deadline)
     }
 
+    // The keyboard guide can briefly report its old portrait inset on the
+    // new landscape bounds. Never make those few rows the next baseline.
+    mutating func rotate(duration: Duration, now: ContinuousClock.Instant = .now) {
+        committed = nil
+        move(softwareVisible: nil, hardware: false, duration: duration, now: now)
+    }
+
     func deadline(at now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
         guard let settlingUntil, settlingUntil > now else { return nil }
         return settlingUntil
@@ -28,6 +35,7 @@ struct PaneKeyboardSizing {
                        now: ContinuousClock.Instant = .now) -> TerminalSize? {
         guard deadline(at: now) == nil else { return nil }
         settlingUntil = nil
+        if committed?.columns != measured.columns { freezeRows = false }
         if let committed, committed.columns == measured.columns,
            (hardware || (freezeRows && committedVisible == visible)) {
             return committed
