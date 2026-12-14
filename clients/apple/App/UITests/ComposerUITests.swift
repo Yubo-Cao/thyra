@@ -1,0 +1,223 @@
+import XCTest
+
+@MainActor
+final class ComposerUITests: XCTestCase {
+    private let app = XCUIApplication()
+    private var field: XCUIElement { app.textViews["composer.input"].firstMatch }
+    private var probe: XCUIElement { app.buttons["composer.probe"].firstMatch }
+    private var surface: XCUIElement { app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch }
+    private var values: [String] { (probe.value as? String ?? "").components(separatedBy: "|") }
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        await MainActor.run { XCUIDevice.shared.orientation = .portrait }
+    }
+
+    private func launch(_ mode: String, port: UInt16? = nil, modeOnAttach: String = "control") {
+        let origin = port.map { "http://127.0.0.1:\($0)" } ?? "https://example.invalid"
+        app.launchArguments = ["--software-keyboard", "--composer-probe", "-debug.checkForUpdates", "NO", "--settings-json",
+            #"{"defaultPaneMode":"\#(modeOnAttach)","promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
+        if port == nil {
+            app.launchArguments += ["--fake-sessions", "--navigation-test", "--inspector-test", "--composer-test", "--fail-prompt"]
+        }
+        app.launch()
+        if port != nil {
+            let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.'")).firstMatch
+            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 15))
+            row.tap()
+        }
+        XCTAssertTrue(probe.waitForExistence(timeout: 15))
+        XCTAssertTrue(surface.waitForExistence(timeout: 8))
+    }
+
+    private func waitValue(_ substring: String) {
+        let predicate = NSPredicate(format: "value CONTAINS %@", substring)
+        let test = XCTNSPredicateExpectation(predicate: predicate, object: probe)
+        XCTAssertEqual(XCTWaiter.wait(for: [test], timeout: 8), .completed, "\(substring) in \(values)")
+    }
+
+    private func focusGrid() {
+        let top = surface.coordinate(withNormalizedOffset: .zero)
+        let offset = field.exists && field.frame.minY < surface.frame.minY + 24
+            ? field.frame.maxY - surface.frame.minY + 12 : 12
+        top.withOffset(CGVector(dx: 38, dy: offset)).tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        waitValue("|grid|")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 4))
+    }
+
+    private func align(_ name: String? = nil) {
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 12), "\(values)")
+        let expected = values[1].split(separator: ",").compactMap { Double($0) }
+        let frame = field.frame
+        XCTAssertEqual(expected.count, 4)
+        for (actual, requested) in zip([frame.minX, frame.minY, frame.width, frame.height], expected) {
+            XCTAssertEqual(actual, CGFloat(requested), accuracy: 1, "\(values)")
+        }
+        if let name {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = name
+            shot.lifetime = .keepAlways
+            add(shot)
+            print("COMPOSER_RECT \(name) \(values.prefix(3)) \(frame) screen=\(app.frame)")
+        }
+    }
+
+    private func focusField() {
+        field.tap()
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        waitValue("|field|")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+    }
+
+    private func compose() {
+        let button = app.buttons["composer.open"].firstMatch
+        XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        button.tap()
+        waitValue("|field|")
+    }
+
+    func testOverlayGridAndSend() {
+        launch("off")
+        XCTAssertFalse(field.exists)
+        let down = surface.frame
+        let downSize = values[0]
+        focusGrid()
+        XCTAssertTrue(app.buttons["Ctrl"].waitForExistence(timeout: 6))
+        let off = surface.frame
+        let size = values[0]
+        app.terminate()
+        launch("automatic")
+        align()
+        XCTAssertEqual(surface.frame, down)
+        XCTAssertEqual(values[0], downSize)
+        focusField()
+        align()
+        let original = field.frame
+        func unchanged() {
+            XCTAssertEqual(surface.frame, off)
+            XCTAssertEqual(values[0], size)
+        }
+        unchanged()
+        app.typeText("one\ntwo\nthree")
+        XCTAssertGreaterThan(field.frame.height, original.height)
+        XCTAssertEqual(field.frame.maxY, original.maxY, accuracy: 1)
+        unchanged()
+        app.buttons["composer.togglePreview"].tap()
+        XCTAssertTrue(app.scrollViews["composer.preview"].waitForExistence(timeout: 4))
+        unchanged()
+        app.buttons["composer.togglePreview"].tap()
+        focusGrid()
+        unchanged()
+        compose()
+        XCTAssertEqual(field.value as? String, "one\ntwo\nthree")
+        unchanged()
+        app.buttons["composer.send"].tap()
+        XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 5))
+        unchanged()
+        app.buttons["Retry"].tap()
+        waitValue("|field|1|")
+        unchanged()
+        probe.tap()
+        waitValue("|1|voice fixture")
+        XCTAssertFalse(field.exists)
+        unchanged()
+    }
+
+    func testImagePasteTargets() {
+        launch("automatic")
+        align()
+        focusField()
+        let image = "'/tmp/Atlas preview.png'"
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
+        field.press(forDuration: 0.9)
+        XCTAssertTrue(paste.wait(for: \.isHittable, toEqual: true, timeout: 6))
+        paste.tap()
+        func checkPaste(_ expected: String) {
+            let inserted = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", expected), object: field)
+            XCTAssertEqual(XCTWaiter.wait(for: [inserted], timeout: 6), .completed)
+        }
+        checkPaste(image)
+        app.typeKey("v", modifierFlags: .command)
+        checkPaste(image + " " + image)
+        focusGrid()
+        app.typeKey("v", modifierFlags: .command)
+        waitValue("|grid|0|" + image)
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.16)).press(forDuration: 0.9)
+        XCTAssertTrue(paste.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        paste.tap()
+        waitValue("|grid|0|" + image + image)
+    }
+
+    // Opt in separately because this test submits a no-op message. The host
+    // harness stops only the disposable bridge at DISCONNECT, and restarts it
+    // at RECOVER. The real TUI stays alive in its private Herdr throughout.
+    func testLiveDelivery() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["THYRAKIT_COMPOSER_DELIVERY"] == "1",
+              let port = env["THYRAKIT_COMPOSER_PORT"].flatMap(UInt16.init), port != 8787, port != 8788 else {
+            throw XCTSkip("Requires the isolated delivery harness")
+        }
+        launch("automatic", port: port, modeOnAttach: "view")
+        let take = app.buttons["pane.takeControl"]
+        XCTAssertTrue(take.waitForExistence(timeout: 12))
+        align()
+        take.tap()
+        XCTAssertTrue(take.waitForNonExistence(timeout: 8))
+        focusField()
+        probe.tap()
+        waitValue("|grid|")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 6))
+        print("COMPOSER_VOICE")
+        let open = app.buttons["composer.open"].firstMatch
+        XCTAssertTrue(open.waitForNonExistence(timeout: 8))
+        app.typeKey("u", modifierFlags: .control)
+        compose()
+        app.typeText("/")
+        XCTAssertEqual(field.value as? String, "/")
+        app.typeKey(.delete, modifierFlags: [])
+        app.typeKey(.upArrow, modifierFlags: [])
+        waitValue("|grid|")
+        app.typeKey("u", modifierFlags: .control)
+        app.typeText("/")
+        XCTAssertTrue(open.waitForNonExistence(timeout: 6))
+        print("COMPOSER_PICKER")
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("u", modifierFlags: .control)
+        compose()
+        app.typeText("Reply only OK.\nNo tools or work.")
+        print("COMPOSER_DISCONNECT")
+        XCTAssertTrue(app.staticTexts["Offline"].firstMatch.waitForExistence(timeout: 15) ||
+                      app.staticTexts["Reconnecting"].firstMatch.exists)
+        app.buttons["composer.send"].tap()
+        XCTAssertTrue(app.staticTexts["Queued"].firstMatch.waitForExistence(timeout: 6))
+        let retry = app.buttons["Retry"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 25))
+        print("COMPOSER_RECOVER")
+        if retry.exists { retry.tap() }
+        XCTAssertTrue(app.scrollViews["composer.outbox"].firstMatch.waitForNonExistence(timeout: 35))
+        align()
+        print("COMPOSER_SENT")
+    }
+
+    func testLiveAgent() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["THYRAKIT_COMPOSER_PORT"].flatMap(UInt16.init), port != 8787, port != 8788 else {
+            throw XCTSkip("Requires a disposable agent in an isolated loopback pane")
+        }
+        launch("automatic", port: port)
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            let name = orientation == .portrait ? "portrait" : "landscape"
+            align(name + "-down")
+            focusField()
+            align(name + "-up")
+            focusGrid()
+            compose()
+            align()
+            app.buttons["composer.dismiss"].tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        }
+    }
+}
