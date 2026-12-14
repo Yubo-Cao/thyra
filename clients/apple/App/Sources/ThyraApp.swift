@@ -55,6 +55,7 @@ struct ThyraApp: App {
 // Set a real window trait. The simulator can acknowledge an appearance
 // change without propagating it to an existing scene.
 private struct WindowAppearanceFixture: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
     private let args = ProcessInfo.processInfo.arguments
     @State private var dark = ProcessInfo.processInfo.arguments.contains("--dark-window")
 
@@ -69,6 +70,12 @@ private struct WindowAppearanceFixture: ViewModifier {
                     }
                 }
                 .preferredColorScheme(dark ? .dark : .light)
+        } else if args.contains("--observe-system-style") {
+            content.overlay(alignment: .bottomTrailing) {
+                Text(scheme == .dark ? "Dark" : "Light")
+                    .font(.caption)
+                    .accessibilityIdentifier(scheme == .dark ? "scene.dark" : "scene.light")
+            }
         } else { content }
     }
 }

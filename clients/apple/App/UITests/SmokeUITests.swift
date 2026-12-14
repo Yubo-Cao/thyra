@@ -104,6 +104,38 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    func testPadFollowsSystemAppearance() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad only") }
+        let device = XCUIDevice.shared
+        let previous = device.appearance
+        defer { device.appearance = previous }
+        device.appearance = .light
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-sessions", "--observe-system-style", "--settings-json", #"{"servers":[]}"#]
+        app.launch()
+        func scene(_ style: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "scene." + style).firstMatch
+        }
+        XCTAssertTrue(scene("light").waitForExistence(timeout: 8))
+        app.buttons["open.local"].tap()
+        XCTAssertTrue(app.textFields["terminal.light"].waitForExistence(timeout: 8))
+        device.appearance = .dark
+        #if targetEnvironment(simulator)
+        // Some runtimes acknowledge the change only in SpringBoard. Check
+        // a fresh scene before reporting that limitation. A dark scene with
+        // a light terminal must always fail.
+        if !scene("dark").waitForExistence(timeout: 4) && scene("light").exists {
+            app.launch()
+            if !scene("dark").waitForExistence(timeout: 4) && scene("light").exists {
+                throw XCTSkip("Simulator did not deliver XCUIDevice dark appearance to the app scene")
+            }
+            app.buttons["open.local"].tap()
+        }
+        #endif
+        XCTAssertTrue(scene("dark").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.textFields["terminal.dark"].waitForExistence(timeout: 8))
+    }
+
     func testLocalShellWindowActions() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let app = launch(#"{"servers":[]}"#)
