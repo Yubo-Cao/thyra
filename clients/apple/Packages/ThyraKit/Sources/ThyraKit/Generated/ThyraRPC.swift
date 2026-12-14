@@ -5,6 +5,11 @@ public enum ThyraRPC {
     public struct Method: RawRepresentable, Codable, Hashable, Sendable {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `bridgeNotificationsRegister` = Self(rawValue: "bridge.notifications_register")
+        public static let `bridgeNotificationsView` = Self(rawValue: "bridge.notifications_view")
+        public static let `bridgeMessageOpen` = Self(rawValue: "bridge.message_open")
+        public static let `bridgeMessageReply` = Self(rawValue: "bridge.message_reply")
+        public static let `paneNotificationAction` = Self(rawValue: "pane.notification_action")
         public static let `bridgePing` = Self(rawValue: "bridge.ping")
         public static let `bridgeIdentity` = Self(rawValue: "bridge.identity")
         public static let `bridgeStatus` = Self(rawValue: "bridge.status")
@@ -1450,7 +1455,93 @@ public enum ThyraRPC {
         }
     }
 
+    public struct NotificationPreferences: Codable, Sendable {
+        public let `agent_finished`: Bool
+        public let `agent_needs_input`: Bool
+        public let `agent_needs_approval`: Bool
+        public let `message`: Bool
+        public init(`agent_finished`: Bool, `agent_needs_input`: Bool, `agent_needs_approval`: Bool, `message`: Bool) {
+            self.`agent_finished` = `agent_finished`
+            self.`agent_needs_input` = `agent_needs_input`
+            self.`agent_needs_approval` = `agent_needs_approval`
+            self.`message` = `message`
+        }
+    }
+
+    public struct NotificationTarget: Codable, Sendable {
+        public let `connection_id`: String
+        public let `connection_generation`: Int
+        public let `workspace_id`: String
+        public let `pane_id`: String
+        public let `tab_id`: String?
+        public let `workspace_title`: String?
+        public let `tab_title`: String?
+        public init(`connection_id`: String, `connection_generation`: Int, `workspace_id`: String, `pane_id`: String, `tab_id`: String? = nil, `workspace_title`: String? = nil, `tab_title`: String? = nil) {
+            self.`connection_id` = `connection_id`
+            self.`connection_generation` = `connection_generation`
+            self.`workspace_id` = `workspace_id`
+            self.`pane_id` = `pane_id`
+            self.`tab_id` = `tab_id`
+            self.`workspace_title` = `workspace_title`
+            self.`tab_title` = `tab_title`
+        }
+    }
+
+    public struct NotificationEventKind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `agentFinished` = Self(rawValue: "agent_finished")
+        public static let `agentNeedsInput` = Self(rawValue: "agent_needs_input")
+        public static let `agentNeedsApproval` = Self(rawValue: "agent_needs_approval")
+        public static let `message` = Self(rawValue: "message")
+    }
+
+    public struct NotificationEventPriority: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `low` = Self(rawValue: "low")
+        public static let `normal` = Self(rawValue: "normal")
+        public static let `high` = Self(rawValue: "high")
+    }
+
+    public struct NotificationEvent: Codable, Sendable {
+        public let `id`: String
+        public let `kind`: NotificationEventKind
+        public let `title`: String
+        public let `body`: String
+        public let `target`: NotificationTarget?
+        public let `agent`: String?
+        public let `choices`: [String]?
+        public let `priority`: NotificationEventPriority?
+        public let `message_id`: String?
+        public let `reply_requested`: Bool?
+        public init(`id`: String, `kind`: NotificationEventKind, `title`: String, `body`: String, `target`: NotificationTarget? = nil, `agent`: String? = nil, `choices`: [String]? = nil, `priority`: NotificationEventPriority? = nil, `message_id`: String? = nil, `reply_requested`: Bool? = nil) {
+            self.`id` = `id`
+            self.`kind` = `kind`
+            self.`title` = `title`
+            self.`body` = `body`
+            self.`target` = `target`
+            self.`agent` = `agent`
+            self.`choices` = `choices`
+            self.`priority` = `priority`
+            self.`message_id` = `message_id`
+            self.`reply_requested` = `reply_requested`
+        }
+    }
+
+    public struct NotificationPush: Codable, Sendable {
+        public let `profile_id`: String
+        public let `badge`: Int
+        public let `notification`: NotificationEvent?
+        public init(`profile_id`: String, `badge`: Int, `notification`: NotificationEvent? = nil) {
+            self.`profile_id` = `profile_id`
+            self.`badge` = `badge`
+            self.`notification` = `notification`
+        }
+    }
+
     public enum ServerPush: Codable, Sendable {
+        case notificationPush(NotificationPush)
         case herdrEventMsg(HerdrEventMsg)
         case frameMessage(FrameMessage)
         case clipboardMessage(ClipboardMessage)
@@ -1459,6 +1550,7 @@ public enum ThyraRPC {
         case messageBoardPush(MessageBoardPush)
         public init(from decoder: any Decoder) throws {
             let value = try decoder.singleValueContainer()
+            if let decoded = try? value.decode(NotificationPush.self) { self = .notificationPush(decoded); return }
             if let decoded = try? value.decode(HerdrEventMsg.self) { self = .herdrEventMsg(decoded); return }
             if let decoded = try? value.decode(FrameMessage.self) { self = .frameMessage(decoded); return }
             if let decoded = try? value.decode(ClipboardMessage.self) { self = .clipboardMessage(decoded); return }
@@ -1470,6 +1562,7 @@ public enum ThyraRPC {
         public func encode(to encoder: any Encoder) throws {
             var value = encoder.singleValueContainer()
             switch self {
+            case .notificationPush(let item): try value.encode(item)
             case .herdrEventMsg(let item): try value.encode(item)
             case .frameMessage(let item): try value.encode(item)
             case .clipboardMessage(let item): try value.encode(item)
@@ -1915,6 +2008,125 @@ public enum ThyraRPC {
         public let `surface_codecs`: Bool
         public init(`surface_codecs`: Bool) {
             self.`surface_codecs` = `surface_codecs`
+        }
+    }
+
+    public struct BridgeNotificationsRegisterParamsEnvironment: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `sandbox` = Self(rawValue: "sandbox")
+        public static let `production` = Self(rawValue: "production")
+    }
+
+    public struct BridgeNotificationsRegisterParams: Codable, Sendable {
+        public let `device_id`: String
+        public let `profile_id`: String
+        public let `token`: String?
+        public let `environment`: BridgeNotificationsRegisterParamsEnvironment
+        public let `bundle_id`: String
+        public let `preferences`: NotificationPreferences
+        public let `foreground`: Bool
+        public let `viewing`: [String]
+        public init(`device_id`: String, `profile_id`: String, `token`: String? = nil, `environment`: BridgeNotificationsRegisterParamsEnvironment, `bundle_id`: String, `preferences`: NotificationPreferences, `foreground`: Bool, `viewing`: [String]) {
+            self.`device_id` = `device_id`
+            self.`profile_id` = `profile_id`
+            self.`token` = `token`
+            self.`environment` = `environment`
+            self.`bundle_id` = `bundle_id`
+            self.`preferences` = `preferences`
+            self.`foreground` = `foreground`
+            self.`viewing` = `viewing`
+        }
+    }
+
+    public struct BridgeNotificationsRegisterResult: Codable, Sendable {
+        public let `badge`: Int
+        public let `apns`: Bool
+        public init(`badge`: Int, `apns`: Bool) {
+            self.`badge` = `badge`
+            self.`apns` = `apns`
+        }
+    }
+
+    public struct BridgeNotificationsViewParams: Codable, Sendable {
+        public let `endpoint`: String
+        public let `connection_id`: String?
+        public let `pane_id`: String?
+        public init(`endpoint`: String, `connection_id`: String? = nil, `pane_id`: String? = nil) {
+            self.`endpoint` = `endpoint`
+            self.`connection_id` = `connection_id`
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct BridgeNotificationsViewResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
+        }
+    }
+
+    public struct BridgeMessageOpenParams: Codable, Sendable {
+        public let `message_id`: String
+        public init(`message_id`: String) {
+            self.`message_id` = `message_id`
+        }
+    }
+
+    public struct BridgeMessageOpenResult: Codable, Sendable {
+        public let `title`: String
+        public let `body`: String
+        public let `choices`: [String]?
+        public let `reply`: String?
+        public init(`title`: String, `body`: String, `choices`: [String]? = nil, `reply`: String? = nil) {
+            self.`title` = `title`
+            self.`body` = `body`
+            self.`choices` = `choices`
+            self.`reply` = `reply`
+        }
+    }
+
+    public struct BridgeMessageReplyParams: Codable, Sendable {
+        public let `message_id`: String
+        public let `reply`: String
+        public init(`message_id`: String, `reply`: String) {
+            self.`message_id` = `message_id`
+            self.`reply` = `reply`
+        }
+    }
+
+    public struct BridgeMessageReplyResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
+        }
+    }
+
+    public struct PaneNotificationActionParamsAction: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `approve` = Self(rawValue: "approve")
+        public static let `deny` = Self(rawValue: "deny")
+        public static let `reply` = Self(rawValue: "reply")
+    }
+
+    public struct PaneNotificationActionParams: Codable, Sendable {
+        public let `pane_id`: String
+        public let `notification_id`: String
+        public let `action`: PaneNotificationActionParamsAction
+        public let `text`: String?
+        public init(`pane_id`: String, `notification_id`: String, `action`: PaneNotificationActionParamsAction, `text`: String? = nil) {
+            self.`pane_id` = `pane_id`
+            self.`notification_id` = `notification_id`
+            self.`action` = `action`
+            self.`text` = `text`
+        }
+    }
+
+    public struct PaneNotificationActionResult: Codable, Sendable {
+        public let `ok`: Bool
+        public init(`ok`: Bool) {
+            self.`ok` = `ok`
         }
     }
 

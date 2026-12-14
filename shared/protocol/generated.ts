@@ -17,6 +17,22 @@ export type BridgeCapability =
   | "terminal_stream_ansi";
 export type RpcParams<M extends RpcMethod> = Methods[M]["params"];
 export type RpcResult<M extends RpcMethod> = Methods[M]["result"];
+export type BridgeNotificationsRegisterParams =
+  RpcParams<"bridge.notifications_register">;
+export type BridgeNotificationsRegisterResult =
+  RpcResult<"bridge.notifications_register">;
+export type BridgeNotificationsViewParams =
+  RpcParams<"bridge.notifications_view">;
+export type BridgeNotificationsViewResult =
+  RpcResult<"bridge.notifications_view">;
+export type BridgeMessageOpenParams = RpcParams<"bridge.message_open">;
+export type BridgeMessageOpenResult = RpcResult<"bridge.message_open">;
+export type BridgeMessageReplyParams = RpcParams<"bridge.message_reply">;
+export type BridgeMessageReplyResult = RpcResult<"bridge.message_reply">;
+export type PaneNotificationActionParams =
+  RpcParams<"pane.notification_action">;
+export type PaneNotificationActionResult =
+  RpcResult<"pane.notification_action">;
 export type BridgePingParams = RpcParams<"bridge.ping">;
 export type BridgePingResult = RpcResult<"bridge.ping">;
 export type BridgeIdentityParams = RpcParams<"bridge.identity">;
