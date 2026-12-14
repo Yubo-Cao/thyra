@@ -5,12 +5,17 @@ extension ThyraConnection {
     final class SharedAttachment {
         var viewers: Set<UUID>
         let display = PaneDisplay()
+        var ended = false
         var retiring: Task<Void, Never>?
         let attach: Task<Void, any Error>
         init(viewer: UUID, attach: Task<Void, any Error>) {
             viewers = [viewer]
             self.attach = attach
         }
+    }
+
+    func streamEnded(terminal: String, in scope: Context) -> Bool {
+        (try? context()) != scope || attachments[terminal]?.ended == true
     }
 
     @discardableResult
@@ -72,7 +77,7 @@ extension ThyraConnection {
         shared.display.pane = pane
         attachments[terminal] = shared
         try await ready.value
-        if intent != nil, let pane, attachments[terminal] === shared {
+        if intent != nil, let pane, attachments[terminal] === shared, !shared.ended {
             _ = try? await updatePresence(pane, in: context)
         }
         return shared.display.registered

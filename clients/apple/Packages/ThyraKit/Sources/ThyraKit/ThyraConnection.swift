@@ -568,6 +568,7 @@ public actor ThyraConnection {
     private func invalidatePanes(for push: ThyraRPC.ServerPush) {
         switch push {
         case .closedMessage(let message):
+            attachments[message.terminal_closed.terminal_id]?.ended = true
             paneIndex[message.terminal_closed.terminal_id] = nil
         case .herdrEventMsg(let event):
             switch event.name {
@@ -607,7 +608,7 @@ public actor ThyraConnection {
         let result = try await call(.bridgePing, ThyraRPC.BridgePingParams(), as: ThyraRPC.BridgePingResult.self)
         guard result.ok else { throw Failure.unexpectedResponse }
         // One presence lease covers all displays on this socket.
-        if let pane = attachments.values.first(where: { $0.display.registered })?.display.pane {
+        if let pane = attachments.values.first(where: { !$0.ended && !$0.viewers.isEmpty && $0.display.registered })?.display.pane {
             _ = try? await updatePresence(pane, in: context())
         }
     }

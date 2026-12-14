@@ -1,0 +1,212 @@
+import Foundation
+import SessionKit
+import Testing
+@testable import ThyraKit
+
+private extension LoopbackWebSocket.Peer {
+    func end(_ reason: String, replacement: String? = nil, generation: Int? = nil) async throws {
+        try await send(ThyraRPC.ClosedMessage(connection_id: "local", connection_generation: generation,
+            terminal_closed: .init(terminal_id: "t", reason: reason, pane_id: "a", replacement_terminal_id: replacement)))
+    }
+}
+
+@MainActor
+private final class Viewer {
+    let server: LoopbackWebSocket
+    let connection: ThyraConnection
+    let session: ThyraSession
+    let peer: LoopbackWebSocket.Peer
+    var identities: [String] = []
+    var closures: [ThyraSession.Closure] = []
+
+    init(role: ThyraSession.Role = .lead, generation: Int? = nil, heartbeat: Duration = .seconds(60)) async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        self.server = server
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")),
+            options: .init(timeout: .seconds(3), heartbeat: heartbeat, initialRetry: .milliseconds(10), monitorPath: false))
+        self.connection = connection
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        self.session = session
+        await session.preparePresentation(active: true, mode: .control)
+        await session.setRole(role)
+        async let started: Void = session.start(size: .default)
+        let peer = try await server.accept()
+        self.peer = peer
+        try await peer.hello(generation: generation)
+        try await peer.list([stagePane()])
+        try await peer.attach("t", pane: "a", display: role == .lead ? .take : nil)
+        try await started
+        await session.setIdentityHandler { [weak self] pane, terminal, workspace in
+            self?.identities.append("\(workspace ?? "")/\(pane)/\(terminal)")
+        }
+        await session.setClosureHandler { [weak self] in self?.closures.append($0) }
+    }
+
+    func stop() {
+        peer.close()
+        server.stop()
+    }
+
+    func verifyExit(reason: String, closure: ThyraSession.Closure) async {
+        var exits: [SessionEvent] = []
+        for await event in session.events {
+            if case .exited = event { exits.append(event) }
+            if case .streamEnded = closure { #expect(event != .status("Reconnecting")) }
+        }
+        #expect(exits == [.exited(code: nil, reason: reason)])
+        #expect(closures == [closure])
+        #expect(await session.closure == closure)
+    }
+
+    func verifyRecovery(on peer: LoopbackWebSocket.Peer, terminal: String = "t", reconnect: Bool = false) async throws {
+        var connected = 0, reconnecting = false
+        for await event in session.events {
+            if case .exited = event { Issue.record("Premature exit"); break }
+            if case .status(let status?) = event, status.hasPrefix("Reconnecting") { reconnecting = true }
+            if event == .status(nil) { connected += 1 }
+            if connected == 2 { break }
+        }
+        #expect(connected == 2 && closures.isEmpty)
+        #expect(!reconnect || reconnecting)
+        #expect(await !session.isReconnecting)
+        async let close: Void = session.close()
+        try await peer.detach(terminal)
+        await close
+        #expect(closures.isEmpty)
+    }
+}
+
+@MainActor
+struct ClosureTests {
+    @Test(arguments: ["terminal_gone", "pane.exited", "pane_closed", "workspace.closed"])
+    func confirmsOwnRemovalAndStopsPresence(hint: String) async throws {
+        let viewer = try await Viewer(heartbeat: .milliseconds(500))
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        let keeper = await viewer.connection.subscribe(UUID(), frames: false)
+        // A marker after the unrelated event proves the listener consumed it.
+        try await peer.event("pane.exited", ["pane_id": .string("b")])
+        try await peer.event("pane.renamed", ["pane_id": .string("a"), "title": .string("marker")])
+        for await event in viewer.session.events { if event == .title("marker") { break } }
+        if hint == "terminal_gone" {
+            try await peer.end(hint)
+        } else {
+            try await peer.event(hint, ["pane_id": .string("a"), "workspace_id": .string("w")])
+        }
+        try await peer.list([])
+        try await peer.detach("t")
+        await viewer.verifyExit(reason: "terminal_gone", closure: .paneClosed(pane: "a", workspace: "w"))
+        for _ in 0..<2 {
+            let ping = try await peer.request(.bridgePing)
+            try await peer.reply(ping, result: ThyraRPC.BridgePingResult(ok: true))
+        }
+        await viewer.connection.close()
+        withExtendedLifetime(keeper) {}
+    }
+
+    @Test(arguments: ["terminal_replaced", "terminal_gone", "pane.moved"])
+    func followsIdentityWithoutExiting(reason: String) async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        let moved = reason == "pane.moved"
+        if moved {
+            let change = ThyraRPC.PaneMovedEvent(previous_pane_id: "a", previous_workspace_id: "w",
+                previous_tab_id: "tab", pane: stagePane("x", terminal: "u", workspace: "next", tab: "two"))
+            try await peer.event(reason, convert(change))
+        } else {
+            try await peer.end(reason, replacement: reason == "terminal_replaced" ? "u" : nil)
+            if reason == "terminal_gone" {
+                // Even if a different pane now uses t, prefer the original pane.
+                try await peer.list([stagePane("b"), stagePane(terminal: "u")])
+            }
+        }
+        try await peer.detach("t")
+        try await peer.attach("u", pane: moved ? "x" : "a", display: .join)
+        try await viewer.verifyRecovery(on: peer, terminal: "u")
+        #expect(viewer.identities == ["w/a/t", moved ? "next/x/u" : "w/a/u"])
+    }
+
+    @Test func livePaneAfterExitHintKeepsItsStream() async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        try await peer.event("pane.exited", ["pane_id": .string("a"), "workspace_id": .string("w")])
+        try await peer.list([stagePane()])
+        try await peer.event("pane.renamed", ["pane_id": .string("a"), "title": .string("survived")])
+        for await event in viewer.session.events {
+            if event == .title("survived") { break }
+            if case .exited = event { Issue.record("Exit hint closed a live pane") }
+        }
+        #expect(viewer.closures.isEmpty)
+        async let close: Void = viewer.session.close()
+        try await peer.detach("t")
+        await close
+    }
+
+    @Test func transientListFailureRejoins() async throws {
+        let viewer = try await Viewer()
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        try await peer.end("terminal_gone")
+        let read = try await peer.request(.paneList)
+        try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: read.id, error: .init(message: "transient")))
+        try await peer.detach("t")
+        try await peer.list([stagePane()])
+        try await peer.attach("t", pane: "a", display: .join)
+        try await viewer.verifyRecovery(on: peer, reconnect: true)
+    }
+
+    @Test func socketLossDuringConfirmationRejoinsNewGeneration() async throws {
+        let viewer = try await Viewer(generation: 1)
+        defer { viewer.stop() }
+        try await viewer.peer.end("terminal_gone", generation: 1)
+        _ = try await viewer.peer.request(.paneList)
+        viewer.peer.close()
+        let peer = try await viewer.server.accept()
+        defer { peer.close() }
+        try await peer.hello(generation: 2)
+        try await peer.list([stagePane(terminal: "u")])
+        try await peer.attach("u", pane: "a", display: .join)
+        try await viewer.verifyRecovery(on: peer, terminal: "u", reconnect: true)
+        #expect(viewer.identities.last == "w/a/u")
+    }
+
+    @Test(arguments: [ThyraSession.Role.lead, .follower])
+    func exhaustsRollingRetryBudgetWithoutPromotingFollowers(role: ThyraSession.Role) async throws {
+        let viewer = try await Viewer(role: role)
+        defer { viewer.stop() }
+        let peer = viewer.peer
+        for attempt in 0...3 {
+            try await peer.end(attempt == 1 ? "terminal_configuration_changed" : "stream_closed")
+            try await peer.detach("t")
+            if attempt < 3 {
+                try await peer.list([stagePane()])
+                try await peer.attach("t", pane: "a", display: role == .lead ? .join : nil)
+            }
+        }
+        await viewer.verifyExit(reason: "stream_closed", closure: .streamEnded("stream_closed"))
+    }
+
+    @Test func attachErrorDoesNotRacePastConfirmation() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        async let started: Void = session.start(size: .default)
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        try await peer.list([stagePane()])
+        let attach = try await peer.request(.terminalAttach)
+        try await peer.end("terminal_gone")
+        try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: attach.id, error: .init(message: "missing")))
+        try await peer.list([])
+        try await peer.detach("t")
+        try await started
+        for await _ in session.events {}
+        #expect(await session.closure == .paneClosed(pane: "a", workspace: "w"))
+    }
+}
