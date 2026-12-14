@@ -93,7 +93,7 @@ import ThyraKit
     let previous = scene.keyWindow
     let window = UIWindow(windowScene: scene)
     window.rootViewController = UIHostingController(rootView: NavigationStack {
-        TerminalDetail(model: model, compact: false)
+        TerminalDetail(model: model)
     })
     window.makeKeyAndVisible()
     defer {

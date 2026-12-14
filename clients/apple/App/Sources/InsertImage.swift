@@ -42,10 +42,12 @@ enum PaneImage {
     var issue: String?
     private weak var target: OpenTerminal?
     private var paneID: String?
+    private var forDraft = false
 
     func start(_ model: AppEnvironment, paste: Bool = false) {
         guard progress == nil, let tab = model.current, !tab.ended, let pane = model.pane(for: tab) else { return }
         target = tab
+        forDraft = tab.isComposerVisible
         paneID = pane.paneID
         if paste { select(.paste, model: model) } else { choice = true }
     }
@@ -65,7 +67,7 @@ enum PaneImage {
         guard progress == nil, count > 0, let tab = target, let paneID else { return }
         guard count <= PaneImage.limit else { issue = "Choose up to ten images."; return }
         progress = "Preparing image"
-        Task {
+        Task { [forDraft] in
             defer { progress = nil }
             do {
                 @MainActor func checkTarget() throws {
@@ -74,6 +76,7 @@ enum PaneImage {
                     }
                 }
                 var paths: [String] = []
+                var chips: [PromptImage] = []
                 for index in 0..<count {
                     try checkTarget()
                     progress = "Uploading \(index + 1) of \(count)"
@@ -88,9 +91,19 @@ enum PaneImage {
                         paths.append(result.path)
                     }
                     #endif
+                    if forDraft, let path = paths.last, let bitmap = UIImage(data: image),
+                       let thumbnail = await bitmap.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) {
+                        chips.append(PromptImage(path: PaneImage.quote(path), image: thumbnail))
+                    }
                 }
                 try checkTarget()
                 let text = paths.map(PaneImage.quote).joined(separator: " ")
+                Logger.log("composer.image", session: tab.session.id, code: paths.count, reason: forDraft ? "draft" : "pane")
+                if forDraft {
+                    tab.insertDraft(text, separate: true)
+                    tab.thumbnails += chips
+                    return
+                }
                 if let pane = tab.session.backend as? ThyraSession {
                     await pane.paste(text)
                 }
@@ -192,35 +205,5 @@ extension AppEnvironment {
         row.insertArrangedSubview(button, at: 0)
         button.widthAnchor.constraint(equalToConstant: 42).isActive = true
         button.heightAnchor.constraint(equalToConstant: 42).isActive = true
-    }
-}
-
-/// Replace the terminal's own paste binding while a Thyra pane has focus.
-/// A command on the parent ShortcutHost loses to this nearer responder.
-final class PaneImageController: TerminalViewController {
-    weak var model: AppEnvironment?
-
-    override var keyCommands: [UIKeyCommand]? {
-        let commands = super.keyCommands
-        guard model != nil else { return commands }
-        return commands?.map { command in
-            guard command.input == "v", command.modifierFlags == .command else { return command }
-            let paste = UIKeyCommand(input: "v", modifierFlags: .command, action: #selector(pasteClipboard))
-            paste.wantsPriorityOverSystemBehavior = true
-            paste.allowsAutomaticLocalization = false
-            paste.allowsAutomaticMirroring = false
-            return paste
-        }
-    }
-
-    @objc private func pasteClipboard() {
-        guard let model, model.current?.controller === self, model.panel == nil, model.credentials.requests.isEmpty,
-              hasKeyboardFocus, !inputSuspended else { return }
-        let board = UIPasteboard.general
-        if board.hasStrings {
-            if let text = board.string { paste(text) }
-        } else if board.hasImages {
-            model.imageInsertion.start(model, paste: true)
-        }
     }
 }

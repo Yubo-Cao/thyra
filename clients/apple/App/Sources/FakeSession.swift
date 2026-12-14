@@ -2,6 +2,7 @@
     import Foundation
     import SessionKit
     import SwiftUI
+    import TerminalKit
     import ThyraKit
 
     struct FakeProvider: SessionProvider {
@@ -27,10 +28,21 @@
             }
             (events, output) = AsyncStream.makeStream()
         }
+        let composerTest = ProcessInfo.processInfo.arguments.contains("--composer-test")
+        var lastSize: TerminalSize?
+        var submissions: [String] = []
+        var failNext = ProcessInfo.processInfo.arguments.contains("--fail-prompt")
+        func checkSubmission() throws {
+            if failNext {
+                failNext = false
+                throw ThyraClient.Failure.invalidTerminal
+            }
+        }
         var inspectorTest = ProcessInfo.processInfo.arguments.contains("--inspector-test")
         func start(size: TerminalSize) async throws {
             output.yield(.status(nil))
-            if inspectorTest {
+            if composerTest { paint(size) }
+            else if inspectorTest {
                 output.yield(.output(Data("Sources/App.swift:12:5  Guide.pdf\r\n".utf8)))
             }
         }
@@ -60,9 +72,31 @@
                              files: [.init(absolute_path: absolute, candidate: candidate, path: candidate)])
             }
         }
-        func resize(_ size: TerminalSize) async {}
+        func resize(_ size: TerminalSize) async {
+            if composerTest { paint(size) }
+        }
+
+        private func paint(_ size: TerminalSize) {
+            lastSize = size
+            let rule = String(repeating: "\u{2500}", count: size.columns - 1)
+            let row = max(3, size.rows - 4)
+            let screen = "\u{1b}[2J\u{1b}[\(row - 1);1H" + rule + "\r\n\u{276f} " + input + "\r\n" + rule + "\u{1b}[\(row);3H"
+            output.yield(.output(Data(screen.utf8)))
+        }
         func send(_ data: Data) async {
-            for ch in String(decoding: data, as: UTF8.self) {
+            let text = String(decoding: data, as: UTF8.self)
+            if composerTest, let lastSize {
+                if text.hasPrefix("\u{1b}[200~"), text.hasSuffix("\u{1b}[201~\r") {
+                    submissions.append(String(text.dropFirst(6).dropLast(7)))
+                    input = ""
+                } else if text.hasSuffix("\r") {
+                    submissions.append(input + text.dropLast())
+                    input = ""
+                } else if !text.hasPrefix("\u{1b}") { input += text }
+                paint(lastSize)
+                return
+            }
+            for ch in text {
                 if ch == "\r" || ch == "\n" {
                     submit()
                 } else if ch == "\u{7f}" {
@@ -96,4 +130,31 @@
             output.finish()
         }
     }
+#endif
+
+#if DEBUG
+/// Only installed by the explicit UI-test launch argument. Observe the grid
+/// negotiated with the backend independently of the SwiftUI overlay's size.
+struct ComposerProbe: View {
+    let tab: OpenTerminal
+
+    var body: some View {
+        let fake = tab.session.backend as? FakeSession
+        let size = fake?.lastSize ?? tab.remotePaneSize
+        let rect = tab.prompt.frame.map { tab.grid?.view.convert($0, to: nil) ?? .zero } ?? .zero
+        let frame = [rect.minX, rect.minY, rect.width, rect.height].map { String(Double($0)) }.joined(separator: ",")
+        let focus = tab.gridFocused ? "grid" : tab.composerEditing ? "field" : "idle"
+        let info = "\(size?.columns ?? 0)x\(size?.rows ?? 0)|\(frame)|\(focus)|\(fake?.submissions.count ?? 0)|\(fake?.input ?? "")"
+        Button {
+            let draft = tab.beginDictation()
+            Task { try? await tab.insertTranscript("voice fixture", forDraft: draft) }
+        } label: {
+            Color.clear.frame(width: 40, height: 36).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("composer.probe")
+        .accessibilityLabel("Insert test transcript")
+        .accessibilityValue(info)
+    }
+}
 #endif

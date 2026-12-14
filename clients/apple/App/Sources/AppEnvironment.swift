@@ -63,18 +63,23 @@ final class OpenTerminal: Identifiable {
     let outbox: CommandOutbox
     private let settings: SettingsStore?
     var linkQuality: LinkQuality = .initial
-    // Only prompt availability affects layout. Keep the full snapshot for the
-    // reader without invalidating SwiftUI for every line of streaming output.
+    // Streaming output is not view state. Publish only the editor's placement.
     @ObservationIgnored var screenSummary: TerminalScreenSummary? {
-        didSet {
-            let available = screenSummary?.promptBox.map { $0.isEmpty && !$0.selectionActive } ?? false
-            if promptAvailable != available { promptAvailable = available }
-        }
+        didSet { scanPrompt() }
     }
-    private(set) var promptAvailable = false
-    var composerDraft = ""
+    var prompt = PromptScan()
+    @ObservationIgnored var promptSettle: Task<Void, Never>?
+    @ObservationIgnored var lastSubmission: ContinuousClock.Instant?
+    var composerDraft = "" {
+        didSet { thumbnails.removeAll { !composerDraft.contains($0.path) } }
+    }
+    var thumbnails: [PromptImage] = []
+    @ObservationIgnored var draftSelection: NSRange?
     var composerOpen: Bool?
     var composerEditing = false
+    var requestComposerFocus = false
+    var gridFocused = false
+    var dictatingToPane = false
     var voiceAgent: String?
     var agent: String?
     @ObservationIgnored var binding: PaneBinding?
@@ -137,18 +142,13 @@ final class OpenTerminal: Identifiable {
 
     var composerMode: PromptComposerMode { settings?.value.promptComposer ?? .automatic }
 
-    var isComposerVisible: Bool {
-        guard !ended, composerMode != .off else { return false }
-        if let composerOpen { return composerOpen }
-        // A repaint, keyboard resize or RTT fluctuation must not dismiss an active IME.
-        if composerEditing { return true }
-        return composerMode == .automatic && promptAvailable && (UIDevice.current.userInterfaceIdiom == .phone || slowLink)
-    }
-
     func submitDraft() {
         let text = composerDraft
         guard !ended, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let hasNewlines = text.contains(where: \.isNewline)
+        Logger.log("composer.send", session: session.id)
+        lastSubmission = .now
+        draftSelection = nil
         outbox.enqueue(text, kind: hasNewlines ? .paste : .textLine)
         composerDraft = ""
     }
@@ -268,6 +268,9 @@ actor WindowSession: TerminalSession {
             try await pane.submitPrompt(entry.text, asPaste: entry.kind == .paste)
             return
         }
+        #if DEBUG
+        if let fake = backend as? FakeSession { try await fake.checkSubmission() }
+        #endif
         // SSH and LocalShell accept terminal bytes. Keep a multiline paste
         // together, and submit it with one Return after the closing bracket.
         if let startup { try await startup.value }

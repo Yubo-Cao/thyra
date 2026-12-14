@@ -177,8 +177,10 @@ struct TerminalDetail: View {
             }
             if current.composerMode != .off && !current.ended {
                 Button(current.isComposerVisible ? "Close Composer" : "Open Composer", systemImage: "square.and.pencil") {
-                    current.composerOpen = !current.isComposerVisible
+                    if current.isComposerVisible { current.composerOpen = false }
+                    else { current.compose() }
                 }
+                .disabled(!current.canCompose)
             }
             Button("Read Output as Markdown", systemImage: "doc.richtext") { reader = current }
             PaneModeActions(model: model, tab: current)
@@ -295,25 +297,31 @@ private struct TerminalPage: View {
     @State private var bannerHeight: CGFloat = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
-                              inputSuspended: model.inputSuspended)
-                .accessibilityIdentifier("terminal.surface")
-                .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
-                .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
-                .accessibilityAction(named: "Connections") { model.perform("home") }
-                .overlay(alignment: .top) { overlays }
+        PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
+                          inputSuspended: model.inputSuspended)
+            .accessibilityIdentifier("terminal.surface")
+            .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
+            .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
+            .accessibilityAction(named: "Connections") { model.perform("home") }
+            .overlay(alignment: .top) { overlays }
+            #if DEBUG
+            .overlay(alignment: .bottomLeading) {
+                if let fake = tab.session.backend as? FakeSession, fake.inspectorTest, !fake.composerTest {
+                    VStack { Text(fake.history.last ?? ""); Text(fake.input) }.allowsHitTesting(false)
+                }
+            }
+            #endif
+            .overlay(alignment: .topTrailing) {
                 #if DEBUG
-                .overlay(alignment: .bottomLeading) {
-                    if let fake = tab.session.backend as? FakeSession, fake.inspectorTest {
-                        VStack { Text(fake.history.last ?? ""); Text(fake.input) }.allowsHitTesting(false)
-                    }
+                if ProcessInfo.processInfo.arguments.contains("--composer-probe") {
+                    ComposerProbe(tab: tab)
                 }
                 #endif
-                .overlay(alignment: .bottomTrailing) { ComposerLauncher(tab: tab) }
-            AgentPromptComposer(tab: tab).id(tab.id).layoutPriority(1)
-                .disabled(model.inputSuspended)
-        }
+            }
+            .overlay {
+                AgentPromptComposer(tab: tab, model: model).id(tab.id)
+                    .disabled(model.inputSuspended)
+            }
         // Cards and zooms use the whole pane below the bar. Only the
         // measurement extends behind the keyboard, leaving input visible.
         .background {
@@ -472,19 +480,24 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         }
         let controller: TerminalViewController
         if let binding = tab.binding {
-            controller = model.paneController ?? PaneImageController(session: tab.session, appearance: appearance)
+            controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
             model.paneController = controller
             let start: ContinuousClock.Instant? = controller.session !== tab.session ? .now : nil
             controller.showPane(binding)
             if let start { Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now)) }
         } else {
             controller = tab.controller as? TerminalViewController
-                ?? PaneImageController(session: tab.session, appearance: appearance)
+                ?? TerminalViewController(session: tab.session, appearance: appearance)
         }
-        controller.onFocusChange = { [id = tab.session.id] focused in
+        controller.onFocusChange = { [weak tab, id = tab.session.id] focused in
+            tab?.gridFocusChanged(focused)
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
-        controller.onScreenSummaryChange = { [weak tab] summary in tab?.screenSummary = summary }
+        controller.onScreenSummaryChange = { [weak tab, weak controller] summary in
+            guard let tab, let controller, controller.session === tab.session else { return }
+            tab.gridFocusChanged(controller.hasKeyboardFocus)
+            tab.screenSummary = summary
+        }
         controller.inputSuspended = inputSuspended
         controller.onCancelSuspension = { [weak model] in model?.cancelSuspension() }
         surface.configure(controller)
@@ -497,7 +510,11 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             }
             if let button = controller.accessoryLeadingButton { voice.updateButton(button) }
             controller.loadViewIfNeeded()
-            (controller as? PaneImageController)?.model = model
+            controller.onPasteImage = { [weak model, weak controller] in
+                guard let model, let controller, model.current?.controller === controller,
+                      model.panel == nil, model.credentials.requests.isEmpty, controller.hasKeyboardFocus else { return }
+                model.imageInsertion.start(model, paste: true)
+            }
             model.installImageButton(on: controller)
         }
         #if DEBUG

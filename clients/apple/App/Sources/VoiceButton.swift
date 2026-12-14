@@ -124,6 +124,13 @@ struct VoiceIndicator: View {
                 await recorder.warm(tab)
             }
         }
+        .task(id: tab.dictatingToPane && recorder.phase == .idle && recorder.pendingUploads.isEmpty) {
+            guard tab.dictatingToPane, recorder.phase == .idle, recorder.pendingUploads.isEmpty else { return }
+            // Allow the acknowledged paste to repaint. Cancellation, denied
+            // permission and silent takes otherwise leave an empty box hidden.
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            tab.dictatingToPane = false
+        }
         .onDisappear { recorder.cancel() }
         .onChange(of: scene) { _, phase in recorder.sceneChanged(phase) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
@@ -347,7 +354,10 @@ final class PaneRecorder {
         let capture = UUID()
         self.capture = capture
         recordingLocally = usesFastUpload(tab)
-        let forDraft = tab.isComposerVisible
+        let forDraft = tab.beginDictation()
+        // A host voice key types directly in the CLI. A native draft
+        // requires a transcript even for agents with live microphone mode.
+        let routeAgent = forDraft ? nil : tab.voiceAgent
         let source = Task.detached(priority: .userInitiated) { [self, stopping] in
             if !granted {
                 guard await AVAudioApplication.requestRecordPermission() else {
@@ -408,7 +418,7 @@ final class PaneRecorder {
                 // Do not switch the host's default input before the user consents.
                 if !granted { _ = try await source.value }
                 let voice = try await pane.voice().tracing(trace.mark)
-                let agent = await pane.voiceAgent
+                let agent = routeAgent
                 if mode == nil || agent != preparedAgent {
                     let route = try await voice.mode(agent: agent)
                     try Task.checkCancellation()
@@ -438,8 +448,7 @@ final class PaneRecorder {
                 if let transcript, phase == .transcribing, !tab.ended {
                     let text = Self.clean(transcript)
                     if !text.isEmpty {
-                        if forDraft || tab.isComposerVisible { appendToDraft(text, tab: tab) }
-                        else { await pane.pastePreservingDisplay(text) }
+                        try await tab.insertTranscript(text, forDraft: forDraft)
                     }
                 }
             } catch {
@@ -465,11 +474,6 @@ final class PaneRecorder {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func appendToDraft(_ text: String, tab: OpenTerminal) {
-        if tab.composerDraft.last?.isWhitespace == false { tab.composerDraft += " " }
-        tab.composerDraft += text
-    }
-
     // One request at a time keeps successive takes in spoken order. The PCM
     // stays on the pane until a transcript has a new owner or the user discards it.
     private func drainUploads(_ tab: OpenTerminal) {
@@ -489,11 +493,7 @@ final class PaneRecorder {
                     guard let self, let tab, self.pendingUploads.first?.id == item.id else { return }
                     let text = Self.clean(transcript)
                     guard !text.isEmpty else { throw SettingsFailure.invalid("No speech recognized.") }
-                    if item.forDraft || tab.isComposerVisible {
-                        appendToDraft(text, tab: tab)
-                    } else {
-                        tab.outbox.enqueue(text)
-                    }
+                    try await tab.insertTranscript(text, forDraft: item.forDraft)
                     pendingUploads.removeFirst()
                     uploadTask = nil
                     drainUploads(tab)
