@@ -120,6 +120,7 @@ struct VoiceIndicator: View {
                     } else { ProgressView().controlSize(.small) }
                     Text(tab.stage != nil && recorder.phase == .recording ? "Dictating to " + tab.stageLabel : recorder.label)
                         .font((tab.stage == nil ? Font.callout : .subheadline).weight(.medium)).lineLimit(1)
+                        .minimumScaleFactor(tab.stage == nil ? 1 : 0.82)
                     Button("Stop", systemImage: "stop.fill") {
                         recorder.handle(.stop, tab: tab)
                     }.labelStyle(.iconOnly).disabled(![.recording, .starting].contains(recorder.phase))

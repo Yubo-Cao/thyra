@@ -65,9 +65,15 @@ final class StageUITests: XCTestCase {
         tap(0.35, 0.75)
         XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 5))
         tap(0.4, 0.75)
-        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        // A newly created SE can present the system typing tutorial
+        // after the keyboard has finished sliding in.
+        let tutorial = app.buttons["Continue"]
+        if tutorial.waitForExistence(timeout: 2) {
+            tutorial.tap()
+            XCTAssertTrue(tutorial.waitForNonExistence(timeout: 4))
+        }
         // On iPad XCTest exposes the hardware-keyboard accessory alone
         // as a keyboard. The mic stays available without the software keys.
         let accessoryOnly = UIDevice.current.userInterfaceIdiom == .pad && keyboard.frame.height < 120
