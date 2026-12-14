@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, jest, mock, spyOn, test } from "bun:test";
+import { revokeClosedWorkspace } from "../app/connections";
 import { createLegacyConnectionRuntime } from "./runtime";
 
 test("legacy runtime exposes and reports its configured connection identity", async () => {
@@ -115,6 +116,91 @@ test("layout subscription ACK and reconnect request browser and terminal reconci
     expect(events).toHaveLength(3);
     expect(reconciled).toEqual(["event subscription recovered"]);
   } finally {
+    await runtime.stop();
+  }
+});
+
+test("exit bursts forget panes immediately and revoke an implicitly closed workspace once", async () => {
+  const events: unknown[] = [];
+  const closed = Promise.withResolvers<void>();
+  const removeWorkspaceGrants = mock(() => ["user"]);
+  const revokeWorkspaceLinks = mock(() => 1);
+  const invalidate = mock(() => {});
+  const runtime = createLegacyConnectionRuntime({
+    config: {
+      socketPath: "/tmp/unused-removal-control.sock",
+      clientSocketPath: "/tmp/unused-removal-client.sock",
+      hasExplicitSocketPath: true,
+      hasExplicitClientSocketPath: true,
+    },
+    safeSend: () => true,
+    clientLabel: () => "test",
+    markRpcError: () => {},
+    onEvent(event, identity) {
+      events.push(event);
+      if ((event as { event: string }).event === "workspace.closed")
+        closed.resolve();
+      revokeClosedWorkspace(
+        event,
+        identity.id,
+        { removeWorkspaceGrants },
+        { revokeWorkspaceLinks },
+        invalidate,
+      );
+    },
+  });
+  const list = mock(async () => ({
+    panes: [{ workspace_id: "w2", pane_id: "p9", terminal_id: "t9" }],
+  }));
+  runtime.herdr.call = list;
+  const forget = spyOn(runtime.shell.state, "forget");
+  const removed = spyOn(runtime.terminalBridge, "paneRemoved");
+  const emit = (event: string, pane_id?: string, workspace_id = "w1") =>
+    runtime.herdr.emit("event", { event, data: { pane_id, workspace_id } });
+  jest.useFakeTimers();
+  try {
+    emit("pane_exited", "p1");
+    emit("pane.exited", "p2");
+    emit("pane.exited", "p3", "w2");
+    expect(removed).toHaveBeenCalledWith("p1", "pane.exited", "w1");
+    expect(forget).toHaveBeenCalledWith("p1");
+    expect(forget).toHaveBeenCalledTimes(3);
+    jest.advanceTimersByTime(49);
+    expect(list).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await closed.promise;
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(events.at(-1)).toEqual({
+      event: "workspace.closed",
+      data: { workspace_id: "w1" },
+    });
+    emit("workspace_closed");
+    emit("workspace.closed");
+    expect(events).toHaveLength(4);
+    expect(removeWorkspaceGrants).toHaveBeenCalledWith(
+      runtime.identity.id,
+      "w1",
+    );
+    expect(revokeWorkspaceLinks).toHaveBeenCalledWith(
+      runtime.identity.id,
+      "w1",
+    );
+    expect(removeWorkspaceGrants).toHaveBeenCalledTimes(1);
+    expect(revokeWorkspaceLinks).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(5000);
+    for (const name of [
+      "tab_closed",
+      "tab.closed",
+      "pane_closed",
+      "pane.closed",
+      "workspace_closed",
+    ])
+      emit(name);
+    expect(removed).toHaveBeenCalledTimes(8);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
     await runtime.stop();
   }
 });

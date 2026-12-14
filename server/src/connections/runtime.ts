@@ -359,20 +359,48 @@ export function createLegacyConnectionRuntime(args: {
     const result = await herdr.call("pane.list", {}, 5000);
     const panes = (result as { panes?: unknown } | null)?.panes;
     if (!Array.isArray(panes)) throw new Error("invalid pane.list result");
-    return panes.flatMap((pane): PaneTerminal[] => {
+    return panes.map((pane): PaneTerminal => {
       const record = (pane ?? {}) as {
         pane_id?: unknown;
         terminal_id?: unknown;
+        workspace_id?: unknown;
       };
-      return typeof record.pane_id === "string" &&
+      if (
+        typeof record.pane_id === "string" &&
         record.pane_id.length > 0 &&
         typeof record.terminal_id === "string" &&
         record.terminal_id.length > 0
-        ? [{ paneId: record.pane_id, terminalId: record.terminal_id }]
-        : [];
+      )
+        return {
+          paneId: record.pane_id,
+          terminalId: record.terminal_id,
+          workspaceId:
+            typeof record.workspace_id === "string"
+              ? record.workspace_id
+              : undefined,
+        };
+      throw new Error("invalid pane.list entry");
     });
   }
+  const closedWorkspaces = new Map<string, number>();
+  function firstWorkspaceClose(id: string) {
+    const now = Date.now();
+    for (const [key, at] of closedWorkspaces)
+      if (now - at >= 5000) closedWorkspaces.delete(key);
+    if (closedWorkspaces.has(id)) return false;
+    closedWorkspaces.set(id, now);
+    return true;
+  }
   const terminalBridge = createTerminalBridge({
+    onForgetPane: (id) => shell.state.forget(id),
+    onWorkspaceGone: (workspace_id) => {
+      if (!firstWorkspaceClose(workspace_id)) return;
+      const event = { event: "workspace.closed", data: { workspace_id } };
+      taskEvents.handleHerdrEvent(event);
+      agentStatusSubscriptions.handleHerdrEvent(event);
+      topology.invalidate();
+      args.onEvent(event, identity);
+    },
     onPaneInput: (pane) => {
       if (!config.sshHost) shell.state.dirty(pane);
     },
@@ -530,11 +558,30 @@ export function createLegacyConnectionRuntime(args: {
     taskEvents.handleHerdrEvent(event);
     agentStatusSubscriptions.handleHerdrEvent(event);
     const name = (event as { event?: string })?.event;
-    if (name === "pane.closed" || name === "pane_closed") {
-      const paneId = (event as { data?: { pane_id?: unknown } }).data?.pane_id;
-      if (typeof paneId === "string") {
-        shell.state.forget(paneId);
-        terminalBridge.forgetPane(paneId);
+    const kind = typeof name === "string" ? name.replace("_", ".") : "";
+    if (
+      kind === "pane.exited" ||
+      kind === "pane.closed" ||
+      kind === "tab.closed" ||
+      kind === "workspace.closed" ||
+      kind === "workspace.created"
+    ) {
+      const data = (
+        event as { data?: { pane_id?: unknown; workspace_id?: unknown } }
+      ).data;
+      const pane = typeof data?.pane_id === "string" ? data.pane_id : undefined;
+      const workspace =
+        typeof data?.workspace_id === "string" ? data.workspace_id : undefined;
+      if (kind === "workspace.created") {
+        if (workspace) closedWorkspaces.delete(workspace);
+      } else {
+        if (
+          kind === "workspace.closed" &&
+          workspace &&
+          !firstWorkspaceClose(workspace)
+        )
+          return;
+        terminalBridge.paneRemoved(pane, kind, workspace);
       }
     }
     if (isStructuralEvent(name)) topology.invalidate();

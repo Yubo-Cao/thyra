@@ -42,6 +42,30 @@ import type { AccountServices } from "./accounts";
 import type { ServerBootstrap } from "./bootstrap";
 import type { LiveSessions } from "./live-sessions";
 
+/** Native and inferred closures revoke the same access, once per grant or link. */
+export function revokeClosedWorkspace(
+  event: unknown,
+  connectionId: string,
+  accounts: Pick<AccountServices["accountStore"], "removeWorkspaceGrants">,
+  links: Pick<AccountServices["shareLinks"], "revokeWorkspaceLinks">,
+  invalidate: () => void,
+) {
+  const envelope = event as {
+    event?: unknown;
+    data?: { workspace_id?: unknown };
+  } | null;
+  if (
+    envelope?.event !== "workspace.closed" &&
+    envelope?.event !== "workspace_closed"
+  )
+    return;
+  const id = envelope.data?.workspace_id;
+  if (typeof id !== "string" || !id) return;
+  const removed = accounts.removeWorkspaceGrants(connectionId, id);
+  const revoked = links.revokeWorkspaceLinks(connectionId, id);
+  if (removed.length || revoked) invalidate();
+}
+
 export type ConnectionWiring = ReturnType<typeof createConnectionWiring>;
 
 /**
@@ -260,28 +284,16 @@ export function createConnectionWiring(deps: {
                 connection: eventIdentity.id,
                 detail: summarizeHerdrEvent(event),
               });
-            const name = (event as { event?: unknown } | null)?.event;
-            if (name === "workspace.closed") {
-              const workspaceId = (
-                event as { data?: { workspace_id?: unknown } }
-              ).data?.workspace_id;
-              // Herdr may reuse the id of a closed workspace; its grants and
-              // share links go.
-              if (typeof workspaceId === "string") {
-                const grants = accountStore.removeWorkspaceGrants(
-                  eventIdentity.id,
-                  workspaceId,
-                ).length;
-                const links = shareLinks.revokeWorkspaceLinks(
-                  eventIdentity.id,
-                  workspaceId,
-                );
-                if (grants > 0 || links > 0) {
-                  accessControl.invalidate();
-                  checkLiveSessions();
-                }
-              }
-            }
+            revokeClosedWorkspace(
+              event,
+              eventIdentity.id,
+              accountStore,
+              shareLinks,
+              () => {
+                accessControl.invalidate();
+                checkLiveSessions();
+              },
+            );
             try {
               const line = serializeHerdrEventEnvelope(
                 eventIdentity.id,

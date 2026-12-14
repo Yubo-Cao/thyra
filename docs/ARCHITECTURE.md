@@ -107,10 +107,13 @@ viewers reattach for a fresh full frame rather than keep stale output. Herdr
 plugin popups are decoded to keep the surface in sync but not presented.
 Kitty graphics are not presented.
 
+Herdr can move a shell to another tab when its pane exits. The bridge groups pane exits, pane/tab/workspace closures and missing-surface hints into a single `pane.list` check after 50 ms. Only confirmed disappearance or replacement retires a viewed terminal and disconnects its endpoint. A live pane absent from a zoomed surface stays attached without a focus request. An exited pane still listed gets one more check after 250 ms.
+When the last pane of an exiting workspace disappears, the bridge emits `workspace.closed` and revokes its grants and share links. It deduplicates native and inferred closures for five seconds per connection and workspace.
+
 A Herdr restart or live handoff keeps pane ids but gives every pane a new terminal id, and drops every endpoint stream.
 When a stream closes under live viewers, the bridge looks its pane up in `pane.list` (retrying for about 8 seconds while Herdr is unreachable) and sends `terminal_closed` with `reason: "terminal_replaced"`, `pane_id` and `replacement_terminal_id`, or `reason: "terminal_gone"`; a takeover or dropped socket keeps the plain reason and the browser re-attaches the same id.
 The browser moves the pane to its new terminal at once, attaches it and refreshes its snapshot, and never re-attaches a replaced id.
-An attach that the endpoint refuses as an unknown terminal is resolved the same way, and for 10 minutes an attach of a retired id is answered from memory without opening an endpoint.
+An unknown terminal on attach is resolved the same way (the supplied `pane_id` can identify a replacement but grants no authority), and for 10 minutes an attach of a retired id is answered from memory without opening an endpoint.
 When the event subscription recovers, the bridge re-resolves every terminal a viewer holds, forgets cached protocol and authorization locations, and browsers refresh.
 
 `settings.terminal_transport.get/update` persists `surface_codecs` per connection

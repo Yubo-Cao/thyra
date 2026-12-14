@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -2531,6 +2531,161 @@ describe("terminal input and frame acknowledgement", () => {
       expect((await waitForTerminalFrame(messages)).full).toBe(true);
     } finally {
       bridge.dispose();
+    }
+  });
+});
+
+describe("pane removal", () => {
+  const live = [{ paneId: "p1", terminalId: "t1" }];
+  async function fixture() {
+    const display = createDisplayOwnership();
+    const forget = spyOn(display, "forgetPane");
+    const list = mock(async () => live);
+    const h = offlineBridge({
+      listPaneTerminals: list,
+      displayOwnership: display,
+      socketIdentity: () => ({
+        participantId: "web-test",
+        deviceKey: "device:test",
+      }),
+    });
+    const ws = {} as ServerWebSocket<unknown>;
+    const attach = () =>
+      h.call(ws, "terminal.attach", { terminal_id: "t1", display: "take" });
+    await attach();
+    const session = h.sessions[0];
+    Object.defineProperty(session, "currentPaneId", { value: "p1" });
+    const focus = spyOn(session, "focus");
+    const closed = () =>
+      h
+        .messages(ws)
+        .map((line) => JSON.parse(line).terminal_closed)
+        .filter(Boolean);
+    jest.useFakeTimers();
+    return {
+      ...h,
+      attach,
+      session,
+      closed,
+      list,
+      forget,
+      focus,
+      dispose() {
+        jest.useRealTimers();
+        h.restore();
+      },
+    };
+  }
+
+  async function advance(ms: number) {
+    jest.advanceTimersByTime(ms);
+    await new Promise<void>((resolve) => process.nextTick(resolve));
+  }
+
+  test("a re-homed shell is disconnected and stale attaches learn the retired fate", async () => {
+    const f = await fixture();
+    try {
+      f.list.mockResolvedValue([]);
+      f.bridge.paneRemoved("p1", "pane.exited");
+      f.session.emit("pane_missing", "p1");
+      expect(f.forget).toHaveBeenCalledWith("p1");
+      await advance(50);
+      expect(f.list).toHaveBeenCalledTimes(1);
+      expect(f.session.isClosed).toBe(true);
+      const gone = {
+        terminal_id: "t1",
+        reason: "terminal_gone",
+        pane_id: "p1",
+      };
+      expect(f.closed()).toEqual([gone]);
+      await expect(f.attach()).rejects.toThrow("no longer in Herdr");
+      expect(f.closed()).toEqual([gone, gone]);
+      expect(f.sessions).toHaveLength(1);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test("unreachable Herdr leaves viewers and the stream alone", async () => {
+    const f = await fixture();
+    try {
+      f.list.mockRejectedValue(new Error("offline"));
+      f.bridge.paneRemoved("p1", "pane.closed");
+      await advance(50);
+      expect(f.closed()).toEqual([]);
+      expect(f.session.isClosed).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test("only one delayed check follows an exit still listed live", async () => {
+    const f = await fixture();
+    try {
+      f.bridge.paneRemoved("p1", "pane.exited");
+      await advance(50);
+      await advance(249);
+      expect(f.list).toHaveBeenCalledTimes(1);
+      await advance(1);
+      await advance(1000);
+      expect(f.list).toHaveBeenCalledTimes(2);
+      expect(f.closed()).toEqual([]);
+      expect(f.session.isClosed).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test("an exit during a read waits for a fresh trailing snapshot", async () => {
+    const f = await fixture();
+    try {
+      const first = Promise.withResolvers<typeof live>();
+      f.list
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValue([{ paneId: "p1", terminalId: "t2" }]);
+      f.bridge.paneRemoved(undefined, "tab.closed");
+      await advance(50);
+      f.bridge.paneRemoved("p1", "pane.exited");
+      await advance(50);
+      expect(f.list).toHaveBeenCalledTimes(1);
+      first.resolve(live);
+      await new Promise<void>((resolve) => process.nextTick(resolve));
+      expect(f.list).toHaveBeenCalledTimes(2);
+      expect(f.closed()).toEqual([
+        {
+          terminal_id: "t1",
+          reason: "terminal_replaced",
+          pane_id: "p1",
+          replacement_terminal_id: "t2",
+        },
+      ]);
+      expect(f.session.isClosed).toBe(true);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test("a zoom-hidden sibling stays open without focus, a later disappearance is checked", async () => {
+    const f = await fixture();
+    try {
+      f.session.emit("pane_missing", "p1");
+      await advance(50);
+      expect(f.list).toHaveBeenCalledTimes(1);
+      expect(f.focus).not.toHaveBeenCalled();
+      expect(f.closed()).toEqual([]);
+      expect(f.session.isClosed).toBe(false);
+      f.list.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
+      f.session.emit("pane_missing", "p1");
+      await advance(50);
+      await advance(250);
+      expect(f.closed()[0]).toEqual({
+        terminal_id: "t1",
+        reason: "terminal_gone",
+        pane_id: "p1",
+      });
+      expect(f.session.isClosed).toBe(true);
+    } finally {
+      f.dispose();
     }
   });
 });

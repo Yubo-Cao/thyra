@@ -102,6 +102,7 @@ export class EndpointTerminalSession extends EventEmitter {
   private pressedMouseButtons = new Set<number>();
   private escFlushTimer: ReturnType<typeof setTimeout> | null = null;
   private paneId: string | null = null;
+  private paneSeen = false;
   get currentPaneId(): string | null {
     return this.paneId;
   }
@@ -457,12 +458,17 @@ export class EndpointTerminalSession extends EventEmitter {
     const pane = surface.panes.find((p) => p.paneId === this.paneId);
     if (!pane?.mouseReporting) this.pressedMouseButtons.clear();
     if (!pane) {
+      if (this.paneSeen) {
+        this.paneSeen = false;
+        this.emit("pane_missing", this.paneId);
+      }
       this.forgetLinkFrames();
       this.lastScroll = null;
       this.scrollTarget = null;
       this.scrollDispatched = null;
       return;
     }
+    this.paneSeen = true;
     this.fitSurface(surface, pane);
     const previousMaxOffset = this.lastScroll?.maxOffsetFromBottom;
     this.lastScroll = pane.scroll

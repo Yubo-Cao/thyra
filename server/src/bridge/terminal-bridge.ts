@@ -92,7 +92,11 @@ type SharedTerminalSession = {
 };
 
 /** A pane's terminal as Herdr lists it now. */
-export type PaneTerminal = { paneId: string; terminalId: string };
+export type PaneTerminal = {
+  paneId: string;
+  terminalId: string;
+  workspaceId?: string;
+};
 
 /**
  * What became of a terminal a viewer holds. A live handoff to a new Herdr
@@ -214,6 +218,8 @@ export function createTerminalBridge(args: {
    * Herdr is unreachable. Used to follow panes across a live handoff.
    */
   listPaneTerminals?: () => Promise<PaneTerminal[]>;
+  onWorkspaceGone?: (workspaceId: string) => void;
+  onForgetPane?: (paneId: string) => void;
   /** Test seam: waits between pane lookups while Herdr is unreachable. */
   recoveryDelaysMs?: readonly number[];
   surfaceCodecsEnabled?: () => Promise<boolean>;
@@ -502,6 +508,7 @@ export function createTerminalBridge(args: {
       closeShared(warm);
     }
     knownPanes.delete(terminalId);
+    observedGeometries.delete(terminalId);
     const size = displaySizes.get(terminalId);
     displaySizes.delete(terminalId);
     if (fate.kind === "replaced") {
@@ -554,19 +561,102 @@ export function createTerminalBridge(args: {
     }
   }
 
-  /**
-   * Re-resolve every terminal a viewer holds against Herdr's pane list after
-   * Herdr restarted or handed off to a new server. Panes keep their ids;
-   * terminals do not, so viewers are sent to their pane's new terminal.
-   */
-  async function reconcileTerminals(reason: string) {
+  // A burst of exits and the corresponding missing surfaces share one read.
+  // Hints arriving during a read need a fresh snapshot after it completes.
+  type Hints = {
+    forgotten: Set<string>;
+    exits: Map<string, string | undefined>;
+    workspaces: Set<string>;
+    missing: boolean;
+  };
+  function newHints(): Hints {
+    return {
+      forgotten: new Set(),
+      exits: new Map(),
+      workspaces: new Set(),
+      missing: false,
+    };
+  }
+  let pending = newHints();
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  const retries = new Set<ReturnType<typeof setTimeout>>();
+  let reconciling: Promise<void> | undefined;
+
+  function scheduleReconcile(reason: string) {
+    if (disposed || trailing) return;
+    trailing = setTimeout(async () => {
+      // Keep collecting hints while a slow pane.list is in progress.
+      while (reconciling) await reconciling;
+      trailing = undefined;
+      const hints = pending;
+      pending = newHints();
+      await reconcileTerminals(reason, hints);
+    }, 50);
+    trailing.unref?.();
+  }
+
+  function paneRemoved(
+    paneId: string | undefined,
+    reason: string,
+    workspaceId?: string,
+  ) {
     if (disposed) return;
+    if (paneId && !pending.forgotten.has(paneId)) {
+      pending.forgotten.add(paneId);
+      forgetPane(paneId);
+    }
+    if (reason === "pane.exited" || reason === "pane_exited") {
+      if (paneId) pending.exits.set(paneId, workspaceId);
+      if (workspaceId) pending.workspaces.add(workspaceId);
+    }
+    scheduleReconcile(reason);
+  }
+
+  function retry(hints: Hints, delay: number, attempt = 0) {
+    const timer = setTimeout(() => {
+      retries.delete(timer);
+      void reconcileTerminals("pane recheck", hints, attempt);
+    }, delay);
+    timer.unref?.();
+    retries.add(timer);
+  }
+
+  async function reconcileTerminals(
+    reason: string,
+    hints = newHints(),
+    attempt = 0,
+  ) {
+    while (reconciling) await reconciling;
+    if (disposed || !args.listPaneTerminals) return;
+    reconciling = reconcile(
+      reason,
+      hints,
+      attempt,
+      args.listPaneTerminals,
+    ).finally(() => {
+      reconciling = undefined;
+    });
+    await reconciling;
+  }
+
+  async function reconcile(
+    reason: string,
+    hints: Hints,
+    attempt: number,
+    list: () => Promise<PaneTerminal[]>,
+  ) {
     const revision = lifecycleRevision;
-    if (!args.listPaneTerminals) return;
+    // Never apply an older snapshot to terminals first opened during the read.
+    const candidates = new Set(sharedTerminals.keys());
+    for (const viewed of terminalViewers.values())
+      for (const id of viewed.keys()) candidates.add(id);
     let panes: PaneTerminal[];
     try {
-      panes = await args.listPaneTerminals();
+      panes = await list();
     } catch (error) {
+      const delay = [250, 1000][attempt];
+      if (isCurrent(revision) && hints.missing && delay !== undefined)
+        retry(hints, delay, attempt + 1);
       logger.warn("terminal reconciliation failed", {
         connection: args.connectionId ?? "legacy-default",
         reason,
@@ -580,25 +670,49 @@ export function createTerminalBridge(args: {
       for (const terminalId of viewed.keys())
         held.set(terminalId, [...(held.get(terminalId) ?? []), ws]);
     for (const [terminalId, viewers] of held) {
+      if (!candidates.has(terminalId)) continue;
       const fate = fateFromList(terminalId, paneOfTerminal(terminalId), panes);
       if (fate.kind !== "replaced" && fate.kind !== "gone") continue;
+      if (
+        fate.kind === "gone" &&
+        fate.paneId &&
+        !hints.forgotten.has(fate.paneId)
+      )
+        forgetPane(fate.paneId);
       const shared = sharedTerminals.get(terminalId);
       retireTerminal(terminalId, fate);
       if (shared) {
         shared.retired = true;
-        sharedTerminals.delete(terminalId);
-        shared.thin.close();
+        closeShared(shared);
       }
       retireViewers(terminalId, fate, viewers);
     }
     const live = new Set(panes.map((pane) => pane.terminalId));
     for (const shared of Array.from(warmTerminals))
-      if (!live.has(shared.terminalId)) closeShared(shared);
+      if (candidates.has(shared.terminalId) && !live.has(shared.terminalId))
+        closeShared(shared);
     pruneFacts(live);
+
+    // A hidden sibling of a zoomed pane is still live. Never refocus it.
+    const recheck = newHints();
+    for (const [paneId, workspace] of hints.exits) {
+      if (!panes.some((pane) => pane.paneId === paneId)) continue;
+      recheck.forgotten.add(paneId);
+      if (workspace) recheck.workspaces.add(workspace);
+    }
+    if (recheck.forgotten.size) retry(recheck, 250);
+    for (const workspace of hints.workspaces)
+      if (
+        !panes.some(
+          (pane) => !pane.workspaceId || pane.workspaceId === workspace,
+        )
+      )
+        args.onWorkspaceGone?.(workspace);
   }
 
   /** A pane closed: close its unviewed streams and forget their facts. */
   function forgetPane(paneId: string) {
+    args.onForgetPane?.(paneId);
     args.displayOwnership?.forgetPane(paneId);
     for (const shared of Array.from(warmTerminals))
       if (paneOfTerminal(shared.terminalId) === paneId) closeShared(shared);
@@ -606,6 +720,7 @@ export function createTerminalBridge(args: {
       if (known !== paneId || sharedTerminals.has(terminalId)) continue;
       knownPanes.delete(terminalId);
       displaySizes.delete(terminalId);
+      observedGeometries.delete(terminalId);
     }
   }
 
@@ -1151,6 +1266,11 @@ export function createTerminalBridge(args: {
       socket: args.clientSocketPath,
     });
 
+    thin.on("pane_missing", () => {
+      if (sharedTerminals.get(terminalId) !== shared) return;
+      pending.missing = true;
+      scheduleReconcile("pane_missing");
+    });
     thin.on("terminal", (t) => {
       const paneId = knownPanes.get(terminalId);
       if (paneId)
@@ -1808,6 +1928,27 @@ export function createTerminalBridge(args: {
             );
           surfaceSize = { cols: surfaceCols, rows: surfaceRows };
         }
+        const hint = validDisplayPaneId(optionalString(params, "pane_id"));
+        const reportUnknownTerminal = async () => {
+          const known = knownPanes.get(terminalId);
+          const fate =
+            retiredFate(terminalId) ??
+            (await resolveTerminalFate(terminalId, known ?? hint));
+          if (
+            !isCurrent(operationRevision) ||
+            !requestIsCurrent() ||
+            (fate.kind !== "replaced" && fate.kind !== "gone")
+          )
+            return;
+          // An untrusted hint must not seed shared pane or retirement facts.
+          if ((known || !hint) && !retiredTerminals.has(terminalId))
+            retireTerminal(terminalId, fate);
+          args.safeSend(
+            ws,
+            terminalFatePayload(terminalId, fate),
+            "terminal-closed",
+          );
+        };
         const intent = params.display;
         if (intent !== undefined && intent !== "take" && intent !== "join")
           return fail("display must be take or join");
@@ -1848,7 +1989,10 @@ export function createTerminalBridge(args: {
           args.readPaneSize
         ) {
           const paneId = await paneIdOf(terminalId);
-          if (!paneId) return fail("unknown terminal pane");
+          if (!paneId) {
+            await reportUnknownTerminal();
+            return fail("unknown terminal pane");
+          }
           remembered = await args.readPaneSize(paneId);
           if (!requestIsCurrent())
             return fail(CONNECTION_CHANGED_DURING_REQUEST);
@@ -1879,11 +2023,8 @@ export function createTerminalBridge(args: {
             rows: observed.surfaceRows,
           };
         }
-        const rawPaneId = optionalString(params, "pane_id");
         const initialPaneIdHint =
-          knownPanes.get(terminalId) ??
-          (rawPaneId && validDisplayPaneId(rawPaneId) ? rawPaneId : null) ??
-          undefined;
+          knownPanes.get(terminalId) ?? hint ?? undefined;
 
         const existingShared = sharedTerminals.get(terminalId);
         const sharedMode =
@@ -2038,24 +2179,7 @@ export function createTerminalBridge(args: {
             e instanceof Error &&
             UNKNOWN_TERMINAL_ERROR.test(e.message)
           ) {
-            const fate =
-              retiredFate(terminalId) ??
-              (await resolveTerminalFate(
-                terminalId,
-                knownPanes.get(terminalId) ?? null,
-              ));
-            if (
-              isCurrent(operationRevision) &&
-              (fate.kind === "replaced" || fate.kind === "gone")
-            ) {
-              if (!retiredTerminals.has(terminalId))
-                retireTerminal(terminalId, fate);
-              args.safeSend(
-                ws,
-                terminalFatePayload(terminalId, fate),
-                "terminal-closed",
-              );
-            }
+            await reportUnknownTerminal();
           }
           throw e;
         }
@@ -2402,6 +2526,9 @@ export function createTerminalBridge(args: {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    clearTimeout(trailing);
+    for (const timer of retries) clearTimeout(timer);
+    retries.clear();
     stopDisplayChanges?.();
     lifecycleRevision += 1;
     for (const ws of terminalViewers.keys()) detachTerminalViewer(ws);
@@ -2435,6 +2562,7 @@ export function createTerminalBridge(args: {
     statusTerminals,
     refreshSurfaceCodecs,
     reconcileTerminals,
+    paneRemoved,
     forgetPane,
     dispose,
   };

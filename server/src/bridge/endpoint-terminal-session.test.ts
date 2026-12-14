@@ -484,6 +484,44 @@ function splitSurface(cols: number, rows: number, count = 2) {
 }
 
 describe("EndpointTerminalSession", () => {
+  test("a zoomed surface signals a missing sibling once until it reappears", async () => {
+    const split = splitSurface(26, 6);
+    const hidden = split.panes.slice(1);
+    let send!: (panes: TestPane[]) => void;
+    let flush!: (data: string) => void;
+    const socketPath = await startSessionServer({
+      initialSurface: split,
+      onConnection: (write) => {
+        send = write;
+      },
+      onClipboardConnection: (write) => {
+        flush = write;
+      },
+    });
+    const session = new EndpointTerminalSession(
+      socketPath,
+      "terminal",
+      async () => "w1:p1",
+    );
+    const missing: string[] = [];
+    session.on("pane_missing", (id) => missing.push(id));
+    try {
+      await session.connect(10, 4, { cols: 26, rows: 6 }, "w1:p1", true);
+      const first = once(session, "pane_missing");
+      send(hidden);
+      await first;
+      send(hidden);
+      send(split.panes);
+      send(hidden);
+      const drained = once(session, "clipboard");
+      flush("done");
+      await drained;
+      expect(missing).toEqual(["w1:p1", "w1:p1"]);
+    } finally {
+      session.close();
+    }
+  });
+
   test("emits absolute history coordinates with the corresponding pane frame", async () => {
     const socketPath = await startSessionServer({});
     const session = new EndpointTerminalSession(
@@ -5211,6 +5249,9 @@ describe("Herdr live handoff", () => {
         if (!herdr.reachable) throw new Error("ECONNREFUSED: herdr.sock");
         return herdr.panes;
       },
+      readPaneSize: async () => {
+        throw new Error("unexpected pane read");
+      },
       recoveryDelaysMs: [0, 5, 5],
       safeSend(_ws, payload) {
         const message = JSON.parse(payload);
@@ -5260,6 +5301,32 @@ describe("Herdr live handoff", () => {
       connections: () => connections,
     };
   }
+
+  test.each([true, false])(
+    "a fresh attach uses pane_id only for fate (preserve_size=%s)",
+    async (preserve_size) => {
+      const f = await handoffFixture();
+      try {
+        f.herdr.panes = [{ paneId: "w1:p1", terminalId: "term_new" }];
+        await f.bridge.handleTerminalRpc(f.viewer, "old", "terminal.attach", {
+          terminal_id: "term_old",
+          pane_id: "w1:p1",
+          preserve_size,
+        });
+        expect(f.closed().map((m) => m.terminal_closed)).toEqual([
+          {
+            terminal_id: "term_old",
+            pane_id: "w1:p1",
+            reason: "terminal_replaced",
+            replacement_terminal_id: "term_new",
+          },
+        ]);
+        expect(f.bridge.viewedTerminals(f.viewer)).toEqual([]);
+      } finally {
+        f.bridge.dispose();
+      }
+    },
+  );
 
   test("viewers follow their pane to its new terminal and stop retrying the old id", async () => {
     const f = await handoffFixture();
