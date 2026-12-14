@@ -50,6 +50,69 @@ struct StageLayoutTests {
         }
     }
 
+    // Two-way snapshots from web/src/paneLayoutSizing.ts browserSplitLayout.
+    // The projected edges in the 101x81 area are x=31.3 and y=22.25.
+    // Zoomed and stale inputs keep the original cells, including the gutter.
+    enum Snapshot: Sendable { case split, zoomed, stale }
+    @Test(arguments: [ThyraRPC.LayoutSplitDirection.right, .down], [Snapshot.split, .zoomed, .stale])
+    func browserTwoWayProjection(direction: ThyraRPC.LayoutSplitDirection, snapshot: Snapshot) {
+        let right = direction == .right
+        let area = ThyraRPC.Rect(x: 1, y: 2, width: 101, height: 81)
+        let a = ThyraRPC.LayoutPane(pane_id: "a", focused: true,
+            rect: .init(x: 1, y: 2, width: right ? 29 : 101, height: right ? 81 : 19))
+        let b = ThyraRPC.LayoutPane(pane_id: "b", focused: false,
+            rect: .init(x: right ? 31 : 1, y: right ? 2 : 22, width: right ? 71 : 101, height: right ? 81 : 61))
+        let layout = ThyraRPC.PaneLayout(workspace_id: "w", tab_id: "tab", zoomed: snapshot == .zoomed,
+            area: area, focused_pane_id: "a", panes: snapshot == .stale ? [a] : [a, b],
+            splits: [.init(id: "a-b", direction: direction, ratio: right ? 0.3 : 0.25, rect: area)])
+        let stage = StageLayout(layout)
+        if snapshot == .split {
+            let expected: [String: CGRect] = right ? [
+                "a": CGRect(x: 0, y: 0, width: 0.3, height: 1),
+                "b": CGRect(x: 0.3, y: 0, width: 0.7, height: 1)
+            ] : [
+                "a": CGRect(x: 0, y: 0, width: 1, height: 0.25),
+                "b": CGRect(x: 0, y: 0.25, width: 1, height: 0.75)
+            ]
+            #expect(stage.rects == expected)
+            #expect(stage.dividers == [.init(id: "a-b", start: right ? CGPoint(x: 0.3, y: 0) : CGPoint(x: 0, y: 0.25),
+                                              end: right ? CGPoint(x: 0.3, y: 1) : CGPoint(x: 1, y: 0.25))])
+        } else {
+            var expected = ["a": right ? CGRect(x: 0, y: 0, width: 29.0 / 101, height: 1)
+                                      : CGRect(x: 0, y: 0, width: 1, height: 19.0 / 81)]
+            if snapshot == .zoomed {
+                expected["b"] = right ? CGRect(x: 30.0 / 101, y: 0, width: 71.0 / 101, height: 1)
+                                      : CGRect(x: 0, y: 20.0 / 81, width: 1, height: 61.0 / 81)
+            }
+            #expect(stage.rects == expected)
+            #expect(stage.dividers.isEmpty)
+        }
+    }
+
+    // The three responsive fixtures in paneLayoutSizing.test.ts have no
+    // split metadata. browserSplitLayout leaves their cell rects unchanged.
+    @Test(arguments: [100, 70, 200])
+    func browserUnprojectedCells(firstWidth: Double) {
+        let down = firstWidth == 200
+        let area = ThyraRPC.Rect(x: 0, y: 0, width: 200, height: 100)
+        let first = ThyraRPC.LayoutPane(pane_id: "a", focused: true,
+            rect: .init(x: 0, y: 0, width: firstWidth, height: down ? 50 : 100))
+        let second = ThyraRPC.LayoutPane(pane_id: "b", focused: false,
+            rect: .init(x: down ? 0 : firstWidth, y: down ? 50 : 0,
+                        width: down ? 200 : 200 - firstWidth, height: down ? 50 : 100))
+        for panes in [[first, second], [first]] {
+            let layout = ThyraRPC.PaneLayout(workspace_id: "w", tab_id: "tab", zoomed: false, area: area,
+                                             focused_pane_id: "a", panes: panes, splits: [])
+            let stage = StageLayout(layout)
+            #expect(stage.dividers.isEmpty)
+            for pane in panes {
+                let rect = pane.rect
+                #expect(stage.rects[pane.pane_id] == CGRect(x: rect.x / 200, y: rect.y / 100,
+                                                            width: rect.width / 200, height: rect.height / 100))
+            }
+        }
+    }
+
     @Test func stacksOnlyNarrowPortraitPairInReadingOrder() {
         let pair = splitLayout()
         let stacked = show(pair, 82, 64)

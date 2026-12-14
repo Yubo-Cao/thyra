@@ -42,7 +42,7 @@ public struct StageLayout: Sendable {
         focused = layout.focused_pane_id
         let area = layout.area
         let splits = layout.splits
-        let projectable = !layout.zoomed && splits.count == layout.panes.count - 1 &&
+        let projectable = !layout.zoomed && !splits.isEmpty && splits.count == layout.panes.count - 1 &&
             splits.allSatisfy { ($0.direction == .right || $0.direction == .down) &&
                 $0.ratio > 0 && $0.ratio < 1 && $0.rect.width > 0 && $0.rect.height > 0 }
 
