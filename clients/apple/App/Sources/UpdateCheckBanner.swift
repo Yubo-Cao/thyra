@@ -2,13 +2,13 @@ import SwiftUI
 
 struct UpdateCheckBanner: ViewModifier {
     let model: AppEnvironment
+    @Environment(\.windowLayout) private var layout
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @AppStorage(UpdateCheck.preference) private var enabled = true
     @State private var notice: String?
 
     func body(content: Content) -> some View {
-        let phone = UIDevice.current.userInterfaceIdiom == .phone
         let active = phase == .active && !model.fake && NSClassFromString("XCTestCase") == nil
         let ready = active && enabled && model.panel == nil
         content
@@ -28,8 +28,8 @@ struct UpdateCheckBanner: ViewModifier {
                 await UpdateCheck.shared.refresh(running: running, bundleID: bundleID)
                 if let build = UpdateCheck.shared.takeNotice() { notice = build }
             }
-            .overlay(alignment: phone ? .bottom : .top) {
-                if let notice, enabled, !phone || !model.showTerminal {
+            .overlay(alignment: .bottom) {
+                if let notice, enabled, layout.regular || !model.showTerminal {
                     HStack(spacing: 0) {
                         Button {
                             self.notice = nil
@@ -42,7 +42,7 @@ struct UpdateCheckBanner: ViewModifier {
                         Button("Dismiss", systemImage: "xmark") { self.notice = nil }
                             .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
                     }
-                    .glassEffect().padding(8)
+                    .glassEffect().frame(maxWidth: 420).padding(8)
                     .task(id: notice) {
                         do { try await Task.sleep(for: .seconds(15)) } catch { return }
                         self.notice = nil

@@ -2,7 +2,7 @@ import UIKit
 
 /// Distances and velocities are in points, including pinch (change in mean radius).
 struct NavigationMotion {
-    enum Route { case sessions, overview, home }
+    enum Route: String, CaseIterable { case sessions, overview, home }
     enum Lock: Equatable { case pending, yield, route(Route) }
 
     static func lock(fingers: Int, dx: CGFloat, dy: CGFloat, contraction: CGFloat,

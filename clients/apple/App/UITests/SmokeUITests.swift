@@ -83,7 +83,7 @@ final class SmokeUITests: XCTestCase {
             device.orientation = .portrait
         }
         device.appearance = .light
-        let app = launch(testWindowStyle: !pad)
+        let app = launch(testWindowStyle: true)
         device.orientation = pad ? .landscapeLeft : .portrait
         let local = app.buttons["open.local"]
         XCTAssertTrue(local.waitForExistence(timeout: 8))
@@ -93,7 +93,7 @@ final class SmokeUITests: XCTestCase {
                 .waitForExistence(timeout: 5))
         for (name, style) in [("light", XCUIDevice.Appearance.light), ("dark", .dark)] {
             if pad { device.appearance = style }
-            else if style == .dark { app.buttons["appearance.toggle"].tap() }
+            if style == .dark { app.buttons["appearance.toggle"].tap() }
             XCTAssertTrue(app.textFields["terminal." + name].waitForExistence(timeout: 8))
             XCTAssertTrue(app.staticTexts["Connected"].exists)
             let image = try await settledScreenshot(dark: style == .dark)
@@ -102,6 +102,50 @@ final class SmokeUITests: XCTestCase {
             shot.lifetime = .keepAlways
             add(shot)
         }
+    }
+
+    func testPadFollowsSystemAppearance() throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("iPad only") }
+        let device = XCUIDevice.shared
+        let previous = device.appearance
+        defer { device.appearance = previous }
+        device.appearance = .light
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-sessions", "--observe-system-style", "--settings-json", #"{"servers":[]}"#]
+        app.launch()
+        func scene(_ style: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "scene." + style).firstMatch
+        }
+        XCTAssertTrue(scene("light").waitForExistence(timeout: 8))
+        app.buttons["open.local"].tap()
+        XCTAssertTrue(app.textFields["terminal.light"].waitForExistence(timeout: 8))
+        device.appearance = .dark
+        #if targetEnvironment(simulator)
+        // Some runtimes acknowledge the change only in SpringBoard. Check
+        // a fresh scene before reporting that limitation. A dark scene with
+        // a light terminal must always fail.
+        if !scene("dark").waitForExistence(timeout: 4) && scene("light").exists {
+            app.launch()
+            if !scene("dark").waitForExistence(timeout: 4) && scene("light").exists {
+                throw XCTSkip("Simulator did not deliver XCUIDevice dark appearance to the app scene")
+            }
+            app.buttons["open.local"].tap()
+        }
+        #endif
+        XCTAssertTrue(scene("dark").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.textFields["terminal.dark"].waitForExistence(timeout: 8))
+    }
+
+    func testLocalShellWindowActions() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let app = launch(#"{"servers":[]}"#)
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        XCTAssertTrue(app.navigationBars["Local Shell"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Connections"].firstMatch.exists)
+        app.buttons["Session Actions"].tap()
+        XCTAssertTrue(app.buttons["Move to New Window"].firstMatch.waitForExistence(timeout: 5))
     }
 
     /// The appearance trait changes before the system crossfade finishes.
@@ -232,6 +276,16 @@ final class SmokeUITests: XCTestCase {
         app.typeKey("o", modifierFlags: [.command, .shift])
         XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.keyboards.firstMatch.exists)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let sidebar = app.buttons["sidebar.close"]
+            app.typeKey("s", modifierFlags: [.control, .command])
+            XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+            // Use the real accessory key with the software keyboard.
+            // WindowGridTests dispatches hardware Escape via UIResponder.
+            app.buttons["Esc"].tap()
+            XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.keyboards.firstMatch.exists)
+        }
     }
 
     // A disposable POSIX shell. Keep the cursor over the result so VoiceOver's

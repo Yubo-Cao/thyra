@@ -26,12 +26,25 @@ extension AppEnvironment {
         tabs.sorted { $0.lastSelected > $1.lastSelected }
     }
 
+    // A live handoff can assign a new terminal id to an existing Herdr pane.
+    // Resolve navigation against this window's current tree, leaving the session alone.
+    func routingDescriptor(_ tab: OpenTerminal) -> SessionDescriptor {
+        var descriptor = tab.session.descriptor
+        if let id = tab.paneID, let server = descriptor.profileID {
+            descriptor.target = workspaces[server]?.workspaces.lazy.flatMap(\.tabs)
+                .flatMap(\.panes).first { $0.paneID == id }?.id
+        }
+        return descriptor
+    }
+
     func destination(for tab: OpenTerminal?) -> WorkspaceDestination? {
-        destinations.first { $0.contains(tab?.session.descriptor) }
+        let descriptor = tab.map(routingDescriptor)
+        return destinations.first { $0.contains(descriptor) }
     }
 
     func pane(for tab: OpenTerminal?) -> ThyraWorkspaceModel.Pane? {
-        destination(for: tab)?.panes.first { $0.id == tab?.session.descriptor.target }
+        let target = tab.map(routingDescriptor)?.target
+        return destination(for: tab)?.panes.first { $0.id == target }
     }
 
     func start(_ kind: LaunchKind?, in destination: WorkspaceDestination? = nil) {
@@ -42,12 +55,13 @@ extension AppEnvironment {
 
 struct QuickStart: View {
     let model: AppEnvironment
+    var size: CGFloat = 44
     var body: some View {
         HStack(spacing: 4) {
             ForEach(LaunchKind.allCases, id: \.self) { kind in
                 Button { model.start(kind) } label: {
                     AgentMark(brand: kind.brand)
-                        .frame(width: 44, height: 44)
+                        .frame(width: size, height: size)
                         .background(Color.terminalAccent.opacity(0.08), in: .rect(cornerRadius: 8))
                         .contentShape(Rectangle())
                 }
@@ -144,7 +158,7 @@ struct SessionLauncher: View {
         let panel = model.panel
         let origin = model.selected
         let destination = workspace.map { WorkspaceDestination(server: server, workspace: $0) }
-        let cwd = destination?.destination(recent: model.recent.map { $0.session.descriptor })?.cwd
+        let cwd = destination?.destination(recent: model.recent.map(model.routingDescriptor))?.cwd
         busy = true
         Task {
             defer { busy = false }

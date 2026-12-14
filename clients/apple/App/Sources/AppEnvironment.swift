@@ -38,6 +38,7 @@ struct WindowArchive: Codable, Equatable {
         var descriptor: SessionDescriptor
         var id: UUID
         var paneMode: ThyraSession.DisplayMode?
+        var paneID: String?
     }
     var tabs: [Entry]
     var selected: UUID?
@@ -48,6 +49,7 @@ final class OpenTerminal: Identifiable {
     let id: UUID
     var lastSelected = ContinuousClock.now
     let session: WindowSession
+    var paneID: String?
     var title: String
     var status: String?
     var ended = false
@@ -391,6 +393,33 @@ final class AppEnvironment {
     }()
     var tabs: [OpenTerminal] = []
     var selected: UUID?
+    var layout = WindowLayout() {
+        didSet {
+            if !layout.chromeExtras || (oldValue.canPinSidebar && !layout.canPinSidebar && sidebarPinned) {
+                sidebarShown = false
+            }
+        }
+    }
+    var sidebarShown = false
+    var sidebarPinned = false
+    var docked: Bool { sidebarShown && sidebarPinned && layout.canPinSidebar }
+    var sidebarOverlay: Bool { sidebarShown && !docked }
+    // Add the pane closing transition here when it owns the keyboard.
+    var inputSuspended: Bool { overview || sidebarOverlay }
+    var homeSearchRequest = 0
+    var sceneActive = false
+    var paneSize = CGSize.zero
+    var paneAspect: CGFloat { CardMetrics.aspect(pane: paneSize) }
+
+    func dismissSidebarOverlay() {
+        if sidebarOverlay { sidebarShown = false }
+    }
+
+    func cancelSuspension() {
+        if sidebarOverlay { sidebarShown = false }
+        else if overview { navigation.dismissOverview() }
+    }
+
     var overview = false
     var switching = false
     var showTerminal = false
@@ -403,7 +432,7 @@ final class AppEnvironment {
     var archive: WindowArchive {
         WindowArchive(tabs: tabs.map {
             .init(descriptor: $0.session.descriptor, id: $0.id,
-                  paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil)
+                  paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil, paneID: $0.paneID)
         }, selected: selected)
     }
 
@@ -437,16 +466,34 @@ final class AppEnvironment {
         let model = ThyraWorkspaceModel(serverID: server.id, source: credentials)
         workspaces[server.id] = model
         connectedProfiles[server.id] = server
-        if !fake {
-            let cache = WorkspaceCache(server: server)
-            model.onSnapshot = { tree in cache.save(tree) }
-            Task { [weak model] in
-                if let saved = await cache.load() { model?.restoreSnapshot(saved) }
+        let cache = fake ? nil : WorkspaceCache(server: server)
+        model.onSnapshot = { [weak self, weak model] tree in
+            guard let self, let model, self.workspaces[server.id] === model else { return }
+            self.identifyRestoredTabs(in: tree, server: server.id)
+            cache?.save(tree)
+        }
+        if let cache {
+            Task { [weak self, weak model] in
+                guard let saved = await cache.load(), let model, self?.workspaces[server.id] === model else { return }
+                model.restoreSnapshot(saved)
+                // A live tree may already have won the race with the cache.
+                self?.identifyRestoredTabs(in: model.workspaces, server: server.id)
             }
             Task { [weak model] in await model?.connect() }
         }
         return model
     }
+
+    // Older archives only carried the terminal number. Bind it once, before
+    // a live handoff can reassign that number to another pane.
+    private func identifyRestoredTabs(in tree: WorkspaceCache.Tree, server: UUID) {
+        for tab in tabs where tab.paneID == nil {
+            let descriptor = tab.session.descriptor
+            guard descriptor.kind == .thyra, descriptor.profileID == server, let target = descriptor.target else { continue }
+            tab.paneID = tree.lazy.flatMap(\.tabs).flatMap(\.panes).first { $0.id == target }?.paneID
+        }
+    }
+
     func reconcileServers() {
         for (id, old) in connectedProfiles where !settings.value.servers.contains(old) {
             workspaces.removeValue(forKey: id)?.invalidateConnection()
@@ -456,11 +503,14 @@ final class AppEnvironment {
         for server in settings.value.servers { _ = workspace(server) }
     }
     func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true,
-              paneMode: ThyraSession.DisplayMode? = nil) {
+              paneMode: ThyraSession.DisplayMode? = nil, paneID: String? = nil) {
         do {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    settings: settings, restored: !prepare)
+            if descriptor.kind == .thyra {
+                tab.paneID = paneID ?? destinations.first { $0.contains(descriptor) }?.panes.first { $0.id == descriptor.target }?.paneID
+            }
             tabs.append(tab)
             select(tab.id, prepare: prepare)
             panel = nil
@@ -474,6 +524,7 @@ final class AppEnvironment {
                 if prepare { await tab.session.prepareViewer() }
             }
         }
+        dismissSidebarOverlay()
         if selected != id && !switching { previews.remember(current) }
         if selected == id && showTerminal { current?.focusPane() }
         else { Logger.log("tab.select", session: tab.session.id) }
@@ -485,12 +536,13 @@ final class AppEnvironment {
     func take(_ id: UUID) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id }) else { return nil }
         let old = tabs.remove(at: i)
+        previews.forget(id)
         if selected == id {
             if tabs.isEmpty { selected = nil }
             else if showTerminal { select(tabs[min(i, tabs.count - 1)].id) }
             else { selected = tabs[min(i, tabs.count - 1)].id }
         }
-        if tabs.isEmpty { showTerminal = false }
+        if tabs.isEmpty { dismissSidebarOverlay(); showTerminal = false }
         return old
     }
     func close(_ id: UUID) {
@@ -506,11 +558,18 @@ final class AppEnvironment {
                let primary = AppSettings.seededServers.first, settings.value.servers.contains(primary) {
                 descriptor.profileID = primary.id
             }
-            open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode)
+            open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode, paneID: entry.paneID)
         }
         if let selected = archive.selected { select(selected) }
     }
     func perform(_ command: String) {
+        if command == "sidebar" {
+            guard showTerminal, !switching else { return }
+            overview = false
+            if layout.chromeExtras { sidebarShown.toggle() }
+            else { navigation.showHome() }
+            return
+        }
         if command == "overview" {
             if overview {
                 navigation.dismissOverview()
@@ -520,7 +579,7 @@ final class AppEnvironment {
         overview = false
         switch command {
         case "workspacePrevious", "workspaceNext":
-            if let next = WorkspaceDestination.neighbor(in: destinations, of: current?.session.descriptor,
+            if let next = WorkspaceDestination.neighbor(in: destinations, of: current.map(routingDescriptor),
                                                         forward: command == "workspaceNext") {
                 enter(next)
             }
@@ -531,6 +590,7 @@ final class AppEnvironment {
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()
         case "find":
+            if !showTerminal { homeSearchRequest += 1; return }
             guard let tab = current, let controller = tab.controller as? TerminalViewController else { return }
             if let pane = tab.session.backend as? ThyraSession {
                 Task {

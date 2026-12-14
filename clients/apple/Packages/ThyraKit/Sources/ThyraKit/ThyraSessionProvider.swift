@@ -643,9 +643,9 @@ public final class ThyraWorkspaceModel {
 
 extension ThyraWorkspaceModel {
     /// A read-only projection. No terminal attachment, resize, or presence update.
-    public func thumbnail(_ pane: Pane) async throws -> String {
+    public func thumbnail(_ pane: Pane, lines: Int = 28) async throws -> String {
         guard let context else { throw ThyraClient.Failure.disconnected }
-        let params = ThyraRPC.TerminalPreviewTextParams(lines: 28, pane_id: pane.paneID)
+        let params = ThyraRPC.TerminalPreviewTextParams(lines: min(200, max(1, lines)), pane_id: pane.paneID)
         return try await connection.call(.terminalPreviewText, params, as: ThyraRPC.TerminalHistoryData.self, in: context).text
     }
 }

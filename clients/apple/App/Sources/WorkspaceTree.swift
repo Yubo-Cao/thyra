@@ -4,10 +4,11 @@ import ThyraKit
 
 extension AppEnvironment {
     func openSession(for pane: ThyraWorkspaceModel.Pane, on server: ThyraServerProfile) -> OpenTerminal? {
-        tabs.first {
-            let descriptor = $0.session.descriptor
-            return !$0.ended && descriptor.kind == .thyra && descriptor.profileID == server.id
-                && descriptor.target == pane.id
+        tabs.first { tab in
+            let descriptor = tab.session.descriptor
+            guard !tab.ended, descriptor.kind == .thyra, descriptor.profileID == server.id else { return false }
+            if let id = tab.paneID { return id == pane.paneID }
+            return descriptor.target == pane.id
         }
     }
 
@@ -16,7 +17,7 @@ extension AppEnvironment {
             select(existing.id)
             panel = nil
         } else {
-            open(.pane(pane, server: server))
+            open(.pane(pane, server: server), paneID: pane.paneID)
         }
     }
 }
@@ -49,6 +50,7 @@ private struct WorkspaceRows: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
+    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     let row: ThyraWorkspaceModel.WorkspaceRow
     private var workspace: ThyraWorkspaceModel.Workspace { row.value }
     @State private var collapsed = false
@@ -62,7 +64,7 @@ private struct WorkspaceRows: View {
                     TreeChevron(collapsed: collapsed)
                     Text(sidebarText(workspace.title)).font(.subheadline.bold()).lineLimit(1)
                     Spacer(minLength: 0)
-                    if tree.state == .connected {
+                    if tree.state == .connected || model.fake {
                         ForEach(PaneActivity.summary(workspace), id: \.activity) { item in
                             HStack(spacing: 1) {
                                 ActivityMark(activity: item.activity)
@@ -92,6 +94,7 @@ struct WorkspacePanes: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
+    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     let workspace: ThyraWorkspaceModel.Workspace
 
     var body: some View {
@@ -123,6 +126,7 @@ private struct PaneRow: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
+    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     let pane: ThyraWorkspaceModel.Pane
     let tabTitle: String
     let single: Bool
@@ -136,7 +140,7 @@ private struct PaneRow: View {
         let selected = session != nil && session?.id == model.selected
         let title = pane.sidebarTitle(tab: tabTitle)
         let brand = pane.brand
-        let live = tree.state == .connected
+        let live = tree.state == .connected || model.fake
         let activity = PaneActivity.classify(pane.state)
         Button {
             model.showPane(pane, on: server)

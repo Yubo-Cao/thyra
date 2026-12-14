@@ -6,6 +6,7 @@ struct AppCommand: Identifiable, Hashable {
     let title: String
     let chord: String
     static let newSession = Self(id: "new", title: "New Session", chord: "cmd+t")
+    static let sidebar = Self(id: "sidebar", title: "Toggle Sidebar", chord: "cmd+ctrl+s")
     static let settings = Self(id: "settings", title: "Settings", chord: "cmd+,")
     static let all: [Self] =
         [
@@ -21,6 +22,7 @@ struct AppCommand: Identifiable, Hashable {
             .init(id: "workspaceNext", title: "Next Workspace", chord: "cmd+ctrl+right"),
             .init(id: "inspector", title: "File Inspector", chord: "cmd+shift+i"),
             .init(id: "home", title: "Connections", chord: "cmd+shift+h"),
+            sidebar,
             .init(id: "overview", title: "Workspace Overview", chord: "cmd+shift+o"),
             .init(id: "larger", title: "Increase Font Size", chord: "cmd++"),
             .init(id: "smaller", title: "Decrease Font Size", chord: "cmd+-"),
@@ -105,12 +107,13 @@ struct TerminalCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) { item(.newSession) }
         CommandGroup(replacing: .appSettings) { item(.settings) }
+        CommandGroup(replacing: .sidebar) { item(.sidebar) }
         CommandMenu("Terminal") {
-            if let window, window.overview {
-                Button("Return to Terminal") { window.navigation.dismissOverview() }
+            if let window, window.inputSuspended {
+                Button("Return to Terminal") { window.cancelSuspension() }
                     .keyboardShortcut(.cancelAction)
             }
-            ForEach(AppCommand.all.filter { $0 != .newSession && $0 != .settings }) { command in item(command) }
+            ForEach(AppCommand.all.filter { $0 != .newSession && $0 != .settings && $0 != .sidebar }) { command in item(command) }
         }
     }
 

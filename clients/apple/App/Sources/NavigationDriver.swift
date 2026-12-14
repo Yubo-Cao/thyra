@@ -89,7 +89,7 @@ final class NavigationDriver: NSObject {
     }
 
     private func adjacent(_ direction: Int, in model: AppEnvironment) -> SessionPreview? {
-        let current = model.current?.session.descriptor
+        let current = model.current.map(model.routingDescriptor)
         if current?.kind == .thyra, let next = WorkspaceDestination.neighbor(
             in: model.destinations, of: current, forward: direction < 0
         ) {
@@ -114,13 +114,14 @@ final class NavigationDriver: NSObject {
         let card = preview.workspace.flatMap { cards[$0.id]?.view }
         // Reuse an already measured card. A two-workspace loop can put the
         // same neighbor on both sides, so borrow a view only once.
-        let saved = model.previews.snapshot(preview.tab) ?? card?.content
+        let matchingText = card?.terminal == preview.pane?.paneID && card?.text?.isEmpty == false
+        let saved = model.previews.snapshot(preview.tab, route: .overview) ?? (matchingText ? card?.content : nil)
         if let saved, saved.superview == nil || saved.superview === card {
             if let card, saved.superview === card { borrowed.append((card, saved)) }
             view.mount(saved)
         } else {
             let image = UIHostingConfiguration {
-                PreviewImage(model: model, preview: preview)
+                NeighborPreview(model: model, preview: preview)
             }.margins(.all, 0).makeContentView()
             image.frame = view.bounds
             view.mount(image)
@@ -174,6 +175,7 @@ final class NavigationDriver: NSObject {
     /// Reading an anchor never creates, selects, presents or sizes a session.
     @discardableResult
     private func begin(_ value: Route, closing: Bool = false, selection: SessionPreview? = nil) -> Bool {
+        model?.dismissSidebarOverlay()
         guard let model, overlay == nil, model.panel == nil, model.credentials.requests.isEmpty,
               let pane = model.showTerminal ? surface : placeholder,
               let window = pane.window, !pane.bounds.isEmpty else { return false }
@@ -208,7 +210,7 @@ final class NavigationDriver: NSObject {
             destination = value == .overview ? grid : home
             let id = selection?.workspace?.id ?? model.destination(for: model.current)?.id
             let anchor = id.flatMap { value == .overview ? cards[$0]?.view : rows[$0]?.view }
-            slot = id.flatMap { cards[$0]?.view }
+            slot = anchor?.hasPreview == true ? anchor : nil
             let rect = anchor.map { $0.convert($0.bounds, to: window) }
             let center = CGRect(x: window.bounds.midX - 18, y: window.bounds.midY - 18, width: 36, height: 36)
             let end = rect.flatMap { window.bounds.intersects($0) ? $0 : nil } ?? center
@@ -216,19 +218,21 @@ final class NavigationDriver: NSObject {
             extent = value == .overview ? min(350, max(110, frame.height * 0.42)) : min(95, frame.width * 0.19)
             let image: UIView
             if closing {
-                image = slot?.content ?? model.previews.snapshot(selection?.tab ?? source)
+                let donor = slot == nil ? id.flatMap { cards[$0]?.view } : nil
+                if let donor, let face = donor.content { borrowed.append((donor, face)) }
+                image = slot?.content ?? donor?.content ?? model.previews.snapshot(selection?.tab ?? source, route: value)
                     ?? selection.map { thumbnail($0, frame: pane.bounds, caption: false) }
                     ?? pane.snapshotView(afterScreenUpdates: false) ?? UIView(frame: pane.bounds)
             } else {
-                image = model.previews.remember(model.current) ?? UIView(frame: pane.bounds)
+                image = model.previews.remember(model.current, route: value) ?? UIView(frame: pane.bounds)
             }
             // The moving snapshot is the card face. Leaving a second image
             // underneath produces doubled text before the two frames meet.
-            let still = reduced && closing && value == .overview ? slot?.snapshotView(afterScreenUpdates: false) : nil
-            if value == .overview { slot?.content?.removeFromSuperview() }
+            let still = reduced && closing ? slot?.snapshotView(afterScreenUpdates: false) : nil
+            slot?.content?.removeFromSuperview()
             crop.mount(image)
             if let still { slot?.mount(still) }
-            if reduced && !closing && value == .overview, let copy = pane.snapshotView(afterScreenUpdates: false) {
+            if reduced && !closing, slot != nil, let copy = pane.snapshotView(afterScreenUpdates: false) {
                 slot?.mount(copy)
             }
             page.layer.shadowColor = UIColor.black.cgColor
@@ -275,7 +279,7 @@ final class NavigationDriver: NSObject {
         page.layer.shadowOffset = CGSize(width: 0, height: 3 * p)
         page.layer.shadowRadius = 6 + 14 * sin(.pi * p)
         page.layer.shadowOpacity = reduced ? 0 : Float(0.30 * sin(.pi * p))
-        page.alpha = reduced ? 1 - p : (route == .home || slot == nil ? min(1, (1 - p) * 5) : 1)
+        page.alpha = reduced ? 1 - p : (slot == nil ? min(1, (1 - p) * 5) : 1)
     }
 
     #if DEBUG
@@ -289,7 +293,13 @@ final class NavigationDriver: NSObject {
             overlay?.isUserInteractionEnabled = false
         }
         if index == 5 { target = 1; complete() }
-        else { draw(CGFloat(index) / 4) }
+        else {
+            draw(CGFloat(index) / 4)
+            overlay?.accessibilityElementsHidden = false
+            crop.isAccessibilityElement = true
+            crop.accessibilityIdentifier = "navigation.face"
+            crop.accessibilityValue = slot == nil ? "row" : String(Double(page.alpha))
+        }
         step += 1
     }
     #endif

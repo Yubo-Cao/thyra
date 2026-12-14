@@ -4,6 +4,18 @@ final class TerminalScene: UIWindowScene {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 }
 
+// Let SwiftUI supply the scene delegate while opting out of
+// the system three-finger editing panel in every terminal window.
+extension NotificationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = nil
+        if session.role == .windowApplication { configuration.sceneClass = TerminalScene.self }
+        return configuration
+    }
+}
+
 /// Keep both destinations measured in their real window, including safe areas,
 /// split columns and scroll offsets. Only UIKit properties change during tracking.
 struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
@@ -13,7 +25,7 @@ struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
     @ViewBuilder let content: () -> Content
 
     func makeUIViewController(context: Context) -> UIViewController {
-        let host = NavigationHost(rootView: content().tint(.terminalAccent))
+        let host = NavigationHost(rootView: LayerContent(driver: driver, content: content()))
         host.view.backgroundColor = .systemBackground
         let container = NavigationContainer()
         container.view.backgroundColor = route == .overview ? .systemGroupedBackground : .systemBackground
@@ -28,6 +40,16 @@ struct NavigationLayer<Content: View>: UIViewControllerRepresentable {
 
     func updateUIViewController(_ host: UIViewController, context: Context) {
         driver.sync(host.view, visible: visible)
+    }
+}
+
+// Each layer owns a separate SwiftUI root. Observe the same window value
+// across that UIKit boundary without replacing the host or resetting scroll.
+private struct LayerContent<Content: View>: View {
+    let driver: NavigationDriver
+    let content: Content
+    var body: some View {
+        content.tint(.terminalAccent).environment(\.windowLayout, driver.model?.layout ?? WindowLayout())
     }
 }
 
@@ -60,7 +82,7 @@ struct ZoomGeometry {
     static func fill(_ size: CGSize, in bounds: CGRect) -> CGRect {
         let scale = max(bounds.width / max(1, size.width), bounds.height / max(1, size.height))
         let width = size.width * scale
-        return CGRect(x: bounds.midX - width / 2, y: bounds.minY, width: width, height: size.height * scale)
+        return CGRect(x: bounds.minX, y: bounds.minY, width: width, height: size.height * scale)
     }
 }
 
@@ -69,6 +91,8 @@ struct ZoomGeometry {
 final class PreviewSlot: UIView {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     var terminal: String?
+    var text: String?
+    var hasPreview: Bool { content != nil }
     var content: UIView? { subviews.first }
 
     func mount(_ view: UIView) {
@@ -98,24 +122,29 @@ struct ZoomAnchor: UIViewRepresentable {
     let id: WorkspaceDestination.ID
     let route: NavigationMotion.Route
     var preview: SessionPreview?
+    var text = ""
 
     func makeUIView(context: Context) -> PreviewSlot { PreviewSlot() }
 
     func updateUIView(_ slot: PreviewSlot, context: Context) {
         driver.register(slot, id: id, route: route)
         guard let preview, let model = driver.model, !model.switching else { return }
-        if let saved = model.previews.snapshot(preview.tab) {
-            slot.terminal = preview.pane?.id
+        if let saved = model.previews.snapshot(preview.tab, route: route),
+           preview.tab == model.selected || text.isEmpty {
+            slot.terminal = preview.pane?.paneID
+            slot.text = nil
             if slot.content !== saved { slot.mount(saved) }
             return
         }
-        guard slot.terminal != preview.pane?.id || slot.content == nil else { return }
-        slot.terminal = preview.pane?.id
+        let measured = model.paneSize
+        let size = measured.width > 0 && measured.height > 0 ? measured : CGSize(width: 390, height: 700)
+        guard slot.terminal != preview.pane?.paneID || slot.text != text || slot.content?.bounds.size != size else { return }
+        slot.terminal = preview.pane?.paneID
+        slot.text = text
         let image = UIHostingConfiguration {
-            PreviewImage(model: model, preview: preview)
+            PreviewImage(model: model, preview: preview, text: text)
         }.margins(.all, 0).makeContentView()
-        let size = driver.surface?.bounds.size ?? CGSize(width: 390, height: 700)
-        image.bounds.size = size.width > 0 && size.height > 0 ? size : CGSize(width: 390, height: 700)
+        image.bounds.size = size
         slot.mount(image)
     }
 }

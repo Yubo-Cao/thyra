@@ -55,6 +55,7 @@ struct ThyraApp: App {
 // Set a real window trait. The simulator can acknowledge an appearance
 // change without propagating it to an existing scene.
 private struct WindowAppearanceFixture: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
     private let args = ProcessInfo.processInfo.arguments
     @State private var dark = ProcessInfo.processInfo.arguments.contains("--dark-window")
 
@@ -69,6 +70,12 @@ private struct WindowAppearanceFixture: ViewModifier {
                     }
                 }
                 .preferredColorScheme(dark ? .dark : .light)
+        } else if args.contains("--observe-system-style") {
+            content.overlay(alignment: .bottomTrailing) {
+                Text(scheme == .dark ? "Dark" : "Light")
+                    .font(.caption)
+                    .accessibilityIdentifier(scheme == .dark ? "scene.dark" : "scene.light")
+            }
         } else { content }
     }
 }
@@ -77,7 +84,9 @@ private struct WindowAppearanceFixture: ViewModifier {
 struct TerminalWindow: View {
     static let transferType = "fun.yubo.thyra.move-terminal"
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.horizontalSizeClass) private var horizontal
+    @Environment(\.verticalSizeClass) private var vertical
+    @SceneStorage("sidebar.pinned") private var pinned = false
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var openWindow
     @SceneStorage("terminal.archive.v1") private var saved: Data?
@@ -92,6 +101,7 @@ struct TerminalWindow: View {
         #if DEBUG
             if fake || ProcessInfo.processInfo.arguments.contains("--settings-json") {
                 let scope = "test-" + settings.file.path
+                _pinned = SceneStorage(wrappedValue: false, scope + ".pinned")
                 _saved = SceneStorage(scope + ".archive")
                 _lastDetail = SceneStorage(wrappedValue: false, scope + ".detail")
             }
@@ -100,24 +110,86 @@ struct TerminalWindow: View {
 
     var body: some View {
         @Bindable var window = model
-        Group {
-            if UIDevice.current.userInterfaceIdiom == .phone || width == .compact {
-                NavigationStack {
-                    TerminalDetail(model: model, compact: true)
-                }
-            } else {
-                NavigationSplitView {
-                    Group {
-                        if model.showTerminal { Sidebar(model: model) }
-                        else { Color.clear }
-                    }.navigationSplitViewColumnWidth(min: 260, ideal: 310, max: 410)
-                } detail: {
-                    TerminalDetail(model: model, compact: false)
-                }
-                .navigationSplitViewStyle(.balanced)
+        navigation
+        .focusedSceneValue(\.terminalWindow, model)
+        .sheet(item: $window.panel) { panel in
+            NavigationStack { PanelContent(model: model, panel: panel) }
+                .tint(.terminalAccent)
+                .modifier(PromptPresenter(credentials: model.credentials, enabled: true))
+                .modifier(IssuePresenter(model: model, enabled: true))
+        }
+        .modifier(PromptPresenter(credentials: model.credentials, enabled: model.panel == nil))
+        .modifier(IssuePresenter(model: model, enabled: model.panel == nil))
+        .onAppear(perform: restoreWindow)
+        .onChange(of: TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark), initial: true) {
+            _, theme in model.updateTheme(theme)
+        }
+        .onChange(of: model.archive) {
+            if restored { saved = try? JSONEncoder().encode(model.archive) }
+        }
+        .onChange(of: model.showTerminal) { lastDetail = model.showTerminal }
+        .onChange(of: phase, initial: true) {
+            model.sceneActive = phase == .active
+            // System permission prompts briefly interrupt a visible scene.
+            // Only an actual background transition hands back its display.
+            if phase != .active { model.navigation.abort() }
+            if phase != .inactive { model.foreground(phase == .active) }
+            if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
+        }
+        .onChange(of: model.settings.value.servers) { model.reconcileServers() }
+        .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
+        .onChange(of: model.settings.value.keepAwake) { WindowDirectory.shared.refreshIdleTimer() }
+        .onContinueUserActivity(Self.transferType) { activity in
+            if let raw = activity.userInfo?["tab"] as? String, let id = UUID(uuidString: raw) {
+                WindowDirectory.shared.move(id, into: model)
             }
         }
+    }
+    private var navigation: some View {
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let horizontal = horizontal, vertical = vertical
+        return TerminalLayers(model: model)
+            .modifier(UpdateCheckBanner(model: model))
+            .modifier(NotificationHost(model: model))
+            .environment(\.windowLayout, model.layout)
+            .onGeometryChange(for: WindowLayout.self) {
+                WindowLayout(width: $0.size.width, horizontal: horizontal, vertical: vertical, phone: phone)
+            } action: { model.layout = $0 }
+            .onChange(of: model.sidebarPinned) { pinned = model.sidebarPinned }
+    }
+
+    private func restoreWindow() {
+        model.sidebarPinned = pinned
+        model.navigation.model = model
+        guard !restored else { return }
+        if let saved, let state = try? JSONDecoder().decode(WindowArchive.self, from: saved) {
+            model.restore(state)
+            model.showTerminal = lastDetail && !model.tabs.isEmpty
+        }
+        if let incoming { WindowDirectory.shared.move(incoming, into: model) }
+        #if DEBUG
+            if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test"),
+               let server = model.settings.value.servers.first {
+                model.installSamples(on: server, arguments: ProcessInfo.processInfo.arguments)
+            }
+            if model.fake, model.tabs.isEmpty, ProcessInfo.processInfo.arguments.contains("--preview-local") {
+                model.open(.localShell)
+            }
+        #endif
+        restored = true
+    }
+}
+
+struct TerminalLayers: View {
+    let model: AppEnvironment
+
+    var body: some View {
+        TerminalBase(model: model)
+        #if DEBUG
+        .accessibilityHidden(model.overview || (!model.showTerminal && !ProcessInfo.processInfo.arguments.contains("--measure-frame")))
+        #else
         .accessibilityHidden(model.overview || !model.showTerminal)
+        #endif
         .overlay {
             NavigationLayer(driver: model.navigation, route: .home, visible: !model.showTerminal) {
                 NavigationStack { Sidebar(model: model, home: true) }
@@ -138,87 +210,57 @@ struct TerminalWindow: View {
         #if DEBUG
         .overlay(alignment: .bottomTrailing) {
             if model.fake && ProcessInfo.processInfo.arguments.contains("--navigation-frames") {
-                Button { model.navigation.advanceFrame() } label: {
+                Button {
+                    if ProcessInfo.processInfo.arguments.contains("--dense") { model.perform("find") }
+                    else { model.navigation.advanceFrame() }
+                } label: {
                     Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("navigation.step")
             }
         }
         #endif
-        .modifier(UpdateCheckBanner(model: model))
-        .modifier(NotificationHost(model: model))
-        .focusedSceneValue(\.terminalWindow, model)
-        .sheet(item: $window.panel) { panel in
-            NavigationStack { PanelContent(model: model, panel: panel) }
-                .tint(.terminalAccent)
-                .modifier(PromptPresenter(credentials: model.credentials, enabled: true))
-                .modifier(IssuePresenter(model: model, enabled: true))
-        }
-        .modifier(PromptPresenter(credentials: model.credentials, enabled: model.panel == nil))
-        .modifier(IssuePresenter(model: model, enabled: model.panel == nil))
-        .onAppear {
-            model.navigation.model = model
-            guard !restored else { return }
-            if let saved, let state = try? JSONDecoder().decode(WindowArchive.self, from: saved) {
-                model.restore(state)
-                model.showTerminal = lastDetail && !model.tabs.isEmpty
-            }
-            if let incoming { WindowDirectory.shared.move(incoming, into: model) }
-            #if DEBUG
-                if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test"),
-                   let server = model.settings.value.servers.first {
-                    let samples = ["Atlas", "Borealis", "Cedar"].enumerated().map { i, title in
-                        var pane = ThyraWorkspaceModel.Pane(id: "p" + String(i), title: title,
-                            agent: ["claude", "codex", "shell"][i], state: ["working", "done", "idle"][i])
-                        pane.lastActivity = Date.now.addingTimeInterval(-Double([90, 1200, 7200][i]))
-                        return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: [
-                            .init(id: "t" + String(i), title: ["Review", "Tests", "Server"][i], panes: [pane])
-                        ])
-                    }
-                    model.workspace(server).restoreSnapshot(samples)
-                    let histories = [
-                        ["$ cd ~/Projects/atlas", "$ git status --short", " M Sources/Map.swift", " M Tests/MapTests.swift",
-                         "$ git diff --stat", " Sources/Map.swift     | 16 ++++++++++------", " Tests/MapTests.swift  | 12 ++++++++++++",
-                         " 2 files changed, 22 insertions(+), 6 deletions(-)"],
-                        ["$ cd ~/Projects/borealis", "$ swift test", "Building for debugging...", "Build complete! (1.83s)",
-                         "Test Suite 'SearchTests' passed", "Test Suite 'IndexTests' passed", "Executed 24 tests, with 0 failures"],
-                        ["$ cd ~/Projects/cedar", "$ bun run dev", "Starting development server", "Listening on localhost",
-                         "GET /                 200", "GET /assets/main.js   200", "GET /api/trees        200"]
-                    ]
-                    for (index, item) in samples.enumerated().reversed() {
-                        model.showPane(item.tabs[0].panes[0], on: server)
-                        (model.current?.session.backend as? FakeSession)?.history = histories[index]
-                    }
-                }
-                if model.fake, model.tabs.isEmpty, ProcessInfo.processInfo.arguments.contains("--preview-local") {
-                    model.open(.localShell)
-                }
-            #endif
-            restored = true
-        }
-        .onChange(of: TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark), initial: true) {
-            _, theme in model.updateTheme(theme)
-        }
-        .onChange(of: model.archive) {
-            if restored { saved = try? JSONEncoder().encode(model.archive) }
-        }
-        .onChange(of: model.showTerminal) { lastDetail = model.showTerminal }
-        .onChange(of: phase, initial: true) {
-            // System permission prompts briefly interrupt a visible scene.
-            // Only an actual background transition hands back its display.
-            if phase != .active { model.navigation.abort() }
-            if phase != .inactive { model.foreground(phase == .active) }
-            if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
-        }
-        .onChange(of: model.settings.value.servers) { model.reconcileServers() }
-        .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
-        .onChange(of: model.settings.value.keepAwake) { WindowDirectory.shared.refreshIdleTimer() }
-        .onContinueUserActivity(Self.transferType) { activity in
-            if let raw = activity.userInfo?["tab"] as? String, let id = UUID(uuidString: raw) {
-                WindowDirectory.shared.move(id, into: model)
-            }
-        }
     }
 }
+
+#if DEBUG
+extension AppEnvironment {
+    func installSamples(on server: ThyraServerProfile, arguments: [String]) {
+        let titles = ["Atlas", "Borealis", "Cedar", "Delta", "Ember", "Fjord", "Grove", "Harbor", "Iris"]
+        let count = arguments.contains("--empty") ? 0 : arguments.contains("--dense") ? 9 : 3
+        let samples = titles.prefix(count).enumerated().map { i, title in
+            var pane = ThyraWorkspaceModel.Pane(id: "p" + String(i), title: title,
+                agent: ["claude", "codex", "shell"][i % 3], state: ["working", "done", "idle"][i % 3])
+            pane.lastActivity = Date.now.addingTimeInterval(-Double([90, 1200, 7200][i % 3]))
+            var panes = [pane]
+            if count == 9 && i == 0 {
+                for (index, agent) in ["shell", "codex", "cursor"].enumerated() {
+                    panes.append(.init(id: "split-\(index)", title: "Task \(index + 1)", agent: agent, state: "idle"))
+                }
+            }
+            return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: [
+                .init(id: "t" + String(i), title: ["Review", "Tests", "Server"][i % 3], panes: panes)
+            ])
+        }
+        self.workspace(server).restoreSnapshot(samples)
+        let histories = [
+            ["$ cd ~/Projects/atlas", "$ git status --short", " M Sources/Map.swift", " M Tests/MapTests.swift",
+             "$ git diff --stat", " Sources/Map.swift     | 16 ++++++++++------", " Tests/MapTests.swift  | 12 ++++++++++++",
+             " 2 files changed, 22 insertions(+), 6 deletions(-)"],
+            ["$ cd ~/Projects/borealis", "$ swift test", "Building for debugging...", "Build complete! (1.83s)",
+             "Test Suite 'SearchTests' passed", "Test Suite 'IndexTests' passed", "Executed 24 tests, with 0 failures"],
+            ["$ cd ~/Projects/cedar", "$ bun run dev", "Starting development server", "Listening on localhost",
+             "GET /                 200", "GET /assets/main.js   200", "GET /api/trees        200"]
+        ]
+        for (index, item) in samples.enumerated().reversed() {
+            self.showPane(item.tabs[0].panes[0], on: server)
+            var history = histories[index % histories.count]
+            history[0] = "$ cd ~/Projects/" + item.title.lowercased()
+            (self.current?.session.backend as? FakeSession)?.history = history
+        }
+        if arguments.contains("--home") { showTerminal = false }
+    }
+}
+#endif
 
 struct IssuePresenter: ViewModifier {
     let model: AppEnvironment

@@ -4,7 +4,10 @@ import ThyraKit
 
 /// Keep server and workspace order stable as timestamps and agent states change.
 struct HomeIndex {
-    enum Section: Equatable { case workspaces, recent, hosts, device }
+    enum Section: String {
+        case workspaces = "Workspaces", recent = "Recent Sessions", hosts = "SSH Hosts", device = "On This Device"
+        var title: String { rawValue }
+    }
     struct Group: Identifiable {
         let server: ThyraServerProfile
         let items: [WorkspaceDestination]
@@ -43,6 +46,7 @@ struct HomeWorkspace: View {
     let model: AppEnvironment
     let item: WorkspaceDestination
     let tree: ThyraWorkspaceModel
+    @Environment(\.windowLayout) private var layout
     @State private var expanded = false
     @State private var draft = ""
     @State private var rename = false
@@ -52,49 +56,44 @@ struct HomeWorkspace: View {
         let workspace = item.workspace
         let panes = item.panes
         let title = sidebarText(workspace.title)
-        let live = tree.state == .connected || model.fake
-        let activity = PaneActivity.summary(workspace).first?.activity ?? .classify(panes.first?.state)
-        HStack(spacing: 4) {
-            Button { model.navigation.zoom(item) } label: {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.body.weight(.semibold))
-                        HStack(spacing: 5) {
-                            if live, activity != .unknown {
-                                ActivityMark(activity: activity).accessibilityHidden(true)
-                                Text(activity.rawValue)
-                            } else if !live { Text("Offline") }
-                            if !live || activity != .unknown { separator }
-                            Text("\(workspace.tabs.count) \(workspace.tabs.count == 1 ? "tab" : "tabs")")
-                            if let date = panes.compactMap(\.lastActivity).max() {
-                                separator
-                                Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                                    .monospacedDigit()
-                                    .accessibilityLabel("Last activity \(date.formatted(.relative(presentation: .numeric)))")
+        Group {
+            if layout.cards {
+                ZStack(alignment: .bottomTrailing) {
+                    Button { model.navigation.zoom(item) } label: {
+                        WorkspaceCard(model: model, item: item, route: .home)
+                    }
+                    .disabled(panes.isEmpty)
+                    .accessibilityIdentifier("home." + workspace.id)
+                    .hoverEffect(.lift)
+                    .focusable()
+                    disclosure(title)
+                }
+            } else {
+                HStack(spacing: 4) {
+                    Button { model.navigation.zoom(item) } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(title).font(.body.weight(.semibold))
+                                WorkspaceStatus(workspace: workspace, live: tree.state == .connected || model.fake).font(.caption)
+                            }
+                            Spacer(minLength: 0)
+                            HStack(spacing: 4) {
+                                ForEach(panes.prefix(3)) { pane in
+                                    AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
+                                }
+                                if panes.count > 3 { Text("+\(panes.count - 3)").font(.caption) }
                             }
                         }
-                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                        .background(ZoomAnchor(driver: model.navigation, id: item.id, route: .home))
                     }
-                    Spacer(minLength: 0)
-                    HStack(spacing: 4) {
-                        ForEach(panes.prefix(3)) { pane in
-                            AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
-                        }
-                        if panes.count > 3 { Text("+\(panes.count - 3)").font(.caption) }
-                    }
+                    .disabled(panes.isEmpty)
+                    .accessibilityIdentifier("home." + workspace.id)
+                    disclosure(title)
                 }
-                .lineLimit(1)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
-                .background(ZoomAnchor(driver: model.navigation, id: item.id, route: .home))
             }
-            .disabled(panes.isEmpty)
-            .accessibilityIdentifier("home." + workspace.id)
-            Button { expanded.toggle() } label: {
-                TreeChevron(collapsed: !expanded).frame(width: 44, height: 48).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Tabs in " + title)
-            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -125,8 +124,12 @@ struct HomeWorkspace: View {
         }
     }
 
-    private var separator: some View {
-        Circle().frame(width: 2, height: 2).accessibilityHidden(true)
+    private func disclosure(_ title: String) -> some View {
+        Button { expanded.toggle() } label: {
+            TreeChevron(collapsed: !expanded).frame(width: 44, height: 48).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Tabs in " + title)
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
     }
 
     private func change(_ action: @escaping @MainActor () async throws -> Void) {
@@ -137,5 +140,34 @@ struct HomeWorkspace: View {
             }
             do { try await action() } catch { model.error = error.localizedDescription }
         }
+    }
+}
+
+struct WorkspaceStatus: View {
+    let workspace: ThyraWorkspaceModel.Workspace
+    let live: Bool
+
+    var body: some View {
+        let panes = workspace.tabs.flatMap(\.panes)
+        let activity = PaneActivity.summary(workspace).first?.activity ?? .classify(panes.first?.state)
+        HStack(spacing: 5) {
+            if live, activity != .unknown {
+                ActivityMark(activity: activity).accessibilityHidden(true)
+                Text(activity.rawValue)
+            } else if !live { Text("Offline") }
+            if !live || activity != .unknown { separator }
+            Text("\(workspace.tabs.count) \(workspace.tabs.count == 1 ? "tab" : "tabs")")
+            if let date = panes.compactMap(\.lastActivity).max() {
+                separator
+                Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
+                    .monospacedDigit()
+                    .accessibilityLabel("Last activity \(date.formatted(.relative(presentation: .numeric)))")
+            }
+        }
+        .foregroundStyle(.secondary)
+    }
+
+    private var separator: some View {
+        Circle().frame(width: 2, height: 2).accessibilityHidden(true)
     }
 }

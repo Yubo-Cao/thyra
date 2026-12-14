@@ -79,3 +79,48 @@ import ThyraKit
     #expect(HomeIndex(model, search: "box.invalid").sections == [.hosts])
     #expect(HomeIndex(model, search: "missing").sections.isEmpty)
 }
+
+@MainActor @Test func aRenumberedPaneStillOpensItsExistingSession() throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+    let settings = SettingsStore(file: file, seed: Data(#"{"servers":[{"name":"Studio","origin":"https://test.invalid"}]}"#.utf8))
+    let model = AppEnvironment(settings: settings, fake: true)
+    let server = try #require(model.settings.value.servers.first)
+    var pane = ThyraWorkspaceModel.Pane(id: "first", title: "Atlas")
+    model.showPane(pane, on: server)
+    let current = try #require(model.current)
+    pane.id = "renumbered"
+    model.workspace(server).restoreSnapshot([.init(id: "w0", title: "Atlas", tabs: [
+        .init(id: "t0", title: "Main", panes: [pane])
+    ])])
+    #expect(model.openSession(for: pane, on: server) === current)
+    #expect(model.pane(for: current)?.id == pane.id)
+    model.showPane(pane, on: server)
+    #expect(model.current === current && model.tabs.count == 1)
+}
+
+@MainActor @Test func legacyTabLearnsItsPaneFromTheFirstMatchingSnapshot() throws {
+    let model = layoutFixture()
+    let server = try #require(model.settings.value.servers.first)
+    var pane = ThyraWorkspaceModel.Pane(id: "old", title: "Atlas")
+    pane.paneID = "w0:p1"
+    let id = UUID()
+    let archive = WindowArchive(tabs: [.init(descriptor: .pane(pane, server: server), id: id)], selected: id)
+    model.restore(try JSONDecoder().decode(WindowArchive.self, from: JSONEncoder().encode(archive)))
+    let tab = try #require(model.current)
+    #expect(tab.paneID == nil)
+    func snapshot(_ pane: ThyraWorkspaceModel.Pane) -> WorkspaceCache.Tree {
+        [.init(id: "w0", title: "Atlas", tabs: [.init(id: "t0", title: "Main", panes: [pane])])]
+    }
+    let other = ThyraServerProfile(name: "Other", origin: server.origin)
+    model.workspace(other).onSnapshot?(snapshot(pane))
+    #expect(tab.paneID == nil)
+    let tree = model.workspace(server)
+    tree.onSnapshot?(snapshot(pane))
+    #expect(model.archive.tabs.first?.paneID == "w0:p1")
+    tree.onSnapshot?(snapshot(.init(id: "old", title: "Replacement")))
+    pane.id = "new"
+    tree.restoreSnapshot(snapshot(pane))
+    model.showPane(pane, on: server)
+    #expect(model.pane(for: tab) == pane)
+    #expect(model.current === tab && model.tabs.count == 1)
+}
