@@ -169,6 +169,13 @@ struct BinaryTerminalCodecTests {
         let ack = try BinaryTerminalCodec.encodeAck(connectionID: "local", terminalID: "term-1", seq: 4, generation: 7, resync: false)
         #expect(ack == Data(base64Encoded: "AgYAAAAEAAAABwVsb2NhbAZ0ZXJtLTE="))
 
+        // Verify ext & 8 inline TerminalHistoryViewport decoding matches server/src/bridge/terminal-binary.ts.
+        var histDict = ThyraDictLZ()
+        let histWire = try #require(Data(base64Encoded: "AZMPAGQAKAVsb2NhbAZ0ZXJtLTEAAAABAmxmAAGk1AAAAAwAAADwAGQAKGhp"))
+        let histFrame = try BinaryTerminalCodec.Packet(histWire).decode(using: &histDict)
+        #expect(histFrame.history == .init(revision: 107732, top: 12, total: 240, cols: 100, rows: 40))
+        #expect(histFrame.bytes == Data("hi".utf8))
+
         // Verify bit-for-bit IMA-ADPCM parity with server/src/voice/adpcm.ts.
         var pcm = Data(capacity: 640 * 2)
         for i in 0..<640 {

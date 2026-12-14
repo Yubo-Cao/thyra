@@ -119,7 +119,7 @@ test("compact acks have strict lengths and optional u32 fields", () => {
   expect(encodeBinaryAck({ ...ack, seq: 2 ** 32 })).toBeNull();
 });
 
-test("oversize IDs, graphics and history keep JSON and the next binary frame resets its dictionary", () => {
+test("history and empty graphics stay binary; active graphics keep JSON and reset dictionary after", () => {
   for (const key of ["connection_id", "terminal_id", "link_frame"])
     expect(encodeBinaryFrame({ ...frame, [key]: "🙂".repeat(64) })).toBeNull();
   const json: Record<string, unknown>[] = [];
@@ -135,18 +135,64 @@ test("oversize IDs, graphics and history keep JSON and the next binary frame res
     stream.configure({ binary: true });
     const meta = { width: 80, height: 1, full: true };
     const parts = { rows: ["ok"], tail: "\x1b[?7h" };
-    const history = { revision: 1, top: 0, total: 1, cols: 80, rows: 1 };
-    const graphics = { assets: [], placements: [] };
+    const history = {
+      revision: 107732,
+      top: 0,
+      total: 40,
+      cols: 120,
+      rows: 40,
+    };
+    const emptyGraphics = { assets: [], placements: [] };
+    const activeGraphics = {
+      assets: [
+        { id: "img1", width: 10, height: 10, format: 100, data: "AA==" },
+      ],
+      placements: [
+        {
+          asset: "img1",
+          id: 1,
+          x: 0,
+          y: 0,
+          cols: 10,
+          rows: 5,
+          sourceX: 0,
+          sourceY: 0,
+          sourceWidth: 10,
+          sourceHeight: 10,
+          offsetX: 0,
+          offsetY: 0,
+          z: 0,
+        },
+      ],
+    };
+    // Frame 1: plain binary
     stream.offer(parts, meta);
-    stream.offer(parts, { ...meta, history });
-    stream.offer(parts, { ...meta, graphics });
-    stream.offer(parts, meta);
+    // Frame 2: history + empty graphics (real Herdr normal frame) -> STILL binary with history header!
+    stream.offer(parts, { ...meta, history, graphics: emptyGraphics });
+    // Frame 3: active graphics -> falls back to JSON
+    stream.offer(parts, { ...meta, history, graphics: activeGraphics });
+    // Frame 4: clearing active graphics -> one JSON clear frame
+    stream.offer(parts, { ...meta, history, graphics: emptyGraphics });
+    // Ack earlier frames so the 4-frame inflight window accepts frame 5.
+    stream.ack(decodeBinaryFrame(binary[1]).frame_seq!);
+    // Frame 5: normal frame after clear -> back to binary with dict_reset: true
+    stream.offer(parts, {
+      ...meta,
+      history: { ...history, revision: 107733 },
+      graphics: emptyGraphics,
+    });
+
     expect(json).toHaveLength(2);
-    expect(json[0]).toMatchObject({ history, bytes: "" });
-    expect(json[1]).toMatchObject({ graphics, bytes: "" });
-    expect(binary).toHaveLength(2);
+    expect(json[0]).toMatchObject({ graphics: activeGraphics, bytes: "" });
+    expect(json[1]).toMatchObject({ graphics: emptyGraphics, bytes: "" });
+    expect(binary).toHaveLength(3);
     expect(decodeBinaryFrame(binary[1])).toMatchObject({
+      history,
+      dict_reset: false,
+    });
+    expect(decodeBinaryFrame(binary[2])).toMatchObject({
       base_seq: json[1].frame_seq,
+      history: { ...history, revision: 107733 },
       dict_reset: true,
     });
   } finally {

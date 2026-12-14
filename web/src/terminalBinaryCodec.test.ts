@@ -158,6 +158,7 @@ describe("web/src/terminalBinaryCodec server interop", () => {
           ? { chunk_index: opts.chunk_index, chunk_total: opts.chunk_total }
           : {}),
         link_frame: "lf1",
+        history: { revision: 107732, top: 12, total: 240, cols: 100, rows: 40 },
         compression: mode,
         dict_reset: !dictHistory,
         payload,
@@ -169,6 +170,13 @@ describe("web/src/terminalBinaryCodec server interop", () => {
       expect(parsed.terminal_id).toBe("term_1");
       expect(parsed.mouse_reporting).toBe(true);
       expect(parsed.link_frame).toBe("lf1");
+      expect(parsed.history).toEqual({
+        revision: 107732,
+        top: 12,
+        total: 240,
+        cols: 100,
+        rows: 40,
+      });
       return decoder.decode({
         full: parsed.full,
         frame_seq: parsed.frame_seq,

@@ -1071,6 +1071,7 @@ export class Bridge {
       ...(decoded.link_frame !== undefined
         ? { link_frame: decoded.link_frame }
         : {}),
+      ...(decoded.history !== undefined ? { history: decoded.history } : {}),
       binary_payload: decoded.payload,
       compression: decoded.compression,
       dict_reset: decoded.dict_reset,

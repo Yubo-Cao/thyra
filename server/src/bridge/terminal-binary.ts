@@ -38,10 +38,10 @@ export function encodeBinaryFrame(frame: BinaryFrame): Uint8Array | null {
     base_seq: base,
     chunk_index: chunk,
     chunk_total: total,
+    history,
   } = frame;
   if (
     frame.graphics ||
-    frame.history ||
     !fits(frame.width, 65535) ||
     !fits(frame.height, 65535) ||
     !validSeq(seq) ||
@@ -51,7 +51,13 @@ export function encodeBinaryFrame(frame: BinaryFrame): Uint8Array | null {
       (chunk === undefined ||
         total === undefined ||
         !fits(total, 65535) ||
-        !fits(chunk, total - 1)))
+        !fits(chunk, total - 1))) ||
+    (history !== undefined &&
+      (!validSeq(history.revision) ||
+        !validSeq(history.top) ||
+        !validSeq(history.total) ||
+        !fits(history.cols, 65535) ||
+        !fits(history.rows, 65535)))
   )
     return null;
   const c = Buffer.byteLength(conn),
@@ -61,7 +67,8 @@ export function encodeBinaryFrame(frame: BinaryFrame): Uint8Array | null {
   const ext =
     (frame.mouse_reporting ? 1 : 0) |
     (link !== undefined ? 2 : 0) |
-    (frame.dict_reset ? 4 : 0);
+    (frame.dict_reset ? 4 : 0) |
+    (history !== undefined ? 8 : 0);
   const flags =
     (frame.full ? 1 : 0) |
     (frame.follow ? 2 : 0) |
@@ -79,6 +86,7 @@ export function encodeBinaryFrame(frame: BinaryFrame): Uint8Array | null {
       (base !== undefined ? 4 : 0) +
       (chunk !== undefined ? 4 : 0) +
       (link !== undefined ? 1 + l : 0) +
+      (history !== undefined ? 16 : 0) +
       frame.payload.length,
   );
   out[0] = 1;
@@ -96,6 +104,13 @@ export function encodeBinaryFrame(frame: BinaryFrame): Uint8Array | null {
     i = out.writeUInt16BE(total!, i);
   }
   if (link !== undefined) i = shortString(out, i, link);
+  if (history !== undefined) {
+    i = out.writeUInt32BE(history.revision, i);
+    i = out.writeUInt32BE(history.top, i);
+    i = out.writeUInt32BE(history.total, i);
+    i = out.writeUInt16BE(history.cols, i);
+    i = out.writeUInt16BE(history.rows, i);
+  }
   out.set(frame.payload, i);
   return out;
 }
@@ -136,7 +151,7 @@ export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame {
   if (r.byte() !== 1) throw new Error("Not a terminal frame");
   const flags = r.byte();
   const ext = flags & 128 ? r.byte() : 0;
-  if (ext & ~7) throw new Error("Unknown terminal frame extension");
+  if (ext & ~15) throw new Error("Unknown terminal frame extension");
   const frame: BinaryFrame = {
     full: !!(flags & 1),
     follow: !!(flags & 2),
@@ -151,6 +166,17 @@ export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame {
     ...(flags & 32 ? { base_seq: r.u32() } : {}),
     ...(flags & 64 ? { chunk_index: r.u16(), chunk_total: r.u16() } : {}),
     ...(ext & 2 ? { link_frame: r.text() } : {}),
+    ...(ext & 8
+      ? {
+          history: {
+            revision: r.u32(),
+            top: r.u32(),
+            total: r.u32(),
+            cols: r.u16(),
+            rows: r.u16(),
+          },
+        }
+      : {}),
     payload: bytes.subarray(r.offset),
   };
   if (

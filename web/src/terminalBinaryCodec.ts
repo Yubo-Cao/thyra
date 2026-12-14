@@ -19,6 +19,14 @@ const utf8Encode = new TextEncoder();
 const utf8Strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const utf8Lossy = new TextDecoder("utf-8");
 
+export interface DecodedBinaryTerminalHistory {
+  revision: number;
+  top: number;
+  total: number;
+  cols: number;
+  rows: number;
+}
+
 export interface DecodedBinaryTerminalFrame {
   connection_id: string;
   terminal_id: string;
@@ -34,6 +42,7 @@ export interface DecodedBinaryTerminalFrame {
   chunk_index?: number;
   chunk_total?: number;
   link_frame?: string;
+  history?: DecodedBinaryTerminalHistory;
   payload: Uint8Array;
 }
 
@@ -105,7 +114,7 @@ export function decodeBinaryTerminalFrame(
   if (r.byte() !== 1) throw new Error("Not a binary terminal frame");
   const flags = r.byte();
   const ext = flags & 128 ? r.byte() : 0;
-  if (ext & ~7) throw new Error("Unknown terminal frame extension");
+  if (ext & ~15) throw new Error("Unknown terminal frame extension");
   const width = r.u16();
   const height = r.u16();
   const connection_id = r.text();
@@ -124,6 +133,16 @@ export function decodeBinaryTerminalFrame(
     throw new Error("Invalid binary terminal chunk header");
   }
   const link_frame = ext & 2 ? r.text() : undefined;
+  const history =
+    ext & 8
+      ? {
+          revision: r.u32(),
+          top: r.u32(),
+          total: r.u32(),
+          cols: r.u16(),
+          rows: r.u16(),
+        }
+      : undefined;
   return {
     full: !!(flags & 1),
     follow: !!(flags & 2),
@@ -138,6 +157,7 @@ export function decodeBinaryTerminalFrame(
     ...(base_seq !== undefined ? { base_seq } : {}),
     ...(chunk_index !== undefined ? { chunk_index, chunk_total } : {}),
     ...(link_frame !== undefined ? { link_frame } : {}),
+    ...(history !== undefined ? { history } : {}),
     payload: bytes.subarray(r.offset),
   };
 }

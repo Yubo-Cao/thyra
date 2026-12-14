@@ -111,6 +111,7 @@ let frameSeq =
 
 export class TerminalFrameStream {
   private graphicsSent = new Set<string>();
+  private hadGraphics = false;
   private latest: {
     parts: TerminalFrameParts;
     meta: TerminalFrameMeta;
@@ -163,6 +164,7 @@ export class TerminalFrameStream {
     // Always send a first frame (possibly changed:[]) to complete attach.
     this.sent = { ...base, metaKey: "", resumable: base };
     this.graphicsSent.clear();
+    this.hadGraphics = false;
     this.lastSentAt = 0;
   }
 
@@ -423,6 +425,11 @@ export class TerminalFrameStream {
       };
     }
     const graphics = meta.graphics;
+    const hasNonEmptyGraphics = Boolean(
+      graphics &&
+        (graphics.placements.length > 0 || graphics.assets.length > 0),
+    );
+    const needsGraphicsEnvelope = hasNonEmptyGraphics || this.hadGraphics;
     if (graphics && terminal.base_seq !== undefined) {
       terminal.graphics = {
         ...graphics,
@@ -439,12 +446,12 @@ export class TerminalFrameStream {
       // Bound both the raw output and the largest intermediate DictLZ
       // literal stream when a viewer requests no progressive chunking.
       raw.length + Math.ceil(raw.length / 128) <= MAX_BINARY_OUTPUT &&
-      !meta.graphics &&
-      !meta.history
+      !needsGraphicsEnvelope
     ) {
       const { mode, payload } = compressAdaptivePayload(raw, base?.history);
       encoded = encodeBinaryFrame({
         ...terminal,
+        graphics: undefined,
         connection_id: this.transport.connectionId,
         terminal_id: this.transport.terminalId,
         dict_reset: !base?.history,
@@ -470,6 +477,7 @@ export class TerminalFrameStream {
     // The socket is gone; its cleanup disposes this stream.
     if (bytes === null) return;
     this.graphicsSent = new Set(graphics?.assets.map((a) => a.id));
+    this.hadGraphics = hasNonEmptyGraphics;
     const snapshot: FrameBase = {
       seq,
       parts,
