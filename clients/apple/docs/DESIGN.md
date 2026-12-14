@@ -63,13 +63,16 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 ## UI
 
 - Home lists workspaces by server, recent sessions, SSH hosts and the on-device shell.
-  Use search to narrow the list, pull to refresh, tap a workspace to expand its sessions.
+  Use search to narrow the list, pull to refresh, tap a workspace header to toggle its sessions.
+  Multi-session workspaces start expanded. Home and overview share each workspace's
+  collapse preference on this device across launches. Landing after a pane closes
+  temporarily expands its workspace without changing that preference.
   A single session opens directly. Each split tab is one session with a small layout map.
   Tap a session to zoom from its own preview. The disclosure button also expands single sessions.
   Regular windows at least 600 points wide show workspace cards. Narrow windows and
   landscape phones use rows. Home and overview keep separate snapshots of the same session.
   Visible cards can read passive previews on activity changes at most once every five seconds
-  per workspace while the scene is active.
+  per workspace card and per session preview while the scene is active.
 - Both devices open the terminal full screen. The glass pane bar has a back button,
   session status, file inspector, workspace overview and session menu. Swipe from the
   left edge to return home. Local shells and SSH use the native navigation bar.

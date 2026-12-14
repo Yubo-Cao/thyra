@@ -180,6 +180,11 @@ enum SettingsFailure: LocalizedError {
 @MainActor @Observable
 final class SettingsStore {
     let file: URL
+    // Disclosure is local to this installation, outside the portable settings file.
+    private static let disclosureKey = "collapsedWorkspaces"
+    var collapsedWorkspaces = Set(UserDefaults.standard.stringArray(forKey: disclosureKey) ?? []) {
+        didSet { UserDefaults.standard.set(Array(collapsedWorkspaces), forKey: Self.disclosureKey) }
+    }
     private(set) var value = AppSettings()
     var issue: String?
     @ObservationIgnored private var directoryWatcher: DispatchSourceFileSystemObject?

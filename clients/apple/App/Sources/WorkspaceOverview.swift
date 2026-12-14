@@ -77,7 +77,7 @@ struct WorkspaceOverview: View {
 
     var body: some View {
         let items = model.destinations
-        let active = model.destination(for: model.current)?.id ?? model.expandedWorkspaces[.overview]?.first
+        let active = model.overview ? model.overviewLanding : model.destination(for: model.current)?.id
         let minimum: CGFloat = typeSize.isAccessibilitySize ? 290 : (layout.regular ? 240 : 152)
         let spacing: CGFloat = layout.regular ? 20 : 16
         let columns = layout.columns(minimum: minimum, spacing: spacing)
@@ -124,11 +124,15 @@ struct WorkspaceOverview: View {
                         .buttonStyle(.plain)
                         .padding(layout.regular ? layout.margin : 18)
                         .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
-                        .onChange(of: active, initial: true) { _, value in
-                            if let value, !model.switching { withAnimation(SpringParameters.chrome) { scroll.scrollTo(value) } }
-                        }
-                        .onChange(of: model.overview) {
-                            if !model.overview, !model.switching, let active { scroll.scrollTo(active) }
+                        // Keep the grid still under a moving zoom. A selection
+                        // committed during handoff becomes scrollable at rest.
+                        .onChange(of: model.switching ? nil : active, initial: true) { _, value in
+                            guard let value else { return }
+                            if model.overview {
+                                withAnimation(SpringParameters.chrome) { scroll.scrollTo(value) }
+                            } else {
+                                scroll.scrollTo(value)
+                            }
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)

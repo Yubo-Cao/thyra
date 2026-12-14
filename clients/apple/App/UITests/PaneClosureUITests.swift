@@ -3,12 +3,13 @@ import XCTest
 @MainActor
 final class PaneClosureUITests: XCTestCase {
     private let app = XCUIApplication()
+    private let serverID = UUID()
 
     private func launch(_ arguments: String...) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["--fake-sessions", "--navigation-test", "--settings-json",
-            #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#] + arguments
+            #"{"servers":[{"id":"\#(serverID)","name":"Studio","origin":"https://example.invalid"}]}"#] + arguments
         app.launch()
     }
 
@@ -42,7 +43,7 @@ final class PaneClosureUITests: XCTestCase {
         launch("--pane-exit-test", "--other-tabs")
         exit()
         let survivor = button("pane.p3")
-        XCTAssertFalse(app.buttons["pane.p1"].exists)
+        XCTAssertTrue(app.buttons["pane.p1"].waitForNonExistence(timeout: 4), app.debugDescription)
         XCTAssertFalse(app.buttons["Reconnect"].exists)
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         survivor.tap()
@@ -77,17 +78,31 @@ final class PaneClosureUITests: XCTestCase {
         button("workspace.overview").tap()
         XCTAssertFalse(button("overview.w0").label.isEmpty)
         XCTAssertFalse(app.buttons["overview.w2"].exists)
-        button("overview.w1").tap()
+        let header = button("overview.w1")
+        XCTAssertTrue(header.label.contains("Done") && header.label.contains("codex"), header.label)
+        _ = button("pane.p3")
+        header.tap()
+        XCTAssertTrue(app.buttons["pane.p3"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(header.label.contains("Tests") && header.label.contains("Done"), header.label)
+        header.tap()
         button("pane.p3").tap()
         XCTAssertTrue(app.staticTexts["Compile"].firstMatch.waitForExistence(timeout: 6))
         button("workspace.overview").tap()
         button("overview.w1").tap()
         XCTAssertTrue(app.staticTexts["Compile"].firstMatch.waitForExistence(timeout: 6))
         button("Connections").tap()
-        button("home.w1").tap()
         _ = button("pane.p1")
         button("home.w1").tap()
         XCTAssertTrue(app.buttons["pane.p1"].waitForNonExistence(timeout: 4))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            let card = button("home.w1")
+            XCTAssertTrue(card.label.contains("Build") && card.label.contains("Done"), card.label)
+        }
+        launch("--pane-exit-test", "--home")
+        _ = button("home.w1")
+        XCTAssertFalse(app.buttons["pane.p1"].exists)
+        button("home.w1").tap()
+        _ = button("pane.p1")
         button("home.w0").tap()
         XCTAssertTrue(app.staticTexts["Atlas"].firstMatch.waitForExistence(timeout: 6))
     }
@@ -145,6 +160,18 @@ final class PaneClosureUITests: XCTestCase {
         button("navigation.finish").tap()
         XCTAssertTrue(app.staticTexts["Borealis"].firstMatch.waitForExistence(timeout: 5))
         shot("interrupt-100")
+    }
+
+    func testSwipeToLastWorkspacePreparesItsOverviewAnchor() {
+        launch("--dense")
+        let surface = element("terminal.surface")
+        XCTAssertTrue(surface.waitForExistence(timeout: 10))
+        let start = surface.coordinate(withNormalizedOffset: .init(dx: 0.15, dy: 0.6))
+        start.press(forDuration: 0.08, thenDragTo: start.withOffset(.init(dx: 0.6 * surface.frame.width, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.12)
+        XCTAssertTrue(app.staticTexts["Iris"].firstMatch.waitForExistence(timeout: 6))
+        button("workspace.overview").tap()
+        XCTAssertTrue(button("overview.w8").isSelected)
     }
 
     func testEscapeReversesZoom() {

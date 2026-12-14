@@ -117,7 +117,7 @@ extension AppEnvironment {
             Logger.log("pane.close.plan", session: exit.tab.session.id, reason: "background")
             if exit.visible, current === exit.tab, overview, let id = exit.workspace?.id,
                destinations.contains(where: { $0.id == id }) {
-                withAnimation(SpringParameters.chrome) { expandedWorkspaces[.overview] = [id] }
+                withAnimation(SpringParameters.chrome) { overviewLanding = id }
             }
             retire(exit.tab)
         }
@@ -147,7 +147,7 @@ extension AppEnvironment {
         dismissSidebarOverlay()
         selected = nil
         showTerminal = false
-        if let item { expandedWorkspaces[.overview] = [item.id] }
+        overviewLanding = item?.id
         overview = item != nil
     }
 

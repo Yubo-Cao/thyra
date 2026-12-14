@@ -500,10 +500,14 @@ final class AppEnvironment {
         else if overview { navigation.dismissOverview() }
     }
 
-    var expandedWorkspaces: [NavigationMotion.Route: Set<WorkspaceDestination.ID>] = [:]
-    var overview = false
+    var disclosedSingles: Set<WorkspaceDestination.ID> = []
+    var overviewLanding: WorkspaceDestination.ID?
+    var overview = false {
+        didSet { if !overview { overviewLanding = nil } }
+    }
     var switching = false
     var showTerminal = false
+    var homeVisible: Bool { !showTerminal && !overview }
     var panel: Panel?
     var error: String?
     var active = false

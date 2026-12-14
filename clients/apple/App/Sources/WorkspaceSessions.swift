@@ -3,7 +3,9 @@ import ThyraKit
 
 extension AppEnvironment {
     func expanded(_ item: WorkspaceDestination, on route: NavigationMotion.Route) -> Bool {
-        expandedWorkspaces[route]?.contains(item.id) == true
+        if route == .overview, overviewLanding == item.id { return true }
+        if item.workspace.tabs.count > 1 { return !settings.collapsedWorkspaces.contains(item.disclosureKey) }
+        return route == .home && disclosedSingles.contains(item.id)
     }
 
     func disclose(_ item: WorkspaceDestination, on route: NavigationMotion.Route) {
@@ -12,8 +14,16 @@ extension AppEnvironment {
         if fake && ProcessInfo.processInfo.arguments.contains("--expand-strip") { spring = spring.speed(0.2) }
         #endif
         withAnimation(spring) {
-            if expanded(item, on: route) { expandedWorkspaces[route]?.remove(item.id) }
-            else { expandedWorkspaces[route, default: []].insert(item.id) }
+            let collapse = expanded(item, on: route)
+            if overviewLanding == item.id { overviewLanding = nil }
+            if item.workspace.tabs.count > 1 {
+                if collapse { settings.collapsedWorkspaces.insert(item.disclosureKey) }
+                else { settings.collapsedWorkspaces.remove(item.disclosureKey) }
+            } else if collapse {
+                disclosedSingles.remove(item.id)
+            } else {
+                disclosedSingles.insert(item.id)
+            }
         }
     }
 
@@ -41,6 +51,7 @@ struct WorkspaceSessions: View {
                     let entry = item.session(tab, pane: pane)
                     PaneRow(model: model, server: item.server, tree: tree, pane: pane,
                             tabTitle: sidebarText(tab.title), single: true, entry: entry, route: route)
+                        .id(pane.paneID)
                         .transition(.opacity)
                 }
             }
@@ -56,6 +67,8 @@ struct WorkspaceSessions: View {
 }
 
 extension WorkspaceDestination {
+    var disclosureKey: String { server.id.uuidString + "/" + workspace.id }
+
     func session(_ tab: ThyraWorkspaceModel.Tab, pane: ThyraWorkspaceModel.Pane) -> Self {
         var subset = workspace
         var selected = tab
@@ -73,23 +86,26 @@ struct SessionFace: View {
     let pane: ThyraWorkspaceModel.Pane
     let route: NavigationMotion.Route
     @State private var text = ""
+    @State private var onscreen = false
 
     var body: some View {
         let preview = SessionPreview(item, model: model, pane: pane)
         let key = AnchorKey.pane(item.server.id, pane.paneID)
         let tree = model.workspaces[item.server.id]
-        let visible = model.sceneActive && !model.switching && model.panel == nil &&
+        let visible = onscreen && (model.fake || tree?.state == .connected) && model.sceneActive && !model.switching && model.panel == nil &&
             (route == .overview ? model.overview : !model.showTerminal && !model.overview)
+        let read = PreviewRead(pane: pane.paneID, activity: pane.lastActivity, ready: visible)
         ZoomAnchor(driver: model.navigation, id: item.id, route: route, key: key, preview: preview, text: text)
             .frame(width: 52, height: 46)
             .clipShape(.rect(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
-            .task(id: visible) {
-                guard visible else { return }
+            .onScrollVisibilityChange(threshold: 0.01) { onscreen = $0 }
+            .task(id: read) {
+                guard read.ready else { return }
                 if let tab = item.workspace.tabs.first, tab.panes.count > 1, !model.fake,
                    tree?.layout(forTab: tab.id) == nil { _ = try? await tree?.fetchLayout(pane.paneID) }
                 if !model.fake {
-                    do { try await model.previews.waitForRead(item.id) } catch { return }
+                    do { try await model.previews.waitForRead(key) } catch { return }
                 }
                 if let result = await preview.text(in: model), !Task.isCancelled { text = result }
             }

@@ -2,6 +2,12 @@ import SwiftUI
 import TerminalKit
 import ThyraKit
 
+struct PreviewRead: Equatable {
+    let pane: String?
+    let activity: Date?
+    let ready: Bool
+}
+
 @MainActor
 struct SessionPreview {
     let title: String
@@ -41,7 +47,7 @@ struct SessionPreview {
 final class PreviewCache {
     typealias Route = NavigationMotion.Route
     private let snapshots = NSCache<NSString, UIView>()
-    private var lastRead: [WorkspaceDestination.ID: ContinuousClock.Instant] = [:]
+    private var lastRead: [AnchorKey: ContinuousClock.Instant] = [:]
     var costLimit: Int { snapshots.totalCostLimit }
 
     private func key(_ id: UUID, _ route: Route) -> NSString {
@@ -73,9 +79,13 @@ final class PreviewCache {
 
     // Share the deadline across scroll eviction, search, and route changes.
     // A cancelled task cannot reserve the next read.
-    func waitForRead(_ id: WorkspaceDestination.ID) async throws {
-        while let last = lastRead[id], last + .seconds(5) > .now {
-            try await Task.sleep(until: last + .seconds(5), clock: .continuous)
+    func deadline(for id: AnchorKey) -> ContinuousClock.Instant? {
+        lastRead[id].map { $0 + .seconds(5) }
+    }
+
+    func waitForRead(_ id: AnchorKey) async throws {
+        while let next = deadline(for: id), next > .now {
+            try await Task.sleep(until: next, clock: .continuous)
         }
         try Task.checkCancellation()
         let now = ContinuousClock.now

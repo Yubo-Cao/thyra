@@ -199,12 +199,12 @@ struct TerminalLayers: View {
         .accessibilityHidden(model.overview || !model.showTerminal)
         #endif
         .overlay {
-            NavigationLayer(driver: model.navigation, route: .home, visible: !model.showTerminal) {
+            NavigationLayer(driver: model.navigation, route: .home, visible: model.homeVisible) {
                 NavigationStack { Sidebar(model: model, home: true) }
             }
             .ignoresSafeArea(.container)
-            .allowsHitTesting(!model.showTerminal && !model.overview)
-            .accessibilityHidden(model.showTerminal || model.overview)
+            .allowsHitTesting(model.homeVisible)
+            .accessibilityHidden(!model.homeVisible)
         }
         .overlay {
             NavigationLayer(driver: model.navigation, route: .overview, visible: model.overview) {
@@ -279,6 +279,9 @@ extension AppEnvironment {
         if arguments.contains("--other-tabs") { showPane(samples[1].tabs[0].panes[0], on: server) }
         if arguments.contains("--home") { showTerminal = false }
         if arguments.contains("--expand-strip") {
+            if let item = destinations.first(where: { $0.workspace.id == "w1" }) {
+                settings.collapsedWorkspaces.insert(item.disclosureKey)
+            }
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 if let self, let item = destinations.first(where: { $0.workspace.id == "w1" }) {

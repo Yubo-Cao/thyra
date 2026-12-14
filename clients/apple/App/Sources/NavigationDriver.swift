@@ -682,7 +682,7 @@ final class NavigationDriver: NSObject {
         destination?.subviews.first?.alpha = 1
         destination = nil
         if let grid { sync(grid, visible: model?.overview == true) }
-        if let home { sync(home, visible: model?.showTerminal == false) }
+        if let home { sync(home, visible: model?.homeVisible == true) }
     }
 
     private func clear(runCommand: Bool = true) {
