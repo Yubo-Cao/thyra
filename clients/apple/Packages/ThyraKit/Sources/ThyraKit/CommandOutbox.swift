@@ -25,6 +25,7 @@ enum DeliveryRetry {
     static let delays: [Duration] = [.milliseconds(1500), .seconds(3), .seconds(6)]
 
     static func isTransient(_ error: any Error) -> Bool {
+        if error is PartialSubmission { return false }
         if let failure = error as? ThyraClient.Failure {
             return failure == .disconnected || failure == .timedOut
         }
