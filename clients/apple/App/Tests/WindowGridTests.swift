@@ -365,3 +365,79 @@ final class WindowGridTests: XCTestCase {
         }
     }
 }
+
+extension WindowGridTests {
+    @MainActor func testOpenAndRestoreResolveStablePaneBeforeAttaching() async throws {
+        enum Source { case open, archive, lateSnapshot }
+        for source in [Source.open, .archive, .lateSnapshot] {
+            let socket = try LoopbackWebSocket { _ in true }
+            defer { socket.stop() }
+            let port = try await socket.start()
+            let model = layoutFixture()
+            let server = ThyraServerProfile(name: "Loopback", origin: URL(string: "http://127.0.0.1:\(port)")!)
+            XCTAssertTrue(model.settings.edit { $0.servers = [server] })
+            // Use real sessions while keeping workspace snapshots under test control.
+            model.registry.register(ThyraSessionProvider(source: model.credentials))
+            var original = ThyraWorkspaceModel.Pane(id: "old", title: "Original")
+            original.paneID = "w:p1"
+            let descriptor = SessionDescriptor.pane(original, server: server)
+            if source == .open {
+                model.open(descriptor, paneID: original.paneID)
+            } else {
+                let id = UUID()
+                let entry = WindowArchive.Entry(descriptor: descriptor, id: id,
+                                                paneID: source == .archive ? original.paneID : nil)
+                model.restore(.init(tabs: [entry], selected: id))
+            }
+            let tab = try XCTUnwrap(model.current)
+            let session = tab.session
+            async let start: Void = session.start(size: .default)
+            let peer = try await socket.accept()
+            defer { peer.close() }
+            try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
+                default_connection_id: "local", participant_id: "viewer", capabilities: .init()))
+            try await start
+            if source == .lateSnapshot {
+                XCTAssertNil(tab.paneID)
+                model.workspace(server).onSnapshot?([.init(id: "w", title: "Work", tabs: [
+                    .init(id: "tab", title: "Shell", panes: [original])
+                ])])
+            }
+            XCTAssertEqual(tab.paneID, original.paneID)
+            async let show: Void = session.present(true, mode: .control, revision: 1)
+            func request(_ method: ThyraRPC.Method) async throws -> ThyraRPC.RpcRequest {
+                let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+                XCTAssertEqual(rpc.method, method.rawValue)
+                return rpc
+            }
+            func pane(_ id: String, _ terminal: String, workspace: String = "w") -> ThyraRPC.Pane {
+                .init(pane_id: id, terminal_id: terminal, workspace_id: workspace, tab_id: "tab",
+                      focused: true, agent_status: "idle", revision: 1)
+            }
+            let list = try await request(.paneList)
+            try await peer.reply(list, result: ThyraRPC.PaneListResult(panes: [
+                pane("w:p2", "old"), pane("w:p1", "new")
+            ]))
+            let attach = try await request(.terminalAttach)
+            let params = try convert(attach.params, to: ThyraRPC.TerminalAttachParams.self)
+            XCTAssertEqual(params.terminal_id, "new")
+            XCTAssertEqual(params.pane_id, original.paneID)
+            XCTAssertEqual(params.display, source == .open ? .take : .join)
+            try await peer.reply(attach, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: true))
+            let presence = try await request(.collaborationUpdate)
+            try await peer.reply(presence, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                participants: [], pane_claims: [], display_owners: [], lease_ttl_ms: 45000)))
+            await show
+
+            // A live move must make the return trip through the identity handler into the archive.
+            let move = ThyraRPC.PaneMovedEvent(previous_pane_id: original.paneID, previous_workspace_id: "w",
+                previous_tab_id: "tab", pane: pane("other:p1", "new", workspace: "other"))
+            try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: "pane.moved", data: convert(move)))
+            let detach = try await request(.terminalDetach)
+            try await peer.reply(detach, result: ThyraRPC.TerminalDetachResult(ok: true))
+            _ = try await request(.terminalAttach)
+            XCTAssertEqual(model.archive.tabs.first?.paneID, "other:p1")
+            model.close(tab.id)
+        }
+    }
+}

@@ -494,7 +494,9 @@ final class AppEnvironment {
         for tab in tabs where tab.paneID == nil {
             let descriptor = tab.session.descriptor
             guard descriptor.kind == .thyra, descriptor.profileID == server, let target = descriptor.target else { continue }
-            tab.paneID = tree.lazy.flatMap(\.tabs).flatMap(\.panes).first { $0.id == target }?.paneID
+            guard let id = tree.lazy.flatMap(\.tabs).flatMap(\.panes).first(where: { $0.id == target })?.paneID else { continue }
+            tab.paneID = id
+            (tab.session.backend as? ThyraSession)?.adoptPaneIdentity(id)
         }
     }
 

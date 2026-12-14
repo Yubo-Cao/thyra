@@ -1,5 +1,6 @@
 import Foundation
 import SessionKit
+import Synchronization
 
 public actor ThyraSession: TerminalSession {
     public nonisolated let id = UUID()
@@ -59,7 +60,9 @@ public actor ThyraSession: TerminalSession {
     private var resync: Task<Void, Never>?
     private var context: ThyraConnection.Context?
     private var terminal: String
-    private var pane: String?
+    private let initialPane = Mutex<String?>(nil)
+    private var resolvedPane: String?
+    private var pane: String? { resolvedPane ?? initialPane.withLock { $0 } }
     private var workspace: String?
     private var identityContext: ThyraConnection.Context?
 
@@ -202,9 +205,15 @@ public actor ThyraSession: TerminalSession {
         try await connection.setMinimumFrameInterval(milliseconds: milliseconds, terminal: terminal, in: context)
     }
 
+    /// Record the first snapshot synchronously so presentation cannot race
+    /// a task delivering it. Live resolutions and moves always take priority.
+    public nonisolated func adoptPaneIdentity(_ id: String) {
+        initialPane.withLock { if $0 == nil { $0 = id } }
+    }
+
     public func preparePresentation(active: Bool, mode: DisplayMode, restored: Bool = false, paneID: String? = nil) {
         guard !started else { return }
-        pane = paneID
+        if let paneID { adoptPaneIdentity(paneID) }
         openedControl = restored
         self.mode = mode
         presentation = active ? .active : .parked
@@ -256,12 +265,17 @@ public actor ThyraSession: TerminalSession {
         let task = Task {
             do {
                 // pane_id and terminal_id can differ, and a replacement terminal keeps its pane.
-                let record = resolve ? (try? await connection.resolve(
-                    terminal: terminal, pane: pane, movedFrom: moveOrigin(in: next), in: next)) : nil
+                let requestedPane = pane
+                var record = resolve ? (try? await connection.resolve(
+                    terminal: terminal, pane: requestedPane, movedFrom: moveOrigin(in: next), in: next)) : nil
+                // A snapshot can supply the missing ID while pane.list is in flight.
+                if resolve, requestedPane == nil, let pane, record?.pane_id != pane {
+                    record = try? await connection.resolve(terminal: terminal, pane: pane, in: next)
+                }
                 guard context == next, !closed, !Task.isCancelled else { return }
                 if let record {
                     identityContext = next
-                    pane = record.pane_id
+                    resolvedPane = record.pane_id
                     if terminal != record.terminal_id { assembler = TerminalStream() }
                     terminal = record.terminal_id
                     await emit(record)
@@ -496,7 +510,7 @@ public actor ThyraSession: TerminalSession {
         guard context == scope, !closed else { return }
         identityContext = scope
         terminal = replacement
-        pane = paneID
+        resolvedPane = paneID
         retryReason = nil
         await updateReconnecting(true)
         if let pane { await identityHandler?(pane, terminal, workspace) }
@@ -530,7 +544,7 @@ public actor ThyraSession: TerminalSession {
             await follow(live.terminal_id, paneID: live.pane_id, in: scope)
         } else {
             identityContext = scope
-            pane = live.pane_id
+            resolvedPane = live.pane_id
             await emit(live)
             if streamEnded {
                 await retireStream(in: scope)
