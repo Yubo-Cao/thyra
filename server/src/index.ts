@@ -124,6 +124,7 @@ const handleRpc = createRpcDispatcher({
   clientIdentity: accounts.clientIdentity,
   accessControl: accounts.accessControl,
   authzDeps: accounts.authzDeps,
+  notifications: accounts.notifications,
   messageBoard: accounts.messageBoard,
   connectionManager,
   connectionProfiles: connections.connectionProfiles,
@@ -190,6 +191,7 @@ const { primaryFetch, publicFetch } = createListenerFetch({
 });
 
 const shutdown = installShutdown({
+  apns: accounts.apns,
   bootstrap,
   connections,
   agentBrowser,

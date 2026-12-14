@@ -186,6 +186,11 @@ const herdr = (entry: RpcPolicyEntry): RpcPolicyEntry => ({
 });
 
 export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
+  "bridge.message_open": session("write"),
+  "bridge.message_reply": session("write"),
+  "bridge.notifications_register": session("write"),
+  "bridge.notifications_view": session("write"),
+  "pane.notification_action": write(r.pane, { writer: "input" }),
   "message_board.list": { class: "read", scope: "session" },
   "message_board.get": { class: "read", scope: "session" },
   "message_board.create": { class: "write", scope: "session" },

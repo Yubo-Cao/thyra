@@ -137,3 +137,29 @@ test("native layout and link responses accept fractional cells and a null OSC 8 
     }),
   ).toBe(true);
 });
+
+test("notification alerts, badge updates and typed actions share the wire contract", () => {
+  const valid = componentValidator("ServerPush");
+  const envelope = { profile_id: "profile", badge: 1 };
+  expect(valid(envelope)).toBe(true);
+  const notice = { id: "id", title: "Agent", body: "Proceed?" };
+  for (const kind of [
+    "agent_finished",
+    "agent_needs_approval",
+    "agent_needs_input",
+    "message",
+  ])
+    expect(valid({ ...envelope, notification: { ...notice, kind } })).toBe(
+      true,
+    );
+  expect(
+    valid({ ...envelope, notification: { ...notice, kind: "other" } }),
+  ).toBe(false);
+  const params = componentValidator("PaneNotificationActionParams");
+  expect(
+    params({ pane_id: "p", notification_id: "id", action: "approve" }),
+  ).toBe(true);
+  expect(
+    params({ pane_id: "p", notification_id: "id", action: "always" }),
+  ).toBe(false);
+});

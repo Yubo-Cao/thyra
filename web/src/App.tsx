@@ -5,7 +5,7 @@ import { useLayoutPreferences } from "./layoutPreferences";
 import { shortcutTitle, useShortcutPreferences } from "./shortcutPreferences";
 import { t } from "./i18n";
 import { Minimize2 } from "lucide-react";
-import { type CSSProperties, useCallback, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { PaneJumpOverlay, usePaneJump } from "./app/paneJump";
 import { useStartupSettled } from "./startupGate";
 import { Button } from "./components/ui/Button";
@@ -17,6 +17,8 @@ import {
   LazyBoundary,
   LazyPendingStatus,
 } from "./components/LazyBoundary";
+import { bridge } from "./api";
+import { taskPushEndpoint } from "./taskPush";
 import { activePaneIdForSnapshot } from "./paneJump";
 import { selectPanesWithoutActivity } from "./agentOrder";
 import { useAgentPaneView } from "./agentSessions";
@@ -80,6 +82,7 @@ export default function App() {
       recentPaneIds: state.recentPaneIds,
       selectedPaneId: state.selectedPaneId,
       status: state.status,
+      push: state.taskNotificationTransport === "push",
       tabs: state.tabs,
       workspaces: state.workspaces,
     })),
@@ -104,6 +107,39 @@ export default function App() {
   const agentBrowserAvailable = useAgentBrowserAvailable(s.activeConnectionId);
   const focusedWorkspace = s.workspaces.find((w) => w.focused);
   const activePaneId = activePaneIdForSnapshot(s);
+  useEffect(() => {
+    if (!s.push || s.status !== "connected") return;
+    let disposed = false;
+    let endpoint: string | null = null;
+    const update = () => {
+      if (!endpoint) return;
+      const viewing =
+        document.visibilityState === "visible" && document.hasFocus();
+      void bridge
+        .call("bridge.notifications_view", {
+          endpoint,
+          ...(viewing && activePaneId
+            ? { connection_id: s.activeConnectionId, pane_id: activePaneId }
+            : {}),
+        })
+        .catch(() => {});
+    };
+    void taskPushEndpoint().then((value) => {
+      if (!disposed) {
+        endpoint = value;
+        update();
+      }
+    });
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+    };
+  }, [activePaneId, s.activeConnectionId, s.status, s.push]);
   const activePane = activePaneId
     ? s.panes.find((pane) => pane.pane_id === activePaneId)
     : undefined;

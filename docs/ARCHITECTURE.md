@@ -883,6 +883,23 @@ reconciliation, even without browsers. Initial state is silent; snapshots cannot
 overwrite newer events. Transitions emit once; disposal stops observation and
 queued sends recheck the owning lease.
 
+The bridge turns these transitions and new owner inbox messages into
+`NotificationEvent` records in the shared protocol. Each pane and each inbox
+can raise eight alerts per minute. Browser subscriptions report the visible
+pane by endpoint. Apple devices register preferences, viewed panes and an
+optional APNs token with `bridge.notifications_register`. A registered live
+socket handles foreground delivery and fallback when APNs is unavailable.
+Otherwise the bridge uses [APNs](DEPLOYMENT.md#apple-push-notifications).
+A badge counts visible outstanding approvals and unread, unarchived messages.
+
+The server reads a passive terminal snapshot for the preview. Recognized Claude
+and Codex menus offer one-time approval or denial. `pane.notification_action`
+requires pane input access, a matching live challenge and an unchanged screen
+and agent state. Challenges expire after 30 minutes or on runtime replacement.
+`bridge.message_open` marks the caller's message read. `bridge.message_reply`
+records a single owner answer for the agent to retrieve by ID. The board
+credential cannot write an answer. Message source IDs never authorize input.
+
 Web Push persists private VAPID keys and device subscriptions. Authenticated
 same-origin HTTP manages enrollment/revocation; encrypted sends use a provider
 allowlist, ten-second deadline, four concurrent requests, and a bounded

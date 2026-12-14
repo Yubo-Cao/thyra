@@ -18,6 +18,11 @@ import { PRINCIPALS, testDeps } from "../../test-support/authz/principals";
  * fails this test until its row is reviewed and added here.
  */
 const RPC_MATRIX: Record<string, string> = {
+  "bridge.message_open": "admin owner editor viewer outsider",
+  "bridge.message_reply": "admin owner editor viewer outsider",
+  "bridge.notifications_register": "admin owner editor viewer outsider",
+  "bridge.notifications_view": "admin owner editor viewer outsider",
+  "pane.notification_action": "admin owner editor",
   "message_board.list": "admin owner editor viewer outsider",
   "message_board.get": "admin owner editor viewer outsider",
   "message_board.create": "admin owner editor viewer outsider",

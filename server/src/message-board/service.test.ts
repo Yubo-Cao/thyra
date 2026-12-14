@@ -181,3 +181,34 @@ test("agent HTTP rejects browser credentials, enforces scopes and bounded body",
     (await handleAgentBoard(request("a".repeat(131073)), board)).status,
   ).toBe(413);
 });
+test("only the owner can answer once and agents can fetch the reply", () => {
+  const { board, events } = setup();
+  const m = board.execute("local", "agent", "create", {
+    title: "Color?",
+    body: "Choose",
+    choices: ["red", "blue"],
+    priority: "high",
+  }) as { id: string };
+  expect(() => board.reply("user:other", m.id, "yes")).toThrow();
+  expect(() =>
+    board.execute("local", "agent", "update", { id: m.id, reply: "fake" }),
+  ).toThrow();
+  expect(() =>
+    board.execute("local", "agent", "create", {
+      title: "bad",
+      body: "",
+      choices: [""],
+    }),
+  ).toThrow();
+  expect(board.unread("local")).toBe(1);
+  board.reply("local", m.id, "red");
+  expect(board.unread("local")).toBe(0);
+  expect(() => board.reply("local", m.id, "blue")).toThrow();
+  expect(board.execute("local", "agent", "get", { id: m.id })).toMatchObject({
+    priority: "high",
+    reply_requested: true,
+    choices: ["red", "blue"],
+    reply: "red",
+  });
+  expect(events).toHaveLength(2);
+});

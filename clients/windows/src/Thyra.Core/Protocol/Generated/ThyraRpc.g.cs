@@ -9,6 +9,11 @@ namespace Thyra.Core.Protocol.Generated;
 
 public static class RpcMethod
 {
+    public const string BridgeNotificationsRegister = "bridge.notifications_register";
+    public const string BridgeNotificationsView = "bridge.notifications_view";
+    public const string BridgeMessageOpen = "bridge.message_open";
+    public const string BridgeMessageReply = "bridge.message_reply";
+    public const string PaneNotificationAction = "pane.notification_action";
     public const string BridgePing = "bridge.ping";
     public const string BridgeIdentity = "bridge.identity";
     public const string BridgeStatus = "bridge.status";
@@ -1722,9 +1727,104 @@ public sealed record MessageBoardPush
     public required string MessageId { get; init; }
 }
 
+public sealed record NotificationPreferences
+{
+    [JsonPropertyName("agent_finished")]
+    public required bool AgentFinished { get; init; }
+
+    [JsonPropertyName("agent_needs_input")]
+    public required bool AgentNeedsInput { get; init; }
+
+    [JsonPropertyName("agent_needs_approval")]
+    public required bool AgentNeedsApproval { get; init; }
+
+    [JsonPropertyName("message")]
+    public required bool Message { get; init; }
+}
+
+public sealed record NotificationTarget
+{
+    [JsonPropertyName("connection_id")]
+    public required string ConnectionId { get; init; }
+
+    [JsonPropertyName("connection_generation")]
+    public required long ConnectionGeneration { get; init; }
+
+    [JsonPropertyName("workspace_id")]
+    public required string WorkspaceId { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+
+    [JsonPropertyName("tab_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TabId { get; init; }
+
+    [JsonPropertyName("workspace_title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorkspaceTitle { get; init; }
+
+    [JsonPropertyName("tab_title")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TabTitle { get; init; }
+}
+
+public sealed record NotificationEvent
+{
+    [JsonPropertyName("id")]
+    public required string Id { get; init; }
+
+    [JsonPropertyName("kind")]
+    public required string Kind { get; init; }
+
+    [JsonPropertyName("title")]
+    public required string Title { get; init; }
+
+    [JsonPropertyName("body")]
+    public required string Body { get; init; }
+
+    [JsonPropertyName("target")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NotificationTarget? Target { get; init; }
+
+    [JsonPropertyName("agent")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Agent { get; init; }
+
+    [JsonPropertyName("choices")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Choices { get; init; }
+
+    [JsonPropertyName("priority")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Priority { get; init; }
+
+    [JsonPropertyName("message_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? MessageId { get; init; }
+
+    [JsonPropertyName("reply_requested")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ReplyRequested { get; init; }
+}
+
+public sealed record NotificationPush
+{
+    [JsonPropertyName("profile_id")]
+    public required string ProfileId { get; init; }
+
+    [JsonPropertyName("badge")]
+    public required long Badge { get; init; }
+
+    [JsonPropertyName("notification")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NotificationEvent? Notification { get; init; }
+}
+
 [JsonConverter(typeof(ServerPushConverter))]
 public abstract record ServerPush
 {
+    public sealed record AsNotificationPush(NotificationPush Value) : ServerPush;
     public sealed record AsHerdrEventMsg(HerdrEventMsg Value) : ServerPush;
     public sealed record AsFrameMessage(FrameMessage Value) : ServerPush;
     public sealed record AsClipboardMessage(ClipboardMessage Value) : ServerPush;
@@ -1739,6 +1839,8 @@ internal sealed class ServerPushConverter : JsonConverter<ServerPush>
     {
         using var document = JsonDocument.ParseValue(ref reader);
         var item = document.RootElement;
+        try { var decoded = item.Deserialize<NotificationPush>(options)!; return new ServerPush.AsNotificationPush(decoded); }
+        catch (JsonException) { }
         try { var decoded = item.Deserialize<HerdrEventMsg>(options)!; return new ServerPush.AsHerdrEventMsg(decoded); }
         catch (JsonException) { }
         try { var decoded = item.Deserialize<FrameMessage>(options)!; return new ServerPush.AsFrameMessage(decoded); }
@@ -1758,6 +1860,7 @@ internal sealed class ServerPushConverter : JsonConverter<ServerPush>
     {
         switch (value)
         {
+            case ServerPush.AsNotificationPush entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
             case ServerPush.AsHerdrEventMsg entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
             case ServerPush.AsFrameMessage entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
             case ServerPush.AsClipboardMessage entry: JsonSerializer.Serialize(writer, entry.Value, options); break;
@@ -2285,6 +2388,123 @@ public sealed record SettingsTerminalTransportUpdatedEvent
 {
     [JsonPropertyName("surface_codecs")]
     public required bool SurfaceCodecs { get; init; }
+}
+
+public sealed record BridgeNotificationsRegisterParams
+{
+    [JsonPropertyName("device_id")]
+    public required string DeviceId { get; init; }
+
+    [JsonPropertyName("profile_id")]
+    public required string ProfileId { get; init; }
+
+    [JsonPropertyName("token")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Token { get; init; }
+
+    [JsonPropertyName("environment")]
+    public required string Environment { get; init; }
+
+    [JsonPropertyName("bundle_id")]
+    public required string BundleId { get; init; }
+
+    [JsonPropertyName("preferences")]
+    public required NotificationPreferences Preferences { get; init; }
+
+    [JsonPropertyName("foreground")]
+    public required bool Foreground { get; init; }
+
+    [JsonPropertyName("viewing")]
+    public required IReadOnlyList<string> Viewing { get; init; }
+}
+
+public sealed record BridgeNotificationsRegisterResult
+{
+    [JsonPropertyName("badge")]
+    public required long Badge { get; init; }
+
+    [JsonPropertyName("apns")]
+    public required bool Apns { get; init; }
+}
+
+public sealed record BridgeNotificationsViewParams
+{
+    [JsonPropertyName("endpoint")]
+    public required string Endpoint { get; init; }
+
+    [JsonPropertyName("connection_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ConnectionId { get; init; }
+
+    [JsonPropertyName("pane_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PaneId { get; init; }
+}
+
+public sealed record BridgeNotificationsViewResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
+}
+
+public sealed record BridgeMessageOpenParams
+{
+    [JsonPropertyName("message_id")]
+    public required string MessageId { get; init; }
+}
+
+public sealed record BridgeMessageOpenResult
+{
+    [JsonPropertyName("title")]
+    public required string Title { get; init; }
+
+    [JsonPropertyName("body")]
+    public required string Body { get; init; }
+
+    [JsonPropertyName("choices")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? Choices { get; init; }
+
+    [JsonPropertyName("reply")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reply { get; init; }
+}
+
+public sealed record BridgeMessageReplyParams
+{
+    [JsonPropertyName("message_id")]
+    public required string MessageId { get; init; }
+
+    [JsonPropertyName("reply")]
+    public required string Reply { get; init; }
+}
+
+public sealed record BridgeMessageReplyResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
+}
+
+public sealed record PaneNotificationActionParams
+{
+    [JsonPropertyName("pane_id")]
+    public required string PaneId { get; init; }
+
+    [JsonPropertyName("notification_id")]
+    public required string NotificationId { get; init; }
+
+    [JsonPropertyName("action")]
+    public required string Action { get; init; }
+
+    [JsonPropertyName("text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
+}
+
+public sealed record PaneNotificationActionResult
+{
+    [JsonPropertyName("ok")]
+    public required bool Ok { get; init; }
 }
 
 public sealed record BridgePingParams

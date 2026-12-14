@@ -118,6 +118,23 @@ function MessageBoardController({ onOpenFile }: MessageBoardProps) {
     [archived],
   );
   useEffect(() => {
+    const showInbox = () => {
+      setArchived(false);
+      setOpen(true);
+      void refresh();
+    };
+    if (location.hash === "#thyra-inbox") {
+      history.replaceState(
+        history.state,
+        "",
+        location.pathname + location.search,
+      );
+      showInbox();
+    }
+    const onPush = (event: MessageEvent) => {
+      if (event.data?.type === "thyra:open-inbox") showInbox();
+    };
+    navigator.serviceWorker?.addEventListener("message", onPush);
     const stopStatus = bridge.onStatus((status) => {
       if (status === "connected") void refresh();
     });
@@ -130,11 +147,7 @@ function MessageBoardController({ onOpenFile }: MessageBoardProps) {
               title: t("An agent left you a message"),
               action: {
                 label: t("Open message board"),
-                onAction: () => {
-                  setArchived(false);
-                  setOpen(true);
-                  void refresh();
-                },
+                onAction: showInbox,
               },
             },
             { timeout: 0 },
@@ -145,6 +158,7 @@ function MessageBoardController({ onOpenFile }: MessageBoardProps) {
     });
     const stopUpdates = bridge.onMessageBoardUpdated(() => void refresh());
     return () => {
+      navigator.serviceWorker?.removeEventListener("message", onPush);
       stopUpdates();
       invalidateRequests();
       stopStatus();

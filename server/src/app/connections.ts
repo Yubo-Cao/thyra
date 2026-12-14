@@ -55,8 +55,7 @@ export function createConnectionWiring(deps: {
   accounts: AccountServices;
   sessions: LiveSessions;
 }) {
-  const { config, logger, downstreamConnectionConfig, webPush } =
-    deps.bootstrap;
+  const { config, logger, downstreamConnectionConfig } = deps.bootstrap;
   const {
     clients,
     socketPrincipals,
@@ -232,28 +231,27 @@ export function createConnectionWiring(deps: {
                 }
               : null;
           },
+          onTaskInvalidated: (paneId) =>
+            deps.accounts.notifications.invalidate(identity.id, paneId),
           onTaskEvent: (event) => {
             const connections = connectionProfiles.list();
-            webPush.notify(
-              {
-                ...event,
-                connectionId: identity.id,
-                connectionLabel:
-                  connections.length > 1
-                    ? (connections.find(
-                        (connection) => connection.id === identity.id,
-                      )?.label ?? identity.label)
-                    : undefined,
-                runtimeGeneration: context.generation,
-              },
-              context.isCurrent,
-              (owner) =>
-                accessControl.subscriberSees(
-                  owner,
-                  identity.id,
-                  event.workspaceId,
-                ),
-            );
+            void deps.accounts.notifications
+              .task(
+                {
+                  ...event,
+                  connectionId: identity.id,
+                  connectionLabel:
+                    connections.length > 1
+                      ? (connections.find(
+                          (connection) => connection.id === identity.id,
+                        )?.label ?? identity.label)
+                      : undefined,
+                  runtimeGeneration: context.generation,
+                },
+                runtime.herdr,
+                context.isCurrent,
+              )
+              .catch(() => logger.warn("Unable to dispatch task notification"));
           },
           onEvent: (event, eventIdentity) => {
             if (!context.isCurrent()) return;

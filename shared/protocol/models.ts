@@ -625,7 +625,46 @@ export interface MessageBoardPush {
   type: "message_board.created" | "message_board.updated";
   message_id: string;
 }
+export interface NotificationPreferences {
+  agent_finished: boolean;
+  agent_needs_input: boolean;
+  agent_needs_approval: boolean;
+  message: boolean;
+}
+export interface NotificationTarget {
+  connection_id: string;
+  connection_generation: Integer;
+  workspace_id: string;
+  pane_id: string;
+  tab_id?: string;
+  workspace_title?: string;
+  tab_title?: string;
+}
+export interface NotificationEvent {
+  /** Opaque, single-use challenge for pane actions. */
+  id: string;
+  kind:
+    | "agent_finished"
+    | "agent_needs_input"
+    | "agent_needs_approval"
+    | "message";
+  title: string;
+  body: string;
+  target?: NotificationTarget;
+  agent?: string;
+  choices?: string[];
+  priority?: "low" | "normal" | "high";
+  message_id?: string;
+  reply_requested?: boolean;
+}
+/** Also the custom payload under thyra in APNs. A missing event only refreshes the badge. */
+export interface NotificationPush {
+  profile_id: string;
+  badge: Integer;
+  notification?: NotificationEvent;
+}
 export type ServerPush =
+  | NotificationPush
   | HerdrEventMsg
   | FrameMessage
   | ClipboardMessage

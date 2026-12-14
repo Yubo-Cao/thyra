@@ -14,6 +14,7 @@ export const IMPORTANT_RPC_METHODS = new Set([
 ]);
 // Pane-addressed input also makes this browser the OSC 52 clipboard owner.
 export const PANE_INPUT_METHODS = new Set([
+  "pane.notification_action",
   "pane.send_input",
   "pane.send_text",
   "pane.send_key",

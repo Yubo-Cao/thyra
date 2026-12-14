@@ -24,6 +24,10 @@ targets:
     type: application
     platform: iOS
     sources: [App/Sources]
+    entitlements:
+      path: App/Thyra.entitlements
+      properties:
+        aps-environment: development
     dependencies:
       - package: SessionKit
       - package: TerminalKit

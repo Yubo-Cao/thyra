@@ -42,7 +42,13 @@ function fields(p: Record<string, unknown>, allowed: string[]) {
 }
 const hash = (secret: string) =>
   createHash("sha256").update(secret).digest("hex");
-type Row = Omit<BoardMessage, "pinned" | "source" | "attachments"> & {
+type Row = Omit<
+  BoardMessage,
+  "pinned" | "source" | "attachments" | "choices" | "reply_requested" | "reply"
+> & {
+  choices: string | null;
+  reply_requested: number;
+  reply: string | null;
   pinned: number;
   source: string | null;
   attachments: string;
@@ -59,6 +65,10 @@ function decode(r: Row): BoardMessage {
     read_at: r.read_at,
     archived_at: r.archived_at,
     pinned: !!r.pinned,
+    priority: r.priority,
+    choices: r.choices ? JSON.parse(r.choices) : undefined,
+    reply_requested: !!r.reply_requested,
+    reply: r.reply ?? undefined,
     source: r.source ? JSON.parse(r.source) : undefined,
     attachments: JSON.parse(r.attachments),
   };
@@ -141,13 +151,7 @@ export function createMessageBoard(
       const last = page.at(-1);
       return {
         messages: page.map(decode),
-        unread_count: (
-          db
-            .query(
-              "SELECT COUNT(*) AS n FROM board_messages WHERE owner_id=? AND archived_at IS NULL AND read_at IS NULL",
-            )
-            .get(owner) as { n: number }
-        ).n,
+        unread_count: unread(owner),
         next_cursor:
           rows.length > Number(limit) && last
             ? Buffer.from(
@@ -162,6 +166,9 @@ export function createMessageBoard(
     }
     if (method === "create") {
       fields(p, [
+        "priority",
+        "choices",
+        "reply_requested",
         "title",
         "body",
         "author_label",
@@ -169,6 +176,23 @@ export function createMessageBoard(
         "attachments",
         "idempotency_key",
       ]);
+      const priority = string(p.priority ?? "normal", "priority", 8);
+      if (!["low", "normal", "high"].includes(priority))
+        fail("invalid priority");
+      if (
+        p.reply_requested !== undefined &&
+        typeof p.reply_requested !== "boolean"
+      )
+        fail("invalid reply_requested");
+      if (p.choices !== undefined) {
+        if (
+          !Array.isArray(p.choices) ||
+          !p.choices.length ||
+          p.choices.length > 8
+        )
+          return fail("invalid choices");
+        for (const item of p.choices) string(item, "choice", 80, true);
+      }
       const title = string(p.title, "title", 200, true),
         body = string(p.body, "body", 32768),
         author = string(p.author_label ?? "Agent", "author_label", 100, true);
@@ -239,7 +263,7 @@ export function createMessageBoard(
         const id = randomUUID(),
           now = Date.now();
         db.run(
-          "INSERT INTO board_messages (id,owner_id,credential_id,idempotency_key,title,body,author_label,created_at,updated_at,source,attachments) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO board_messages (id,owner_id,credential_id,idempotency_key,title,body,author_label,created_at,updated_at,source,attachments,priority,choices,reply_requested) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
           [
             id,
             owner,
@@ -252,6 +276,9 @@ export function createMessageBoard(
             now,
             source,
             JSON.stringify(attachments),
+            priority,
+            p.choices ? JSON.stringify(p.choices) : null,
+            Number(!!p.reply_requested || !!p.choices),
           ],
         );
         return { message: get(owner, id), created: true };
@@ -362,5 +389,42 @@ export function createMessageBoard(
       throw new BoardError("not_found", "credential not found", 404);
     return { ok: true };
   }
-  return { execute, issue, authenticate, credentials, revoke };
+  // Deliberately unavailable to agent credentials, including update scope.
+  function reply(owner: string, id: unknown, text: unknown) {
+    const message = get(owner, id);
+    const answer = string(text, "reply", 4096, true);
+    const now = Date.now();
+    if (
+      !db.run(
+        "UPDATE board_messages SET reply=?,read_at=COALESCE(read_at,?),updated_at=? WHERE owner_id=? AND id=? AND archived_at IS NULL AND reply IS NULL",
+        [answer, now, now, owner, message.id],
+      ).changes
+    )
+      throw new BoardError(
+        "stale",
+        "Message already answered or archived",
+        409,
+      );
+    onCreated(owner, message.id, "updated");
+    return { ok: true };
+  }
+  function unread(owner: string) {
+    return (
+      db
+        .query(
+          "SELECT COUNT(*) AS n FROM board_messages WHERE owner_id=? AND archived_at IS NULL AND read_at IS NULL",
+        )
+        .get(owner) as { n: number }
+    ).n;
+  }
+  return {
+    get,
+    unread,
+    reply,
+    execute,
+    issue,
+    authenticate,
+    credentials,
+    revoke,
+  };
 }

@@ -638,6 +638,8 @@ When the browser replaces a subscription, the service worker registers the new
 one with the last saved preferences; opening Thyra with permission granted also
 restores a subscription the browser dropped. Alerts carry the Thyra icon and a
 monochrome status-bar badge, and a repeat alert for the same pane sounds again.
+The input alert preference also covers approvals and new agent messages.
+Selecting a message alert opens the message board.
 
 Turning notifications off revokes on the server before browser unsubscribe.
 If revocation fails, reconnect/retry or revoke OS/browser permission immediately;
@@ -648,6 +650,53 @@ subscription receives only workspaces its account may see.
 **Active page only** is the fallback when push is unavailable; do not rely on it
 while suspended/closed. Encrypted payloads contain agent names/routing IDs, not
 terminal output, and may appear on lock screens.
+
+## Apple push notifications
+
+The iPhone and iPad app asks for notification access on its first live connection.
+Choose alert types in Settings > Notifications. Without APNs, local alerts work
+only while iOS lets the app process WebSocket events. Alerts can include terminal
+output and message previews. Set Show Previews to When Unlocked in iOS settings
+if these should stay off the lock screen.
+
+1. Sign into [Apple Developer](https://developer.apple.com/account/resources/identifiers/list)
+   on team `2CXBZGAL4X`. Enable Push Notifications on the explicit App ID
+   `fun.yubo.thyra`. Refresh its development provisioning profile, or let
+   automatic signing refresh it when building the app.
+2. Under Certificates, Identifiers & Profiles > Keys, click +, name the key
+   and select Apple Push Notification service. Click Configure, choose Sandbox
+   and Topic Specific, select `fun.yubo.thyra`, and confirm. Record the Key ID
+   and [download the private key](https://developer.apple.com/help/account/keys/create-a-private-key/)
+   once. Keep a secure backup.
+3. Transfer the file privately to the machine running the bridge. As the
+   service user, install it outside the repo and web root:
+
+```sh
+install -d -m 700 "$HOME/.config/thyra"
+install -m 600 /path/to/AuthKey_KEYID.p8 "$HOME/.config/thyra/apns.p8"
+```
+
+4. Add these entries to that user's `~/.config/thyra/thyra.env`. Substitute
+   the absolute path and actual Key ID.
+
+```dotenv
+THYRA_APNS_KEY_PATH=/absolute/path/to/.config/thyra/apns.p8
+THYRA_APNS_KEY_ID=KEYID
+THYRA_APNS_TEAM_ID=2CXBZGAL4X
+THYRA_APNS_TOPIC=fun.yubo.thyra
+THYRA_APNS_ENVIRONMENT=sandbox
+```
+
+5. Restart only the Thyra service that loads this environment. Allow outbound
+   HTTP/2 over TLS to `api.sandbox.push.apple.com:443`. Install the newly signed
+   app on the device, connect and allow notifications. Test with a message
+   while the app is backgrounded. A missing or unusable key logs a startup
+   warning. The bridge stores device registrations in its private SQLite database.
+
+Development-signed builds use the development entitlement and sandbox tokens.
+Production requires distribution signing, a matching production entitlement,
+production registration from the app, a production key, and
+`THYRA_APNS_ENVIRONMENT=production` on the bridge.
 
 ## Agent message board
 
@@ -681,7 +730,8 @@ env_vars = ["THYRA_BOARD_URL", "THYRA_BOARD_TOKEN"]
 ```
 
 Set those environment variables in the process that starts Codex, with the token supplied from private configuration.
-MCP tools are `leave_message`, `list_messages`, and `update_message`.
+MCP tools are `leave_message`, `get_message`, `list_messages`, and `update_message`.
+Use create and get scopes for a question and answer. See the [agent instructions](../AGENTS.md#notify-or-ask-the-owner).
 For a shell client, the same operations accept a JSON argument:
 
 ```bash

@@ -196,6 +196,252 @@
   },
   "methods": [
     {
+      "name": "bridge.notifications_register",
+      "description": "Subscribe this socket and refresh its optional APNs registration.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "device_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "profile_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "environment",
+          "schema": {
+            "type": "string",
+            "enum": ["sandbox", "production"]
+          },
+          "required": true
+        },
+        {
+          "name": "bundle_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "preferences",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationPreferences"
+          },
+          "required": true
+        },
+        {
+          "name": "foreground",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": true
+        },
+        {
+          "name": "viewing",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required": true
+        },
+        {
+          "name": "token",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeNotificationsRegisterResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeNotificationsRegisterParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "bridge.notifications_view",
+      "description": "Report this browser subscription's currently visible pane, if any.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "endpoint",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "connection_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeNotificationsViewResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeNotificationsViewParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "bridge.message_open",
+      "description": "Open a notification in the owner inbox and mark the message read.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "message_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeMessageOpenResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeMessageOpenParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "bridge.message_reply",
+      "description": "Answer an owner inbox message once and mark it read.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "message_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "reply",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BridgeMessageReplyResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/BridgeMessageReplyParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error."
+      },
+      "x-scope": "bridge"
+    },
+    {
+      "name": "pane.notification_action",
+      "description": "Respond only while the referenced agent prompt remains unchanged.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "notification_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "action",
+          "schema": {
+            "type": "string",
+            "enum": ["approve", "deny", "reply"]
+          },
+          "required": true
+        },
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneNotificationActionResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneNotificationActionParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
       "name": "bridge.ping",
       "description": "Round-trip heartbeat, answered by the bridge process.",
       "paramStructure": "by-name",
@@ -4215,8 +4461,129 @@
         },
         "required": ["type", "message_id"]
       },
+      "NotificationPreferences": {
+        "type": "object",
+        "properties": {
+          "agent_finished": {
+            "type": "boolean"
+          },
+          "agent_needs_input": {
+            "type": "boolean"
+          },
+          "agent_needs_approval": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent_finished",
+          "agent_needs_input",
+          "agent_needs_approval",
+          "message"
+        ]
+      },
+      "NotificationTarget": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "connection_generation": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "tab_id": {
+            "type": "string"
+          },
+          "workspace_title": {
+            "type": "string"
+          },
+          "tab_title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection_id",
+          "connection_generation",
+          "workspace_id",
+          "pane_id"
+        ]
+      },
+      "NotificationEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Opaque, single-use challenge for pane actions."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "agent_finished",
+              "agent_needs_input",
+              "agent_needs_approval",
+              "message"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/NotificationTarget"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["low", "normal", "high"]
+          },
+          "message_id": {
+            "type": "string"
+          },
+          "reply_requested": {
+            "type": "boolean"
+          }
+        },
+        "required": ["id", "kind", "title", "body"]
+      },
+      "NotificationPush": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "type": "string"
+          },
+          "badge": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "notification": {
+            "$ref": "#/components/schemas/NotificationEvent"
+          }
+        },
+        "required": ["profile_id", "badge"],
+        "description": "Also the custom payload under thyra in APNs. A missing event only refreshes the badge."
+      },
       "ServerPush": {
         "anyOf": [
+          {
+            "$ref": "#/components/schemas/NotificationPush"
+          },
           {
             "$ref": "#/components/schemas/HerdrEventMsg"
           },
@@ -4895,6 +5262,163 @@
           }
         },
         "required": ["surface_codecs"]
+      },
+      "BridgeNotificationsRegisterParams": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "environment": {
+            "type": "string",
+            "enum": ["sandbox", "production"]
+          },
+          "bundle_id": {
+            "type": "string"
+          },
+          "preferences": {
+            "$ref": "#/components/schemas/NotificationPreferences"
+          },
+          "foreground": {
+            "type": "boolean"
+          },
+          "viewing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "device_id",
+          "profile_id",
+          "environment",
+          "bundle_id",
+          "preferences",
+          "foreground",
+          "viewing"
+        ]
+      },
+      "BridgeNotificationsRegisterResult": {
+        "type": "object",
+        "properties": {
+          "badge": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "apns": {
+            "type": "boolean"
+          }
+        },
+        "required": ["badge", "apns"]
+      },
+      "BridgeNotificationsViewParams": {
+        "type": "object",
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "connection_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["endpoint"]
+      },
+      "BridgeNotificationsViewResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "BridgeMessageOpenParams": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          }
+        },
+        "required": ["message_id"]
+      },
+      "BridgeMessageOpenResult": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reply": {
+            "type": "string"
+          }
+        },
+        "required": ["title", "body"]
+      },
+      "BridgeMessageReplyParams": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "reply": {
+            "type": "string"
+          }
+        },
+        "required": ["message_id", "reply"]
+      },
+      "BridgeMessageReplyResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
+      },
+      "PaneNotificationActionParams": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "notification_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": ["approve", "deny", "reply"]
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": ["pane_id", "notification_id", "action"]
+      },
+      "PaneNotificationActionResult": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"]
       },
       "BridgePingParams": {
         "type": "object",

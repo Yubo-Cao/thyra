@@ -87,3 +87,21 @@ test("moves, closures, malformed lists and stopped runtimes do not fabricate tas
   tracker.reconcilePaneList({ panes: [pane] }, tracker.beginPaneList());
   expect(events).toHaveLength(1);
 });
+
+test("detects questions without a working sample, releases challenges and honors a final status", () => {
+  const events: TaskEvent[] = [],
+    invalidations: string[] = [];
+  const tracker = createTaskEventTracker(
+    (task) => events.push(task),
+    (id) => invalidations.push(id),
+  );
+  tracker.handleHerdrEvent(event("needs-input"));
+  tracker.handleHerdrEvent(event("needs-input"));
+  tracker.handleHerdrEvent(event("working"));
+  tracker.handleHerdrEvent({
+    event: "pane.agent_detected",
+    data: { pane_id: "p1", released: true, final_status: "done" },
+  });
+  expect(events.map((task) => task.kind)).toEqual(["blocked", "completed"]);
+  expect(invalidations).toEqual(["p1", "p1"]);
+});

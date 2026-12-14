@@ -631,6 +631,12 @@ describe("notification service worker clicks", () => {
     expect(openWindow).toHaveBeenCalledWith(
       origin + "/#thyra-task=" + encodeURIComponent(JSON.stringify(target)),
     );
+    listeners.notificationclick({
+      ...event,
+      notification: { close, data: { type: "thyra:open-inbox" } },
+    });
+    await pending;
+    expect(openWindow).toHaveBeenCalledWith(origin + "/#thyra-inbox");
   });
   test("loads the app in a settings window and opens the installed origin", async () => {
     const listeners: Record<string, (event: any) => void> = {};

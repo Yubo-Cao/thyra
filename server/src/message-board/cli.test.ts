@@ -45,7 +45,9 @@ test("MCP survives malformed frames, ignores notifications, lists tools and repo
   expect(output[0].error.code).toBe(-32700);
   expect(output[1].error.code).toBe(-32600);
   expect(output[2].result.serverInfo.name).toBe("thyra-message-board");
-  expect(output[3].result.tools).toHaveLength(3);
+  expect(output[3].result.tools.map((t: { name: string }) => t.name)).toContain(
+    "get_message",
+  );
   expect(output[4].result.isError).toBe(true);
   expect(output[5].error.code).toBe(-32602);
 });

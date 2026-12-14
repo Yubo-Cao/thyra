@@ -15,6 +15,7 @@ import type {
   FrameAck,
   HostTheme,
   Integer,
+  NotificationPreferences,
   Pane,
   PaneLayout,
   StreamEncoding,
@@ -62,6 +63,45 @@ type SnapshotResult = {
  * returned as RpcFailure (including authorization, routing and Herdr errors).
  */
 export interface Methods {
+  /** Subscribe this socket and refresh its optional APNs registration. */
+  "bridge.notifications_register": {
+    params: {
+      device_id: string;
+      profile_id: string;
+      token?: string;
+      environment: "sandbox" | "production";
+      bundle_id: string;
+      preferences: NotificationPreferences;
+      foreground: boolean;
+      viewing: string[];
+    };
+    result: { badge: Integer; apns: boolean };
+  };
+  /** Report this browser subscription's currently visible pane, if any. */
+  "bridge.notifications_view": {
+    params: { endpoint: string; connection_id?: string; pane_id?: string };
+    result: Ok;
+  };
+  /** Open a notification in the owner inbox and mark the message read. */
+  "bridge.message_open": {
+    params: { message_id: string };
+    result: { title: string; body: string; choices?: string[]; reply?: string };
+  };
+  /** Answer an owner inbox message once and mark it read. */
+  "bridge.message_reply": {
+    params: { message_id: string; reply: string };
+    result: Ok;
+  };
+  /** Respond only while the referenced agent prompt remains unchanged. */
+  "pane.notification_action": {
+    params: {
+      pane_id: string;
+      notification_id: string;
+      action: "approve" | "deny" | "reply";
+      text?: string;
+    };
+    result: Ok;
+  };
   /** Round-trip heartbeat, answered by the bridge process. */
   "bridge.ping": { params: Empty; result: Ok };
   /** Identify this socket's person and device. Fails when its identity is unavailable.

@@ -4,6 +4,7 @@ import ThyraKit
 
 @main
 struct ThyraApp: App {
+    @UIApplicationDelegateAdaptor(NotificationDelegate.self) private var notifications
     @State private var settings: SettingsStore
     @State private var portPool = PortPool()
     private let fake: Bool
@@ -15,7 +16,7 @@ struct ThyraApp: App {
         var seed: Data?
         #if DEBUG
             let args = ProcessInfo.processInfo.arguments
-            fake = args.contains("--fake-sessions")
+            fake = args.contains("--fake-sessions") || NSClassFromString("XCTestCase") != nil
             if let i = args.firstIndex(of: "--settings-json"), args.indices.contains(i + 1) {
                 let input = args[i + 1]
                 if input.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
@@ -93,6 +94,7 @@ struct TerminalWindow: View {
         .overlay { if model.overview { WorkspaceOverview(model: model) } }
         .tint(.terminalAccent)
         .modifier(UpdateCheckBanner(model: model))
+        .modifier(NotificationHost(model: model))
         .focusedSceneValue(\.terminalWindow, model)
         .sheet(item: $window.panel) { panel in
             NavigationStack { PanelContent(model: model, panel: panel) }

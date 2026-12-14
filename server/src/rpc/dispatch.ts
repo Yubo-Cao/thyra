@@ -42,6 +42,19 @@ type RpcRequest = ConnectionRpcRequest;
 /** Methods of one ready connection, by name and by family. */
 const connectionRpcHandlers: RpcHandlerTable<ConnectionRpcContext> = {
   methods: {
+    async "pane.notification_action"(ctx) {
+      try {
+        const result = await ctx.services.notifications.respond(
+          ctx.connectionId!,
+          ctx.connection.herdr,
+          ctx.params,
+          () => ctx.requestIsCurrent() && ctx.services.clients.has(ctx.ws),
+        );
+        ctx.sendReply({ id: ctx.id, result }, "notification-action");
+      } catch (error) {
+        ctx.sendError("notification-action", error);
+      }
+    },
     ...sessionRpcMethods,
     ...workspaceRpcMethods,
     ...agentSessionRpcMethods,

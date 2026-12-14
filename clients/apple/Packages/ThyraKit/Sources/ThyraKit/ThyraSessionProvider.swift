@@ -113,7 +113,8 @@ public final class ThyraWorkspaceModel {
     @ObservationIgnored private var enrichment: Task<Void, Never>?
     @ObservationIgnored private var agents: [ThyraRPC.AgentInfo] = []
 
-    @ObservationIgnored private let connection: ThyraConnection
+    @ObservationIgnored public var onNotification: ((ThyraRPC.NotificationPush) -> Void)?
+    @ObservationIgnored let connection: ThyraConnection
     @ObservationIgnored private var subscription: UUID?
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var reconciliation: Task<Void, Never>?
@@ -169,6 +170,7 @@ public final class ThyraWorkspaceModel {
                     lastError = reason
                     state = .failed(reason)
                 case .push(let push):
+                    if case .notificationPush(let notice) = push { onNotification?(notice); continue }
                     guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
                     let name = event.name
                     if applyAgentEvent(event), refresh == nil { continue }
