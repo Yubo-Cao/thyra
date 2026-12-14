@@ -13,8 +13,12 @@ struct TerminalBase: View {
                 SidebarPanel(model: model).frame(width: 320)
                 Divider()
             }
-            NavigationStack { TerminalDetail(model: model) }
-                .accessibilityHidden(model.sidebarOverlay)
+            NavigationStack {
+                // UIKit's keyboard guide already sizes the grid. Apply this
+                // inside the stack, whose hosting controller adds its own inset.
+                TerminalDetail(model: model).ignoresSafeArea(.keyboard, edges: .bottom)
+            }
+            .accessibilityHidden(model.sidebarOverlay)
         }
         .overlay(alignment: .leading) {
             ZStack(alignment: .leading) {

@@ -178,9 +178,6 @@ struct TerminalLayers: View {
 
     var body: some View {
         TerminalBase(model: model)
-            // UIKit's keyboardLayoutGuide already sizes the grid. Keep the
-            // navigation surface and its measuring placeholder in window space.
-            .ignoresSafeArea(.keyboard, edges: .bottom)
         #if DEBUG
         .accessibilityHidden(model.overview || (!model.showTerminal && !ProcessInfo.processInfo.arguments.contains("--measure-frame")))
         #else
