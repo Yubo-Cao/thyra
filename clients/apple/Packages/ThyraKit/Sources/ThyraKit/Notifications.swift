@@ -1,6 +1,11 @@
 import Foundation
 
 extension ThyraWorkspaceModel {
+    public func notificationKey() async throws -> String? {
+        try await connection.call(.bridgeNotificationsKey, ThyraRPC.BridgeNotificationsKeyParams(),
+                                  as: ThyraRPC.BridgeNotificationsKeyResult.self).applicationServerKey
+    }
+
     public func registerNotifications(_ registration: ThyraRPC.BridgeNotificationsRegisterParams) async throws
         -> ThyraRPC.BridgeNotificationsRegisterResult {
         try await connection.call(.bridgeNotificationsRegister, registration, as: ThyraRPC.BridgeNotificationsRegisterResult.self)
