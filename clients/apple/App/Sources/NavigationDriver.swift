@@ -95,12 +95,13 @@ final class NavigationDriver: NSObject {
         ) {
             return SessionPreview(next, model: model)
         }
-        if let item = model.destination(for: model.current), let i = item.panes.firstIndex(where: { $0.id == current?.target }),
-           item.panes.indices.contains(i - direction) {
-            let pane = item.panes[i - direction]
+        if let item = model.destination(for: model.current),
+           let i = item.workspace.tabs.firstIndex(where: { $0.panes.contains { $0.id == current?.target } }),
+           item.workspace.tabs.indices.contains(i - direction) {
+            let tab = item.workspace.tabs[i - direction]
             var subset = item.workspace
-            subset.title = pane.title
-            subset.tabs = [.init(id: pane.id, title: pane.title, panes: [pane])]
+            subset.title = tab.title
+            subset.tabs = [tab]
             return SessionPreview(.init(server: item.server, workspace: subset), model: model)
         }
         guard let index = model.tabs.firstIndex(where: { $0.id == model.selected }),
@@ -356,8 +357,9 @@ final class NavigationDriver: NSObject {
         if let fadeAt {
             // Keep the final snapshot until the committed renderer has its own
             // base. A stalled connection must still reveal its status and retry UI.
-            let ready = model?.current?.binding?.hasRepaint ?? true
-            if !ready && now - since < 1 { self.fadeAt = now + 0.035; return }
+            let stage = model?.current?.stage
+            let ready = stage?.hasRepaint ?? model?.current?.binding?.hasRepaint ?? true
+            if !ready && now - since < (stage == nil ? 1 : 0.3) { self.fadeAt = now + 0.035; return }
             let alpha = 1 - max(0, now - fadeAt) / 0.13
             overlay?.alpha = alpha
             if alpha <= 0 { clear() }

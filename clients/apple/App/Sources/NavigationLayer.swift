@@ -1,4 +1,5 @@
 import SwiftUI
+import ThyraKit
 
 final class TerminalScene: UIWindowScene {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
@@ -93,12 +94,30 @@ final class PreviewSlot: UIView {
     var terminal: String?
     var text: String?
     var hasPreview: Bool { content != nil }
-    var content: UIView? { subviews.first }
+    var content: UIView? { subviews.first { $0 !== map } }
+    private var map: UIView?
+    private var mapState: [String: CGRect] = [:]
+    private var active: String?
+
+    func showMap(_ rects: [String: CGRect], active: String?) {
+        guard mapState != rects || self.active != active else { return }
+        self.active = active
+        mapState = rects
+        map?.removeFromSuperview()
+        guard rects.count > 1 else { map = nil; return }
+        let badge = UIHostingConfiguration {
+            StageMap(rects: rects, active: active ?? "")
+                .padding(4).background(.regularMaterial, in: .rect(cornerRadius: 7))
+        }.margins(.all, 0).makeContentView()
+        map = badge
+        addSubview(badge)
+        setNeedsLayout()
+    }
 
     func mount(_ view: UIView) {
         if content !== view {
             content?.removeFromSuperview()
-            addSubview(view)
+            insertSubview(view, at: 0)
         }
         clipsToBounds = true
         layer.cornerCurve = .continuous
@@ -109,6 +128,7 @@ final class PreviewSlot: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        map?.frame = CGRect(x: bounds.width - 52, y: 10, width: 42, height: 32)
         guard let content else { return }
         let rect = ZoomGeometry.fill(content.bounds.size, in: bounds)
         let scale = rect.width / max(1, content.bounds.width)
@@ -129,6 +149,8 @@ struct ZoomAnchor: UIViewRepresentable {
     func updateUIView(_ slot: PreviewSlot, context: Context) {
         driver.register(slot, id: id, route: route)
         guard let preview, let model = driver.model, !model.switching else { return }
+        let layout = preview.layout(in: model)
+        slot.showMap(layout.map { StageLayout($0).rects } ?? [:], active: preview.pane?.paneID)
         if let saved = model.previews.snapshot(preview.tab, route: route),
            preview.tab == model.selected || text.isEmpty {
             slot.terminal = preview.pane?.paneID
