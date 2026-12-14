@@ -70,7 +70,8 @@ struct PreviewImage: View {
         theme.paper.overlay {
             if let image = model.previews.image(preview.tab), text.isEmpty {
                 GeometryReader { area in
-                    Image(uiImage: image).resizable().scaledToFit().frame(width: area.size.width)
+                    Image(uiImage: image).resizable().frame(width: area.size.width,
+                        height: area.size.width * image.size.height / max(1, image.size.width))
                 }
             } else if !text.isEmpty {
                 GeometryReader { geometry in

@@ -92,7 +92,7 @@ struct TerminalWindow: View {
             }
         }
         .accessibilityHidden(model.overview)
-        .overlay { if model.overview { WorkspaceOverview(model: model) } }
+        .overlay { if model.overview { WorkspaceOverview(model: model).allowsHitTesting(!model.switching) } }
         .tint(.terminalAccent)
         .modifier(UpdateCheckBanner(model: model))
         .modifier(NotificationHost(model: model))
@@ -106,6 +106,7 @@ struct TerminalWindow: View {
         .modifier(PromptPresenter(credentials: model.credentials, enabled: model.panel == nil))
         .modifier(IssuePresenter(model: model, enabled: model.panel == nil))
         .onAppear {
+            model.navigation.model = model
             guard !restored else { return }
             if let saved, let state = try? JSONDecoder().decode(WindowArchive.self, from: saved) {
                 model.restore(state)
@@ -141,6 +142,7 @@ struct TerminalWindow: View {
         .onChange(of: phase, initial: true) {
             // System permission prompts briefly interrupt a visible scene.
             // Only an actual background transition hands back its display.
+            if phase != .active { model.navigation.abort() }
             if phase != .inactive { model.foreground(phase == .active) }
             if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
         }

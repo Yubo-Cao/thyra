@@ -76,10 +76,19 @@ final class NavigationDriver: NSObject {
         return view
     }
 
+    func showOverview() {
+        guard overlay == nil else { return }
+        begin(.overview)
+        guard overlay != nil else { model?.overview = true; return }
+        settle(to: 1, velocity: 0)
+    }
+
     private func begin(_ value: Route) {
         guard let model, let surface, let window = surface.window, model.panel == nil,
               !model.overview, let tab = model.current, surface.bounds.width > 0 else { return }
         source = tab.id
+        tab.pausePendingClaim()
+        model.switching = true
         route = value
         reduced = UIAccessibility.isReduceMotionEnabled
         let frame = surface.convert(surface.bounds, to: window)
@@ -215,6 +224,9 @@ final class NavigationDriver: NSObject {
         case .overview: model.overview = result != 0
         case .home: if result != 0 { model.perform("home") }
         }
+        if !model.overview && model.selected == source && !(route == .home && result != 0) {
+            model.current?.resumePendingClaim()
+        }
         if result == 0 { stage?.removeFromSuperview() }
         else {
             UIView.animate(withDuration: 0.14, delay: 0.06, options: [.allowUserInteraction]) {
@@ -228,10 +240,12 @@ final class NavigationDriver: NSObject {
         animator?.stopAnimation(true)
         overlay.removeFromSuperview()
         if route == .overview { model?.overview = false }
+        else if model?.selected == source { model?.current?.resumePendingClaim() }
         clear()
     }
 
     private func clear() {
+        model?.switching = false
         neighbors.removeAll()
         page = UIView()
         animator = nil

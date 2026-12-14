@@ -74,12 +74,10 @@ final class WindowGridTests: XCTestCase {
             screen.focusKeyboard()
             XCTAssertTrue(screen.hasKeyboardFocus)
             let host = try XCTUnwrap(screen.parent)
-            let swipes = (host.view.gestureRecognizers ?? []).compactMap { $0 as? UISwipeGestureRecognizer }
-            for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-                XCTAssertTrue(swipes.contains { $0.numberOfTouchesRequired == 3 && $0.direction == direction })
-            }
-            XCTAssertTrue(swipes.contains { $0.numberOfTouchesRequired == 4 && $0.direction == .up })
-            for id in ["workspacePrevious", "workspaceNext", "overview"] {
+            let gestures = (host.view.gestureRecognizers ?? []).compactMap { $0 as? NavigationGesture }
+            XCTAssertEqual(gestures.count, 1)
+            XCTAssertTrue(gestures.first?.driver === model.navigation)
+            for id in ["workspacePrevious", "workspaceNext", "overview", "inspector", "home"] {
                 let command = try XCTUnwrap(host.keyCommands?.first { $0.propertyList as? String == id })
                 XCTAssertFalse(command.discoverabilityTitle?.isEmpty ?? true)
             }

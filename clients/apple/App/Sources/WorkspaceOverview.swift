@@ -92,13 +92,14 @@ struct WorkspaceOverview: View {
                     HStack {
                         Button("New Workspace", systemImage: "folder.badge.plus") { model.start(nil) }
                         Button("New Session", systemImage: "plus") { model.start(.shell) }
+                            .accessibilityIdentifier("workspace.newSession")
                     }.font(.subheadline).buttonStyle(.bordered).controlSize(.regular)
                     if destinations.isEmpty {
                         ContentUnavailableView("No Workspaces", systemImage: "square.grid.2x2",
                                                description: Text("Connect to a Thyra server to see its workspaces."))
                     } else {
                         ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 290 : 150),
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 290 : (geometry.size.width > 620 ? 224 : 150)),
                                                          spacing: 12, alignment: .top)], spacing: 12) {
                                 ForEach(destinations) { item in
                                     Button { model.navigation.zoom(item) } label: {
@@ -118,7 +119,7 @@ struct WorkspaceOverview: View {
                     }
                 }
                 .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 16)
-                .frame(maxWidth: 880)
+                .frame(maxWidth: destinations.isEmpty ? 510 : min(880, max(360, CGFloat(destinations.count) * 292)))
                 .frame(maxHeight: min(geometry.size.height * 0.86, (contentHeight ?? geometry.size.height) + 156))
                 .background(.regularMaterial, in: .rect(cornerRadius: 26))
                 .padding(.horizontal, 12)

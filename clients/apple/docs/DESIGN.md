@@ -66,10 +66,21 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   configurable app prefix (default Ctrl+Opt+Cmd) and Cmd+T/Cmd+W/Cmd+number/Cmd+comma.
 - iPhone: `NavigationStack` with the same sidebar as the root list; the terminal is full screen with a
   soft-key bar (Esc, Ctrl, Alt, Tab, arrows, |, ~, /, -) above the keyboard; pinch to change font size.
-- Swipe left or right with three fingers for the previous or next workspace (Control-Command-Left/Right).
-  Swipe up with four fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
+- Swipe horizontally with two or three fingers to cycle workspace sessions (Control-Command-Left/Right).
+  Within a single workspace the gesture walks panes. SSH and local shells use open tabs. On compact
+  screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.
+  The window animates snapshots and reads terminal.preview_text for unmounted cards. Selection waits
+  until the spring settles. An interrupted transition keeps its original owner.
+- Swipe up with four fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
   Tap a card to return to its most recently used pane. Swipe down, tap outside or press Escape to close.
-  On compact screens a one-finger horizontal swipe switches open sessions.
+  Pinch with four fingers or choose Connections to return home. Recent sessions stay open.
+- New Workspace creates a shell. New Session adds a shell or a structured Claude Code or Codex
+  conversation. The server launcher chooses the executable and arguments. Reopen a conversation
+  from Session Actions. Each window follows the pane's sequenced transcript and approvals.
+- The folder button or Shift-Command-I opens the pane's working directory and workspace files.
+  A terminal path opens the corresponding preview, highlighting a supplied source line.
+  Share downloads the original file (up to 64 MiB). HTML previews disable scripts and network loads.
+  Web links open in Safari inside the app. Hold a link to copy, share or open externally.
 - Native iOS 26 look (system Liquid Glass components), light and dark, icon-first, SF Symbols.
 - VS Code: per SSH host, "Open VS Code" runs `VSCodeLaunch.defaultCommand` (or the profile's command) over
   SSH exec, forwards the port, and opens it in an in-app `WKWebView` window. Any forwarded port can be opened

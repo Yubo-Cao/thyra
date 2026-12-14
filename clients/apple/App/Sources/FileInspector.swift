@@ -52,6 +52,11 @@ struct FileInspector: View {
                               root: true, cwd: route.cwd)
                     .navigationDestination(for: InspectorLocation.self) { location in
                         InspectorPage(files: files, location: location)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("Done") { model.panel = nil }.accessibilityIdentifier("inspector.done")
+                                }
+                            }
                     }
             } else if let issue {
                 ContentUnavailableView("Files Unavailable", systemImage: "folder", description: Text(issue))
