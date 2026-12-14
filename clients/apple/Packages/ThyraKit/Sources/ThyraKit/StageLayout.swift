@@ -108,7 +108,13 @@ public struct StageLayout: Sendable {
             }
         }
         let sizes = requests(in: grid)
-        let minCols = width == .compact ? 40 : 60
+        // Keep a simple horizontal pair side by side on a landscape phone
+        // or a full-width tablet, including the 667pt phone at 14pt type.
+        // A narrow multitasking window and nested trees keep the usual floor.
+        let rightPair = rects.count == 2 && dividers.first?.start.x == dividers.first?.end.x
+        let widePair = rightPair && container.width >= 600 &&
+            (device == .pad || container.width > container.height)
+        let minCols = widePair ? (width == .compact ? 30 : 40) : (width == .compact ? 40 : 60)
         let minRows = width == .compact ? 6 : 8
         if sizes.values.allSatisfy({ $0.columns >= minCols && $0.rows >= minRows }) {
             return Presentation(mode: .split, showsMiniMap: false, rects: rects, dividers: dividers,

@@ -125,6 +125,19 @@ struct StageLayoutTests {
         #expect(show(splitLayout(ratio: 0.3), 84, 64).surface?.columns == 120)
     }
 
+    @Test func keepsHorizontalPairAndSurfaceAcrossActivationOnWideScreens() {
+        let layout = StageLayout(splitLayout())
+        for phone in [true, false] {
+            let bounds = phone ? CGSize(width: 667, height: 300) : CGSize(width: 1032, height: 1200)
+            func project(_ active: String) -> StageLayout.Presentation {
+                layout.presentation(active: active, container: bounds, cell: CGSize(width: 8.5, height: 17),
+                                    device: phone ? .phone : .pad, width: phone ? .compact : .regular)
+            }
+            #expect(project("a").mode == .split)
+            #expect(project("a") == project("b"))
+        }
+    }
+
     @Test func checksUsableGridsAtBothThresholds() {
         let right = splitLayout(), down = splitLayout(.down)
         #expect(show(right, 86, 8).mode == .split)
