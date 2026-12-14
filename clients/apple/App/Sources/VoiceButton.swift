@@ -63,8 +63,8 @@ struct VoiceButton: UIViewRepresentable {
         secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         button.addGestureRecognizer(secondary)
         func bind(_ event: UIControl.Event, _ input: VoiceHold.Event) {
-            button.addAction(UIAction { [weak tab] _ in
-                if let tab { tab.recorder.handle(input, tab: tab) }
+            button.addAction(UIAction { [weak button] _ in
+                if let tab = button?.tab { tab.recorder.handle(input, tab: tab) }
             }, for: event)
         }
         bind(.touchDown, .down)
@@ -74,6 +74,7 @@ struct VoiceButton: UIViewRepresentable {
     }
 
     func updateButton(_ button: UIButton) {
+        (button as? MicrophoneControl)?.tab = tab
         let phase = tab.recorder.phase
         button.isEnabled = tab.status == nil && !tab.ended && [.idle, .starting, .recording].contains(phase)
         button.setImage(UIImage(systemName: phase == .idle ? "mic" : "stop.circle.fill"), for: .normal)

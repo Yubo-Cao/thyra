@@ -18,6 +18,7 @@ extension ThyraConnection {
         var revision = 0
         var announced: UUID?
         var lastSize: TerminalSize?
+        var provisionalGrid = false
         var operation: Task<Void, Never>?
         var lastRejoin: ContinuousClock.Instant?
     }
@@ -42,6 +43,12 @@ extension ThyraConnection {
             // before there is a local leader. Keep this evidence across a take.
             if frame.width > 0, frame.height > 0 {
                 display.lastSize = TerminalSize(columns: frame.width, rows: frame.height)
+                if display.provisionalGrid {
+                    display.provisionalGrid = false
+                    if display.canResize {
+                        Task { await resizeDisplay(shared, terminal: frame.terminal_id, scope: scope) }
+                    }
+                }
             }
             guard !display.windows.isEmpty else { return }
             let previous = display.following
@@ -67,6 +74,9 @@ extension ThyraConnection {
                         handedBack(shared, terminal: terminal, in: scope)
                     }
                 } else {
+                    // A snapshot for a different pane can race our first
+                    // take. An absent owner cannot revoke a pending grant.
+                    if owner == nil, !display.registered, !display.tookDisplay, display.operation != nil { continue }
                     let participating = display.registered || display.tookDisplay
                     relinquish(display, in: scope)
                     // An expired presence lease can remove a live controller.
@@ -151,6 +161,7 @@ extension ThyraConnection {
                 let revision = display.revision
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && !pinned ? .take : .join
                 let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: true, pane_id: pane)
+                report(.init(action == .take ? "display.take" : "display.join", "automatic", size: display.lastSize), to: viewer)
                 let result = try await call(.terminalDisplay, params, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
                 display.registered = true
                 guard revision == display.revision else { return }
@@ -163,6 +174,7 @@ extension ThyraConnection {
                     return
                 }
             }
+            report(.init("display.focus", "acquire"), to: viewer)
             let focus = try await call(.terminalFocus, ThyraRPC.TerminalFocusParams(terminal_id: terminal),
                                        as: ThyraRPC.TerminalFocusResult.self, in: scope)
             let permitted = display.tookDisplay || hello?.participant_id == nil || display.pane == nil
@@ -181,6 +193,7 @@ extension ThyraConnection {
         let display = shared.display
         guard attachments[terminal] === shared, display.canResize, let viewer = display.windows.last,
               shared.viewers.contains(viewer), let size = display.sizes[viewer], size != display.lastSize else { return }
+        display.provisionalGrid = false
         display.lastSize = size
         defer { announce(display, in: scope) }
         do {
@@ -221,6 +234,7 @@ extension ThyraConnection {
         if display.registered {
             display.registered = false
             display.tookDisplay = false
+            report(.init("display.release", "withdraw"), to: viewer)
             _ = try? await call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .release, automatic: true, pane_id: pane),
                                 as: ThyraRPC.TerminalDisplayResult.self, in: scope)
         }

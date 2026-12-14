@@ -57,13 +57,7 @@ struct TerminalStream {
                 result = Self.patch(from: previous, to: f.rows, indices: f.rows.indices,
                                     tail: f.tail, previousTail: tail)
             } else {
-                var repaint = "\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7l"
-                for (index, row) in f.rows.enumerated() {
-                    if index > 0 { repaint += Self.position(index) }
-                    repaint += row
-                }
-                repaint += f.tail
-                result = Data(repaint.utf8)
+                result = Self.paint(f.rows, tail: f.tail)
             }
             rows = f.rows
             tail = f.tail
@@ -109,6 +103,26 @@ struct TerminalStream {
         sequence = frame.frame_seq
         recovering = false
         return .output(result, reset: reset, sequence: sequence)
+    }
+
+    // Reuse the independent base we already retain for delta comparisons.
+    // ANSI deltas invalidate fullBytes. Never replay a base after edits or
+    // sequence loss, even if a later empty delta only changes the cursor.
+    var repaint: Data? {
+        guard !recovering, var data = fullBytes ?? rows.map({ Self.paint($0, tail: tail) }),
+              !data.isEmpty else { return nil }
+        if reporting { data.append(contentsOf: "\u{1b}[?1006h\u{1b}[?1002h".utf8) }
+        return data
+    }
+
+    private static func paint(_ rows: [String], tail: String) -> Data {
+        var repaint = "\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7l"
+        for (index, row) in rows.enumerated() {
+            if index > 0 { repaint += Self.position(index) }
+            repaint += row
+        }
+        repaint += tail
+        return Data(repaint.utf8)
     }
 
     private static func patch(from previous: [String], to rows: [String], indices: some Sequence<Int>,

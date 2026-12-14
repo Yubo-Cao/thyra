@@ -48,6 +48,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         }
         drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         drag.maximumNumberOfTouches = 1
+        scroll.maximumNumberOfTouches = 2
         scroll.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         scroll.allowedScrollTypesMask = .all
         for (recognizer, action) in [(hold as UIGestureRecognizer, #selector(selectOrOpen(_:))),
@@ -242,6 +243,15 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                             col: max(0, min(grid.terminalDimensions.cols - 1, Int(location.x / size.width))),
                             row: max(0, min(grid.terminalDimensions.rows - 1, Int(location.y / size.height))),
                             pixelX: max(0, Int(location.x * scale)), pixelY: max(0, Int(location.y * scale)))
+    }
+
+    func leavePane() {
+        linkLookup?.cancel()
+        hoverLookup?.cancel()
+        underlines.forEach { $0.removeFromSuperview() }
+        underlines.removeAll()
+        anchor = nil
+        motion = PaneScroll()
     }
 
     func cancelScroll() {

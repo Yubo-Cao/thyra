@@ -458,3 +458,19 @@ private actor ViewportRecorder: TerminalSession {
         #expect(store.value.defaultPaneMode == .view)
     }
 #endif
+
+@Test func viewerThemeEncodesSRGBAndAllANSIIndices() throws {
+    let light = TerminalTheme.resolve("auto", dark: false).hostTheme
+    #expect(light.appearance == .light)
+    #expect(light.foreground == "#24292f")
+    #expect(light.background == "#ffffff")
+    #expect(light.cursor == "#2f6fe0")
+    #expect(light.palette?.count == 16)
+    #expect(light.palette?[4] == "#0969da")
+    let dark = TerminalTheme.resolve("auto", dark: true).hostTheme
+    #expect(dark.appearance == .dark)
+    #expect(dark.background == "#0e1014")
+    #expect(dark.palette?[6] == "#06989a")
+    #expect(dark.palette?[15] == "#eeeeec")
+    #expect(TerminalTheme.resolve("github-light", dark: true).hostTheme.appearance == .light)
+}

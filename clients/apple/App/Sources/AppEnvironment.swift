@@ -40,6 +40,7 @@ struct WindowArchive: Codable, Equatable {
 @MainActor @Observable
 final class OpenTerminal: Identifiable {
     let id: UUID
+    @ObservationIgnored var lastSelected = ContinuousClock.now
     let session: WindowSession
     var title: String
     var status: String?
@@ -52,6 +53,9 @@ final class OpenTerminal: Identifiable {
     let recorder: PaneRecorder
     var voiceAgent: String?
     var agent: String?
+    @ObservationIgnored var binding: PaneBinding?
+    @ObservationIgnored private var settle: Task<Void, Never>?
+    private(set) var awaitingControl = false
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
@@ -64,11 +68,15 @@ final class OpenTerminal: Identifiable {
         // The local shell has no connection handshake or ready status event.
         status = backend.descriptor.kind == .local ? nil : "Connecting"
         if let pane = backend as? ThyraSession {
+            binding = PaneBinding(session: session, onEvent: { [weak self] in self?.receive($0) },
+                                  requestRepaint: { Task { await pane.requestRepaint() } })
             Task { [weak self] in
                 await pane.setVoiceAgentHandler { [weak self] agent in self?.voiceAgent = agent }
                 await pane.setFrameSizeHandler { [weak self] size in
                     self?.remotePaneSize = size
-                    (self?.controller as? TerminalViewController)?.remotePaneSize = size
+                    if let controller = self?.controller as? TerminalViewController, controller.session === self?.session {
+                        controller.remotePaneSize = size
+                    }
                 }
                 await pane.setControlHandler { [weak self] controls in
                     guard let self else { return }
@@ -83,7 +91,7 @@ final class OpenTerminal: Identifiable {
     func present(_ visible: Bool, from host: UUID) {
         guard session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
         presenter = visible ? host : nil
-        applyPresentation()
+        applyPresentation(debounce: visible && paneMode == .control && !controlsPane)
     }
 
     func chooseMode(_ mode: ThyraSession.DisplayMode) {
@@ -100,12 +108,27 @@ final class OpenTerminal: Identifiable {
         Task { await pane.focus() }
     }
 
-    private func applyPresentation() {
+    private func applyPresentation(debounce: Bool = false) {
+        settle?.cancel()
+        awaitingControl = debounce
         let visible = presenter != nil
         if !visible || paneMode == .view { controlsPane = false }
         presentationRevision += 1
         let revision = presentationRevision
-        Task { [session, paneMode] in await session.present(visible, mode: paneMode, revision: revision) }
+        // Attach immediately as a viewer. Only the final selection should
+        // enter the server's display ordering or request terminal focus.
+        Task { [session, paneMode] in
+            await session.present(visible, mode: debounce ? .view : paneMode, revision: revision)
+        }
+        guard debounce else { return }
+        settle = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, presentationRevision == revision else { return }
+            presentationRevision += 1
+            let claim = presentationRevision
+            await session.present(true, mode: .control, revision: claim)
+            if presentationRevision == claim { awaitingControl = false }
+        }
     }
 
     func receive(_ event: SessionEvent) {
@@ -270,8 +293,20 @@ final class AppEnvironment {
     let credentials: Credentials
     let portPool: PortPool
     let fake: Bool
+    @ObservationIgnored var paneController: TerminalViewController?
+    @ObservationIgnored private var viewerTheme: ThyraRPC.HostTheme?
+
+    func updateTheme(_ theme: TerminalTheme) {
+        let report = theme.hostTheme
+        viewerTheme = report
+        if let pane = current?.session.backend as? ThyraSession {
+            Task { await pane.setViewerTheme(report) }
+        }
+    }
+
     var tabs: [OpenTerminal] = []
     var selected: UUID?
+    var overview = false
     var showTerminal = false
     var panel: Panel?
     var error: String?
@@ -340,24 +375,32 @@ final class AppEnvironment {
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    recorder: PaneRecorder(settings: settings))
-            if prepare, tab.session.backend is ThyraSession {
-                Task { await tab.session.prepareViewer() }
-            }
             tabs.append(tab)
-            select(tab.id)
+            select(tab.id, prepare: prepare)
             panel = nil
         } catch { self.error = error.localizedDescription }
     }
-    func select(_ id: UUID) {
-        guard tabs.contains(where: { $0.id == id }) else { return }
+    func select(_ id: UUID, prepare: Bool = false) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        if let pane = tab.session.backend as? ThyraSession {
+            Task { [viewerTheme] in
+                if let viewerTheme { await pane.setViewerTheme(viewerTheme) }
+                if prepare { await tab.session.prepareViewer() }
+            }
+        }
         if selected == id { current?.focusPane() }
+        else { Logger.log("tab.select", session: tab.session.id) }
+        tab.lastSelected = .now
         selected = id
         showTerminal = true
     }
     func take(_ id: UUID) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id }) else { return nil }
         let old = tabs.remove(at: i)
-        if selected == id { selected = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)].id }
+        if selected == id {
+            if tabs.isEmpty { selected = nil }
+            else { select(tabs[min(i, tabs.count - 1)].id) }
+        }
         if tabs.isEmpty { showTerminal = false }
         return old
     }
@@ -379,7 +422,14 @@ final class AppEnvironment {
         if let selected = archive.selected { select(selected) }
     }
     func perform(_ command: String) {
+        if command == "overview" { overview.toggle(); return }
+        overview = false
         switch command {
+        case "workspacePrevious", "workspaceNext":
+            if let next = WorkspaceDestination.neighbor(in: destinations, of: current?.session.descriptor,
+                                                        forward: command == "workspaceNext") {
+                enter(next)
+            }
         case "new": panel = .picker
         case "search": panel = .palette
         case "clear": (current?.controller as? TerminalViewController)?.clearTerminal()

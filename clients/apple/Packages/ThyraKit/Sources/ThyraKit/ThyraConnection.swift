@@ -53,6 +53,7 @@ public actor ThyraConnection {
         let frames: Bool
         let report: @Sendable (ThyraDiagnostic) -> Void
         var terminal: String?
+        var parkedGrid: (Context, TerminalSize)?
         let continuation: AsyncStream<Update>.Continuation
     }
     // Decode the envelope and hot frame variants in one JSON pass. Trial
@@ -141,6 +142,7 @@ public actor ThyraConnection {
     private var paneRead: Task<[ThyraRPC.Pane], any Error>?
     private var paneIndex: [String: ThyraRPC.Pane] = [:]
     private var generations: [String: Int] = [:]
+    private var reportedTheme: (scope: Context, theme: ThyraRPC.HostTheme)?
     var attachments: [String: SharedAttachment] = [:]
     var inputs: [String: InputLane] = [:]
 
@@ -227,7 +229,20 @@ public actor ThyraConnection {
     }
 
     func routeFrames(for id: UUID, to terminal: String) {
+        if subscribers[id]?.terminal != terminal { subscribers[id]?.parkedGrid = nil }
         subscribers[id]?.terminal = terminal
+    }
+
+    // A quiet stream may not replay a frame before focus completes. Only
+    // trust a grid from this same viewer, terminal and runtime until it does.
+    func rememberGrid(_ size: TerminalSize?, for id: UUID, in scope: Context) {
+        subscribers[id]?.parkedGrid = size.map { (scope, $0) }
+    }
+
+    func parkedGrid(for id: UUID, terminal: String, in scope: Context) -> TerminalSize? {
+        guard let subscriber = subscribers[id], subscriber.terminal == terminal,
+              let (previous, size) = subscriber.parkedGrid, previous == scope else { return nil }
+        return size
     }
 
     func unsubscribe(_ id: UUID) {
@@ -411,6 +426,27 @@ public actor ThyraConnection {
             throw Failure.unknownConnection
         }
         return Context(epoch: epoch, id: id, generation: generations[id])
+    }
+
+    // The bridge keys viewer colors by socket. Enqueue before attach so the
+    // first OSC query sees the right defaults. Never block a pane on support
+    // for this optional method (older bridges and restricted grants).
+    func reportTheme(_ theme: ThyraRPC.HostTheme, viewer: UUID, in scope: Context) {
+        guard (try? context()) == scope else { return }
+        if let previous = reportedTheme, previous.scope == scope,
+           previous.theme.appearance == theme.appearance, previous.theme.foreground == theme.foreground,
+           previous.theme.background == theme.background, previous.theme.cursor == theme.cursor,
+           previous.theme.palette == theme.palette { return }
+        do {
+            let reply = try begin(.terminalHostTheme, theme, in: scope)
+            reportedTheme = (scope, theme)
+            Task {
+                do {
+                    let result = try await reply.value(ThyraRPC.TerminalHostThemeResult.self)
+                    report(.init("session.theme", result.ok ? "applied" : "skipped"), to: viewer)
+                } catch { report(.init("session.theme", "unavailable", error: error), to: viewer) }
+            }
+        } catch { report(.init("session.theme", "failed", error: error), to: viewer) }
     }
 
     /// The workspace model and sessions share the same default runtime.

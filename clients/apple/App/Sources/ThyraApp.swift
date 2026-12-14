@@ -1,5 +1,6 @@
 import SwiftUI
 import TerminalKit
+import ThyraKit
 
 @main
 struct ThyraApp: App {
@@ -47,6 +48,7 @@ struct ThyraApp: App {
 
 struct TerminalWindow: View {
     static let transferType = "fun.yubo.thyra.move-terminal"
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var openWindow
@@ -87,6 +89,8 @@ struct TerminalWindow: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
+        .accessibilityHidden(model.overview)
+        .overlay { if model.overview { WorkspaceOverview(model: model) } }
         .tint(.terminalAccent)
         .modifier(UpdateCheckBanner(model: model))
         .focusedSceneValue(\.terminalWindow, model)
@@ -111,6 +115,9 @@ struct TerminalWindow: View {
                 }
             #endif
             restored = true
+        }
+        .onChange(of: TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark), initial: true) {
+            _, theme in model.updateTheme(theme)
         }
         .onChange(of: model.archive) {
             if restored { saved = try? JSONEncoder().encode(model.archive) }
@@ -155,6 +162,19 @@ struct IssuePresenter: ViewModifier {
         } message: {
             Text(model.error ?? model.settings.issue ?? "")
         }
+    }
+}
+
+extension TerminalTheme {
+    var hostTheme: ThyraRPC.HostTheme {
+        func hex(_ rgb: UInt32) -> String { String(format: "#%06x", rgb) }
+        return .init(appearance: isDark ? .dark : .light, foreground: hex(foreground), background: hex(background),
+                     cursor: hex(cursor), palette: ansi.map(hex))
+    }
+
+    var paper: Color {
+        Color(.sRGB, red: Double(background >> 16) / 255, green: Double((background >> 8) & 255) / 255,
+              blue: Double(background & 255) / 255)
     }
 }
 

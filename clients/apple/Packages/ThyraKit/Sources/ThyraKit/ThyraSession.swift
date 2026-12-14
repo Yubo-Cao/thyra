@@ -31,6 +31,15 @@ public actor ThyraSession: TerminalSession {
         voiceAgent = name
         Task { [agentHandler] in await agentHandler?(name) }
     }
+    private var viewerTheme: ThyraRPC.HostTheme?
+
+    public func setViewerTheme(_ theme: ThyraRPC.HostTheme) async {
+        viewerTheme = theme
+        if let context, presentation != .parked, !closed {
+            await connection.reportTheme(theme, viewer: id, in: context)
+        }
+    }
+
     private var size = TerminalSize.default
     private var assembler = TerminalStream()
     private var started = false
@@ -125,6 +134,7 @@ public actor ThyraSession: TerminalSession {
                     emit(record)
                 }
                 await connection.routeFrames(for: id, to: terminal)
+                if let viewerTheme { await connection.reportTheme(viewerTheme, viewer: id, in: next) }
                 let requested = size
                 try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: requested, context: next)
                 guard context == next, !closed else { throw CancellationError() }
@@ -407,6 +417,22 @@ public actor ThyraSession: TerminalSession {
         await connection.detach(viewer: id, terminal: terminal, context: context)
     }
 
+    /// The window reused its renderer for another pane. A delta against
+    /// this session's old grid can no longer establish its screen.
+    public func requestRepaint() {
+        if let data = assembler.repaint {
+            output.yield(.reset)
+            output.yield(.output(data))
+            output.yield(.scrollPosition(scrollPosition))
+            return
+        }
+        assembler = TerminalStream()
+        scrollPosition = nil
+        guard presentation == .active, attached, let context else { return }
+        resync?.cancel()
+        resync = retryFullFrame(connection, terminal: terminal, context: context)
+    }
+
     /// Authoritative grid, including blank rows and columns omitted from ANSI.
     public func setFrameSizeHandler(_ handler: (@MainActor @Sendable (TerminalSize) -> Void)?) async {
         frameSizeHandler = handler
@@ -437,7 +463,6 @@ public actor ThyraSession: TerminalSession {
     private func finish(reason: String?, cause: StaticString, error: (any Error)? = nil) async {
         guard !closed else { return }
         closed = true
-        report(.init("session.exited", cause, error: error))
         attached = false
         attaching?.cancel()
         retryTask?.cancel()
@@ -445,6 +470,7 @@ public actor ThyraSession: TerminalSession {
         if let context { await connection.detach(viewer: id, terminal: terminal, context: context) }
         listener?.cancel()
         await connection.unsubscribe(id)
+        report(.init("session.exited", cause, error: error))
         output.yield(.exited(code: nil, reason: reason))
         output.finish()
     }

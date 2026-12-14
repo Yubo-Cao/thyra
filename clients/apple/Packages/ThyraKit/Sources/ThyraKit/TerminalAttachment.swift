@@ -36,6 +36,8 @@ extension ThyraConnection {
         }
         let shared = SharedAttachment(viewer: viewer, attach: ready)
         shared.display.pane = pane
+        shared.display.lastSize = parkedGrid(for: viewer, terminal: terminal, in: context)
+        shared.display.provisionalGrid = shared.display.lastSize != nil
         attachments[terminal] = shared
         try await ready.value
     }
@@ -43,6 +45,7 @@ extension ThyraConnection {
     func detach(viewer: UUID, terminal: String, context: Context) async {
         guard (try? self.context()) == context, let shared = attachments[terminal],
               shared.viewers.remove(viewer) != nil else { return }
+        rememberGrid(shared.display.canResize ? shared.display.lastSize : nil, for: viewer, in: context)
         guard shared.viewers.isEmpty else {
             await withdraw(viewer, from: shared, terminal: terminal, scope: context)
             return

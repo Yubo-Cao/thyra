@@ -5,13 +5,36 @@ public struct TerminalTheme: Equatable, Sendable, Identifiable {
     public let background: UInt32
     public let ansi: [UInt32]
 
+    public let cursor: UInt32
+    public let selection: UInt32
+    public let selectionOpacity: Double
+
+    private init(id: String, foreground: UInt32, background: UInt32, cursor: UInt32? = nil,
+                 selectionOpacity: Double = 0.3, ansi: [UInt32]) {
+        self.id = id
+        self.foreground = foreground
+        self.background = background
+        self.cursor = cursor ?? foreground
+        self.selection = cursor ?? foreground
+        self.selectionOpacity = selectionOpacity
+        self.ansi = ansi
+    }
+
+    public var isDark: Bool {
+        let red = (background >> 16) & 255
+        let green = (background >> 8) & 255
+        let blue = background & 255
+        return red * 299 + green * 587 + blue * 114 < 128_000
+    }
+
+    // web/src/terminalThemes.ts and terminalEngine.ts (dark uses DEFAULT_ANSI).
     public static let builtIn: [Self] = [
-        Self(id: "dark", foreground: 0xe5e7eb, background: 0x15181d, ansi: [
-            0x272b32, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xabb2bf,
-            0x737b8c, 0xff8991, 0xb4dc96, 0xffda97, 0x8cc7ff, 0xe19af2, 0x83d6de, 0xf2f4f8]),
-        Self(id: "light", foreground: 0x24262a, background: 0xfafafa, ansi: [
-            0x24262a, 0xa93536, 0x377237, 0x896300, 0x2059a4, 0x853c9c, 0x006f72, 0xc3c6c9,
-            0x676f78, 0xc1393b, 0x48833d, 0x916900, 0x296cb9, 0x954ab0, 0x127e80, 0xffffff]),
+        Self(id: "dark", foreground: 0xd4d8df, background: 0x0e1014, cursor: 0x6ea0ff, ansi: [
+            0x2e3436, 0xcc0000, 0x4e9a06, 0xc4a000, 0x3465a4, 0x75507b, 0x06989a, 0xd3d7cf,
+            0x555753, 0xef2929, 0x8ae234, 0xfce94f, 0x729fcf, 0xad7fa8, 0x34e2e2, 0xeeeeec]),
+        Self(id: "light", foreground: 0x24292f, background: 0xffffff, cursor: 0x2f6fe0, selectionOpacity: 0.2, ansi: [
+            0x24292f, 0xcf222e, 0x116329, 0x7d4e00, 0x0969da, 0x8250df, 0x1b7c83, 0x6e7781,
+            0x57606a, 0xa40e26, 0x1a7f37, 0x9a6700, 0x0550ae, 0x6639ba, 0x0a6b74, 0x8c959f]),
         Self(id: "solarized", foreground: 0x93a1a1, background: 0x002b36, ansi: [
             0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5,
             0x002b36, 0xcb4b16, 0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3]),

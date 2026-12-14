@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import GameController
+import os
 import SessionKit
 import SwiftTerm
 import UIKit
@@ -15,6 +16,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public typealias PaneLink = (target: String, regions: [(row: Int, start: Int, end: Int)])
     public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
+    public var onFocusChange: (Bool) -> Void = { _ in }
     public var onTerminalTap: () -> Void = {}
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var remotePaneSize: TerminalSize? {
@@ -41,6 +43,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         }
     }
     public var toggleMicrophone: (() -> Void)?
+    /// Preserve the input context while a modal workspace picker covers the grid.
+    public var inputSuspended = false {
+        didSet { if inputSuspended && !oldValue { grid?.cancelRepeat() } }
+    }
+    public var onCancelSuspension: () -> Void = {}
     public var hapticBell = false
     public var accessoryLeadingButton: UIButton? {
         didSet { if oldValue !== accessoryLeadingButton { installAccessory() } }
@@ -53,6 +60,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private let badge = UIStackView()
     private let status = UILabel()
     private let reconnect = UIButton(type: .system)
+    private var paneBinding: PaneBinding?
     private var connection: SessionConnection?
     private var resizeTask: Task<Void, Never>?
     private var lastSize: TerminalSize?
@@ -185,13 +193,23 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     private func applyTheme() {
         guard let grid else { return }
         let theme = TerminalTheme.resolve(appearance.theme, dark: traitCollection.userInterfaceStyle == .dark)
+        let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
+        let interval = log.beginInterval("Apply palette", id: log.makeSignpostID())
+        defer { log.endInterval("Apply palette", interval) }
         grid.installColors(theme.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 255),
                                                             green8: UInt16(($0 >> 8) & 255), blue8: UInt16($0 & 255)) })
         grid.collapseBrightColorsToBase = false
         grid.nativeForegroundColor = UIColor(rgb: theme.foreground)
         grid.nativeBackgroundColor = UIColor(rgb: theme.background)
         view.backgroundColor = grid.nativeBackgroundColor
-        grid.keyboardAppearance = grid.nativeBackgroundColor.isDark ? .dark : .light
+        grid.caretColor = UIColor(rgb: theme.cursor)
+        grid.caretTextColor = grid.nativeBackgroundColor
+        grid.selectedTextBackgroundColor = UIColor(rgb: theme.selection).withAlphaComponent(theme.selectionOpacity)
+        grid.selectionHandleColor = grid.caretColor
+        grid.keyboardAppearance = theme.isDark ? .dark : .light
+        // Local and SSH applications can subscribe directly. Herdr answers
+        // OSC 10/11/4 and sends the scheme notification for remote panes.
+        grid.updateColorScheme(theme.isDark ? .dark : .light, notify: viewport == nil)
     }
 
     private func installAccessory() {
@@ -249,6 +267,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
         guard connection != nil else {
             lastSize = size
+            if let paneBinding {
+                paneBinding.writer.bind(grid.feedSender)
+                connection = paneBinding.connect(size: size)
+                return
+            }
             var fit: (@MainActor @Sendable (PaneExtent) -> Bool)?
             if let viewport {
                 fit = { [weak viewport] extent in
@@ -288,6 +311,45 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if appearance != value { appearance = value }
     }
 
+    /// Switch a server-rendered pane without moving the UITextInput out of
+    /// its window. SSH and local sessions keep their own VT history.
+    public func showPane(_ binding: PaneBinding) {
+        guard binding !== paneBinding else { return }
+        let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
+        let interval = log.beginInterval("Switch pane", id: log.makeSignpostID())
+        defer { log.endInterval("Switch pane", interval) }
+        binding.host?.leavePane()
+        leavePane()
+        paneBinding = binding
+        binding.host = self
+        session = binding.session
+        exited = false
+        badge.isHidden = true
+        viewIfLoaded?.setNeedsLayout()
+    }
+
+    private func leavePane() {
+        guard let paneBinding else { return }
+        cancelScroll()
+        gestures?.leavePane()
+        resizeTask?.cancel()
+        pendingSize = nil
+        lastSize = nil
+        grid?.cancelRepeat()
+        grid?.accessory?.resetModifiers()
+        if grid?.markedTextRange != nil { grid?.setMarkedText(nil, selectedRange: .init(location: 0, length: 0)) }
+        grid?.clearSelection()
+        paneBinding.writer.bind(nil)
+        paneBinding.host = nil
+        self.paneBinding = nil
+        connection = nil
+        grid?.feedSender.resetScreen()
+        viewport?.fit(PaneExtent())
+    }
+
+    public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
+    public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
+
     public func replaceSession(_ replacement: any TerminalSession) {
         guard session !== replacement else { return }
         let focused = grid?.isFirstResponder == true
@@ -305,6 +367,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     func detach() {
+        leavePane()
         cancelScroll()
         resizeTask?.cancel()
         pendingSize = nil
@@ -322,12 +385,18 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     }
 
     isolated deinit {
+        leavePane()
         resizeTask?.cancel()
         connection?.stop()
         _ = grid?.updateUiClosed()
     }
 
     func send(_ key: TerminalKey) {
+        if inputSuspended {
+            // Raw hardware presses and the accessory bar both arrive here.
+            if key.key == "Escape", key.modifiers.isEmpty { onCancelSuspension() }
+            return
+        }
         guard !exited, let grid else { return }
         cancelScroll()
         if session.prefersSemanticKeys { connection?.send(.key(key)); return }
@@ -352,6 +421,11 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     // The app's shortcuts continue through the surrounding responder chain.
     open override var keyCommands: [UIKeyCommand]? {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil else { return super.keyCommands }
+        if inputSuspended {
+            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelSuspension))
+            escape.wantsPriorityOverSystemBehavior = true
+            return [escape]
+        }
         var commands = super.keyCommands ?? []
         var bindings: [(String, String, String, UIKeyModifierFlags, TerminalKey.Modifiers)] = [
             ("\t", "Tab", "Tab", [], []), ("\t", "Tab", "Tab", .shift, .shift),
@@ -374,6 +448,8 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         }
         return commands
     }
+
+    @objc private func cancelSuspension() { onCancelSuspension() }
 
     @objc private func systemBinding(_ command: UIKeyCommand) {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }
@@ -471,7 +547,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public var pasteToPane: (@Sendable (String) async -> Void)?
 
     open func paste(_ text: String) {
-        guard !exited else { return }
+        guard !inputSuspended, !exited else { return }
         cancelScroll()
         if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
         else { grid?.pasteText(text) }
@@ -482,7 +558,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         if let url = TerminalLink.url(target) { onOpenURL(url) }
     }
 
-    private func receive(_ event: SessionEvent) {
+    func receive(_ event: SessionEvent) {
         switch event {
         case .title(let title): self.title = title
         case .status(let message):
@@ -530,7 +606,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
     public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { view.setNeedsLayout() }
     public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard !exited else { return }
+        guard !inputSuspended, !exited else { return }
         if data.first != 0x1b { cancelScroll() }
         connection?.send(.bytes(Data(data)))
     }
@@ -548,11 +624,6 @@ private extension UIColor {
     convenience init(rgb: UInt32) {
         self.init(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                   blue: CGFloat(rgb & 255) / 255, alpha: 1)
-    }
-    var isDark: Bool {
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        return red * 0.299 + green * 0.587 + blue * 0.114 < 0.5
     }
 }
 #endif

@@ -70,6 +70,8 @@ final class TerminalGridView: TerminalView {
         set { super.accessibilityValue = newValue }
     }
 
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+
     override var hasText: Bool { true }
 
     override func paste(_ sender: Any?) {
@@ -78,6 +80,10 @@ final class TerminalGridView: TerminalView {
     }
 
     override func insertText(_ text: String) {
+        if let host, host.inputSuspended {
+            if text == "\u{1b}" { host.onCancelSuspension() }
+            return
+        }
         let enter = text == "\n" || text == "\r" || text == "\r\n"
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
             accessory.emit(.init(key: enter ? "Enter" : text))
@@ -102,13 +108,17 @@ final class TerminalGridView: TerminalView {
     }
 
     override func becomeFirstResponder() -> Bool {
+        let previous = isFirstResponder
         let focused = super.becomeFirstResponder()
+        if !previous && focused { host?.onFocusChange(true) }
         compositionLink?.isEnabled = focused
         return focused
     }
 
     override func resignFirstResponder() -> Bool {
+        let previous = isFirstResponder
         let resigned = super.resignFirstResponder()
+        if previous && resigned { host?.onFocusChange(false) }
         if resigned {
             cancelRepeat()
             accessory?.resetModifiers()
@@ -136,6 +146,11 @@ final class TerminalGridView: TerminalView {
                 // The session contract puts modifiers on each stroke. SwiftTerm uses the
                 // modifier transitions themselves for Command-click and Shift-selection.
                 super.pressesBegan([press], with: event)
+                continue
+            }
+            if host.inputSuspended {
+                if host.isAppShortcut(physical) { next?.pressesBegan([press], with: event) }
+                else { host.send(physical) }
                 continue
             }
             if physical.modifiers == .control, physical.key.lowercased() == "m",
