@@ -221,7 +221,7 @@ struct ResilienceTransportTests {
             hello: true,
             bridge_protocol_version: 2,
             default_connection_id: "c",
-            capabilities: .init(compressed_envelope: true, terminal_binary_brotli: true)
+            capabilities: .init(terminal_binary_brotli: true, compressed_envelope: true)
         )
         let helloJSON = try JSONEncoder().encode(hello)
         let helloCompressed = try #require(BinaryTerminalCodec.compress(helloJSON, algorithm: COMPRESSION_BROTLI))
