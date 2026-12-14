@@ -1,4 +1,4 @@
-import { canUsePaneDirectory } from "../authz/authorize";
+import { workspaceFileAccess } from "../authz/authorize";
 import { FileConflict } from "../workspace/file-version";
 import { storePaneImage } from "../workspace/pane-image";
 import { dirname } from "node:path";
@@ -34,12 +34,11 @@ async function listAgents(ctx: ConnectionRpcContext) {
 }
 
 function fileInput(ctx: ConnectionRpcContext) {
-  return canUsePaneDirectory(
+  return workspaceFileAccess(
     ctx.services.authzDeps,
     ctx.principal,
     ctx.connectionId,
     ctx.params.workspace_id,
-    ctx.params.pane_id,
   );
 }
 
@@ -148,7 +147,7 @@ async function makeDirectory(ctx: ConnectionRpcContext) {
   const { id, params, sendReply, sendError } = ctx;
   const { createWorkspaceEntry } = ctx.connection.files;
   try {
-    const result = await createWorkspaceEntry(params ?? {});
+    const result = await createWorkspaceEntry(params ?? {}, fileInput(ctx));
     sendReply({ id, result }, "file-mkdir");
   } catch (e) {
     sendError("file-mkdir-error", e);
@@ -171,7 +170,7 @@ export function fileManagerRpcHandler(
     const { id, params, sendReply, sendError } = ctx;
     const { invalidateGitStatus } = ctx.connection.status;
     try {
-      const result = (await fileRpc(params ?? {})) as {
+      const result = (await fileRpc(params ?? {}, fileInput(ctx))) as {
         scope?: string;
         checkout_path: string;
       };

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { authorize } from "./authorize";
+import {
+  authorize,
+  canUsePaneDirectory,
+  workspaceFileAccess,
+} from "./authorize";
 import { authorizeHttp, HTTP_POLICY } from "./http-policy";
 import { DENIED_RPC_METHODS, RPC_POLICY } from "./policy";
 import {
@@ -334,6 +338,55 @@ const request = (
     },
     deps,
   );
+
+describe("pane directory access", () => {
+  test("requires workspace input eligibility and respects claims without revoking checkout edits", () => {
+    const pane = "w1:p1";
+    const held = testDeps({
+      claims: { [pane]: { participantId: "phone" } },
+      participants: { phone: PRINCIPALS.owner.key },
+    });
+    for (const role of [
+      "admin",
+      "owner",
+      "editor",
+      "viewer",
+      "guest",
+      "guest-pane",
+      "outsider",
+    ] as const) {
+      const principal = PRINCIPALS[role];
+      const write = ["admin", "owner", "editor"].includes(role);
+      expect(canUsePaneDirectory(testDeps(), principal, "c1", "w1", pane)).toBe(
+        write,
+      );
+      const access = workspaceFileAccess(held, principal, "c1", "w1");
+      expect(access.write).toBe(write);
+      expect(access.canUsePane(pane)).toBe(role === "owner");
+      expect(canUsePaneDirectory(held, principal, "c1", "", pane)).toBe(false);
+      expect(canUsePaneDirectory(held, principal, null, "w1", pane)).toBe(
+        false,
+      );
+    }
+  });
+  test("workspace file operations reject another workspace's pane", async () => {
+    for (const method of [
+      "file.list",
+      "file.read",
+      "file.write",
+      "file.resolve",
+      "file.stat",
+    ])
+      expect(
+        (
+          await request("editor", method, {
+            workspace_id: "w1",
+            pane_id: "w2:p1",
+          })
+        ).allowed,
+      ).toBe(false);
+  });
+});
 
 describe("authorize", () => {
   test("host-wide file scopes need an admin", async () => {

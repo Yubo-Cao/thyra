@@ -1,3 +1,4 @@
+import type { FileAccess } from "../authz/authorize";
 import { fileTargets } from "./file-targets";
 import { sourceLocation } from "../../../shared/sourceLocation";
 import { FILE_WRITE_MAX_BYTES } from "./file-constants";
@@ -168,35 +169,77 @@ export function createFileHandlers({
   async function fileSearch(
     params: Record<string, unknown>,
     method: string,
-    input: boolean,
+    input?: FileAccess,
   ) {
     const workspaceId = optionalString(params, "workspace_id") ?? "";
     if (!workspaceId) throw new Error(`${method} requires workspace_id`);
     const workspace = await getWorkspace(workspaceId);
     const paneId = optionalString(params, "pane_id");
+    const checkout = getCheckoutPath(workspace);
+    let filesystem = params.scope === "filesystem";
+    const host = sshHost();
+    const fallback = !checkout && !filesystem && !paneId;
     let directories: string[] = [];
-    if (paneId) {
+    let widen = false;
+    if (paneId || (fallback && input?.write)) {
       const result = (await filePanes()) as {
         panes?: {
           pane_id: string;
           workspace_id: string;
+          focused?: boolean;
           foreground_cwd?: string;
           cwd?: string;
         }[];
       };
-      const pane = result.panes?.find(
-        (p) => p.pane_id === paneId && p.workspace_id === workspaceId,
-      );
-      if (!pane) throw new Error("pane is not in workspace");
-      directories = [pane.foreground_cwd, pane.cwd].filter(
-        (v): v is string => !!v && posix.isAbsolute(v),
-      );
+      const panes =
+        result.panes?.filter((p) => p.workspace_id === workspaceId) ?? [];
+      const pane = paneId
+        ? panes.find((p) => p.pane_id === paneId)
+        : (panes.find((p) => p.focused) ?? panes[0]);
+      if (paneId && !pane) throw new Error("pane is not in workspace");
+      if (pane?.pane_id) {
+        widen = input?.canUsePane(pane.pane_id) ?? false;
+        // A viewer can resolve a printed path relative to a named pane,
+        // but only the checkout can authorize its canonical target.
+        if (paneId || widen)
+          directories = [pane.foreground_cwd, pane.cwd].filter(
+            (v): v is string => !!v && posix.isAbsolute(v),
+          );
+      }
     }
-    const checkout = getCheckoutPath(workspace);
-    const filesystem = params.scope === "filesystem";
-    const host = sshHost();
-    const checkoutPath =
-      checkout || (input && directories[0]) || (filesystem ? "/" : "");
+    const find = (paths: string[], create = false) =>
+      fileTargets({
+        paths,
+        create,
+        checkout,
+        directories,
+        filesystem,
+        host,
+        widen,
+        shQuote,
+        runProcessWithCodeTimeout,
+      });
+    if (fallback && directories.length) {
+      // Use one canonical root for browsing and mutations. Apply the same
+      // home/ancestor exclusions as explicit pane roots before selecting it.
+      const root = (await find(directories)).find(
+        (dir) => dir?.type === "directory",
+      );
+      directories = root ? [root.absolute_path] : [];
+    }
+    let checkoutPath = checkout || (filesystem ? "/" : widen && directories[0]);
+    // Only the admin's empty explorer may start in filesystem scope. A
+    // workspace read or mutation must never silently expand its authority.
+    if (
+      !checkoutPath &&
+      fallback &&
+      input?.admin &&
+      method === "file.list" &&
+      !params.path
+    ) {
+      filesystem = true;
+      checkoutPath = await hostHome(host);
+    }
     if (!checkoutPath) throw new Error("workspace has no directory path");
     return {
       workspace,
@@ -212,25 +255,14 @@ export function createFileHandlers({
           ? expandHomePath(path, await hostHome(host))
           : path;
       },
-      find: (paths: string[], create = false) =>
-        fileTargets({
-          paths,
-          create,
-          checkout,
-          directories,
-          filesystem,
-          host,
-          widen: input,
-          shQuote,
-          runProcessWithCodeTimeout,
-        }),
+      find,
     };
   }
 
   async function fileTarget(
     params: Record<string, unknown>,
     method: string,
-    input = false,
+    input?: FileAccess,
   ) {
     const search = await fileSearch(params, method, input);
     const path = await search.path(
@@ -246,12 +278,12 @@ export function createFileHandlers({
       ...metadata,
       workspace_id: search.workspaceId,
       path: search.paneId || search.filesystem ? target.absolute_path : path,
-      writable: input && metadata.writable,
+      writable: !!input?.write && metadata.writable,
     };
     return { ...search, root, info };
   }
 
-  async function statFile(params: Record<string, unknown>, input = false) {
+  async function statFile(params: Record<string, unknown>, input?: FileAccess) {
     return (await fileTarget(params, "file.stat", input)).info;
   }
 
@@ -265,21 +297,21 @@ export function createFileHandlers({
     params: Record<string, unknown>,
     method: string,
     pathKey: "path" | "directory",
+    input?: FileAccess,
   ) {
-    const workspaceId = optionalString(params, "workspace_id") ?? "";
-    if (!workspaceId) throw new Error(`${method} requires workspace_id`);
-    const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = getCheckoutPath(workspace);
-    if (!checkoutPath) throw new Error("workspace has no directory path");
+    const { workspaceId, checkoutPath, find } = await fileSearch(
+      { workspace_id: params.workspace_id, scope: params.scope },
+      method,
+      input,
+    );
     if (params.scope !== "filesystem") {
       const path = sanitizeExplorerPath(params[pathKey]);
       if (!path && pathKey === "path")
         throw new Error(`${method} requires path`);
       const parent = pathKey === "directory" ? path : posix.dirname(path);
-      await fileTarget(
-        { workspace_id: workspaceId, path: parent || "." },
-        method,
-      );
+      const [directory] = await find([parent || "."]);
+      if (directory?.type !== "directory")
+        throw new Error("file unavailable or outside the workspace");
       return { workspaceId, rootPath: checkoutPath, path, filesystem: false };
     }
     const absolute = await filesystemPath(params[pathKey], sshHost());
@@ -297,14 +329,18 @@ export function createFileHandlers({
    * host paths or `~`. `toHost` returns absolute host paths and `toScope`
    * maps them back to what the browser sent.
    */
-  async function fileScope(params: Record<string, unknown>, method: string) {
-    const workspaceId = optionalString(params, "workspace_id") ?? "";
-    if (!workspaceId) throw new Error(`${method} requires workspace_id`);
-    const workspace = await getWorkspace(workspaceId);
-    const checkoutPath = getCheckoutPath(workspace).replace(/(.)\/+$/, "$1");
-    if (!checkoutPath) throw new Error("workspace has no directory path");
-    const host = sshHost();
-    const filesystem = params.scope === "filesystem";
+  async function fileScope(
+    params: Record<string, unknown>,
+    method: string,
+    input?: FileAccess,
+  ) {
+    const search = await fileSearch(
+      { workspace_id: params.workspace_id, scope: params.scope },
+      method,
+      input,
+    );
+    const { workspaceId, host, filesystem } = search;
+    const checkoutPath = search.checkoutPath.replace(/(.)\/+$/, "$1");
     const home = filesystem ? (await hostHome(host)).replace(/\/+$/, "") : "";
     return {
       workspaceId,
@@ -324,7 +360,8 @@ export function createFileHandlers({
         const relative = sanitizeExplorerPath(value);
         if (!relative && !allowRoot) throw new Error(`${method} requires path`);
         if (!relative) return checkoutPath;
-        await fileTarget({ workspace_id: workspaceId, path: relative }, method);
+        if (!(await search.find([relative]))[0])
+          throw new Error("file unavailable or outside the workspace");
         return `${checkoutPath === "/" ? "" : checkoutPath}/${relative}`;
       },
       toScope(path: string) {
@@ -336,9 +373,14 @@ export function createFileHandlers({
     };
   }
 
-  async function thumbnailFile(params: Record<string, unknown>) {
+  async function thumbnailFile(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
     if (params.scope !== "filesystem") sanitizeExplorerPath(params.path);
-    const scope = await fileTarget(params, "file.thumbnail").catch(() => null);
+    const scope = await fileTarget(params, "file.thumbnail", input).catch(
+      () => null,
+    );
     if (!scope) return new Response(null, { status: 204 });
     const path = scope.info.absolute_path;
     const bytes = thumbnailKind(path)
@@ -388,8 +430,11 @@ export function createFileHandlers({
     return Array.from(new Set(paths));
   }
 
-  async function renameEntry(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.rename");
+  async function renameEntry(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.rename", input);
     const path = await scope.toHost(params.path);
     if (scope.protectedPaths.has(path)) {
       throw new Error("refusing to rename a root directory");
@@ -398,8 +443,11 @@ export function createFileHandlers({
     return scopeReply(scope, { path: scope.toScope(renamed) });
   }
 
-  async function transferEntries(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.transfer");
+  async function transferEntries(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.transfer", input);
     const mode =
       params.mode === "copy" || params.mode === "move"
         ? params.mode
@@ -425,8 +473,11 @@ export function createFileHandlers({
     });
   }
 
-  async function trashEntries(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.trash");
+  async function trashEntries(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.trash", input);
     const entries = await trash.trash(
       scope.host,
       await scopePaths(scope, params.paths),
@@ -446,8 +497,11 @@ export function createFileHandlers({
     });
   }
 
-  async function restoreEntries(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.restore");
+  async function restoreEntries(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.restore", input);
     const entries = trashed.take(params.tokens, {
       host: scope.host,
       workspaceId: scope.workspaceId,
@@ -461,8 +515,11 @@ export function createFileHandlers({
     return host ? `the SSH host ${host}` : "this computer";
   }
 
-  async function fileTools(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.tools");
+  async function fileTools(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.tools", input);
     const info = await probeTools(scope.host);
     const tools = info.tools;
     return scopeReply(scope, {
@@ -478,8 +535,11 @@ export function createFileHandlers({
     });
   }
 
-  async function extractArchive(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.extract");
+  async function extractArchive(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.extract", input);
     const archive = await scope.toHost(params.path);
     const format = archiveFormat(archive);
     if (!format) throw new Error("this file is not a supported archive");
@@ -507,8 +567,11 @@ export function createFileHandlers({
     return scopeReply(scope, { job_id: jobId });
   }
 
-  async function compressEntries(params: Record<string, unknown>) {
-    const scope = await fileScope(params, "file.compress");
+  async function compressEntries(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    const scope = await fileScope(params, "file.compress", input);
     const format: CompressFormat =
       params.format === "tar.gz" ? "tar.gz" : "zip";
     const paths = await scopePaths(scope, params.paths);
@@ -549,10 +612,15 @@ export function createFileHandlers({
     return scopeReply(scope, { job_id: jobId });
   }
 
-  async function archiveJob(params: Record<string, unknown>, cancel = false) {
+  async function archiveJob(
+    params: Record<string, unknown>,
+    cancel = false,
+    input?: FileAccess,
+  ) {
     const scope = await fileScope(
       params,
       cancel ? "file.job_cancel" : "file.job",
+      input,
     );
     if (cancel) {
       return scopeReply(
@@ -571,7 +639,10 @@ export function createFileHandlers({
     return `${root.replace(/\/+$/, "")}/${name}`;
   }
 
-  async function listFiles(params: Record<string, unknown>, input = false) {
+  async function listFiles(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
     const {
       workspace,
       workspaceId,
@@ -630,7 +701,7 @@ export function createFileHandlers({
     };
   }
 
-  async function readFile(params: Record<string, unknown>, input = false) {
+  async function readFile(params: Record<string, unknown>, input?: FileAccess) {
     const { workspace, checkoutPath, info, root, host, paneId, filesystem } =
       await fileTarget(params, "file.read", input);
     const preview = host
@@ -668,7 +739,10 @@ export function createFileHandlers({
     };
   }
 
-  async function resolveFiles(params: Record<string, unknown>, input = false) {
+  async function resolveFiles(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
     const search = await fileSearch(params, "file.resolve", input);
     const raw = Array.isArray(params.paths) ? params.paths : [];
     const candidates: FileResolution[] = [];
@@ -719,7 +793,7 @@ export function createFileHandlers({
     route: RawFileRoute,
     request: Request,
     directory?: string,
-    input = false,
+    input?: FileAccess,
   ) {
     const target = await fileTarget(
       {
@@ -746,7 +820,10 @@ export function createFileHandlers({
     });
   }
 
-  async function downloadFile(params: Record<string, unknown>, input = false) {
+  async function downloadFile(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
     const target = await fileTarget(params, "file.download", input).catch(
       (e) => {
         if (
@@ -830,14 +907,18 @@ export function createFileHandlers({
     return new Response(download.body, { headers });
   }
 
-  async function uploadFile(params: Record<string, unknown>, request: Request) {
+  async function uploadFile(
+    params: Record<string, unknown>,
+    request: Request,
+    input?: FileAccess,
+  ) {
     const filename = sanitizeUploadFilename(params.filename);
     const {
       workspaceId,
       rootPath,
       path: directory,
       filesystem,
-    } = await mutationTarget(params, "file.upload", "directory");
+    } = await mutationTarget(params, "file.upload", "directory", input);
     const bytes = await readBodyBytes(request, FILE_UPLOAD_MAX_BYTES).catch(
       (error) => {
         throw error instanceof RequestError && error.status === 413
@@ -871,11 +952,15 @@ export function createFileHandlers({
     };
   }
 
-  async function deleteFile(params: Record<string, unknown>) {
+  async function deleteFile(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
     const { workspaceId, rootPath, path, filesystem } = await mutationTarget(
       params,
       "file.delete",
       "path",
+      input,
     );
     const host = sshHost();
     if (
@@ -906,7 +991,10 @@ export function createFileHandlers({
     };
   }
 
-  async function createEntry(params: Record<string, unknown>) {
+  async function createEntry(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
     const kind: FileCreateResult["type"] =
       params.kind === "directory"
         ? "directory"
@@ -919,6 +1007,7 @@ export function createFileHandlers({
       params,
       "file.mkdir",
       "path",
+      input,
     );
     const host = sshHost();
     const created = host
@@ -943,8 +1032,11 @@ export function createFileHandlers({
     };
   }
 
-  async function writeFile(params: Record<string, unknown>, input = false) {
-    if (!input) throw new Error("file.write requires input rights");
+  async function writeFile(
+    params: Record<string, unknown>,
+    input?: FileAccess,
+  ) {
+    if (!input?.write) throw new Error("file.write requires editor rights");
     const { info, root, host, checkoutPath, filesystem } = await fileTarget(
       params,
       "file.write",
@@ -1103,10 +1195,16 @@ export function createFileHandlers({
       "file.tools": fileTools,
       "file.extract": extractArchive,
       "file.compress": compressEntries,
-      "file.job": (params: Record<string, unknown>) => archiveJob(params),
-      "file.job_cancel": (params: Record<string, unknown>) =>
-        archiveJob(params, true),
-    } as Record<string, (params: Record<string, unknown>) => Promise<unknown>>,
+      "file.job": (params: Record<string, unknown>, input?: FileAccess) =>
+        archiveJob(params, false, input),
+      "file.job_cancel": (
+        params: Record<string, unknown>,
+        input?: FileAccess,
+      ) => archiveJob(params, true, input),
+    } as Record<
+      string,
+      (params: Record<string, unknown>, input?: FileAccess) => Promise<unknown>
+    >,
 
     uploadWorkspaceFile: uploadFile,
     deleteWorkspaceFile: deleteFile,

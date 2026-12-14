@@ -436,3 +436,20 @@ export function canUsePaneDirectory(
     !claim || deps.principalOfParticipant(claim.participantId) === principal.key
   );
 }
+
+/** Evaluate claims against the actual pane, including a focused-pane fallback
+ * selected only after Herdr supplies the workspace and pane list. */
+export function workspaceFileAccess(
+  deps: AuthzDeps,
+  principal: Principal,
+  connection: string | null,
+  workspace: string,
+) {
+  return {
+    admin: isInstanceAdmin(principal),
+    write: canUsePaneDirectory(deps, principal, connection, workspace),
+    canUsePane: (pane: string) =>
+      canUsePaneDirectory(deps, principal, connection, workspace, pane),
+  };
+}
+export type FileAccess = ReturnType<typeof workspaceFileAccess>;

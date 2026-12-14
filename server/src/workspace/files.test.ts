@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { shQuote } from "../utils/process-utils";
 import { createFileHandlers, FILE_UPLOAD_MAX_BYTES } from "./files";
 
@@ -15,10 +15,11 @@ async function withTempDir<T>(fn: (dir: string) => Promise<T>) {
 }
 
 describe("workspace file handlers", () => {
-  test("requires the named input pane when workspace has no checkout path", async () => {
+  test("uses a permitted focused pane for non-git files, uploads and manager operations", async () => {
     await withTempDir(async (root) => {
       await mkdir(join(root, "src"));
       await writeFile(join(root, "README.md"), "hello");
+      let cwd = root;
       const calls: string[] = [];
       const handlers = createFileHandlers({
         herdr: {
@@ -34,7 +35,7 @@ describe("workspace file handlers", () => {
                     workspace_id: "w1",
                     pane_id: "w1:p1",
                     focused: true,
-                    foreground_cwd: root,
+                    foreground_cwd: cwd,
                   },
                 ],
               };
@@ -51,9 +52,15 @@ describe("workspace file handlers", () => {
         shQuote,
       });
 
+      const input = {
+        admin: false,
+        write: true,
+        canUsePane: (id: string) => id === "w1:p1",
+      };
+      const ws = { workspace_id: "w1" };
       const list = await handlers.listWorkspaceFiles(
-        { workspace_id: "w1", pane_id: "w1:p1" },
-        true,
+        { ...ws, preview: true },
+        input,
       );
       expect(list).toMatchObject({
         workspace_id: "w1",
@@ -65,6 +72,60 @@ describe("workspace file handlers", () => {
         "README.md",
       ]);
       expect(calls).toEqual(["workspace.get", "pane.list"]);
+      const file = { ...ws, path: "README.md" };
+      expect((await handlers.readWorkspaceFile(file, input)).text).toBe(
+        "hello",
+      );
+      expect(
+        (
+          await handlers.resolveWorkspaceFiles(
+            { ...ws, paths: [file.path] },
+            input,
+          )
+        ).files[0]?.absolute_path,
+      ).toBe(join(root, file.path));
+      await handlers.uploadWorkspaceFile(
+        { ...ws, directory: "src", filename: "added" },
+        new Request("http://localhost/", { method: "POST", body: "hello" }),
+        input,
+      );
+      await handlers.fileRpc["file.rename"]!(
+        { ...ws, path: "src/added", name: "moved" },
+        input,
+      );
+      expect(await readdir(join(root, "src"))).toEqual(["moved"]);
+      for (const access of [
+        undefined,
+        { admin: false, write: true, canUsePane: () => false },
+      ]) {
+        await expect(handlers.listWorkspaceFiles(ws, access)).rejects.toThrow(
+          "no directory",
+        );
+        await expect(
+          handlers.fileRpc["file.tools"]!(ws, access),
+        ).rejects.toThrow("no directory");
+      }
+      for (cwd of ["/", homedir(), join(homedir(), "..")]) {
+        await expect(handlers.listWorkspaceFiles(ws, input)).rejects.toThrow(
+          "no directory",
+        );
+      }
+      const admin = { ...input, admin: true };
+      expect(
+        (await handlers.listWorkspaceFiles({ ...ws, preview: true }, admin))
+          .scope,
+      ).toBe("filesystem");
+      await expect(handlers.readWorkspaceFile(file, admin)).rejects.toThrow(
+        "no directory",
+      );
+      expect(
+        (
+          await handlers.readWorkspaceFile(
+            { ...ws, scope: "filesystem", path: join(root, file.path) },
+            input,
+          )
+        ).text,
+      ).toBe("hello");
     });
   });
 

@@ -1,4 +1,4 @@
-import { canUsePaneDirectory } from "../authz/authorize";
+import { workspaceFileAccess } from "../authz/authorize";
 import type { Server } from "bun";
 import { isHtmlPath } from "../../../shared/filePreview";
 import { createPreviewGrants } from "./preview-grants";
@@ -418,12 +418,11 @@ export function createListenerFetch(deps: {
     if (redirect) return withSessionCookie(redirect, auth.setCookie);
     return withSessionCookie(
       await routeAuthenticated(req, server, {
-        fileInput: canUsePaneDirectory(
+        fileInput: workspaceFileAccess(
           authzDeps,
           principal,
           route.connectionId,
           route.raw?.workspaceId ?? url.searchParams.get("workspace_id") ?? "",
-          route.raw?.paneId ?? url.searchParams.get("pane_id"),
         ),
         previewDirectory: grant?.directory,
         url,
@@ -576,12 +575,11 @@ export function createListenerFetch(deps: {
     if (redirect) return withSessionCookie(redirect, auth.setCookie);
     return withSessionCookie(
       await routeAuthenticated(req, server, {
-        fileInput: canUsePaneDirectory(
+        fileInput: workspaceFileAccess(
           authzDeps,
           principal,
           route.connectionId,
           route.raw?.workspaceId ?? url.searchParams.get("workspace_id") ?? "",
-          route.raw?.paneId ?? url.searchParams.get("pane_id"),
         ),
         previewDirectory: grant?.directory,
         url,

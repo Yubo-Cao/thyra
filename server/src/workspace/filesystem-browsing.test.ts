@@ -389,6 +389,7 @@ test("pane-relative preview and write require a matching pane and editor role", 
         throw Error("no remote");
       },
     });
+    const input = { admin: false, write: true, canUsePane: () => true };
     const location = { workspace_id: "w1", pane_id: "p", path: "readme.md" };
     const path = join(refs, "readme.md");
     await symlink(path, join(workspace, "escape"));
@@ -415,7 +416,7 @@ test("pane-relative preview and write require a matching pane and editor role", 
             expected_etag: "",
             force: true,
           },
-          true,
+          input,
         ),
       ).rejects.toThrow();
     }
@@ -427,14 +428,14 @@ test("pane-relative preview and write require a matching pane and editor role", 
           content: "no",
           expected_etag: "",
         },
-        true,
+        input,
       ),
     ).rejects.toThrow();
     await expect(
-      files.readWorkspaceFile({ ...location, workspace_id: "w2" }, true),
+      files.readWorkspaceFile({ ...location, workspace_id: "w2" }, input),
     ).rejects.toThrow("pane");
     expect(
-      (await files.resolveWorkspaceFiles({ ...location, paths }, true))
+      (await files.resolveWorkspaceFiles({ ...location, paths }, input))
         .files[0],
     ).toMatchObject({
       absolute_path: path,
@@ -451,14 +452,14 @@ test("pane-relative preview and write require a matching pane and editor role", 
         })
       ).editable,
     ).toBe(false);
-    const preview = await files.readWorkspaceFile(location, true);
+    const preview = await files.readWorkspaceFile(location, input);
     expect(preview).toMatchObject({
       absolute_path: path,
       editable: true,
       text: "reference",
     });
     expect(preview.resource_revision).toBeNumber();
-    const stat = await files.statWorkspaceFile(location, true);
+    const stat = await files.statWorkspaceFile(location, input);
     expect(stat.etag).toBe(preview.etag);
     const route = {
       generation: "-",
@@ -473,10 +474,10 @@ test("pane-relative preview and write require a matching pane and editor role", 
     );
     expect((await files.rawWorkspaceFile(route, request)).status).toBe(404);
     for (const response of [
-      await files.rawWorkspaceFile(route, request, undefined, true),
+      await files.rawWorkspaceFile(route, request, undefined, input),
       await files.downloadWorkspaceFile(
         { ...location, path, resource_revision: preview.resource_revision },
-        true,
+        input,
       ),
     ]) {
       expect(response.headers.get("etag")).toBe('"' + stat.etag + '"');
@@ -484,8 +485,8 @@ test("pane-relative preview and write require a matching pane and editor role", 
     }
     const save = { ...location, content: "saved", expected_etag: stat.etag };
     const results = await Promise.allSettled([
-      files.writeWorkspaceFile(save, true),
-      files.writeWorkspaceFile(save, true),
+      files.writeWorkspaceFile(save, input),
+      files.writeWorkspaceFile(save, input),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const saved = results.find((r) => r.status === "fulfilled")!.value;
@@ -493,12 +494,12 @@ test("pane-relative preview and write require a matching pane and editor role", 
       current_etag: saved.etag,
     });
     expect(saved.etag).not.toBe(stat.etag);
-    await expect(files.writeWorkspaceFile(save, true)).rejects.toMatchObject({
+    await expect(files.writeWorkspaceFile(save, input)).rejects.toMatchObject({
       current_etag: saved.etag,
     });
     await files.writeWorkspaceFile(
       { ...save, force: true, content: "again" },
-      true,
+      input,
     );
     expect(await readFile(path, "utf8")).toBe("again");
   });

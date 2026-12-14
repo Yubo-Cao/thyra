@@ -1,3 +1,4 @@
+import type { FileAccess } from "../authz/authorize";
 import type { Server } from "bun";
 import { isHtmlPath } from "../../../shared/filePreview";
 import { avatarUrl } from "../accounts/avatars";
@@ -56,7 +57,7 @@ export type AuthenticatedRoute = {
   identityPeer: string | null | undefined;
   /** Public listener: no identity device cookie (it is not `__Host-`). */
   publicListener: boolean;
-  fileInput?: boolean;
+  fileInput?: FileAccess;
   previewDirectory?: string;
 };
 
@@ -81,7 +82,7 @@ export function createAuthenticatedRouter(
       url: URL,
       req: Request,
       previewDirectory?: string,
-      fileInput?: boolean,
+      fileInput?: FileAccess,
     ) => Promise<Response>;
   } & ReturnType<typeof createUpdateHandlers> &
     ReturnType<typeof createHerdrSetupHandlers>,
