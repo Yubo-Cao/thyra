@@ -70,8 +70,10 @@ const MAX_CURSOR_FOOTER_ROWS = 4;
 const CURSOR_MARKER = /^ {2}→(?:\s|$)/;
 const CURSOR_SLASH_OPTION = /^(?: {3}→\s+| {5})\//;
 // Key hints that only selection menus, forms and dialogs print.
+// Codex inline pickers can leave a second, empty input below the hint.
+const COMPACT_MENU = /\besc\s+·\s+(?:close|cancel|back)\b/i;
 const MENU_HINT =
-  /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter continue|to navigate\b)/i;
+  /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter (?:continue|select)|esc (?:back|close|cancel)|to navigate\b)/i;
 const NUMBERED_OPTION = /^\s*\d+\.\s/;
 // A numbered option under a menu's cursor (`❯ 1. Yes`, `› 2. Green`).
 const CURSOR_OPTION = /^\s*[❯›>▶►]\s*\d+\.\s/;
@@ -203,6 +205,12 @@ export function detectCodexPromptBox(
   while (marker >= 0 && rows[marker].startsWith("  ")) marker--;
   if (marker < 0 || !/^›(?:\s|$)/.test(rows[marker])) return null;
   if (NUMBERED_OPTION.test(rows[marker].slice(1))) return null;
+  if (
+    rows
+      .slice(Math.max(0, marker - 4), marker + 1)
+      .some((line) => COMPACT_MENU.test(line))
+  )
+    return null;
   // Cover the composer's blank padding rows, not the footer.
   const top = marker > 0 && isBlank(rows[marker - 1]) ? marker - 1 : marker;
   const bottom =
@@ -216,6 +224,12 @@ export function detectCursorPromptBox(
 ): PromptBoxRegion | null {
   let end = rows.length - 1;
   while (end >= 0 && isBlank(rows[end])) end--;
+  // A failed request leaves a wrapped error below the normal footer.
+  const error = rows.lastIndexOf("  Error: Server error", end);
+  if (error > 0 && end - error <= 5 && isBlank(rows[error - 1])) {
+    end = error - 1;
+    while (end >= 0 && isBlank(rows[end])) end--;
+  }
   if (end < 0) return null;
 
   // With no footer, this walk reaches the marker through any continuation rows.
@@ -286,7 +300,11 @@ export function screenShowsSelection(rows: readonly string[]): boolean {
   const recent: string[] = [];
   for (let row = rows.length - 1; row >= 0 && recent.length < MENU_ROWS; row--)
     if (!isBlank(rows[row])) recent.push(rows[row]);
-  if (footerLooksLikeMenu(recent)) return true;
+  if (
+    footerLooksLikeMenu(recent) ||
+    recent.some((line) => COMPACT_MENU.test(line))
+  )
+    return true;
   return (
     recent.some((row) => CURSOR_OPTION.test(row)) &&
     recent.filter((row) => NUMBERED_OPTION.test(row.replace(/^\s*[❯›>▶►]/, "")))

@@ -109,3 +109,29 @@ struct PromptBoxDetectorTests {
         #expect(PromptBoxDetector.extractRecentOutput(rows: [], aboveBox: nil).isEmpty)
     }
 }
+
+extension PromptBoxDetectorTests {
+    // Use the same sanitized captures as the web tests.
+    private func capture(_ name: String) throws -> [String] {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let path = directory.appending(path: "../../../../../../web/src/promptBoxFixtures/\(name)-82.txt")
+        return try String(contentsOf: path, encoding: .utf8).components(separatedBy: "\n")
+    }
+
+    @Test func mobileCaptures() throws {
+        for (name, index, left) in [("claude-retry", 2, 2), ("codex-inline", 9, 2), ("cursor-auto", 9, 4), ("cursor-error", 2, 4)] {
+            let rows = try capture(name)
+            let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: left,
+                                                           columns: 82, undimmed: { _ in [""] }))
+            #expect(box.inputTop == index && box.inputBottom == index && box.inputLeft == left)
+            #expect(box.isEmpty)
+            let recalled = PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: left, columns: 82,
+                                                    undimmed: { $0.map { rows[$0] } })
+            #expect(recalled?.isEmpty == false)
+        }
+        for name in ["codex-permissions-loading", "codex-presets", "cursor-commands"] {
+            let rows = try capture(name)
+            #expect(PromptBoxDetector.detect(rows: rows, cursorRow: 0, cursorCol: 0, columns: 82) == nil)
+        }
+    }
+}

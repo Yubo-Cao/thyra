@@ -1,0 +1,11 @@
+
+  Presets
+
+  No presets saved. Press n to create one.
+
+  n · new   s · from settings   e · edit   d · delete   esc · close
+
+
+› status
+
+  GPT-6.2-Astra default · /tmp/studio

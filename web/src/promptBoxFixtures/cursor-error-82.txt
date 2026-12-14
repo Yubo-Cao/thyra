@@ -1,0 +1,11 @@
+
+
+  → Plan, search, build anything
+
+
+  Auto
+  /tmp/studio
+
+  Error: Server error
+  The server failed 4 times. Please try again, or contact support if the issue
+  persists.

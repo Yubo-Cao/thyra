@@ -423,3 +423,33 @@ describe("editor frame", () => {
     expect(promptEditorFrame({ mode: "hidden" }, 24, 1)).toBeNull();
   });
 });
+
+// Rendered input and footer excerpts at 82 columns. Placeholder cells are
+// removed by undimmedLine after scanning the unmodified rows.
+describe("phone-width prompt captures", () => {
+  test.each([
+    ["claude", "claude-retry-82", 2],
+    ["codex", "codex-inline-82", 9],
+    ["cursor", "cursor-auto-82", 9],
+    ["cursor", "cursor-error-82", 2],
+  ] as const)("%s shows an input row", (agent, name, index) => {
+    const { rows, cols } = screen(name);
+    const scan = scanPromptBox(agent, rows, cols);
+    if (scan.state !== "box") throw new Error(name);
+    expect([scan.region.inputTop, scan.region.inputBottom]).toEqual([
+      index,
+      index,
+    ]);
+    rows[index] = rows[index].split(/[❯›→]/)[0];
+    expect(agentInputHasText(rows, scan.region)).toBe(false);
+  });
+
+  test.each([
+    ["codex", "codex-permissions-loading-82"],
+    ["codex", "codex-presets-82"],
+    ["cursor", "cursor-commands-82"],
+  ] as const)("%s gives the picker the keyboard", (agent, name) => {
+    const { rows, cols } = screen(name);
+    expect(scanPromptBox(agent, rows, cols)).toEqual({ state: "absent" });
+  });
+});
