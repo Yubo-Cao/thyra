@@ -7,7 +7,7 @@ import UIKit
 /// SwiftTerm owns UITextInput, terminal selection, mouse protocols and clipboard paste.
 @MainActor
 final class TerminalGridView: TerminalView {
-    weak var host: TerminalViewController?
+    weak var host: PaneTile?
     var accessory: AccessoryBar?
     private weak var repeatingPress: UIPress?
     private var repeatTask: Task<Void, Never>?
@@ -264,6 +264,7 @@ final class TerminalGridView: TerminalView {
 
     override func insertText(_ text: String) {
         if let undelivered = host?.undelivered, text != "\u{1b}" { undelivered(text); return }
+        if let host, host.exited, text != "\u{1b}" { host.undeliveredText(text); return }
         if let host, host.inputSuspended {
             if text == "\u{1b}" { host.onCancelSuspension() }
             return
@@ -290,11 +291,13 @@ final class TerminalGridView: TerminalView {
     }
 
     func focusFromTap() {
+        if let host, !host.active { host.activate(); return }
         host?.onTerminalTap()
         if !isFirstResponder { _ = becomeFirstResponder() }
     }
 
     override func becomeFirstResponder() -> Bool {
+        guard host?.active != false else { return false }
         let previous = isFirstResponder
         let focused = super.becomeFirstResponder()
         if !previous && focused { host?.onFocusChange(true) }

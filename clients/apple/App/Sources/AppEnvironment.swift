@@ -50,6 +50,9 @@ final class OpenTerminal: Identifiable {
     var lastSelected = ContinuousClock.now
     let session: WindowSession
     weak var owner: AppEnvironment?
+    weak var stage: TabStage?
+    var frameFollows: Bool?
+    @ObservationIgnored var presentationTask: Task<Void, Never>?
     var paneID: String?
     var terminalID: String?
     var workspaceID: String?
@@ -114,10 +117,12 @@ final class OpenTerminal: Identifiable {
             Task { [weak self] in
                 await pane.setIdentityHandler { [weak self] id, terminal, workspace in
                     guard let self, !gone else { return }
+                    let changed = self.paneID != id
                     self.paneID = id
                     terminalID = terminal
                     workspaceID = workspace
                     owner?.rememberWorkspace(self)
+                    if changed { self.stage?.identityChanged() }
                 }
                 await pane.setClosureHandler { [weak self] in self?.closed($0) }
                 await pane.setLinkQualityHandler { [weak self] quality in
@@ -139,16 +144,21 @@ final class OpenTerminal: Identifiable {
                 await pane.setControlHandler { [weak self] controls in
                     guard let self else { return }
                     controlsPane = controls && presenter != nil && self.paneMode == .control
+                    self.stage?.ownershipChanged(self)
                 }
             }
         }
     }
 
+    // Keep the session subscription for the lifetime of this tab, including
+    // after a split collapses. Split member loss routes through the stage first;
+    // single-pane and last-member closures fall through to the tab dissolve.
     func closed(_ fate: ThyraSession.Closure) {
         guard !gone, closure == nil else { return }
         closure = fate
         switch fate {
         case .paneClosed(let pane, let workspace):
+            if stage?.memberClosed(paneID: pane) == true { return }
             owner?.paneClosed(self, pane: pane, workspace: workspace ?? workspaceID, reason: "server")
         case .streamEnded:
             ended = true
@@ -202,7 +212,7 @@ final class OpenTerminal: Identifiable {
     // During a window transfer UIKit can dismantle the old host after
     // the new one has appeared. Only the current presenter can resign.
     func present(_ visible: Bool, from host: UUID) {
-        guard !visible || !ended, session.backend is ThyraSession, visible ? presenter != host : presenter == host else { return }
+        guard !visible || !ended, (session.backend is ThyraSession || stage != nil), visible ? presenter != host : presenter == host else { return }
         presenter = visible ? host : nil
         applyPresentation()
     }
@@ -213,11 +223,17 @@ final class OpenTerminal: Identifiable {
             return
         }
         paneMode = mode
+        if let stage {
+            for sibling in stage.members.values where sibling !== self {
+                sibling.paneMode = mode
+                sibling.applyPresentation()
+            }
+        }
         applyPresentation()
     }
 
     func focusPane(explicit: Bool = false) {
-        guard !ended, presenter != nil, paneMode == .control, !controlsPane, let pane = session.backend as? ThyraSession else { return }
+        guard !ended, presenter != nil, paneMode == .control, stage?.follows ?? !controlsPane, let pane else { return }
         Task { await pane.focus(explicit: explicit) }
     }
 
@@ -227,7 +243,7 @@ final class OpenTerminal: Identifiable {
         awaitingControl = visible && paneMode == .control && !controlsPane
         presentationRevision += 1
         let revision = presentationRevision
-        Task { [weak self, session, paneMode] in
+        presentationTask = Task { [weak self, session, paneMode] in
             await session.present(visible, mode: paneMode, revision: revision)
             if self?.presentationRevision == revision { self?.awaitingControl = false }
         }
@@ -464,6 +480,10 @@ final class AppEnvironment {
         driver.model = self
         return driver
     }()
+    #if DEBUG
+    var usesStageFixture = false
+    #endif
+    var stages: [TabStage.Key: TabStage] = [:]
     var tabs: [OpenTerminal] = []
     var selected: UUID?
     var layout = WindowLayout() {
@@ -559,6 +579,7 @@ final class AppEnvironment {
             guard let self, let model, self.workspaces[server.id] === model else { return }
             self.identifyRestoredTabs(in: tree, server: server.id)
             self.reconcilePanes(model)
+            self.reconcileStages(server: server)
             cache?.save(tree)
         }
         if let cache {
@@ -567,6 +588,7 @@ final class AppEnvironment {
                 model.restoreSnapshot(saved)
                 // A live tree may already have won the race with the cache.
                 self?.identifyRestoredTabs(in: model.workspaces, server: server.id)
+                self?.reconcileStages(server: server)
             }
             Task { [weak model] in await model?.connect() }
         }
@@ -599,6 +621,13 @@ final class AppEnvironment {
             let identity = descriptor.kind == .thyra
                 ? paneID ?? destinations.first { $0.contains(descriptor) }?.panes.first { $0.id == descriptor.target }?.paneID
                 : nil
+            if let identity, let server = descriptor.profileID,
+               let stage = stages.values.first(where: { $0.key.server == server && $0.members[identity] != nil }) {
+                if selected != stage.id || !showTerminal { select(stage.id) }
+                stage.activate(identity)
+                panel = nil
+                return
+            }
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
                                    paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    settings: settings, restored: !prepare, paneID: identity)
@@ -614,6 +643,10 @@ final class AppEnvironment {
     }
     func select(_ id: UUID, prepare: Bool = false) {
         guard let tab = tabs.first(where: { $0.id == id }), !tab.gone else { return }
+        if let server = settings.value.servers.first(where: { $0.id == tab.session.descriptor.profileID }) {
+            reconcileStages(server: server)
+            guard tabs.contains(where: { $0 === tab }), !tab.gone else { return }
+        }
         if let pane = tab.session.backend as? ThyraSession {
             Task { [viewerTheme] in
                 if let viewerTheme { await pane.setViewerTheme(viewerTheme) }
@@ -632,6 +665,7 @@ final class AppEnvironment {
     func take(_ id: UUID) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id && !$0.gone }) else { return nil }
         let old = tabs.remove(at: i)
+        old.stage?.finish(with: old, controlled: false)
         previews.forget(id)
         if selected == id {
             let next = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)]
@@ -675,6 +709,8 @@ final class AppEnvironment {
         }
         overview = false
         switch command {
+        case "paneLeft", "paneRight", "paneUp", "paneDown":
+            current?.stage?.move(command)
         case "workspacePrevious", "workspaceNext":
             if let next = WorkspaceDestination.neighbor(in: destinations, of: current.map(routingDescriptor),
                                                         forward: command == "workspaceNext") {
@@ -717,7 +753,8 @@ final class AppEnvironment {
     }
     func isShortcut(_ key: TerminalKey) -> Bool {
         AppCommand.all.contains { command in
-            Chord(settings.value.keybindings[command.id] ?? command.chord, prefix: settings.value.prefix)?.matches(key)
+            if command.id.hasPrefix("pane"), current?.stage == nil { return false }
+            return Chord(settings.value.keybindings[command.id] ?? command.chord, prefix: settings.value.prefix)?.matches(key)
                 == true
         }
     }
@@ -736,6 +773,9 @@ final class AppEnvironment {
         WindowDirectory.shared.refreshIdleTimer()
         credentials.cancelAll()
         for model in workspaces.values { model.disconnect() }
+        for stage in stages.values {
+            for member in stage.members.values where member !== stage.current { Task { await member.session.close() } }
+        }
         for tab in tabs { Task { await tab.session.close() } }
     }
 }

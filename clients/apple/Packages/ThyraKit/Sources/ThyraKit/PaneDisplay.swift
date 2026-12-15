@@ -17,6 +17,9 @@ extension ThyraConnection {
         var following: Bool?
         var foreignOwner = false
         var revision = 0
+        var takes = 0
+        var focuses = 0
+        var resizes = 0
         var announced: UUID?
         var lastSize: TerminalSize?
         var frameSize: TerminalSize?
@@ -84,6 +87,11 @@ extension ThyraConnection {
         }
     }
 
+    func displayActivity(_ viewer: UUID, terminal: String) -> (controls: Bool, takes: Int, focuses: Int, resizes: Int) {
+        let display = attachments[terminal]?.display
+        return (controlsGrid(viewer, terminal: terminal), display?.takes ?? 0, display?.focuses ?? 0, display?.resizes ?? 0)
+    }
+
     func controlsGrid(_ viewer: UUID, terminal: String) -> Bool {
         guard let display = attachments[terminal]?.display else { return false }
         return display.windows.last == viewer && display.canResize
@@ -104,7 +112,7 @@ extension ThyraConnection {
     }
 
     func present(viewer: UUID, terminal: String, pane: String?, size: TerminalSize,
-                 take: Bool = true, explicit: Bool = false, in scope: Context) async {
+                 take: Bool = true, explicit: Bool = false, stagePanes: Set<String> = [], in scope: Context) async {
         guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
         let display = shared.display
         display.followers.remove(viewer)
@@ -117,9 +125,9 @@ extension ThyraConnection {
         } else if !display.windows.contains(viewer) {
             display.windows.insert(viewer, at: 0)
         }
-        if !display.canResize && display.operation == nil && (take || !display.registered) {
+        if (!display.canResize || explicit && !stagePanes.isEmpty) && display.operation == nil && (take || !display.registered) {
             display.operation = Task {
-                await acquire(shared, terminal: terminal, scope: scope, take: take, explicit: explicit)
+                await acquire(shared, terminal: terminal, scope: scope, take: take, explicit: explicit, stagePanes: stagePanes)
                 display.operation = nil
             }
         }
@@ -136,7 +144,8 @@ extension ThyraConnection {
         await resizeDisplay(shared, terminal: terminal, scope: scope)
     }
 
-    private func acquire(_ shared: SharedAttachment, terminal: String, scope: Context, take: Bool, explicit: Bool) async {
+    private func acquire(_ shared: SharedAttachment, terminal: String, scope: Context, take: Bool, explicit: Bool,
+                         stagePanes: Set<String>) async {
         let display = shared.display
         func current() -> Bool {
             attachments[terminal] === shared && display.windows.last.map(shared.viewers.contains) == true
@@ -147,6 +156,17 @@ extension ThyraConnection {
                 // Only the explicit Control action may override a device pin.
                 let presence = try await updatePresence(pane, in: scope)
                 guard current() else { return }
+                // A sibling pin wins tab geometry over a newer automatic
+                // claim. Only a deliberate Take control on the lead may
+                // clear it. Claim the active pane last to make it the source.
+                if explicit {
+                    for owner in presence.snapshot.display_owners ?? []
+                        where owner.pinned && owner.pane_id != pane && stagePanes.contains(owner.pane_id) {
+                        let claim = ThyraRPC.TerminalDisplayParams(action: .take, pane_id: owner.pane_id)
+                        _ = try await call(.terminalDisplay, claim, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
+                        guard current(), display.windows.last == viewer else { return }
+                    }
+                }
                 let pinned = (presence.snapshot.display_owners ?? []).contains { $0.pane_id == pane && $0.pinned }
                 let revision = display.revision
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && (!pinned || explicit) ? .take : .join
@@ -157,6 +177,7 @@ extension ThyraConnection {
                 guard revision == display.revision else { return }
                 let owner = result.display_owners.first { $0.pane_id == pane }
                 display.tookDisplay = owner?.participant_id == participant
+                if action == .take && display.tookDisplay { display.takes += 1 }
                 display.foreignOwner = owner != nil && !display.tookDisplay
                 guard current() else { return }
                 guard display.tookDisplay else {
@@ -167,6 +188,7 @@ extension ThyraConnection {
             report(.init("display.focus", "acquire"), to: viewer)
             let focus = try await call(.terminalFocus, ThyraRPC.TerminalFocusParams(terminal_id: terminal),
                                        as: ThyraRPC.TerminalFocusResult.self, in: scope)
+            if focus.ok && focus.skipped != true { display.focuses += 1 }
             let permitted = display.tookDisplay || hello?.participant_id == nil || display.pane == nil
             display.canResize = current() && permitted && focus.ok && focus.skipped != true
             if current(), !display.canResize {
@@ -184,6 +206,7 @@ extension ThyraConnection {
         guard attachments[terminal] === shared, display.canResize, let viewer = display.windows.last,
               shared.viewers.contains(viewer), let size = display.sizes[viewer], size != display.lastSize else { return }
         display.lastSize = size
+        display.resizes += 1
         defer { announce(display, in: scope) }
         do {
             let reply = try await call(.terminalResize,

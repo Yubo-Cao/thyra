@@ -13,7 +13,11 @@ extension AppEnvironment {
     }
 
     func showPane(_ pane: ThyraWorkspaceModel.Pane, on server: ThyraServerProfile) {
-        if let existing = openSession(for: pane, on: server) {
+        if let stage = stage(for: pane, server: server.id) {
+            if selected != stage.id || !showTerminal { select(stage.id) }
+            stage.activate(pane.paneID)
+            panel = nil
+        } else if let existing = openSession(for: pane, on: server) {
             select(existing.id)
             panel = nil
         } else {

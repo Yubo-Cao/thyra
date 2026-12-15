@@ -41,7 +41,7 @@ import SessionKit
     let session: any TerminalSession
     let writer = PaneWriter()
     public var hasRepaint: Bool { writer.hasRepaint }
-    weak var host: TerminalViewController?
+    weak var host: PaneTile?
     private(set) var connection: SessionConnection?
     private let event: (SessionEvent) -> Void
     private let repaint: () -> Void
@@ -53,13 +53,13 @@ import SessionKit
         repaint = requestRepaint
     }
 
-    func connect(size: TerminalSize) -> SessionConnection {
+    func connect(size: TerminalSize, stageManaged: Bool = false) -> SessionConnection {
         if let connection {
-            connection.send(.resize(size))
+            if !stageManaged { connection.send(.resize(size)) }
             repaint()
             return connection
         }
-        let link = SessionConnection(session: session, size: size, engine: writer, fitPane: { [weak self] extent in
+        let link = SessionConnection(session: session, size: size, engine: writer, startSession: !stageManaged, fitPane: { [weak self] extent in
             guard let viewport = self?.host?.viewport else { return false }
             viewport.fit(extent)
             return viewport.remoteSize != nil

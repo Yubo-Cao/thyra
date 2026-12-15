@@ -63,7 +63,9 @@ private struct WindowAppearanceFixture: ViewModifier {
         if args.contains("--test-window-style") {
             content
                 .overlay(alignment: .bottomTrailing) {
-                    if !args.contains("--navigation-frames") {
+                    // Fixed-appearance captures must leave the bottom-trailing
+                    // mic reachable, including on devices with no home inset.
+                    if !args.contains("--navigation-frames") && !args.contains("--stage-test") {
                         Button { dark.toggle() } label: {
                             Color.clear.frame(width: 44, height: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("appearance.toggle")
@@ -176,7 +178,7 @@ struct TerminalWindow: View {
         }
         if let incoming { WindowDirectory.shared.move(incoming, into: model) }
         #if DEBUG
-            if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test") || ProcessInfo.processInfo.arguments.contains("--pane-exit-test"),
+            if model.fake, ProcessInfo.processInfo.arguments.contains(where: { $0 == "--navigation-test" || $0 == "--pane-exit-test" || $0 == "--stage-test" }),
                let server = model.settings.value.servers.first {
                 model.installSamples(on: server, arguments: ProcessInfo.processInfo.arguments)
             }
@@ -242,6 +244,10 @@ struct TerminalLayers: View {
 #if DEBUG
 extension AppEnvironment {
     func installSamples(on server: ThyraServerProfile, arguments: [String]) {
+        if let index = arguments.firstIndex(of: "--stage-test"), arguments.indices.contains(index + 1) {
+            installStage(on: server, style: arguments[index + 1])
+            return
+        }
         let titles = ["Atlas", "Borealis", "Cedar", "Delta", "Ember", "Fjord", "Grove", "Harbor", "Iris"]
         let count = arguments.contains("--empty") ? 0 : arguments.contains("--sole") ? 1 : arguments.contains("--dense") ? 9 : 3
         let samples = titles.prefix(count).enumerated().map { i, title in

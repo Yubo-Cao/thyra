@@ -7,13 +7,21 @@ import ThyraKit
 
 private final class MicrophoneControl: UIButton {
     weak var tab: OpenTerminal?
+    private weak var pressed: OpenTerminal?
+
+    func cancelPress() {
+        if let pressed { pressed.recorder.handle(.reset, tab: pressed) }
+        pressed = nil
+    }
 
     @objc func press(_ sender: UIButton, event: UIEvent?) {
-        if let tab { tab.recorder.handle(.down, tab: tab, touchTimestamp: event?.timestamp) }
+        pressed = tab
+        if let tab = pressed { tab.recorder.handle(.down, tab: tab, touchTimestamp: event?.timestamp) }
     }
 
     @objc func releasePress(_ sender: UIButton, event: UIEvent?) {
-        if let tab { tab.recorder.handle(.up, tab: tab, touchTimestamp: event?.timestamp) }
+        defer { pressed = nil }
+        if let tab = pressed { tab.recorder.handle(.up, tab: tab, touchTimestamp: event?.timestamp) }
     }
 
     @objc func chooseInput() {
@@ -52,6 +60,7 @@ struct VoiceToolbarButton: View {
 /// cancellation events, including a release outside the original button.
 struct VoiceButton: UIViewRepresentable {
     let tab: OpenTerminal
+    var floating = false
 
     func makeUIView(context: Context) -> UIButton { makeButton() }
     func updateUIView(_ button: UIButton, context: Context) { updateButton(button) }
@@ -74,7 +83,7 @@ struct VoiceButton: UIViewRepresentable {
         button.addTarget(button, action: #selector(MicrophoneControl.press(_:event:)), for: .touchDown)
         button.addTarget(button, action: #selector(MicrophoneControl.releasePress(_:event:)), for: [.touchUpInside, .touchUpOutside])
         button.addAction(UIAction { [weak button] _ in
-            if let tab = button?.tab { tab.recorder.handle(.reset, tab: tab) }
+            button?.cancelPress()
         }, for: .touchCancel)
         return button
     }
@@ -86,6 +95,11 @@ struct VoiceButton: UIViewRepresentable {
         button.setImage(UIImage(systemName: phase == .idle ? "mic" : "stop.circle.fill"), for: .normal)
         button.tintColor = phase == .idle ? .tintColor : .systemRed
         button.accessibilityValue = tab.recorder.label
+        if floating {
+            button.accessibilityLabel = "Dictate to " + tab.stageLabel
+            button.accessibilityIdentifier = "stage.microphone"
+            button.setPreferredSymbolConfiguration(.init(pointSize: 23, weight: .medium), forImageIn: .normal)
+        }
     }
 }
 
@@ -101,14 +115,16 @@ struct VoiceIndicator: View {
                 HStack(spacing: 9) {
                     if recorder.phase == .recording {
                         Image(systemName: "mic.fill").foregroundStyle(.red)
-                        ProgressView(value: recorder.level).tint(.red).frame(width: 42)
+                        ProgressView(value: recorder.level).tint(.red).frame(width: tab.stage == nil ? 42 : 24)
                             .accessibilityLabel("Microphone level")
                     } else { ProgressView().controlSize(.small) }
-                    Text(recorder.label).font(.callout.weight(.medium))
+                    Text(tab.stage != nil && recorder.phase == .recording ? "Dictating to " + tab.stageLabel : recorder.label)
+                        .font((tab.stage == nil ? Font.callout : .subheadline).weight(.medium)).lineLimit(1)
+                        .minimumScaleFactor(tab.stage == nil ? 1 : 0.82)
                     Button("Stop", systemImage: "stop.fill") {
                         recorder.handle(.stop, tab: tab)
                     }.labelStyle(.iconOnly).disabled(![.recording, .starting].contains(recorder.phase))
-                }.padding(.horizontal, 16).frame(minHeight: 44).background(.regularMaterial, in: Capsule())
+                }.padding(.horizontal, tab.stage == nil ? 16 : 10).frame(minHeight: 44).background(.regularMaterial, in: Capsule())
             }
             if let upload = recorder.pendingUploads.first {
                 uploadStatus(upload)
@@ -131,7 +147,11 @@ struct VoiceIndicator: View {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             tab.dictatingToPane = false
         }
-        .onDisappear { recorder.leaveSurface() }
+        .onDisappear {
+            // A stage replaces this indicator when activation changes.
+            // Its presenter owns cancellation for the whole tab.
+            if tab.stage == nil { recorder.leaveSurface() }
+        }
         .onChange(of: scene) { _, phase in recorder.sceneChanged(phase) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main)) { note in
@@ -243,6 +263,15 @@ final class PaneRecorder {
         self.microphone = microphone
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    // Only the input device and the cached result of route discovery are
+    // supplied by tests. Recording, focus and delivery use the real session.
+    convenience init(settings: SettingsStore, testSession: any MicrophoneSession, mode: ThyraVoice.Mode) {
+        self.init(settings: settings, microphone: VoiceCapture(testSession: testSession))
+        self.mode = mode
+    }
+    #endif
+
     func sceneChanged(_ scene: ScenePhase) {
         // A first-use permission alert makes the scene inactive during startup.
         if scene == .background || scene == .inactive && phase == .recording { cancel() }
@@ -304,6 +333,9 @@ final class PaneRecorder {
     }
 
     func warm(_ tab: OpenTerminal) async {
+        #if DEBUG
+        if tab.session.backend is FakeSession { return }
+        #endif
         await microphone.warm()
         guard !usesFastUpload(tab), let pane = tab.session.backend as? ThyraSession else { return }
         let agent = tab.voiceAgent
@@ -316,7 +348,29 @@ final class PaneRecorder {
     }
 
     func handle(_ event: VoiceHold.Event, tab: OpenTerminal, touchTimestamp: TimeInterval? = nil) {
-        guard let pane = tab.session.backend as? ThyraSession else { return }
+        guard !tab.ended else { return }
+        #if DEBUG
+        if let fake = tab.session.backend as? FakeSession {
+            // Drive the real hold/latch state machine without a microphone
+            // permission alert or a remote transcription provider in previews.
+            switch hold.handle(event, dictate: true, touchTimestamp: touchTimestamp) {
+            case .start:
+                hold.captureBegan()
+                _ = hold.handle(.ready, dictate: true)
+                level = 0.7
+            case .sendTail:
+                // Leave the dictated line at the target's cursor, like a
+                // pane-addressed paste without Return.
+                fake.input += (fake.input.isEmpty ? "" : " ") + tab.stageLabel + " received"
+                fake.repaint()
+                cancel()
+            case .cancel: cancel()
+            default: break
+            }
+            return
+        }
+        #endif
+        guard let pane = tab.pane else { return }
         if event == .up { trace?.mark("mic.up") }
         if event == .tailSent { endCapture(released: true) }
         switch hold.handle(event, dictate: mode == .dictate, touchTimestamp: touchTimestamp) {
@@ -348,8 +402,13 @@ final class PaneRecorder {
         let trace = MicTrace(session: pane.id)
         self.trace = trace
         trace.mark("mic.down")
+        Logger.events.continuation.yield(trace.target)
         trace.mark("mic.permission.check")
+        #if DEBUG && targetEnvironment(simulator)
+        let granted = microphone !== VoiceCapture.shared || AVAudioApplication.shared.recordPermission == .granted
+        #else
         let granted = AVAudioApplication.shared.recordPermission == .granted
+        #endif
         let choice = settings?.value.microphone ?? .automatic
         let capture = UUID()
         self.capture = capture

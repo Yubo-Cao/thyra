@@ -135,12 +135,13 @@ final class NavigationDriver: NSObject {
         ) {
             return SessionPreview(next, model: model)
         }
-        if let item = model.destination(for: model.current), let i = item.panes.firstIndex(where: { $0.id == current?.target }),
-           item.panes.indices.contains(i - direction) {
-            let pane = item.panes[i - direction]
+        if let item = model.destination(for: model.current),
+           let i = item.workspace.tabs.firstIndex(where: { $0.panes.contains { $0.id == current?.target } }),
+           item.workspace.tabs.indices.contains(i - direction) {
+            let tab = item.workspace.tabs[i - direction]
             var subset = item.workspace
-            subset.title = pane.title
-            subset.tabs = [.init(id: pane.id, title: pane.title, panes: [pane])]
+            subset.title = tab.title
+            subset.tabs = [tab]
             return SessionPreview(.init(server: item.server, workspace: subset), model: model)
         }
         let tabs = model.tabs.filter { !$0.ended }
@@ -644,7 +645,9 @@ final class NavigationDriver: NSObject {
                 do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
                 guard let self, let stage = overlay else { return }
                 let elapsed = start.duration(to: .now)
-                if model?.current?.binding?.hasRepaint != false || elapsed >= .seconds(1) { break }
+                let stage = model?.current?.stage
+                let ready = stage?.hasRepaint ?? model?.current?.binding?.hasRepaint ?? true
+                if ready || elapsed >= (stage == nil ? .seconds(1) : .milliseconds(300)) { break }
                 if elapsed > .milliseconds(250), spinner == nil {
                     let mark = UIActivityIndicatorView(style: .medium)
                     mark.center = CGPoint(x: stage.bounds.midX, y: stage.bounds.midY)

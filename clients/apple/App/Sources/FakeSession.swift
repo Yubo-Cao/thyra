@@ -45,7 +45,13 @@
             if composerTest { paint(size) }
             else if inspectorTest {
                 output.yield(.output(Data("Sources/App.swift:12:5  Guide.pdf\r\n".utf8)))
+            } else {
+                repaint()
             }
+        }
+        func repaint() {
+            output.yield(.reset)
+            output.yield(.output(Data((history.joined(separator: "\r\n") + "\r\n$ " + input).utf8)))
         }
 
         func resolveFile(_ path: String) async -> String? {

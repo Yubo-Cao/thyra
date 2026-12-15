@@ -1,844 +1,337 @@
 #if canImport(UIKit)
 import GameController
-import os
 import SessionKit
-import SwiftTerm
 import UIKit
 
+/// A window has one keyboard and one visible surface. Pane bindings own
+/// their ordered streams independently of the lifetime of these renderers.
 @MainActor
-open class TerminalViewController: UIViewController, TerminalViewDelegate {
-    open override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
-
-    public private(set) var session: any TerminalSession
-    public var appearance: TerminalAppearance { didSet { if oldValue != appearance { appearanceChanged() } } }
-    public var isAppShortcut: (TerminalKey) -> Bool = { _ in false }
-    public var onEvent: (SessionEvent) -> Void = { _ in }
-    /// Delivered to onEvent when the user taps Reconnect. Hosts supply a fresh session.
-    public static let reconnectRequested = SessionEvent.status("Reconnect requested")
-    public typealias PaneLink = (target: String, regions: [(row: Int, start: Int, end: Int)])
-    public var resolvePaneFile: ((String) async -> String?)?
-    public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
-    public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
-    public var onFocusChange: (Bool) -> Void = { _ in }
-    public var onPasteImage: (() -> Void)?
-    public var onTerminalTap: () -> Void = {}
-    public var onFontSizeChange: (Double) -> Void = { _ in }
-    public var predictiveEchoMode: PredictiveEchoMode = .automatic {
-        didSet { if oldValue != predictiveEchoMode { grid?.reconcilePrediction() } }
-    }
-    public var measuredLinkRTTMs: Int? = nil {
-        didSet { if oldValue != measuredLinkRTTMs { grid?.reconcilePrediction() } }
-    }
-    public var onScreenSummaryChange: ((TerminalScreenSummary) -> Void)? {
-        didSet {
-            if onScreenSummaryChange == nil { resetScreenSummary() }
-            else if oldValue == nil { scheduleScreenSummary() }
-        }
-    }
-    public var remotePaneSize: TerminalSize? {
-        didSet {
-            if oldValue != remotePaneSize {
-                grid?.cancelPredictions()
-                cancelScroll()
-            }
-            viewport?.remoteSize = remotePaneSize
-        }
-    }
-    /// Keep the first line reachable beneath floating pane controls.
-    public var paneOverlayHeight: CGFloat = 0 {
-        didSet { viewport?.overlayHeight = paneOverlayHeight }
-    }
-    public var isFollowingPane = true {
-        didSet { if oldValue != isFollowingPane { viewport?.apply(appearance, following: isFollowingPane) } }
-    }
-    // A permission sheet can temporarily hide the keyboard. Keep rendering
-    // the old pane until the recorder and keyboard have both settled.
-    public var holdPaneSize = false {
-        didSet {
-            guard holdPaneSize != oldValue else { return }
-            resizeTask?.cancel()
-            pendingSize = nil
-            if !holdPaneSize { viewIfLoaded?.setNeedsLayout() }
-        }
-    }
-    public var toggleMicrophone: (() -> Void)?
-    /// Preserve the input context while a modal workspace picker covers the grid.
-    private var covered = false
-    public var inputSuspended: Bool {
-        get { covered || transitioning }
-        set {
-            guard covered != newValue else { return }
-            covered = newValue
-            if covered { interruptInput() }
-            UIMenuSystem.main.setNeedsRebuild()
-        }
-    }
-
-    /// The gesture lock must take effect before the next SwiftUI update.
-    /// No menu rebuild for a temporary hold.
-    public var transitioning = false {
-        didSet { if transitioning && !oldValue { interruptInput() } }
-    }
-
-    private func interruptInput() {
-        grid?.cancelRepeat()
-        grid?.cancelPredictions()
-    }
-    public var onCancelSuspension: () -> Void = {}
-    public var hapticBell = false
-    public var accessoryLeadingButton: UIButton? {
-        didSet { if oldValue !== accessoryLeadingButton { installAccessory() } }
-    }
-    public var accessoryKeys = AccessoryKey.defaults { didSet { if oldValue != accessoryKeys { installAccessory() } } }
-
-    private var grid: TerminalGridView?
-    private(set) var viewport: PaneViewport?
-    private var gestures: TerminalGestures?
-    private let badge = UIStackView()
-    private let status = UILabel()
-    private let reconnect = UIButton(type: .system)
-    private var paneBinding: PaneBinding?
-    private var connection: SessionConnection?
-    private var resizeTask: Task<Void, Never>?
-    private var lastSize: TerminalSize?
-    private var pendingSize: TerminalSize?
-    private var keyboardSettles = ContinuousClock.now
-    private var phoneSizing = PaneKeyboardSizing()
-    private var keyboardTask: Task<Void, Never>?
-    private var exited = false
-    var undelivered: ((String) -> Void)?
-    public func resignKeyboard() { _ = grid?.resignFirstResponder() }
-
-    public func stopPaneInput(_ collect: @escaping (String) -> Void) {
-        undelivered = collect
-        exited = true
-        grid?.cancelRepeat()
-        grid?.cancelPredictions()
-        cancelScroll()
-        resizeTask?.cancel()
-        badge.isHidden = true
-    }
-    private var surfaceAppearance: TerminalAppearance?
-    private var lastBell: TimeInterval = -.infinity
-    private var summaryTask: Task<Void, Never>?
-    private var nextSummary = ContinuousClock.now
-    private var lastSummary: TerminalScreenSummary?
-    private var lastSurface = CGRect.zero
+open class TerminalViewController: UIViewController {
+    public typealias PaneLink = PaneTile.PaneLink
+    public static let reconnectRequested = PaneTile.reconnectRequested
+    public private(set) var activeTile: PaneTile
+    private var tiles = [String: PaneTile]()
+    private var frames = [String: CGRect]()
+    private let canvas = UIView()
+    private var reflow = false
 
     public init(session: any TerminalSession, appearance: TerminalAppearance = TerminalAppearance()) {
-        self.session = session
-        self.appearance = appearance
+        activeTile = PaneTile(session: session, appearance: appearance)
         super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) public required init?(coder: NSCoder) { fatalError() }
 
-    public func currentScreenSummary() -> TerminalScreenSummary {
-        guard let grid, let view = viewIfLoaded else {
-            return TerminalScreenSummary(rows: [], cursorRow: 0, cursorCol: 0, cursorVisible: false,
-                                         promptBox: nil, promptBoxFrame: nil)
-        }
-        return grid.screenSummary(in: view)
+    public static func cellSize(_ appearance: TerminalAppearance, scale: CGFloat) -> CGSize {
+        PaneViewport.cellSize(font: TerminalFontSet(appearance).normal, pixels: max(1, scale))
     }
 
-    // Coalesce damage, not snapshots. A continuous stream still publishes
-    // the latest frame every 100ms, including a final trailing update.
-    func scheduleScreenSummary() {
-        guard summaryTask == nil, onScreenSummaryChange != nil, grid != nil else { return }
-        let deadline = nextSummary
-        summaryTask = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard !Task.isCancelled, let self else { return }
-            summaryTask = nil
-            nextSummary = .now + .milliseconds(100)
-            let summary = currentScreenSummary()
-            guard summary != lastSummary || lastSurface != visibleSurface else { return }
-            lastSurface = visibleSurface
-            lastSummary = summary
-            onScreenSummaryChange?(summary)
-        }
-    }
-
-    private func resetScreenSummary() {
-        summaryTask?.cancel()
-        summaryTask = nil
-        lastSummary = nil
-        nextSummary = .now
-    }
-
+    open override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
+    open override var keyCommands: [UIKeyCommand]? { activeTile.keyCommands }
     open override func viewDidLoad() {
         super.viewDidLoad()
-        badge.translatesAutoresizingMaskIntoConstraints = false
-        badge.axis = .horizontal
-        badge.alignment = .center
-        badge.spacing = 8
-        badge.isLayoutMarginsRelativeArrangement = true
-        badge.directionalLayoutMargins = .init(top: 3, leading: 10, bottom: 3, trailing: 10)
-        badge.layer.cornerRadius = 10
-        badge.backgroundColor = .secondarySystemBackground
-        badge.isHidden = true
-        status.font = .preferredFont(forTextStyle: .footnote)
-        status.adjustsFontForContentSizeCategory = true
-        status.lineBreakMode = .byTruncatingTail
-        status.numberOfLines = 3
-        reconnect.setContentCompressionResistancePriority(.required, for: .horizontal)
-        status.accessibilityTraits.insert(.updatesFrequently)
-        reconnect.setTitle("Reconnect", for: .normal)
-        reconnect.addAction(UIAction { [weak self] _ in self?.onEvent(Self.reconnectRequested) }, for: .touchUpInside)
-        badge.addArrangedSubview(status)
-        badge.addArrangedSubview(reconnect)
-        view.addSubview(badge)
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            badge.topAnchor.constraint(equalTo: safe.topAnchor, constant: 6),
-            badge.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -6),
-            badge.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 6),
-        ])
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (host: TerminalViewController, _: UITraitCollection) in
-            host.applyTheme()
-        }
-        for name in [NSNotification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
-            NotificationCenter.default.addObserver(self, selector: #selector(refreshKeyboard), name: name, object: nil)
-        }
-        var notifications = [UIResponder.keyboardWillChangeFrameNotification]
-        if traitCollection.userInterfaceIdiom == .phone {
-            notifications += [UIResponder.keyboardWillShowNotification, UIResponder.keyboardWillHideNotification]
-        }
-        for name in notifications {
-            NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillMove(_:)), name: name, object: nil)
-        }
-        installGrid()
+        view.clipsToBounds = true
+        view.addSubview(canvas)
+        mount(activeTile)
     }
 
-    // SwiftUI's safe area and UIKit's keyboard guide can settle in different
-    // layout passes. Do not commit a transient grid between the two.
-    @objc private func keyboardWillMove(_ note: Notification) {
-        guard viewport != nil, viewIfLoaded?.window != nil,
-              let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double else { return }
-        if traitCollection.userInterfaceIdiom == .phone, let window = view.window,
-           let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-            let local = window.convert(frame, from: window.screen.coordinateSpace)
-            // Accessory-only presentations are shorter than a software keyboard.
-            let software: Bool?
-            if note.name == UIResponder.keyboardWillHideNotification { software = false }
-            else if note.name == UIResponder.keyboardWillShowNotification,
-                    window.bounds.intersection(local).height >= 120 { software = true }
-            else { software = nil }
-            phoneSizing.move(softwareVisible: software, hardware: hasHardwareKeyboard,
-                             duration: .seconds(duration))
-            scheduleKeyboardLayout()
-        } else { keyboardSettles = .now + .seconds(duration) }
-        resizeTask?.cancel()
-        pendingSize = nil
-        view.setNeedsLayout()
+    private func mount(_ tile: PaneTile) {
+        guard tile.parent !== self else { return }
+        addChild(tile)
+        tile.view.clipsToBounds = true
+        canvas.addSubview(tile.view)
+        tile.didMove(toParent: self)
     }
 
-    open override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-        super.viewWillTransition(to: size, with: coordinator)
-        guard viewport != nil, traitCollection.userInterfaceIdiom == .phone else { return }
-        resizeTask?.cancel()
-        pendingSize = nil
-        phoneSizing.rotate(duration: .seconds(coordinator.transitionDuration))
-        scheduleKeyboardLayout()
-    }
-
-    private func scheduleKeyboardLayout() {
-        keyboardTask?.cancel()
-        if let deadline = phoneSizing.deadline() {
-            keyboardTask = Task { [weak self] in
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                self?.viewIfLoaded?.setNeedsLayout()
-            }
-        }
-    }
-
-    private func installGrid() {
-        let fonts = TerminalFontSet(appearance)
-        let grid = TerminalGridView(frame: .zero, font: fonts.normal,
-                                    options: TerminalOptions(scrollback: boundedHistory))
-        fonts.apply(to: grid)
-        // Both renderers snap box, block and Powerline joins to the device grid.
-        grid.customBlockGlyphs = true
-        self.grid = grid
-        grid.host = self
-        grid.terminalDelegate = self
-        grid.configureInput()
-        grid.contentInsetAdjustmentBehavior = .never
-        if session.descriptor.kind == .thyra {
-            viewport = PaneViewport(grid: grid)
-            viewport?.remoteSize = remotePaneSize
-            viewport?.overlayHeight = paneOverlayHeight
-        }
-        gestures = TerminalGestures(grid: grid)
-        let surface: UIView = viewport ?? grid
-        surface.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(surface, at: 0)
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            surface.topAnchor.constraint(equalTo: safe.topAnchor), surface.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            surface.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-            surface.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
-        ])
-        // The layer-backed Metal renderer coalesces damage and renders off main.
-        // SwiftTerm retains its Core Graphics renderer when Metal is unavailable.
-        try? grid.setUseMetal(true)
-        installAccessory()
-        appearanceChanged()
-    }
-
-    // Herdr owns history and search for pane sessions. SwiftTerm only
-    // displays their current grid, including when the user scrolls remotely.
-    private var boundedHistory: Int {
-        session.descriptor.kind == .thyra ? 0 : min(100_000, max(0, appearance.scrollbackLines))
-    }
-
-    open func appearanceChanged() {
-        guard let grid else { return }
-        if let viewport { viewport.apply(appearance, following: isFollowingPane) }
-        else {
-            let fonts = TerminalFontSet(appearance)
-            if grid.font != fonts.normal { fonts.apply(to: grid) }
-        }
-        grid.optionAsMetaKey = appearance.optionIsMeta
-        grid.changeScrollback(viewport == nil ? boundedHistory : nil)
-        applyCursor()
-        applyTheme()
-        view.setNeedsLayout()
-    }
-
-    private func applyCursor() {
-        let blink = appearance.cursorBlinks
-        switch appearance.cursorStyle {
-        case .bar: grid?.setCursorStyle(blink ? .blinkBar : .steadyBar)
-        case .block: grid?.setCursorStyle(blink ? .blinkBlock : .steadyBlock)
-        case .underline: grid?.setCursorStyle(blink ? .blinkUnderline : .steadyUnderline)
-        }
-    }
-
-    private func applyTheme() {
-        guard let grid else { return }
-        let theme = TerminalTheme.resolve(appearance.theme, dark: traitCollection.userInterfaceStyle == .dark)
-        let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
-        let interval = log.beginInterval("Apply palette", id: log.makeSignpostID())
-        defer { log.endInterval("Apply palette", interval) }
-        grid.installColors(theme.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 255),
-                                                            green8: UInt16(($0 >> 8) & 255), blue8: UInt16($0 & 255)) })
-        grid.collapseBrightColorsToBase = false
-        grid.nativeForegroundColor = UIColor(rgb: theme.foreground)
-        grid.nativeBackgroundColor = UIColor(rgb: theme.background)
-        view.backgroundColor = grid.nativeBackgroundColor
-        grid.caretColor = UIColor(rgb: theme.cursor)
-        grid.caretTextColor = grid.nativeBackgroundColor
-        grid.selectedTextBackgroundColor = UIColor(rgb: theme.selection).withAlphaComponent(theme.selectionOpacity)
-        grid.selectionHandleColor = grid.caretColor
-        grid.keyboardAppearance = theme.isDark ? .dark : .light
-        // Local and SSH applications can subscribe directly. Herdr answers
-        // OSC 10/11/4 and sends the scheme notification for remote panes.
-        grid.updateColorScheme(theme.isDark ? .dark : .light, notify: viewport == nil)
-    }
-
-    private func installAccessory() {
-        guard let grid else { return }
-        let accessory = accessoryKeys.isEmpty ? nil : AccessoryBar(keys: accessoryKeys, leadingButton: accessoryLeadingButton)
-        accessory?.send = { [weak self] key in
-            guard let self else { return }
-            if key.modifiers == .control, key.key.lowercased() == "m", !isAppShortcut(key), let toggleMicrophone {
-                self.grid?.cancelPredictions()
-                toggleMicrophone()
+    private func remove(_ tile: PaneTile, collapse: Bool) {
+        if collapse, let snapshot = tile.view.snapshotView(afterScreenUpdates: false) {
+            let frame = tile.view.frame
+            snapshot.frame = frame
+            snapshot.isUserInteractionEnabled = false
+            canvas.addSubview(snapshot)
+            let horizontal = frame.width < canvas.bounds.width - 1
+            var end = frame
+            if horizontal {
+                if frame.midX < canvas.bounds.midX { end.origin.x = frame.maxX }
+                end.size.width = 0
             } else {
-                send(key)
+                if frame.midY < canvas.bounds.midY { end.origin.y = frame.maxY }
+                end.size.height = 0
             }
+            let reduced = UIAccessibility.isReduceMotionEnabled
+            UIView.animate(.spring(duration: reduced ? 0.16 : 0.38, bounce: 0.06)) {
+                if !reduced { snapshot.frame = end }
+                snapshot.alpha = 0
+            } completion: { snapshot.removeFromSuperview() }
         }
-        accessory?.dismiss = { [weak grid] in _ = grid?.resignFirstResponder() }
-        grid.accessory = accessory
-        grid.inputAssistantItem.leadingBarButtonGroups = []
-        grid.inputAssistantItem.trailingBarButtonGroups = []
-        refreshKeyboard()
+        tile.leavePane()
+        tile.willMove(toParent: nil)
+        tile.view.removeFromSuperview()
+        tile.removeFromParent()
     }
 
-    private var hasHardwareKeyboard: Bool {
+    public func closeQuietly(_ session: any TerminalSession) {
+        guard let tile = tiles.values.first(where: { $0.session === session }) else { return }
+        tile.closesQuietly = true
+        tile.receive(.exited(code: nil, reason: nil))
+    }
+
+    public func showPane(_ binding: PaneBinding) {
+        if !tiles.isEmpty {
+            // When a split becomes one pane, keep that exact grid (including
+            // selection and keyboard context) and expand from its old frame.
+            let survivor = tiles.values.first { $0.session === binding.session }
+            if let survivor, activeTile !== survivor {
+                let focused = activeTile.hasKeyboardFocus
+                activeTile.active = false
+                activeTile.transferAccessory(to: survivor)
+                activeTile = survivor
+                if focused { survivor.focusKeyboard() }
+            }
+            for tile in tiles.values where tile !== activeTile { remove(tile, collapse: survivor != nil) }
+            reflow = survivor != nil
+            tiles.removeAll()
+            frames.removeAll()
+            activeTile.staged = false
+            activeTile.viewport?.stageScale = nil
+            activeTile.header = nil
+            activeTile.closesQuietly = false
+            activeTile.activate = {}
+            activeTile.paneOverlayHeight = 0
+            canvas.backgroundColor = .clear
+            view.setNeedsLayout()
+        }
+        activeTile.showPane(binding)
+    }
+
+    /// Rects are in unit coordinates. Keep the same renderer for each stable
+    /// pane ID across activation, rotation, ratio updates and sibling exits.
+    public func showStage(active: String, frames: [String: CGRect], bindings: [String: PaneBinding],
+                          scale: CGFloat?, configure: (String, PaneTile) -> Void) {
+        guard let binding = bindings[active], frames[active] != nil else { return }
+        loadViewIfNeeded()
+        let previous = activeTile
+        let focused = previous.hasKeyboardFocus
+        if tiles.isEmpty { tiles[active] = previous }
+        if tiles[active] == nil { tiles[active] = PaneTile(session: binding.session, appearance: previous.appearance) }
+        guard let next = tiles[active] else { return }
+        activeTile = next
+        if activeTile !== previous { previous.active = false }
+        let lost = tiles.keys.filter { frames[$0] == nil }
+        reflow = reflow || !lost.isEmpty && !self.frames.isEmpty && frames.keys.contains { self.frames[$0] != nil }
+        self.frames = frames
+        canvas.backgroundColor = .separator
+        for (id, rect) in frames {
+            guard let source = bindings[id], !rect.isEmpty else { continue }
+            let tile = tiles[id] ?? PaneTile(session: source.session, appearance: previous.appearance)
+            tiles[id] = tile
+            tile.active = id == active
+            tile.staged = true
+            tile.showPane(source)
+            mount(tile)
+            tile.viewport?.stageScale = scale
+            tile.paneOverlayHeight = 30
+            configure(id, tile)
+        }
+        if activeTile !== previous {
+            previous.transferAccessory(to: activeTile)
+            if focused || hardwareKeyboard { activeTile.focusKeyboard() }
+        }
+        for id in lost {
+            if let tile = tiles.removeValue(forKey: id) { remove(tile, collapse: reflow) }
+        }
+        view.setNeedsLayout()
+    }
+
+    private var hardwareKeyboard: Bool {
         #if DEBUG && targetEnvironment(simulator)
-        // XCTest attaches a virtual keyboard even during software input.
         if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { return false }
         #endif
         return GCKeyboard.coalesced != nil
     }
 
-    @objc private func refreshKeyboard() {
-        guard let grid else { return }
-        grid.cancelRepeat()
-        let hardwarePad = traitCollection.userInterfaceIdiom == .pad && hasHardwareKeyboard
-        let next = hardwarePad ? nil : grid.accessory
-        guard grid.inputAccessoryView !== next else { return }
-        grid.inputAccessoryView = next
-        if grid.isFirstResponder { grid.reloadInputViews() }
-    }
-
     open override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        view.setNeedsLayout()
-        if hasHardwareKeyboard { _ = grid?.becomeFirstResponder() }
-    }
-
-    open override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        grid?.cancelPredictions()
-        cancelScroll()
+        if !tiles.isEmpty && hardwareKeyboard { focusKeyboard() }
     }
 
     open override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        viewport?.layoutIfNeeded()
-        guard let grid, grid.window != nil, grid.bounds.width > 0, grid.bounds.height > 0 else { return }
-        grid.layoutIfNeeded()
-        scheduleScreenSummary()
-        let dims = grid.terminalDimensions
-        guard dims.cols > 0, dims.rows > 0, !exited else { return }
-        let scale = grid.traitCollection.displayScale
-        // The remote canvas can be hundreds of columns wider than this
-        // window. Only the local bounds and the user's font drive resize.
-        var size = viewport?.localSize ?? TerminalSize(
-            columns: dims.cols, rows: dims.rows,
-            pixelWidth: Int((grid.bounds.width * scale).rounded()),
-            pixelHeight: Int((grid.bounds.height * scale).rounded()))
-        if viewport != nil, traitCollection.userInterfaceIdiom == .phone {
-            guard let settled = phoneSizing.grid(size, hardware: hasHardwareKeyboard) else { return }
-            size = settled
-        }
-        guard connection != nil else {
-            lastSize = size
-            if let paneBinding {
-                paneBinding.writer.bind(grid.feedSender)
-                connection = paneBinding.connect(size: size)
-                return
-            }
-            var fit: (@MainActor @Sendable (PaneExtent) -> Bool)?
-            if let viewport {
-                fit = { [weak viewport] extent in
-                    viewport?.fit(extent)
-                    return viewport?.remoteSize != nil
+        guard !tiles.isEmpty else {
+            canvas.frame = view.bounds
+            if reflow && !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(.spring(duration: 0.4, bounce: 0.06)) {
+                    self.activeTile.view.frame = self.canvas.bounds
+                    self.activeTile.view.layoutIfNeeded()
                 }
-            }
-            connection = SessionConnection(session: session, size: size, engine: grid.feedSender, fitPane: fit) { [weak self, weak grid] event in
-                guard let self, let grid, self.grid === grid else { return }
-                self.receive(event)
-            }
+            } else { activeTile.view.frame = canvas.bounds }
+            reflow = false
             return
         }
-        guard viewport == nil || !holdPaneSize else { return }
-        func matches(_ previous: TerminalSize?) -> Bool {
-            if viewport == nil { return size == previous }
-            return size.columns == previous?.columns && size.rows == previous?.rows
+        let bounds = view.safeAreaLayoutGuide.layoutFrame
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let layout = {
+            self.canvas.frame = bounds
+            for (id, tile) in self.tiles {
+                guard let rect = self.frames[id] else { continue }
+                let x = (rect.minX * bounds.width).rounded(), y = (rect.minY * bounds.height).rounded()
+                let right = (rect.maxX * bounds.width).rounded() - (rect.maxX < 0.99999 ? 1 : 0)
+                let bottom = (rect.maxY * bounds.height).rounded() - (rect.maxY < 0.99999 ? 1 : 0)
+                tile.view.frame = CGRect(x: x, y: y, width: max(1, right - x), height: max(1, bottom - y))
+                tile.view.layoutIfNeeded()
+            }
+            let cursor = bounds.minY + self.activeTile.view.frame.minY + self.activeTile.cursorBottom
+            let keyboard = self.view.keyboardLayoutGuide.layoutFrame
+            // A hidden keyboard guide can still cover the home indicator
+            // after rotation, even in a host with zero local safe insets.
+            let inset = self.view.window?.safeAreaInsets.bottom ?? self.view.safeAreaInsets.bottom
+            if keyboard.height > max(36, inset + 1) && keyboard.minY < bounds.maxY {
+                self.canvas.frame.origin.y -= max(0, cursor - keyboard.minY + 4)
+            }
         }
-        guard !matches(pendingSize) else { return }
-        resizeTask?.cancel()
-        pendingSize = nil
-        guard !matches(lastSize) else { return }
-        pendingSize = size
-        let deadline = max(.now, keyboardSettles) + .milliseconds(viewport == nil ? 70 : 90)
-        resizeTask = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-            guard !Task.isCancelled, let self, !exited, grid === self.grid else { return }
-            pendingSize = nil
-            lastSize = size
-            grid.cancelPredictions()
-            connection?.send(.resize(size))
-        }
+        if reflow && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(.spring(duration: 0.4, bounce: 0.06), changes: layout)
+        } else { layout() }
+        reflow = false
     }
 
-    func applySurfaceAppearance(_ value: TerminalAppearance) {
-        guard surfaceAppearance != value else { return }
-        surfaceAppearance = value
-        if appearance != value { appearance = value }
-    }
-
-    /// Switch a server-rendered pane without moving the UITextInput out of
-    /// its window. SSH and local sessions keep their own VT history.
-    public func showPane(_ binding: PaneBinding) {
-        guard binding !== paneBinding else { return }
-        let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
-        let interval = log.beginInterval("Switch pane", id: log.makeSignpostID())
-        defer { log.endInterval("Switch pane", interval) }
-        binding.host?.leavePane()
-        leavePane()
-        paneBinding = binding
-        binding.host = self
-        session = binding.session
-        undelivered = nil
-        exited = false
-        badge.isHidden = true
-        viewIfLoaded?.setNeedsLayout()
-    }
-
-    private func leavePane() {
-        grid?.cancelPredictions()
-        resetScreenSummary()
-        guard let paneBinding else { return }
-        cancelScroll()
-        gestures?.leavePane()
-        resizeTask?.cancel()
-        pendingSize = nil
-        lastSize = nil
-        grid?.cancelRepeat()
-        grid?.accessory?.resetModifiers()
-        if grid?.markedTextRange != nil { grid?.setMarkedText(nil, selectedRange: .init(location: 0, length: 0)) }
-        grid?.clearSelection()
-        paneBinding.writer.bind(nil)
-        paneBinding.host = nil
-        self.paneBinding = nil
-        connection = nil
-        grid?.feedSender.resetScreen()
-        viewport?.fit(PaneExtent())
-    }
-
-    public var keyboardAccessory: UIView? { grid?.accessory }
-    public var inputAccessoryHeight: CGFloat { grid?.inputAccessoryView?.bounds.height ?? 0 }
-    public var terminalFont: UIFont? {
-        guard let grid else { return nil }
-        let scale = grid.convert(CGRect(x: 0, y: 0, width: 1, height: 1), to: view).height
-        return grid.font.withSize(grid.font.pointSize * scale)
-    }
-    public var promptBackground: UIColor? { grid?.inputBackground ?? view.backgroundColor }
-    public var terminalForeground: UIColor? {
-        // A TUI may paint a dark prompt even on a light terminal.
-        guard let paper = grid?.inputBackground else { return grid?.nativeForegroundColor }
-        var white: CGFloat = 0
-        guard paper.getWhite(&white, alpha: nil) else { return grid?.nativeForegroundColor }
-        return white < 0.5 ? .white : .black
-    }
-    public var visibleSurface: CGRect {
-        guard let surface = (viewport as UIView?) ?? grid else { return .zero }
-        return surface.convert(surface.bounds, to: view)
-    }
-    public func forwardKey(_ key: TerminalKey) { send(key) }
-    public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
-    public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
-
-    var canPredictInput: Bool {
-        !inputSuspended && !exited && connection != nil && predictiveEchoMode.enabled(rttMs: measuredLinkRTTMs)
-    }
-
-    public func replaceSession(_ replacement: any TerminalSession) {
-        guard session !== replacement else { return }
-        let focused = grid?.isFirstResponder == true
-        detach()
-        remotePaneSize = nil
-        session = replacement
-        surfaceAppearance = nil
-        if isViewLoaded {
-            badge.isHidden = true
-            exited = false
-            installGrid()
-            if focused { _ = grid?.becomeFirstResponder() }
-            view.setNeedsLayout()
-        }
-    }
-
+    public var session: any TerminalSession { activeTile.session }
+    public var keyboardAccessory: UIView? { activeTile.keyboardAccessory }
+    public var inputAccessoryHeight: CGFloat { activeTile.inputAccessoryHeight }
+    public var terminalFont: UIFont? { activeTile.terminalFont }
+    public var promptBackground: UIColor? { activeTile.promptBackground }
+    public var terminalForeground: UIColor? { activeTile.terminalForeground }
+    public var visibleSurface: CGRect { activeTile.visibleSurface }
+    public func forwardKey(_ key: TerminalKey) { activeTile.forwardKey(key) }
+    public func cancelScroll() { activeTile.cancelScroll() }
+    public func resignKeyboard() { activeTile.resignKeyboard() }
+    public func stopPaneInput(_ collect: @escaping (String) -> Void) { activeTile.stopPaneInput(collect) }
+    public var hasKeyboardFocus: Bool { activeTile.hasKeyboardFocus }
+    public func focusKeyboard() { activeTile.focusKeyboard() }
+    public func showFind() { activeTile.showFind() }
+    public func clearTerminal() { activeTile.clearTerminal() }
+    public func currentScreenSummary() -> TerminalScreenSummary { activeTile.currentScreenSummary() }
+    public func replaceSession(_ session: any TerminalSession) { activeTile.replaceSession(session) }
+    func applySurfaceAppearance(_ appearance: TerminalAppearance) { activeTile.applySurfaceAppearance(appearance) }
     func detach() {
-        leavePane()
-        cancelScroll()
-        resizeTask?.cancel()
-        pendingSize = nil
-        lastSize = nil
-        connection?.stop()
-        connection = nil
-        grid?.cancelRepeat()
-        grid?.terminalDelegate = nil
-        _ = grid?.updateUiClosed()
-        grid?.removeFromSuperview()
-        viewport?.removeFromSuperview()
-        viewport = nil
-        gestures = nil
-        grid = nil
+        if tiles.isEmpty { activeTile.detach() }
+        else { for tile in tiles.values { tile.detach() } }
     }
+    open func paste(_ text: String) { activeTile.paste(text) }
+    open func copySelection() -> String? { activeTile.copySelection() }
 
-    isolated deinit {
-        keyboardTask?.cancel()
-        leavePane()
-        summaryTask?.cancel()
-        resizeTask?.cancel()
-        connection?.stop()
-        _ = grid?.updateUiClosed()
+    public var appearance: TerminalAppearance {
+        get { activeTile.appearance }
+        set { activeTile.appearance = newValue }
     }
-
-    func send(_ key: TerminalKey) {
-        if let undelivered, key.modifiers.isSubset(of: [.shift]), key.key.count == 1 {
-            undelivered(key.key)
-            return
-        }
-        if inputSuspended {
-            // Raw hardware presses and the accessory bar both arrive here.
-            if (key.key == "Escape" && key.modifiers.isEmpty) || (key.key == "." && key.modifiers == .command) {
-                onCancelSuspension()
-            }
-            return
-        }
-        guard !exited, let grid else { return }
-        cancelScroll()
-        grid.predict(key)
-        if session.prefersSemanticKeys { connection?.send(.key(key)); return }
-        let mode = grid.terminalInputStateSnapshot()
-        let string = KeyEncoder.xterm(key, applicationCursor: mode?.applicationCursor ?? false,
-                                     applicationKeypad: mode?.applicationKeypad ?? false)
-        // Register input with SwiftTerm too, so typing from history follows the live cursor.
-        if !string.isEmpty { grid.send(data: Array(string.utf8)[...]) }
+    public var isAppShortcut: (TerminalKey) -> Bool {
+        get { activeTile.isAppShortcut }
+        set { activeTile.isAppShortcut = newValue }
     }
-
-    func scrollHistory(_ lines: Int, target: TerminalScrollTarget = .history) {
-        grid?.cancelPredictions()
-        if !exited { connection?.scroll(lines, target: target) }
+    public var onEvent: (SessionEvent) -> Void {
+        get { activeTile.onEvent }
+        set { activeTile.onEvent = newValue }
     }
-
-    public func cancelScroll() {
-        gestures?.cancelScroll()
-        connection?.cancelScroll()
+    public var resolvePaneFile: ((String) async -> String?)? {
+        get { activeTile.resolvePaneFile }
+        set { activeTile.resolvePaneFile = newValue }
     }
-
-    // UIKit resolves editing and focus commands before delivering raw presses.
-    // Claim its conflicting defaults only while the terminal owns the keyboard.
-    // The app's shortcuts continue through the surrounding responder chain.
-    open override var keyCommands: [UIKeyCommand]? {
-        guard let grid, grid.isFirstResponder, grid.markedTextRange == nil else { return super.keyCommands }
-        if inputSuspended {
-            let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(cancelSuspension))
-            escape.wantsPriorityOverSystemBehavior = true
-            let cancel = UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(cancelSuspension))
-            cancel.wantsPriorityOverSystemBehavior = true
-            return [escape, cancel]
-        }
-        var commands = super.keyCommands ?? []
-        var bindings: [(String, String, String, UIKeyModifierFlags, TerminalKey.Modifiers)] = [
-            ("\t", "Tab", "Tab", [], []), ("\t", "Tab", "Tab", .shift, .shift),
-            (" ", " ", "Space", .control, .control),
-        ]
-        if toggleMicrophone != nil { bindings.append(("m", "m", "KeyM", .control, .control)) }
-        for ch in "acvxzbiu." {
-            let name = String(ch)
-            bindings.append((name, name, "Key" + name.uppercased(), .command, .command))
-        }
-        for (input, name, code, flags, mods) in bindings {
-            let key = TerminalKey(key: name, code: code, modifiers: mods)
-            let clipboard = mods == .command && (name == "v" || name == "c" && grid.hasActiveSelection)
-            if !clipboard && isAppShortcut(key) { continue }
-            let cmd = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(systemBinding(_:)))
-            cmd.wantsPriorityOverSystemBehavior = true
-            cmd.allowsAutomaticLocalization = false
-            cmd.allowsAutomaticMirroring = false
-            commands.append(cmd)
-        }
-        return commands
+    public var resolvePaneLink: ((Int, Int) async -> PaneLink?)? {
+        get { activeTile.resolvePaneLink }
+        set { activeTile.resolvePaneLink = newValue }
     }
-
-    @objc private func cancelSuspension() { onCancelSuspension() }
-
-    @objc private func systemBinding(_ command: UIKeyCommand) {
-        guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }
-        grid.cancelPredictions()
-        if input == "m", command.modifierFlags == .control { toggleMicrophone?(); return }
-        if command.modifierFlags == .command {
-            if input == "v" { grid.paste(nil); return }
-            if input == "a" { grid.selectAll(nil); return }
-            if input == "." { send(.init(key: "Escape", code: "Escape")); return }
-            if input == "c", grid.hasActiveSelection { grid.copy(nil); return }
-            send(.init(key: input, code: "Key" + input.uppercased(), modifiers: .command))
-        } else if input == "\t" {
-            send(.init(key: "Tab", code: "Tab", modifiers: command.modifierFlags.contains(.shift) ? .shift : []))
-        } else {
-            send(.init(key: " ", code: "Space", modifiers: .control))
+    public var onOpenURL: (URL) -> Void {
+        get { activeTile.onOpenURL }
+        set { activeTile.onOpenURL = newValue }
+    }
+    public var onFocusChange: (Bool) -> Void {
+        get { activeTile.onFocusChange }
+        set { activeTile.onFocusChange = newValue }
+    }
+    public var onPasteImage: (() -> Void)? {
+        get { activeTile.onPasteImage }
+        set { activeTile.onPasteImage = newValue }
+    }
+    public var onTerminalTap: () -> Void {
+        get { activeTile.onTerminalTap }
+        set { activeTile.onTerminalTap = newValue }
+    }
+    public var onFontSizeChange: (Double) -> Void {
+        get { activeTile.onFontSizeChange }
+        set { activeTile.onFontSizeChange = newValue }
+    }
+    public var predictiveEchoMode: PredictiveEchoMode {
+        get { activeTile.predictiveEchoMode }
+        set { activeTile.predictiveEchoMode = newValue }
+    }
+    public var measuredLinkRTTMs: Int? {
+        get { activeTile.measuredLinkRTTMs }
+        set { activeTile.measuredLinkRTTMs = newValue }
+    }
+    public var onScreenSummaryChange: ((TerminalScreenSummary) -> Void)? {
+        get { activeTile.onScreenSummaryChange }
+        set { activeTile.onScreenSummaryChange = newValue }
+    }
+    public var remotePaneSize: TerminalSize? {
+        get { activeTile.remotePaneSize }
+        set { activeTile.remotePaneSize = newValue }
+    }
+    public var paneOverlayHeight: CGFloat {
+        get { activeTile.paneOverlayHeight }
+        set { activeTile.paneOverlayHeight = newValue }
+    }
+    public var isFollowingPane: Bool {
+        get { activeTile.isFollowingPane }
+        set { activeTile.isFollowingPane = newValue }
+    }
+    public var holdPaneSize: Bool {
+        get { activeTile.holdPaneSize }
+        set { activeTile.holdPaneSize = newValue }
+    }
+    public var toggleMicrophone: (() -> Void)? {
+        get { activeTile.toggleMicrophone }
+        set { activeTile.toggleMicrophone = newValue }
+    }
+    public var inputSuspended: Bool {
+        get { activeTile.inputSuspended }
+        set {
+            activeTile.inputSuspended = newValue
+            for tile in tiles.values { tile.inputSuspended = newValue }
         }
     }
-
-    open override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        grid?.released(presses)
-        super.pressesEnded(presses, with: event)
-    }
-
-    open override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        grid?.released(presses)
-        super.pressesCancelled(presses, with: event)
-    }
-
-    public func clearTerminal() {
-        guard let grid else { return }
-        grid.cancelPredictions()
-        grid.clearSelection()
-        grid.clearScrollback()
-        // Ask the line editor to redraw its prompt. Never inject a shell
-        // command or reset the remote terminal's modes.
-        if grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off {
-            send(.init(key: "l", code: "KeyL", modifiers: .control))
+    public var transitioning: Bool {
+        get { activeTile.transitioning }
+        set {
+            activeTile.transitioning = newValue
+            for tile in tiles.values { tile.transitioning = newValue }
         }
     }
-
-    private var findBar: UIStackView?
-    private let query = UITextField()
-    private let result = UILabel()
-
-    public func showFind() {
-        guard findBar == nil else { query.becomeFirstResponder(); return }
-        query.placeholder = "Find in Scrollback"
-        query.borderStyle = .roundedRect
-        query.autocorrectionType = .no
-        query.autocapitalizationType = .none
-        query.returnKeyType = .search
-        query.clearButtonMode = .whileEditing
-        query.removeTarget(self, action: nil, for: .allEvents)
-        query.addTarget(self, action: #selector(findNextMatch), for: .editingDidEndOnExit)
-        result.font = .preferredFont(forTextStyle: .caption2)
-        result.text = nil
-        result.setContentCompressionResistancePriority(.required, for: .horizontal)
-        func button(_ label: String, _ symbol: String, _ action: @escaping @MainActor () -> Void) -> UIButton {
-            let button = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: symbol)) { _ in action() })
-            button.accessibilityLabel = label
-            button.widthAnchor.constraint(equalToConstant: 38).isActive = true
-            return button
-        }
-        let bar = UIStackView(arrangedSubviews: [query, result,
-            button("Previous", "chevron.up") { [weak self] in self?.find(previous: true) },
-            button("Next", "chevron.down") { [weak self] in self?.findNextMatch() },
-            button("Done", "xmark") { [weak self] in
-                guard let self else { return }
-                findBar?.removeFromSuperview()
-                findBar = nil
-                grid?.clearSearch()
-                _ = grid?.becomeFirstResponder()
-            }])
-        findBar = bar
-        bar.backgroundColor = .secondarySystemBackground
-        bar.isLayoutMarginsRelativeArrangement = true
-        bar.directionalLayoutMargins = .init(top: 5, leading: 8, bottom: 5, trailing: 4)
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(bar)
-        NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-        ])
-        query.becomeFirstResponder()
+    public var onCancelSuspension: () -> Void {
+        get { activeTile.onCancelSuspension }
+        set { activeTile.onCancelSuspension = newValue }
     }
-
-    @objc private func findNextMatch() { find(previous: false) }
-
-    private func find(previous: Bool) {
-        guard let grid, let text = query.text, !text.isEmpty else { return }
-        let matched = previous ? grid.findPrevious(text) : grid.findNext(text)
-        let summary = grid.searchMatchSummary(text)
-        result.text = matched ? "\(summary.index)/\(summary.total)" : "No match"
+    public var hapticBell: Bool {
+        get { activeTile.hapticBell }
+        set { activeTile.hapticBell = newValue }
     }
-
-    public var pasteToPane: (@Sendable (String) async -> Void)?
-
-    open func paste(_ text: String) {
-        if let undelivered { undelivered(text); return }
-        guard !inputSuspended, !exited else { return }
-        grid?.cancelPredictions()
-        cancelScroll()
-        if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
-        else { grid?.pasteText(text) }
+    public var accessoryLeadingButton: UIButton? {
+        get { activeTile.accessoryLeadingButton }
+        set { activeTile.accessoryLeadingButton = newValue }
     }
-    open func copySelection() -> String? { grid?.getSelection() }
-
-    func openLink(_ target: String) {
-        if let url = TerminalLink.url(target) { onOpenURL(url) }
+    public var accessoryKeys: [AccessoryKey] {
+        get { activeTile.accessoryKeys }
+        set { activeTile.accessoryKeys = newValue }
     }
-
-    private func showBadge(_ visible: Bool) {
-        guard visible == badge.isHidden || badge.alpha != (visible ? 1 : 0) else { return }
-        let small = UIAccessibility.isReduceMotionEnabled ? CGAffineTransform.identity
-            : CGAffineTransform(scaleX: 0.9, y: 0.9)
-        if badge.isHidden {
-            badge.alpha = 0
-            badge.transform = small
-            badge.isHidden = false
-        }
-        UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.95,
-                       initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
-            self.badge.alpha = visible ? 1 : 0
-            self.badge.transform = visible ? .identity : small
-        } completion: { finished in
-            if finished && !visible { self.badge.isHidden = true }
-        }
+    public var pasteToPane: (@Sendable (String) async -> Void)? {
+        get { activeTile.pasteToPane }
+        set { activeTile.pasteToPane = newValue }
     }
-
-    func receive(_ event: SessionEvent) {
-        switch event {
-        case .title(let title): self.title = title
-        case .status(let message):
-            if !exited {
-                status.text = message?.hasPrefix("Reconnecting.") == true ? "Reconnecting" : message
-                reconnect.isHidden = true
-                showBadge(message?.isEmpty == false)
-            }
-        case .bell: flash()
-        case .exited(let code, let reason):
-            guard !exited else { return }
-            cancelScroll()
-            exited = true
-            grid?.cancelRepeat()
-            grid?.cancelPredictions()
-            grid?.programStatusProcessExited()
-            grid?.resetMousePointerShapes()
-            let exit = SessionExit(kind: session.descriptor.kind, code: code, reason: reason)
-            exit.log()
-            // The app knows whether silent retries were exhausted, including
-            // for parked sessions that had no controller when the stream ended.
-            if session.descriptor.kind == .thyra {
-                badge.isHidden = true
-                break
-            }
-            status.text = "[exited] " + exit.message
-            showBadge(true)
-            reconnect.isHidden = false
-            UIAccessibility.post(notification: .announcement, argument: status.text)
-        case .reset:
-            grid?.clearSelection()
-            applyCursor()
-        case .scrollPosition(let position): gestures?.receive(position)
-        case .output, .agentState: break
-        }
-        onEvent(event)
+    public var closesQuietly: Bool {
+        get { activeTile.closesQuietly }
+        set { activeTile.closesQuietly = newValue }
     }
-
-    private func flash() {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastBell >= 0.1, let grid else { return }
-        lastBell = now
-        if hapticBell { UIImpactFeedbackGenerator(style: .soft, view: grid).impactOccurred(intensity: 0.45) }
-        let surface: UIView = viewport ?? grid
-        let flash = UIView(frame: surface.frame)
-        flash.isUserInteractionEnabled = false
-        flash.backgroundColor = grid.nativeForegroundColor.withAlphaComponent(0.12)
-        view.insertSubview(flash, aboveSubview: surface)
-        UIView.animate(withDuration: 0.14, animations: { flash.alpha = 0 }, completion: { _ in flash.removeFromSuperview() })
-    }
-
-    public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        grid?.cancelPredictions()
-        view.setNeedsLayout()
-    }
-    public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
-    public func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        guard !inputSuspended, !exited else { return }
-        if data.first != 0x1b { cancelScroll() }
-        connection?.send(.bytes(Data(data)))
-    }
-    public func clipboardCopy(source: TerminalView, content: Data) {
-        if let text = String(data: content, encoding: .utf8) { UIPasteboard.general.string = text }
-    }
-    public func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) { openLink(request.link) }
-    public func bell(source: TerminalView) { receive(.bell) }
-    public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
-        guard source === grid else { return }
-        grid?.reconcilePrediction()
-        scheduleScreenSummary()
-    }
-    public func scrolled(source: TerminalView, position: Double) { scheduleScreenSummary() }
-    public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-}
-
-private extension UIColor {
-    convenience init(rgb: UInt32) {
-        self.init(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                  blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    public var undeliveredText: (String) -> Void {
+        get { activeTile.undeliveredText }
+        set { activeTile.undeliveredText = newValue }
     }
 }
 #endif

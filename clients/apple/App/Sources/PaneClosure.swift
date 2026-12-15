@@ -39,6 +39,7 @@ struct UnsentText: Identifiable {
 
 extension AppEnvironment {
     func paneClosed(_ tab: OpenTerminal, pane: String, workspace: String?, reason: StaticString) {
+        if tab.stage?.memberClosed(paneID: pane) == true { return }
         guard tabs.contains(where: { $0 === tab }), !tab.gone, let server = tab.session.descriptor.profileID else { return }
         let tree = workspaces[server]
         let key = PaneKey(server: server, pane: pane)

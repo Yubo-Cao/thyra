@@ -150,6 +150,7 @@ public actor ThyraSession: TerminalSession {
     private var frameSizeHandler: (@MainActor @Sendable (TerminalSize) -> Void)?
     private var following = true
     private var followHandler: (@MainActor @Sendable (Bool) -> Void)?
+    private var peerDisplayHandler: (@MainActor @Sendable (Set<String>) -> Void)?
 
     init(descriptor: SessionDescriptor, connection: ThyraConnection,
          onDiagnostic: (@Sendable (UUID, ThyraDiagnostic) -> Void)? = nil) throws {
@@ -179,6 +180,7 @@ public actor ThyraSession: TerminalSession {
     public enum Role: Sendable { case lead, follower }
     public private(set) var role: Role = .lead
     private var surface: TerminalSize?
+    private var stagePanes = Set<String>()
 
     /// Set before start, or change roles on an attached stage. Promotion is
     /// local only. Call focus() separately on an explicit activation.
@@ -193,7 +195,10 @@ public actor ThyraSession: TerminalSession {
 
     /// Whole-tab grid to send on the next controlling attach. Set nil when
     /// leaving the split stage. This never resizes an existing stream.
-    public func setSurface(_ surface: TerminalSize?) { self.surface = surface?.clamped }
+    public func setSurface(_ surface: TerminalSize?, members: Set<String> = []) {
+        self.surface = surface?.clamped
+        stagePanes = members
+    }
 
     /// Update the next display request without sending a resize.
     public func adoptRequest(size: TerminalSize) { self.size = size.clamped }
@@ -585,6 +590,13 @@ public actor ThyraSession: TerminalSession {
     private func receive(_ event: ThyraRPC.HerdrEventMsg, in scope: ThyraConnection.Context) async {
         let target = pane ?? terminal
         switch event.name {
+        case "collaboration.display":
+            guard role == .lead, let peerDisplayHandler,
+                  let owners = try? convert(event.data, to: ThyraRPC.CollaborationDisplayEvent.self),
+                  let local = await connection.hello?.participant_id else { return }
+            await peerDisplayHandler(Set(owners.display_owners.compactMap {
+                $0.participant_id == local ? nil : $0.pane_id
+            }))
         case "pane.exited", "pane.closed":
             guard event.data["pane_id"] == .string(target) else { return }
             await confirmGone(in: scope, hint: target, streamEnded: false)
@@ -839,6 +851,12 @@ public actor ThyraSession: TerminalSession {
         await handler?(following)
     }
 
+    /// A final follow frame is also sent when a split disappears. The
+    /// display snapshot disambiguates that frame from a real peer takeover.
+    public func setPeerDisplayHandler(_ handler: (@MainActor @Sendable (Set<String>) -> Void)?) {
+        peerDisplayHandler = handler
+    }
+
     public func voice() async throws -> ThyraVoice {
         guard attached, let context else { throw ThyraClient.Failure.disconnected }
         var voice = try await connection.voice(for: terminal, in: context)
@@ -851,7 +869,13 @@ public actor ThyraSession: TerminalSession {
     public func focus(explicit: Bool = false) async {
         guard role == .lead, let context, attached, presentation == .active, mode == .control else { return }
         openedControl = true
-        await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit, in: context)
+        await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit,
+                                 stagePanes: stagePanes, in: context)
+    }
+
+    /// Snapshot successful display takes, focus acknowledgements and wire resizes for stage activation diagnostics.
+    public func displayActivity() async -> (controls: Bool, takes: Int, focuses: Int, resizes: Int) {
+        await connection.displayActivity(id, terminal: terminal)
     }
 
     public func resume() async { await connection.resume() }

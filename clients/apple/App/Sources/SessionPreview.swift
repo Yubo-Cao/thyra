@@ -167,10 +167,66 @@ struct NeighborPreview: View {
     @State private var text = ""
 
     var body: some View {
-        ZStack {
-            PreviewImage(model: model, preview: preview, text: text).id(text).transition(.opacity)
+        if let row = preview.split(in: model) {
+            SplitNeighbor(model: model, preview: preview, row: row)
+        } else {
+            ZStack {
+                PreviewImage(model: model, preview: preview, text: text).id(text).transition(.opacity)
+            }
+            .animation(.smooth(duration: 0.2), value: text)
+            .task { text = await preview.text(in: model) ?? "" }
         }
-        .animation(.smooth(duration: 0.2), value: text)
-        .task { text = await preview.text(in: model) ?? "" }
+    }
+}
+
+extension SessionPreview {
+    func split(in model: AppEnvironment) -> ThyraWorkspaceModel.Tab? {
+        guard let item = workspace, let pane else { return nil }
+        return item.workspace.tabs.first { $0.panes.count > 1 && $0.panes.contains(pane) }
+    }
+
+    func layout(in model: AppEnvironment) -> ThyraRPC.PaneLayout? {
+        guard let item = workspace, let row = split(in: model) else { return nil }
+        let key = TabStage.Key(server: item.server.id, tab: row.id)
+        return model.stages[key]?.layout ?? model.workspaces[item.server.id]?.layout(forTab: row.id)
+    }
+}
+
+private struct SplitNeighbor: View {
+    let model: AppEnvironment
+    let preview: SessionPreview
+    let row: ThyraWorkspaceModel.Tab
+    @State private var texts: [String: String] = [:]
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let layout = preview.layout(in: model), !layout.zoomed {
+                let rects = StageLayout(layout).rects
+                ZStack(alignment: .topLeading) {
+                    Color.secondary.opacity(0.3)
+                    ForEach(row.panes) { pane in
+                        if let rect = rects[pane.paneID] {
+                            let frame = rect.applying(.init(scaleX: geometry.size.width, y: geometry.size.height))
+                            PreviewImage(model: model, preview: preview, text: texts[pane.paneID] ?? "")
+                                .frame(width: max(1, frame.width - 1), height: max(1, frame.height - 1))
+                                .offset(x: frame.minX, y: frame.minY)
+                        }
+                    }
+                }
+            } else {
+                PreviewImage(model: model, preview: preview, text: texts[preview.pane?.paneID ?? ""] ?? "")
+            }
+        }
+        .task {
+            guard let item = preview.workspace, let pane = preview.pane, !model.fake,
+                  let tree = model.workspaces[item.server.id] else { return }
+            if preview.layout(in: model) == nil { _ = try? await tree.fetchLayout(pane.paneID) }
+            for sibling in row.panes {
+                guard !Task.isCancelled, model.sceneActive else { return }
+                var single = preview
+                single.pane = sibling
+                texts[sibling.paneID] = await single.text(in: model)
+            }
+        }
     }
 }

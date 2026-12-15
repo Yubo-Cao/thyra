@@ -83,6 +83,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         if gestureRecognizer === primaryTap {
             // SwiftTerm forwards even an unfocused tap to a mouse-tracking
             // application. Win its single-tap dependency before it can click.
+            if grid.host?.active == false { focusOnly = true; return true }
             let pointer = touch.type == .indirectPointer
             focusOnly = !pointer && !grid.isFirstResponder
             if !pointer, touch.tapCount == 1 { highlight(at: touch.location(in: grid)) }
@@ -167,6 +168,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     @objc private func activateTap(_ gesture: UITapGestureRecognizer) {
+        if let host = grid.host, !host.active { host.activate(); return }
         let point = gesture.location(in: grid)
         let request = actionableLink(at: point)
         let tracking = grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off
