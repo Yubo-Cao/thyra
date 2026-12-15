@@ -136,6 +136,30 @@ final class StageUITests: XCTestCase {
         XCTAssertEqual(app.keyboards.count, 0)
     }
 
+    func testThreePaneReflow() {
+        XCUIDevice.shared.orientation = .portrait
+        launch("three")
+        let logs = element("pane.chip.p2")
+        XCTAssertTrue(logs.waitForExistence(timeout: 5))
+        let original = logs.frame.minY
+        let middle = element("pane.chip.p1")
+        XCTAssertTrue(middle.exists)
+        let edge = middle.frame.minY
+        middle.tap()
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Review", timeout: 5))
+        app.buttons["Session Actions"].tap()
+        app.buttons["Exit pane"].tap()
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Build", timeout: 5))
+        XCTAssertFalse(middle.exists)
+        XCTAssertTrue(logs.exists)
+        XCTAssertLessThan(logs.frame.minY, original)
+        XCTAssertEqual(logs.frame.minY, edge, accuracy: 2)
+        tap(0.4, 0.65)
+        XCTAssertTrue(active.wait(for: \.label, toEqual: "Logs", timeout: 5))
+        XCTAssertEqual(app.keyboards.count, 0)
+        shot("portrait-light-reflow")
+    }
+
     func testChipHold() {
         XCUIDevice.shared.orientation = .portrait
         launch("down")

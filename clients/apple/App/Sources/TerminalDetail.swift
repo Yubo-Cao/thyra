@@ -177,7 +177,7 @@ struct TerminalDetail: View {
             Button("Read Output as Markdown", systemImage: "doc.richtext") { reader = current }
             #if DEBUG
             if model.fake, let stage = current.stage {
-                Button("Exit pane") { stage.memberClosed(paneID: stage.active) }
+                Button("Exit pane") { stage.exitFixturePane() }
             }
             #endif
             PaneModeActions(model: model, tab: current)

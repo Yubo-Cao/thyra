@@ -170,7 +170,7 @@ struct TerminalWindow: View {
         }
         if let incoming { WindowDirectory.shared.move(incoming, into: model) }
         #if DEBUG
-            if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test"),
+            if model.fake, ProcessInfo.processInfo.arguments.contains(where: { $0 == "--navigation-test" || $0 == "--stage-test" }),
                let server = model.settings.value.servers.first {
                 model.installSamples(on: server, arguments: ProcessInfo.processInfo.arguments)
             }

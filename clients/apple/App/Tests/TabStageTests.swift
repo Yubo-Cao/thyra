@@ -85,6 +85,31 @@ struct TabStageTests {
 }
 
 extension TabStageTests {
+    @Test func dividersAndInactiveTilesUseSeparateBackgrounds() throws {
+        let (model, stage) = try fixture()
+        let lead = try #require(model.current)
+        var appearance = TerminalAppearance()
+        appearance.theme = "solarized"
+        let controller = TerminalViewController(session: lead.session, appearance: appearance)
+        controller.view.frame = CGRect(origin: .zero, size: stage.container)
+        var tiles: [String: PaneTile] = [:]
+        controller.showStage(active: stage.active, frames: stage.visible,
+                             bindings: stage.members.compactMapValues(\.binding), scale: nil) { tiles[$0] = $1 }
+        controller.view.layoutIfNeeded()
+        let upper = try #require(tiles["p0"]?.view)
+        let lower = try #require(tiles["p1"]?.view)
+        #expect(lower.frame.minY - upper.frame.maxY == 1)
+        #expect(lower.superview?.backgroundColor == UIColor.separator)
+        // A viewport blends with its own opaque tile, above the divider canvas.
+        let paper = try #require(lower.backgroundColor)
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        #expect(paper.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+        #expect(alpha == 1)
+        #expect(red == 0 && (green * 255).rounded() == 43 && (blue * 255).rounded() == 54)
+        #expect(abs((lower.subviews.first?.alpha ?? 0) - 0.88) < 0.001)
+        #expect(upper.subviews.first?.alpha == 1)
+    }
+
     @Test func diagnosticTargetsUseStableSessionIDs() throws {
         let (model, stage) = try fixture()
         let origin = try #require(model.current?.session.id)

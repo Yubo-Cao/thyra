@@ -44,4 +44,20 @@ extension AppEnvironment {
                            area: area, focused_pane_id: "p0", panes: tiles, splits: splits))
     }
 }
+
+extension TabStage {
+    // Mirror the two independent notifications from the bridge. There is
+    // no workspace socket to supply the surviving split in a fake session.
+    func exitFixturePane() {
+        let ids = members.keys.filter { $0 != active }.sorted()
+        current?.closed(.paneClosed(pane: active, workspace: "atlas"))
+        guard ids.count == 2, let layout, let root = layout.splits.first else { return }
+        let panes = ids.enumerated().map { index, id in
+            ThyraRPC.LayoutPane(pane_id: id, focused: id == active,
+                rect: .init(x: 0, y: Double(index) * 50, width: 100, height: 50))
+        }
+        update(.init(workspace_id: layout.workspace_id, tab_id: key.tab, zoomed: false, area: layout.area,
+                     focused_pane_id: active, panes: panes, splits: [root]))
+    }
+}
 #endif
