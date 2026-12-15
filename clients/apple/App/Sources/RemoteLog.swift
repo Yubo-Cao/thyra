@@ -24,6 +24,15 @@ struct RemoteLogEvent: Sendable {
         let focused: Bool?
         let resized: Bool?
     }
+    struct Snip: Encodable, Sendable {
+        enum Kind: String, Encodable, Sendable { case pdf, image, code }
+        enum Action: String, Encodable, Sendable { case insert, copy, share }
+        let kind: Kind
+        let page: Int?
+        let bytes: Int
+        let action: Action
+    }
+    var snip: Snip?
     var stage: Stage?
     var pane: UUID?
 }
@@ -107,6 +116,7 @@ struct RemoteLogContext: Sendable {
         let columns: Int?
         let rows: Int?
         let websocket_close: Int?
+        let snip: RemoteLogEvent.Snip?
         let stage: RemoteLogEvent.Stage?
         let pane: UUID?
     }
@@ -122,7 +132,7 @@ struct RemoteLogContext: Sendable {
             error_domain: event.failure.map { String($0.domain.prefix(128)) },
             error_description: event.failure.map { String($0.description.prefix(256)) },
             retry_ms: event.retry.map { $0 / .milliseconds(1) }, columns: event.grid?.columns, rows: event.grid?.rows,
-            websocket_close: event.closeCode, stage: event.stage, pane: event.pane)
+            websocket_close: event.closeCode, snip: event.snip, stage: event.stage, pane: event.pane)
         return try JSONEncoder().encode(record)
     }
 }
