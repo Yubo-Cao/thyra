@@ -74,10 +74,10 @@ import Testing
 }
 
 @Test func interruptedSpringCatchesTheDisplayedFrame() {
-    let first = NavigationSpring(start: 0.21, target: 1, velocity: 1.5)
+    let first = MotionSpring(start: 0.21, target: 1, velocity: 1.5)
     let value = first.value(after: 0.06)
     let caught = NavigationMotion(start: value, minimum: 0)
-    let reversed = NavigationSpring(start: caught.progress(0, extent: 200), target: 0, velocity: -1)
+    let reversed = MotionSpring(start: caught.progress(0, extent: 200), target: 0, velocity: -1)
     #expect(value > 0.21 && value < 1)
     #expect(abs(reversed.value(after: 0) - value) < 0.00001)
     #expect(abs(reversed.value(after: 0.42)) < 0.003)
@@ -119,7 +119,7 @@ import Testing
         if !UIAccessibility.isReduceMotionEnabled {
             #expect(moving.superview?.superview?.alpha == (hasFace ? 1 : 0))
         }
-        model.navigation.abort()
+        model.navigation.cancelSurface()
         #expect((home.content === homeFace) == hasFace)
         #expect(card.content === overviewFace)
         #expect(!model.switching && !model.showTerminal && selection == model.selected)
@@ -163,4 +163,48 @@ import Testing
     #expect(actual == expected)
     appearance.fontSize = 60
     #expect(PreviewImage.font(appearance).pointSize == 48)
+}
+
+private final class EscapeKey: UIKey {
+    override var keyCode: UIKeyboardHIDUsage { .keyboardEscape }
+}
+
+private final class EscapePress: UIPress {
+    override var key: UIKey? { MainActor.assumeIsolated { EscapeKey() } }
+}
+
+// XCTest's unmodified Escape key can be intercepted by the simulator.
+// Exercise the two UIKit delivery paths independently and on the same zoom.
+enum EscapeDelivery { case press, command }
+
+@MainActor @Test(arguments: [[EscapeDelivery.press], [.command], [.press, .command], [.command, .press]])
+func stageEscapeCancelsAnOpeningZoom(deliveries: [EscapeDelivery]) throws {
+    let model = layoutFixture()
+    let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    let previous = scene.keyWindow
+    let root = UIViewController()
+    window.rootViewController = root
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; previous?.makeKey() }
+    model.showTerminal = true
+    model.navigation.install(on: root.view, model: model)
+    model.navigation.showOverview()
+    let stage = try #require(window.subviews.compactMap { $0 as? NavigationStage }.first)
+    #expect(stage.isFirstResponder && model.switching)
+    let commands = stage.keyCommands?.filter { $0.input == UIKeyCommand.inputEscape && $0.modifierFlags.isEmpty }
+    #expect(commands?.count == 1)
+    let command = try #require(commands?.first)
+    #expect(command.repeatBehavior == .nonRepeatable)
+    let action = try #require(command.action)
+    for delivery in deliveries {
+        if delivery == .press {
+            stage.pressesBegan([EscapePress()], with: nil)
+        } else {
+            let sent = UIApplication.shared.sendAction(action, to: nil, from: command, for: nil)
+            #expect(sent)
+        }
+    }
+    model.navigation.finishImmediately()
+    #expect(!model.overview && !model.switching && model.showTerminal)
 }

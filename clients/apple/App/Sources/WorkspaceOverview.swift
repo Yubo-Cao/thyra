@@ -39,8 +39,26 @@ struct WorkspaceDestination: Identifiable {
 extension AppEnvironment {
     var destinations: [WorkspaceDestination] {
         settings.value.servers.flatMap { server in
-            (workspaces[server.id]?.workspaces ?? []).map { WorkspaceDestination(server: server, workspace: $0) }
+            visibleWorkspaces(on: server).map { WorkspaceDestination(server: server, workspace: $0) }
         }
+    }
+
+    func visibleWorkspaces(on server: ThyraServerProfile, includeGhost: Bool = false) -> [ThyraWorkspaceModel.Workspace] {
+        var result = (workspaces[server.id]?.workspaces ?? []).compactMap { item -> ThyraWorkspaceModel.Workspace? in
+            guard !closedPanes.isEmpty else { return item }
+            var row = item
+            row.tabs = item.tabs.compactMap { tab in
+                var filtered = tab
+                filtered.panes.removeAll { closedPanes.contains(PaneKey(server: server.id, pane: $0.paneID)) }
+                return filtered.panes.isEmpty ? nil : filtered
+            }
+            return row.tabs.isEmpty && !item.tabs.isEmpty ? nil : row
+        }
+        if includeGhost, let ghost, let item = ghost.workspace, item.server.id == server.id,
+           !result.contains(where: { $0.id == item.workspace.id }) {
+            result.insert(item.workspace, at: min(ghost.index, result.count))
+        }
+        return result
     }
 
     func enter(_ destination: WorkspaceDestination) {
@@ -59,7 +77,7 @@ struct WorkspaceOverview: View {
 
     var body: some View {
         let items = model.destinations
-        let active = model.destination(for: model.current)?.id
+        let active = model.overview ? model.overviewLanding : model.destination(for: model.current)?.id
         let minimum: CGFloat = typeSize.isAccessibilitySize ? 290 : (layout.regular ? 240 : 152)
         let spacing: CGFloat = layout.regular ? 20 : 16
         let columns = layout.columns(minimum: minimum, spacing: spacing)
@@ -74,7 +92,7 @@ struct WorkspaceOverview: View {
                         .onTapGesture { model.navigation.dismissOverview() }
                     Button("New Session", systemImage: "plus.rectangle.on.rectangle") { model.start(.shell) }
                         .accessibilityIdentifier("workspace.newSession")
-                    Button("Return to Terminal", systemImage: "checkmark") { model.navigation.dismissOverview() }
+                    Button(model.showTerminal ? "Return to Terminal" : "Connections", systemImage: model.showTerminal ? "checkmark" : "house") { model.navigation.dismissOverview() }
                 }
                 .buttonStyle(.glass).labelStyle(.iconOnly).controlSize(.large)
                 .padding(.horizontal, 18).padding(.vertical, 14)
@@ -87,11 +105,17 @@ struct WorkspaceOverview: View {
                         LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: spacing, alignment: .top), count: columns),
                                   spacing: 24) {
                             ForEach(items) { item in
-                                Button { model.navigation.zoom(item) } label: {
-                                    WorkspaceCard(model: model, item: item, route: .overview)
+                                VStack(spacing: 10) {
+                                    Button { model.tapWorkspace(item, on: .overview) } label: {
+                                        WorkspaceCard(model: model, item: item, route: .overview)
+                                    }
+                                    .disabled(item.panes.isEmpty)
+                                    .accessibilityIdentifier("overview." + item.workspace.id)
+                                    if model.expanded(item, on: .overview) {
+                                        WorkspaceSessions(model: model, item: item, route: .overview)
+                                    }
                                 }
-                                .disabled(item.panes.isEmpty)
-                                .accessibilityIdentifier("overview." + item.workspace.id)
+                                .transition(.workspace())
                             }
                             Button { model.start(nil) } label: {
                                 NewWorkspaceTile(aspect: model.paneAspect)
@@ -99,11 +123,16 @@ struct WorkspaceOverview: View {
                         }
                         .buttonStyle(.plain)
                         .padding(layout.regular ? layout.margin : 18)
-                        .onChange(of: active, initial: true) { _, value in
-                            if let value { scroll.scrollTo(value) }
-                        }
-                        .onChange(of: model.overview) {
-                            if !model.overview, let active { scroll.scrollTo(active) }
+                        .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
+                        // Keep the grid still under a moving zoom. A selection
+                        // committed during handoff becomes scrollable at rest.
+                        .onChange(of: model.switching ? nil : active, initial: true) { _, value in
+                            guard let value else { return }
+                            if model.overview {
+                                withAnimation(SpringParameters.chrome) { scroll.scrollTo(value) }
+                            } else {
+                                scroll.scrollTo(value)
+                            }
                         }
                     }
                     .scrollBounceBehavior(.basedOnSize)

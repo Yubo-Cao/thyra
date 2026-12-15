@@ -117,7 +117,7 @@ struct VoiceIndicator: View {
         .padding(.top, 8)
         .task(id: Warmup(agent: tab.voiceAgent, online: scene == .active && tab.status == nil && !tab.ended,
                          idle: recorder.phase == .idle)) {
-            if tab.ended { recorder.cancel() }
+            if tab.ended { recorder.leaveSurface() }
             else if tab.status != nil { recorder.disconnect() }
             else if scene == .active && recorder.phase == .idle {
                 recorder.connectionRecovered(tab: tab)
@@ -131,7 +131,7 @@ struct VoiceIndicator: View {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             tab.dictatingToPane = false
         }
-        .onDisappear { recorder.cancel() }
+        .onDisappear { recorder.leaveSurface() }
         .onChange(of: scene) { _, phase in recorder.sceneChanged(phase) }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: DispatchQueue.main)) { note in
@@ -445,10 +445,12 @@ final class PaneRecorder {
                     }
                 })
                 try Task.checkCancellation()
-                if let transcript, phase == .transcribing, !tab.ended {
+                if let transcript, phase == .transcribing {
                     let text = Self.clean(transcript)
                     if !text.isEmpty {
-                        try await tab.insertTranscript(text, forDraft: forDraft)
+                        if let stash { stash(text) }
+                        else if tab.ended { tab.owner?.stash(text, for: tab.id, transcript: true) }
+                        else { try await tab.insertTranscript(text, forDraft: forDraft) }
                     }
                 }
             } catch {
@@ -479,7 +481,7 @@ final class PaneRecorder {
     private func drainUploads(_ tab: OpenTerminal) {
         guard uploadTask == nil, let item = pendingUploads.first, case .queued = item.state,
               let pane = tab.session.backend as? ThyraSession else { return }
-        uploadTask = Task { [weak self, weak tab] in
+        uploadTask = Task { [weak self, tab] in
             let delays: [Duration] = [.seconds(1), .seconds(3), .seconds(6)]
             for attempt in 0...delays.count {
                 guard !Task.isCancelled, self?.pendingUploads.first?.id == item.id else { return }
@@ -490,10 +492,12 @@ final class PaneRecorder {
                     self?.pendingUploads[0].state = .transcribing
                     let transcript = try await voice.uploadAudio(pcm: item.pcm)
                     try Task.checkCancellation()
-                    guard let self, let tab, self.pendingUploads.first?.id == item.id else { return }
+                    guard let self, self.pendingUploads.first?.id == item.id else { return }
                     let text = Self.clean(transcript)
                     guard !text.isEmpty else { throw SettingsFailure.invalid("No speech recognized.") }
-                    try await tab.insertTranscript(text, forDraft: item.forDraft)
+                    if let stash { stash(text) }
+                    else if tab.ended { tab.owner?.stash(text, for: tab.id, transcript: true) }
+                    else { try await tab.insertTranscript(text, forDraft: item.forDraft) }
                     pendingUploads.removeFirst()
                     uploadTask = nil
                     drainUploads(tab)
@@ -582,6 +586,18 @@ final class PaneRecorder {
         guard let capture else { return }
         self.capture = nil
         stopping = Task { [microphone] in await microphone.stop(id: capture, released: released) }
+    }
+
+    @ObservationIgnored private var stash: ((String) -> Void)?
+
+    func paneClosed(stash: @escaping (String) -> Void) {
+        self.stash = stash
+        repeatKey?.cancel()
+        if phase != .transcribing { cancel() }
+    }
+
+    func leaveSurface() {
+        if stash == nil || phase != .transcribing { cancel() }
     }
 
     func disconnect() {

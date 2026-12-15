@@ -18,6 +18,7 @@
         private let output: AsyncStream<SessionEvent>.Continuation
         var history = ["$ pwd", "~/Documents", "$ ls", "settings.json"]
         var input = ""
+        var onExit: (() -> Void)?
         init(_ descriptor: SessionDescriptor) {
             self.descriptor = descriptor
             if ProcessInfo.processInfo.arguments.contains("--inspector-test") {
@@ -117,6 +118,10 @@
             history.append("$ " + command)
             input = ""
             switch command {
+            case "exit" where onExit != nil:
+                onExit?()
+                output.yield(.exited(code: nil, reason: "terminal_gone"))
+                output.finish()
             case "": break
             case "pwd": history.append("~/Documents")
             case "ls": history.append("settings.json")
@@ -128,6 +133,29 @@
         func close() async {
             output.yield(.exited(code: 0, reason: nil))
             output.finish()
+        }
+    }
+
+    extension AppEnvironment {
+        func installExit(on tab: OpenTerminal) {
+            guard let session = tab.session.backend as? FakeSession, tab.paneID != nil else { return }
+            session.onExit = { [weak tab] in
+                guard let tab, let model = tab.owner, let pane = tab.paneID,
+                      let id = tab.session.descriptor.profileID, let tree = model.workspaces[id] else { return }
+                let workspace = model.destination(for: tab)?.workspace.id
+                let updated = tree.workspaces.compactMap { item -> ThyraWorkspaceModel.Workspace? in
+                    var row = item
+                    row.tabs = item.tabs.compactMap { original in
+                        var split = original
+                        split.panes.removeAll { $0.paneID == pane }
+                        return split.panes.isEmpty ? nil : split
+                    }
+                    return row.tabs.isEmpty ? nil : row
+                }
+                tree.replaceSnapshotForTesting(updated)
+                tab.closed(.paneClosed(pane: pane, workspace: workspace))
+                tab.receive(.exited(code: nil, reason: "terminal_gone"))
+            }
         }
     }
 #endif

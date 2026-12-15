@@ -25,7 +25,8 @@ extension AppEnvironment {
 struct TreeChevron: View {
     let collapsed: Bool
     var body: some View {
-        Image(systemName: collapsed ? "chevron.forward" : "chevron.down")
+        Image(systemName: "chevron.forward")
+            .rotationEffect(.degrees(collapsed ? 0 : 90))
             .font(.caption2.weight(.bold)).foregroundStyle(.secondary).frame(width: 12)
             .accessibilityHidden(true)
     }
@@ -58,7 +59,7 @@ private struct WorkspaceRows: View {
     var body: some View {
         VStack(spacing: 0) {
             Button {
-                collapsed.toggle()
+                withAnimation(SpringParameters.chrome) { collapsed.toggle() }
             } label: {
                 HStack(spacing: 6) {
                     TreeChevron(collapsed: collapsed)
@@ -122,7 +123,7 @@ struct WorkspacePanes: View {
 
 /// A single-pane tab shares its row with the pane. A split tab has one header
 /// and a separately selectable row for each of its children.
-private struct PaneRow: View {
+struct PaneRow: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
@@ -130,6 +131,8 @@ private struct PaneRow: View {
     let pane: ThyraWorkspaceModel.Pane
     let tabTitle: String
     let single: Bool
+    var entry: WorkspaceDestination?
+    var route: NavigationMotion.Route = .home
     @ScaledMetric(relativeTo: .subheadline) private var titleSize = 14.0
     @State private var renaming = false
     @State private var closing = false
@@ -143,19 +146,31 @@ private struct PaneRow: View {
         let live = tree.state == .connected || model.fake
         let activity = PaneActivity.classify(pane.state)
         Button {
-            model.showPane(pane, on: server)
+            if let entry { model.navigation.zoom(entry, from: .pane(server.id, pane.paneID)) }
+            else { model.showPane(pane, on: server) }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "arrowtriangle.right.fill")
-                    .font(.system(size: 8)).foregroundStyle(Color.terminalAccent)
-                    .frame(width: 12).opacity(pane.focused ? 1 : 0)
-                AgentMark(brand: brand)
-                if single && title != tabTitle {
-                    Text(tabTitle).fontWeight(.medium).layoutPriority(1)
-                    Text(title).font(.system(size: titleSize)).foregroundStyle(.primary.opacity(0.76))
-                        .frame(minWidth: 48, alignment: .leading)
+                if let entry {
+                    SessionFace(model: model, item: entry, pane: pane, route: route)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(tabTitle).fontWeight(.semibold)
+                        if title != tabTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if let tab = entry.workspace.tabs.first, tab.panes.count > 1 {
+                        SplitMap(tab: tab, tree: tree, active: pane.paneID)
+                    }
                 } else {
-                    Text(title).fontWeight(selected ? .semibold : .regular)
+                    Image(systemName: "arrowtriangle.right.fill")
+                        .font(.system(size: 8)).foregroundStyle(Color.terminalAccent)
+                        .frame(width: 12).opacity(pane.focused ? 1 : 0)
+                    AgentMark(brand: brand)
+                    if single && title != tabTitle {
+                        Text(tabTitle).fontWeight(.medium).layoutPriority(1)
+                        Text(title).font(.system(size: titleSize)).foregroundStyle(.primary.opacity(0.76))
+                            .frame(minWidth: 48, alignment: .leading)
+                    } else {
+                        Text(title).fontWeight(selected ? .semibold : .regular)
+                    }
                 }
                 Spacer(minLength: 0)
                 if live && (brand != .shell || ![.idle, .unknown].contains(activity)) {
@@ -164,6 +179,7 @@ private struct PaneRow: View {
             }
             .font(.subheadline).lineLimit(1)
             .padding(.leading, single ? 6 : 24).padding(.trailing, 6)
+            .padding(.vertical, entry == nil ? 0 : 4)
             .frame(minHeight: sidebarRowHeight)
             .background(
                 Color.terminalAccent.opacity(selected ? 0.20 : session != nil ? 0.09 : 0),
@@ -185,6 +201,13 @@ private struct PaneRow: View {
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
+            if let entry, let tab = entry.workspace.tabs.first, tab.panes.count > 1 {
+                Menu("Open Pane", systemImage: "rectangle.split.2x1") {
+                    ForEach(tab.panes) { member in
+                        Button(sidebarText(member.title)) { model.showPane(member, on: server) }
+                    }
+                }
+            }
             Button("Rename Pane", systemImage: "pencil") {
                 draft = pane.label ?? title
                 renaming = true

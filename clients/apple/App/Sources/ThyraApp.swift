@@ -111,6 +111,13 @@ struct TerminalWindow: View {
     var body: some View {
         @Bindable var window = model
         navigation
+        .overlay(alignment: .bottom) {
+            UnsentToast(model: model).animation(SpringParameters.chrome, value: model.unsent.count)
+        }
+        .onChange(of: model.switching || model.sidebarOverlay || model.panel != nil ||
+                  !model.credentials.requests.isEmpty || model.error != nil || !model.sceneActive) {
+            model.drainClosures()
+        }
         .focusedSceneValue(\.terminalWindow, model)
         .sheet(item: $window.panel) { panel in
             NavigationStack { PanelContent(model: model, panel: panel) }
@@ -132,10 +139,11 @@ struct TerminalWindow: View {
             model.sceneActive = phase == .active
             // System permission prompts briefly interrupt a visible scene.
             // Only an actual background transition hands back its display.
-            if phase != .active { model.navigation.abort() }
+            if phase == .background { model.navigation.finishImmediately() }
             if phase != .inactive { model.foreground(phase == .active) }
             if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
         }
+        .onChange(of: model.panel) { if model.panel != nil { model.navigation.finishImmediately() } }
         .onChange(of: model.settings.value.servers) { model.reconcileServers() }
         .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
         .onChange(of: model.settings.value.keepAwake) { WindowDirectory.shared.refreshIdleTimer() }
@@ -164,11 +172,11 @@ struct TerminalWindow: View {
         guard !restored else { return }
         if let saved, let state = try? JSONDecoder().decode(WindowArchive.self, from: saved) {
             model.restore(state)
-            model.showTerminal = lastDetail && !model.tabs.isEmpty
+            model.showTerminal = lastDetail && model.current != nil
         }
         if let incoming { WindowDirectory.shared.move(incoming, into: model) }
         #if DEBUG
-            if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test"),
+            if model.fake, ProcessInfo.processInfo.arguments.contains("--navigation-test") || ProcessInfo.processInfo.arguments.contains("--pane-exit-test"),
                let server = model.settings.value.servers.first {
                 model.installSamples(on: server, arguments: ProcessInfo.processInfo.arguments)
             }
@@ -191,12 +199,12 @@ struct TerminalLayers: View {
         .accessibilityHidden(model.overview || !model.showTerminal)
         #endif
         .overlay {
-            NavigationLayer(driver: model.navigation, route: .home, visible: !model.showTerminal) {
+            NavigationLayer(driver: model.navigation, route: .home, visible: model.homeVisible) {
                 NavigationStack { Sidebar(model: model, home: true) }
             }
             .ignoresSafeArea(.container)
-            .allowsHitTesting(!model.showTerminal && !model.overview)
-            .accessibilityHidden(model.showTerminal || model.overview)
+            .allowsHitTesting(model.homeVisible)
+            .accessibilityHidden(!model.homeVisible)
         }
         .overlay {
             NavigationLayer(driver: model.navigation, route: .overview, visible: model.overview) {
@@ -209,6 +217,15 @@ struct TerminalLayers: View {
         .tint(.terminalAccent)
         #if DEBUG
         .overlay(alignment: .bottomTrailing) {
+            if model.fake && ProcessInfo.processInfo.arguments.contains("--background-exit") {
+                Button {
+                    let fake = model.tabs.first { $0.paneID == "p2" }?.session.backend as? FakeSession
+                    fake?.input = "exit"
+                    fake?.submit()
+                } label: { Color.clear.frame(width: 44, height: 44).contentShape(Rectangle()) }
+                    .accessibilityIdentifier("close.background")
+                    .accessibilityValue(String(model.tabs.count))
+            }
             if model.fake && ProcessInfo.processInfo.arguments.contains("--navigation-frames") {
                 Button {
                     if ProcessInfo.processInfo.arguments.contains("--dense") { model.perform("find") }
@@ -226,7 +243,7 @@ struct TerminalLayers: View {
 extension AppEnvironment {
     func installSamples(on server: ThyraServerProfile, arguments: [String]) {
         let titles = ["Atlas", "Borealis", "Cedar", "Delta", "Ember", "Fjord", "Grove", "Harbor", "Iris"]
-        let count = arguments.contains("--empty") ? 0 : arguments.contains("--dense") ? 9 : 3
+        let count = arguments.contains("--empty") ? 0 : arguments.contains("--sole") ? 1 : arguments.contains("--dense") ? 9 : 3
         let samples = titles.prefix(count).enumerated().map { i, title in
             var pane = ThyraWorkspaceModel.Pane(id: "p" + String(i), title: title,
                 agent: ["claude", "codex", "shell"][i % 3], state: ["working", "done", "idle"][i % 3])
@@ -237,9 +254,11 @@ extension AppEnvironment {
                     panes.append(.init(id: "split-\(index)", title: "Task \(index + 1)", agent: agent, state: "idle"))
                 }
             }
-            return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: [
-                .init(id: "t" + String(i), title: ["Review", "Tests", "Server"][i % 3], panes: panes)
-            ])
+            var tabs = [ThyraWorkspaceModel.Tab(id: "t" + String(i), title: ["Review", "Tests", "Server"][i % 3], panes: panes)]
+            if arguments.contains("--pane-exit-test") && i == 1 {
+                tabs.append(.init(id: "t3", title: "Build", panes: [.init(id: "p3", title: "Compile", agent: "shell")]))
+            }
+            return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: tabs)
         }
         self.workspace(server).restoreSnapshot(samples)
         let histories = [
@@ -257,7 +276,19 @@ extension AppEnvironment {
             history[0] = "$ cd ~/Projects/" + item.title.lowercased()
             (self.current?.session.backend as? FakeSession)?.history = history
         }
+        if arguments.contains("--other-tabs") { showPane(samples[1].tabs[0].panes[0], on: server) }
         if arguments.contains("--home") { showTerminal = false }
+        if arguments.contains("--expand-strip") {
+            if let item = destinations.first(where: { $0.workspace.id == "w1" }) {
+                settings.collapsedWorkspaces.insert(item.disclosureKey)
+            }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
+                if let self, let item = destinations.first(where: { $0.workspace.id == "w1" }) {
+                    tapWorkspace(item, on: .home)
+                }
+            }
+        }
     }
 }
 #endif

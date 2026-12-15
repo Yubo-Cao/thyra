@@ -55,6 +55,13 @@ struct NavigationMotion {
         return edge + extra * 0.4 / (1 + 3 * abs(extra))
     }
 
+    func releaseVelocity(points: CGFloat, at progress: CGFloat, extent: CGFloat) -> CGFloat {
+        let overshoot = abs(progress - min(maximum, max(minimum, progress)))
+        // f(e) = 0.4 e / (1 + 3 e). Express its slope in displayed units.
+        let slope = overshoot == 0 ? 1 : pow(max(0, 0.4 - 3 * overshoot), 2) / 0.4
+        return min(8, max(-8, min(8000, max(-8000, points)) * slope / max(1, extent)))
+    }
+
     func destination(at value: CGFloat, velocity: CGFloat, cancelled: Bool) -> CGFloat {
         guard !cancelled else { return origin }
         let projected = value + max(-0.55, min(0.55, velocity * 0.18))
@@ -77,6 +84,8 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
     private var radius: CGFloat = 0
     private var timestamp: TimeInterval = 0
     private(set) var distance: CGFloat = 0
+    private var previous = CGPoint.zero
+    private(set) var velocity = CGVector.zero
     private(set) var speed: CGFloat = 0
     private(set) var route: NavigationMotion.Route?
     weak var driver: NavigationDriver?
@@ -112,6 +121,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
         contacts.formUnion(touches)
         guard contacts.count <= 4 else { state = .failed; return }
         (origin, radius) = sample
+        previous = origin
         timestamp = event.timestamp
         intent.began(count: contacts.count, at: timestamp)
         driver?.catchAnimation()
@@ -124,7 +134,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
         var contraction = radius - spread
         var count = contacts.count
         #if DEBUG
-        if testing && reversing == nil && count == 1, let view {
+        if testing && (reversing == nil || driver?.onStage(view) == true) && count == 1, let view {
             count = origin.y < view.bounds.height * 0.4 ? 3 : 2
             if count == 3 && origin.x < view.bounds.midX { contraction = -dy }
         }
@@ -135,7 +145,7 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
             case .pending: return
             case .yield: state = .failed; return
             case .route(let value):
-                if reversing == .overview && (value != .overview || (scrollingGrid && count == 1)) {
+                if reversing == .overview && driver?.onStage(view) != true && (value != .overview || (scrollingGrid && count == 1)) {
                     state = .failed
                     return
                 }
@@ -149,8 +159,11 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
         }
         let elapsed = event.timestamp - timestamp
         if elapsed > 0 {
-            let instant = (next - distance) / elapsed
-            speed = elapsed > 0.1 ? instant : speed + (instant - speed) * min(1, elapsed * 42)
+            let weight = min(1, elapsed * 42)
+            velocity.dx += ((center.x - previous.x) / elapsed - velocity.dx) * weight
+            velocity.dy += ((center.y - previous.y) / elapsed - velocity.dy) * weight
+            speed += ((next - distance) / elapsed - speed) * weight
+            previous = center
         }
         distance = next
         timestamp = event.timestamp
@@ -158,7 +171,11 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        if event.timestamp - timestamp > 0.07 { speed = 0 }
+        if event.timestamp - timestamp > 0.07 { speed = 0; velocity = .zero }
+        if state == .possible, contacts.count == 1, let touch = touches.first,
+           driver?.onStage(view) == true {
+            driver?.tap(at: touch.location(in: view?.window))
+        }
         state = state == .possible ? .failed : .ended
     }
 
@@ -172,8 +189,15 @@ final class NavigationGesture: UIGestureRecognizer, UIGestureRecognizerDelegate 
         route = nil
         distance = 0
         speed = 0
+        velocity = .zero
         super.reset()
     }
+
+    #if DEBUG
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        !["navigation.advance", "navigation.finish"].contains(touch.view?.accessibilityIdentifier ?? "")
+    }
+    #endif
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {

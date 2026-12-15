@@ -61,6 +61,29 @@ private final class NavigationHost<Content: View>: UIHostingController<Content> 
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 }
 
+/// When no text input owns focus the moving stage is the responder.
+/// A focused terminal keeps its IME and routes cancellation via ShortcutHost.
+final class NavigationStage: UIView {
+    weak var driver: NavigationDriver?
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(reverse)),
+         UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(reverse))].map {
+            $0.wantsPriorityOverSystemBehavior = true
+            $0.repeatBehavior = .nonRepeatable
+            return $0
+        }
+    }
+    // Some keyboards deliver Escape as a raw press instead of a command.
+    // Both routes cancel to the same origin even if UIKit delivers both.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let remaining = presses.filter { $0.key?.keyCode != .keyboardEscape }
+        if remaining.count != presses.count { reverse() }
+        if !remaining.isEmpty { super.pressesBegan(remaining, with: event) }
+    }
+    @objc private func reverse() { driver?.reverse() }
+}
+
 struct ZoomGeometry {
     static let radius: CGFloat = 10
     let pane: CGRect
@@ -71,12 +94,18 @@ struct ZoomGeometry {
         if progress == 1 { return card }
         // Past the card, resist further movement without inverting a tiny row.
         let p = min(1, max(0, progress))
-        let extra = progress - p
+        let extra = max(-0.25, min(0.25, progress - p))
         let width = (pane.width + (card.width - pane.width) * p) * (1 - extra)
         let height = (pane.height + (card.height - pane.height) * p) * (1 - extra)
         return CGRect(x: pane.midX + (card.midX - pane.midX) * p - width / 2,
                       y: pane.midY + (card.midY - pane.midY) * p - height / 2 - extra * 80,
                       width: width, height: height)
+    }
+
+    var travel: CGFloat {
+        let x = max(abs(pane.minX - card.minX), abs(pane.maxX - card.maxX))
+        let y = max(abs(pane.minY - card.minY), abs(pane.maxY - card.maxY))
+        return max(1, hypot(x, y))
     }
 
     static func fill(_ size: CGSize, in bounds: CGRect) -> CGRect {
@@ -95,10 +124,18 @@ final class PreviewSlot: UIView {
     var hasPreview: Bool { content != nil }
     var content: UIView? { subviews.first }
 
-    func mount(_ view: UIView) {
+    func mount(_ view: UIView, animated: Bool = false) {
         if content !== view {
-            content?.removeFromSuperview()
-            addSubview(view)
+            let changes = {
+                self.content?.removeFromSuperview()
+                self.addSubview(view)
+                self.setNeedsLayout()
+                self.layoutIfNeeded()
+            }
+            if animated, content != nil, window != nil {
+                UIView.transition(with: self, duration: 0.2,
+                                  options: [.transitionCrossDissolve, .beginFromCurrentState], animations: changes)
+            } else { changes() }
         }
         clipsToBounds = true
         layer.cornerCurve = .continuous
@@ -121,19 +158,20 @@ struct ZoomAnchor: UIViewRepresentable {
     let driver: NavigationDriver
     let id: WorkspaceDestination.ID
     let route: NavigationMotion.Route
+    var key: AnchorKey?
     var preview: SessionPreview?
     var text = ""
 
     func makeUIView(context: Context) -> PreviewSlot { PreviewSlot() }
 
     func updateUIView(_ slot: PreviewSlot, context: Context) {
-        driver.register(slot, id: id, route: route)
+        driver.register(slot, id: id, route: route, key: key)
         guard let preview, let model = driver.model, !model.switching else { return }
-        if let saved = model.previews.snapshot(preview.tab, route: route),
+        if key == nil, let saved = model.previews.snapshot(preview.tab, route: route),
            preview.tab == model.selected || text.isEmpty {
             slot.terminal = preview.pane?.paneID
             slot.text = nil
-            if slot.content !== saved { slot.mount(saved) }
+            if slot.content !== saved { slot.mount(saved, animated: true) }
             return
         }
         let measured = model.paneSize
@@ -145,6 +183,18 @@ struct ZoomAnchor: UIViewRepresentable {
             PreviewImage(model: model, preview: preview, text: text)
         }.margins(.all, 0).makeContentView()
         image.bounds.size = size
-        slot.mount(image)
+        slot.mount(image, animated: true)
+    }
+}
+
+enum AnchorKey: Hashable {
+    case workspace(WorkspaceDestination.ID)
+    case pane(UUID, String)
+    case tab(UUID)
+}
+
+extension AnyTransition {
+    static func workspace(removal: AnyTransition = .opacity) -> AnyTransition {
+        .asymmetric(insertion: .scale(scale: 0.92).combined(with: .opacity), removal: removal)
     }
 }

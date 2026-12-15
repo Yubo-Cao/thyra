@@ -90,6 +90,8 @@ struct TerminalDetail: View {
                 .frame(width: 7, height: 7)
                 Text(current.status ?? (current.controlsPane ? "Controlled here" : current.session.backend is ThyraSession ? "Viewing" : "Connected"))
                     .fontWeight(.medium).layoutPriority(1)
+                    .contentTransition(.opacity)
+                    .animation(SpringParameters.chrome, value: current.status)
                 if current.session.descriptor.kind != .thyra {
                     Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
                 }
@@ -130,7 +132,7 @@ struct TerminalDetail: View {
                         .frame(width: 42, height: 44).contentShape(Rectangle())
                 }.hoverEffect(.highlight).help("Connections ⇧⌘H")
                 if layout.chromeExtras { sidebarButton }
-                if current.session.backend is ThyraSession { VoiceToolbarButton(tab: current).id(current.id) }
+                if current.session.backend is ThyraSession && !current.ended { VoiceToolbarButton(tab: current).id(current.id) }
             }
             .foregroundStyle(.tint).glassEffect(.regular.interactive())
             status(current).onDrag { current.dragItem() }.frame(maxWidth: .infinity)
@@ -298,7 +300,7 @@ private struct TerminalPage: View {
 
     var body: some View {
         PersistentSurface(tab: tab, model: model, scheme: scheme, bannerHeight: bannerHeight,
-                          inputSuspended: model.inputSuspended)
+                          inputSuspended: model.covered)
             .accessibilityIdentifier("terminal.surface")
             .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
             .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
@@ -333,8 +335,14 @@ private struct TerminalPage: View {
 
     private var overlays: some View {
         VStack(spacing: 4) {
-            LinkQualityPill(tab: tab)
-            if tab.session.backend is ThyraSession {
+            if tab.canReconnect {
+                Button("Reconnect") { tab.receive(TerminalViewController.reconnectRequested) }
+                    .buttonStyle(.glass)
+                    .padding(.top, 8)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+            if !tab.ended { LinkQualityPill(tab: tab) }
+            if tab.session.backend is ThyraSession && !tab.ended {
                 VoiceIndicator(tab: tab).id(tab.id)
                 if !tab.controlsPane && !tab.awaitingControl && !tab.ended && tab.status == nil && tab.recorder.phase == .idle {
                     HStack(spacing: 10) {
@@ -350,6 +358,7 @@ private struct TerminalPage: View {
                 }
             }
         }
+        .animation(SpringParameters.chrome, value: tab.ended)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
     }
 }
@@ -421,7 +430,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             if let fake = tab.session.backend as? FakeSession, !fake.inspectorTest {
                 let content = AnyView(
                     FakeConsole(session: fake, appearance: appearance).task { [weak tab] in
-                        tab?.receive(.status(nil))
+                        if tab?.ended == false { tab?.receive(.status(nil)) }
                     }.environment(\.colorScheme, scheme))
                 let preview = tab.controller as? UIHostingController<AnyView> ?? UIHostingController(rootView: content)
                 preview.rootView = content
@@ -499,6 +508,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             tab.screenSummary = summary
         }
         controller.inputSuspended = inputSuspended
+        controller.transitioning = model.switching
         controller.onCancelSuspension = { [weak model] in model?.cancelSuspension() }
         surface.configure(controller)
         if tab.session.descriptor.kind == .thyra {
@@ -528,7 +538,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             controller.remotePaneSize = tab.remotePaneSize
             controller.paneOverlayHeight = tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight
             controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
-            controller.holdPaneSize = model.inspecting || tab.recorder.phase != .idle || tab.recorder.error != nil
+            controller.holdPaneSize = model.switching || model.inspecting || tab.recorder.phase != .idle || tab.recorder.error != nil
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
             controller.resolvePaneLink = { [weak pane] row, col in
@@ -612,10 +622,11 @@ private final class ShortcutHost: UIViewController {
     }
 
     @objc private func switchTab(_ swipe: UISwipeGestureRecognizer) {
-        guard let model = windowModel, model.layout.singleFingerSwipe,
-              let index = model.tabs.firstIndex(where: { $0.id == model.selected }) else { return }
+        guard let model = windowModel, model.layout.singleFingerSwipe else { return }
+        let tabs = model.tabs.filter { !$0.ended }
+        guard let index = tabs.firstIndex(where: { $0.id == model.selected }) else { return }
         let next = index + (swipe.direction == .left ? 1 : -1)
-        if model.tabs.indices.contains(next) { model.select(model.tabs[next].id) }
+        if tabs.indices.contains(next) { model.select(tabs[next].id) }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -630,7 +641,7 @@ private final class ShortcutHost: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         visible = false
-        if windowModel?.navigation.surface === view { windowModel?.navigation.abort() }
+        if windowModel?.navigation.surface === view { windowModel?.navigation.cancelSurface() }
         for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification] {
             NotificationCenter.default.removeObserver(self, name: name, object: nil)
         }
@@ -653,6 +664,9 @@ private final class ShortcutHost: UIViewController {
             let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(dismissOverlay))
             escape.wantsPriorityOverSystemBehavior = true
             commands.append(escape)
+            let cancel = UIKeyCommand(input: ".", modifierFlags: .command, action: #selector(dismissOverlay))
+            cancel.wantsPriorityOverSystemBehavior = true
+            commands.append(cancel)
         }
         return commands + AppCommand.all.compactMap { item in
             guard
@@ -667,6 +681,7 @@ private final class ShortcutHost: UIViewController {
             let command = UIKeyCommand(
                 title: item.title, action: #selector(handleShortcut(_:)), input: chord.commandInput,
                 modifierFlags: flags, propertyList: item.id)
+            if ["overview", "home", "sidebar"].contains(item.id) { command.repeatBehavior = .nonRepeatable }
             command.discoverabilityTitle = item.title
             command.allowsAutomaticMirroring = false
             command.wantsPriorityOverSystemBehavior = true

@@ -56,7 +56,7 @@ public actor ThyraSession: TerminalSession {
     private let connection: ThyraConnection
     private let report: @Sendable (ThyraDiagnostic) -> Void
     private var listener: Task<Void, Never>?
-    private var attaching: Task<Void, any Error>?
+    private var attaching: Task<Void, Never>?
     private var resync: Task<Void, Never>?
     private var context: ThyraConnection.Context?
     private var terminal: String
@@ -226,7 +226,22 @@ public actor ThyraSession: TerminalSession {
         output.yield(.status("Connecting"))
         let updates = await connection.subscribe(id, frames: false, terminal: terminal, report: report)
         do {
-            try await connection.connect()
+            do {
+                try await connection.connect()
+            } catch {
+                // The shared connection owns handshake backoff. Count its initial
+                // offline event and three retries without starting another socket.
+                await updateReconnecting(true)
+                var failures = 0
+                for await update in updates {
+                    if case .ready = update { break }
+                    if case .offline = update {
+                        failures += 1
+                        if failures == 4 { throw error }
+                    }
+                }
+                try Task.checkCancellation()
+            }
             let context = try await connection.context()
             guard !closed else { throw CancellationError() }
             let initial = await activate(context)
@@ -235,16 +250,20 @@ public actor ThyraSession: TerminalSession {
                     guard let self else { return }
                     await self.receive(update)
                 }
-                if !Task.isCancelled { await self?.finish(reason: ThyraClient.Failure.disconnected.localizedDescription, cause: "connection closed") }
+                if !Task.isCancelled {
+                    // A finished subscription (unlike .offline) cannot recover.
+                    await self?.finish(reason: ThyraClient.Failure.disconnected.localizedDescription,
+                                       cause: "connection closed", classification: .streamEnded("connection_closed"))
+                }
             }
-            try await initial.value
+            await initial.value
         } catch {
-            await finish(reason: error.localizedDescription, cause: "startup", error: error)
+            await finish(reason: error.localizedDescription, cause: "startup", error: error, classification: .streamEnded("startup"))
             throw error
         }
     }
 
-    private func activate(_ next: ThyraConnection.Context, resolve: Bool = true) async -> Task<Void, any Error> {
+    private func activate(_ next: ThyraConnection.Context, resolve: Bool = true) async -> Task<Void, Never> {
         if next == context, let attaching { return attaching }
         if presentation == .parked {
             context = next
@@ -340,9 +359,10 @@ public actor ThyraSession: TerminalSession {
                 let ended = await connection.streamEnded(terminal: terminal, in: next)
                 guard !ended, !closed, context == next, !Task.isCancelled else { return }
                 report(.init("session.status", "terminal.attach", error: error))
-                guard previouslyAttached || isReconnecting else { throw error }
                 await connection.detach(viewer: id, terminal: terminal, context: next)
-                if let retryReason { await retryStream(reason: retryReason, in: next) }
+                if !previouslyAttached {
+                    await retryStream(reason: "startup", in: next, error: error)
+                } else if let retryReason { await retryStream(reason: retryReason, in: next) }
                 else { await scheduleRetry(in: next) }
             }
         }
@@ -491,12 +511,14 @@ public actor ThyraSession: TerminalSession {
         await connection.detach(viewer: id, terminal: terminal, context: scope)
     }
 
-    private func retryStream(reason: String, in scope: ThyraConnection.Context) async {
+    private func retryStream(reason: String, in scope: ThyraConnection.Context, error: (any Error)? = nil) async {
         guard context == scope, !closed, (try? await connection.context()) == scope else { return }
         let now = ContinuousClock.now
         streamRetries.removeAll { $0.duration(to: now) >= .seconds(30) }
         guard streamRetries.count < 3 else {
-            await finish(reason: reason, cause: ThyraDiagnostic.exitReason(reason), classification: .streamEnded(reason))
+            await finish(reason: error?.localizedDescription ?? reason,
+                         cause: error == nil ? ThyraDiagnostic.exitReason(reason) : "startup",
+                         error: error, classification: .streamEnded(reason))
             return
         }
         streamRetries.append(now)
@@ -758,7 +780,7 @@ public actor ThyraSession: TerminalSession {
         if attached && self.mode == .control {
             await focus(explicit: explicit)
         } else if attaching == nil {
-            try? await activate(context).value
+            await activate(context).value
         }
     }
 

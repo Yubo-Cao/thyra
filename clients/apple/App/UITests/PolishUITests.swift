@@ -128,7 +128,12 @@ final class PolishUITests: XCTestCase {
                     for index in [2, 3] {
                         let progress = CGFloat(index) / 4
                         for key in [\CGRect.minX, \.minY, \.width, \.height] {
-                            let expected = pane[keyPath: key] * (1 - progress) + card[keyPath: key] * progress
+                            // The target follows the scaled destination, including its
+                            // displacement from the center of the window.
+                            let scale = 0.93 + 0.07 * progress
+                            let pivot: CGFloat = key == \CGRect.minX ? app.frame.midX : key == \CGRect.minY ? app.frame.midY : 0
+                            let live = pivot + (card[keyPath: key] - pivot) * scale
+                            let expected = pane[keyPath: key] * (1 - progress) + live * progress
                             XCTAssertEqual(frames[index][keyPath: key], expected, accuracy: 1)
                         }
                     }

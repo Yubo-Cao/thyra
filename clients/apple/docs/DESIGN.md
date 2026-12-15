@@ -63,11 +63,16 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 ## UI
 
 - Home lists workspaces by server, recent sessions, SSH hosts and the on-device shell.
-  Use search to narrow the list, pull to refresh, tap a workspace to resume or expand it to pick a pane.
+  Use search to narrow the list, pull to refresh, tap a workspace header to toggle its sessions.
+  Multi-session workspaces start expanded. Home and overview share each workspace's
+  collapse preference on this device across launches. Landing after a pane closes
+  temporarily expands its workspace without changing that preference.
+  A single session opens directly. Each split tab is one session with a small layout map.
+  Tap a session to zoom from its own preview. The disclosure button also expands single sessions.
   Regular windows at least 600 points wide show workspace cards. Narrow windows and
   landscape phones use rows. Home and overview keep separate snapshots of the same session.
   Visible cards can read passive previews on activity changes at most once every five seconds
-  per workspace while the scene is active.
+  per workspace card and per session preview while the scene is active.
 - Both devices open the terminal full screen. The glass pane bar has a back button,
   session status, file inspector, workspace overview and session menu. Swipe from the
   left edge to return home. Local shells and SSH use the native navigation bar.
@@ -83,12 +88,22 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   Within a single workspace the gesture walks panes. SSH and local shells use open tabs. On compact
   screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.
   The window animates snapshots and reads terminal.preview_text for unmounted cards. Selection waits
-  until the spring settles. An interrupted transition keeps its original owner.
+  until the spring settles. An interrupted transition keeps its original owner. Escape or
+  Command-period reverses a zoom. Other input during motion is discarded. Only painted
+  renderers can be snapshotted. A card covers a new renderer until its first repaint or
+  a one-second deadline.
 - Swipe up with three fingers, tap the grid button or use Shift-Command-O for Workspace Overview.
-  Tap a card to return to its most recently used pane. Swipe down, tap outside or press Escape to close.
+  The current workspace returns to the visible pane. Other cards follow the home tap rules. Swipe down, tap outside or press Escape to close.
   Pinch with three fingers or choose Connections to return home. Recent sessions stay open.
   The overview and home measure their destinations while hidden. A top-aligned snapshot moves between
   the pane and the matching card or row. Only a committed selection can mount a new renderer.
+- A confirmed pane exit stops input immediately. The final painted screen dissolves into
+  the expanded workspace or, when it has gone, the home list. Reduce Motion uses a fade.
+  Touching the screen finishes the effect and delivers that touch to the destination.
+  Selection and display control wait for a session tap. Background exits leave navigation alone.
+  Unsent text can be copied. A late transcript can also be inserted explicitly into a named pane.
+  Startup and stream failures retry silently. When retries are exhausted or the
+  connection subscription ends, the error and Reconnect appear on the affected tab.
 - New Workspace creates a shell. New Session opens a shell or Cursor in the terminal,
   or starts a Claude Code or Codex conversation. The server launcher chooses the executable and arguments. Reopen a conversation
   from Session Actions. Each window follows the pane's sequenced transcript and approvals.

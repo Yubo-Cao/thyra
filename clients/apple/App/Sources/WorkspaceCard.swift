@@ -9,12 +9,6 @@ struct WorkspaceCard: View {
     @State private var text = ""
     @State private var loadedPane: String?
 
-    private struct Read: Equatable {
-        let pane: String?
-        let activity: Date?
-        let ready: Bool
-    }
-
     private var showing: Bool {
         visible && model.sceneActive && model.panel == nil && !model.switching &&
             (route == .home ? !model.showTerminal && !model.overview : model.overview)
@@ -25,13 +19,21 @@ struct WorkspaceCard: View {
         let active = preview.tab != nil && preview.tab == model.selected
         let live = model.fake || model.workspaces[item.server.id]?.state == .connected
         let pane = preview.pane
-        let read = Read(pane: pane?.paneID, activity: pane?.lastActivity, ready: showing && live)
+        var faceText: String {
+            #if DEBUG
+            if model.fake, let session = model.tabs.first(where: { $0.id == preview.tab })?.session.backend as? FakeSession {
+                return session.history.joined(separator: "\n")
+            }
+            #endif
+            return loadedPane == pane?.paneID ? text : ""
+        }
+        let read = PreviewRead(pane: pane?.paneID, activity: pane?.lastActivity, ready: showing && live)
         VStack(alignment: .leading, spacing: 8) {
             Rectangle().fill(Color.terminalPaper)
                 .aspectRatio(model.paneAspect, contentMode: .fit)
                 .overlay {
                     ZoomAnchor(driver: model.navigation, id: item.id, route: route, preview: preview,
-                               text: loadedPane == read.pane ? text : "")
+                               text: faceText)
                 }
                 .clipShape(.rect(cornerRadius: ZoomGeometry.radius))
                 .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
@@ -40,7 +42,7 @@ struct WorkspaceCard: View {
                     guard read.ready, pane != nil,
                           !active || model.previews.snapshot(preview.tab, route: route) == nil else { return }
                     if !model.fake {
-                        do { try await model.previews.waitForRead(item.id) } catch { return }
+                        do { try await model.previews.waitForRead(.workspace(item.id)) } catch { return }
                     }
                     guard showing, let value = await preview.text(in: model), !Task.isCancelled else { return }
                     text = value
@@ -55,28 +57,74 @@ struct WorkspaceCard: View {
             } else {
                 Text(sidebarText(item.server.name)).font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(item.workspace.tabs) { tab in
+            let expanded = model.expanded(item, on: route)
+            if route == .overview {
                 HStack(spacing: 4) {
-                    ForEach(tab.panes) { pane in
-                        AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
+                    Text("\(item.workspace.tabs.count) \(item.workspace.tabs.count == 1 ? "session" : "sessions")")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if item.workspace.tabs.count > 1 && !active {
+                        TreeChevron(collapsed: !expanded)
                     }
-                    let title = sidebarText(tab.title)
-                    Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline)
-                    Spacer(minLength: 0)
-                    if live {
-                        ForEach(tab.panes) { pane in
-                            let activity = PaneActivity.classify(pane.state ?? item.workspace.state)
-                            if activity != .unknown { ActivityMark(activity: activity) }
+                }
+            }
+            // Expanded rows already show the tab title. Keep the agents and
+            // status of every split member visible even when only one is focused.
+            if expanded {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 4)], alignment: .leading, spacing: 4) {
+                    ForEach(item.panes) { pane in
+                        HStack(spacing: 2) {
+                            AgentMark(brand: pane.brand)
+                            if live { activity(pane) }
                         }
                     }
                 }
                 .padding(.trailing, route == .home ? 42 : 0)
+            } else {
+                ForEach(item.workspace.tabs) { tab in
+                    HStack(spacing: 4) {
+                        ForEach(tab.panes) { pane in AgentMark(brand: pane.brand) }
+                        let title = sidebarText(tab.title)
+                        Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline)
+                        Spacer(minLength: 0)
+                        if live {
+                            ForEach(tab.panes) { pane in activity(pane) }
+                        }
+                    }
+                    .padding(.trailing, route == .home ? 42 : 0)
+                }
             }
         }
+        .animation(SpringParameters.chrome, value: item.workspace)
         .lineLimit(1)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(cardLabel(live: live))
+        .accessibilityValue(item.workspace.tabs.count > 1 && !(route == .overview && active)
+            ? (model.expanded(item, on: route) ? "Expanded" : "Collapsed") : "")
         .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    // A lazy grid does not expose its offscreen children to a combining button.
+    private func cardLabel(live: Bool) -> String {
+        var parts = [sidebarText(item.workspace.title), sidebarText(item.server.name)]
+        if !live { parts.append("Offline") }
+        for tab in item.workspace.tabs {
+            parts.append(sidebarText(tab.title))
+            for pane in tab.panes {
+                parts.append(pane.agentDescription)
+                let state = PaneActivity.classify(pane.state ?? item.workspace.state)
+                if live && state != .unknown { parts.append(state.rawValue) }
+            }
+        }
+        if route == .home, let date = item.panes.compactMap(\.lastActivity).max() {
+            parts.append("Last activity " + date.formatted(.relative(presentation: .numeric)))
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    @ViewBuilder private func activity(_ pane: ThyraWorkspaceModel.Pane) -> some View {
+        let value = PaneActivity.classify(pane.state ?? item.workspace.state)
+        if value != .unknown { ActivityMark(activity: value) }
     }
 }
 

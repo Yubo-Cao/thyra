@@ -124,3 +124,74 @@ import ThyraKit
     #expect(model.pane(for: tab) == pane)
     #expect(model.current === tab && model.tabs.count == 1)
 }
+
+@MainActor @Test func workspaceTapsCountTabsAndReturnToCurrentPaneOnlyInOverview() throws {
+    let model = layoutFixture()
+    let server = try #require(model.settings.value.servers.first)
+    let split = ThyraWorkspaceModel.Tab(id: "a", title: "Split",
+        panes: [.init(id: "p1", title: "Left"), .init(id: "p2", title: "Right", focused: true)])
+    let last = ThyraWorkspaceModel.Tab(id: "b", title: "Last", panes: [.init(id: "p3", title: "Build")])
+    model.workspace(server).restoreSnapshot([
+        .init(id: "one", title: "One", tabs: [split]),
+        .init(id: "many", title: "Many", tabs: [last, .init(id: "c", title: "Other", panes: [.init(id: "p4", title: "Run")])])
+    ])
+    let one = model.destinations[0], many = model.destinations[1]
+    #expect(model.expanded(many, on: .home) && model.expanded(many, on: .overview))
+    #expect(!model.expanded(one, on: .home) && model.tabs.isEmpty)
+    model.tapWorkspace(many, on: .home)
+    #expect(!model.expanded(many, on: .home))
+    model.tapWorkspace(one, on: .home)
+    #expect(model.current?.paneID == "p2")
+    model.overview = true
+    model.tapWorkspace(many, on: .overview)
+    #expect(model.expanded(many, on: .overview) && model.overview)
+    model.navigation.zoom(many, from: .pane(server.id, "p4"))
+    #expect(model.current?.paneID == "p4")
+    model.overview = true
+    model.tapWorkspace(many, on: .overview)
+    #expect(!model.overview && model.current?.paneID == "p4")
+    model.showTerminal = false
+    model.tapWorkspace(many, on: .home)
+    #expect(!model.showTerminal && !model.expanded(many, on: .home))
+    model.disclose(many, on: .home)
+}
+
+@MainActor @Test func collapsePersistsPerServerAndWorkspaceAcrossLaunches() throws {
+    let model = layoutFixture()
+    let server = try #require(model.settings.value.servers.first)
+    model.installSamples(on: server, arguments: ["--pane-exit-test"])
+    let item = model.destinations[1]
+    #expect(model.expanded(item, on: .home))
+    model.disclose(item, on: .home)
+    let relaunched = AppEnvironment(settings: SettingsStore(file: model.settings.file), fake: true)
+    #expect(!relaunched.expanded(item, on: .home) && !relaunched.expanded(item, on: .overview))
+    let other = ThyraServerProfile(name: "Other", origin: server.origin)
+    #expect(relaunched.expanded(.init(server: other, workspace: item.workspace), on: .home))
+    var new = item.workspace
+    new.id = "another"
+    #expect(relaunched.expanded(.init(server: server, workspace: new), on: .overview))
+    relaunched.land(in: item)
+    #expect(relaunched.expanded(item, on: .overview))
+    relaunched.overview = false
+    #expect(!relaunched.expanded(item, on: .overview))
+    relaunched.disclose(item, on: .overview)
+    let again = AppEnvironment(settings: SettingsStore(file: model.settings.file), fake: true)
+    #expect(again.expanded(item, on: .home))
+}
+
+@MainActor @Test func previewReadsHaveSeparateCardAndPaneDeadlines() async throws {
+    let cache = PreviewCache()
+    let server = UUID()
+    let card = AnchorKey.workspace(.init(server: server, workspace: "w"))
+    let first = AnchorKey.pane(server, "one"), second = AnchorKey.pane(server, "two")
+    let start = ContinuousClock.now
+    try await cache.waitForRead(card)
+    #expect(cache.deadline(for: first) == nil)
+    try await cache.waitForRead(first)
+    #expect(cache.deadline(for: second) == nil)
+    #expect(cache.deadline(for: .pane(UUID(), "one")) == nil)
+    let deadline = try #require(cache.deadline(for: first))
+    #expect(deadline >= start + .seconds(5))
+    let read = PreviewRead(pane: "one", activity: nil, ready: true)
+    #expect(read != PreviewRead(pane: "one", activity: .now, ready: true))
+}

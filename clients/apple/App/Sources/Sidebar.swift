@@ -217,7 +217,7 @@ private struct ServerRows: View {
     var body: some View {
         let tree = model.workspaces[server.id]
         Button {
-            collapsed.toggle()
+            withAnimation(SpringParameters.chrome) { collapsed.toggle() }
         } label: {
             HStack(spacing: 6) {
                 SourceIcon(symbol: "server.rack")
@@ -250,6 +250,7 @@ private struct ServerRows: View {
                                          count: columns), spacing: 24) {
                     ForEach(items) { item in
                         VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }
+                            .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
                     }
                     if canCreate && !separate {
                         Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
@@ -257,6 +258,7 @@ private struct ServerRows: View {
                         }.buttonStyle(.plain)
                     }
                 }
+                .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                 if canCreate && separate {
                     Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
                         Label("New Workspace", systemImage: "plus")
@@ -266,7 +268,21 @@ private struct ServerRows: View {
                     }.buttonStyle(.plain)
                 }
             } else if let items {
-                ForEach(items) { HomeWorkspace(model: model, item: $0, tree: tree) }
+                ForEach(items) { item in
+                    // List cross-fades inserted rows underneath their moving neighbours.
+                    // Keep the moving title legible as it passes over session previews.
+                    HomeWorkspace(model: model, item: item, tree: tree)
+                        .background(Color(uiColor: .systemBackground))
+                        .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
+                    // A separate List row keeps the header pinned while the
+                    // disclosure animates. Resizing the header centers it over
+                    // the first session during the list's height change.
+                    if model.expanded(item, on: .home) {
+                        WorkspaceSessions(model: model, item: item, route: .home)
+                            .padding(.bottom, 6)
+                    }
+                }
+                    .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                 if items.isEmpty && tree.state == .connected {
                     Button("New Workspace", systemImage: "folder.badge.plus") {
                         model.panel = .launch(nil, .init(server: server.id, workspace: ""))
