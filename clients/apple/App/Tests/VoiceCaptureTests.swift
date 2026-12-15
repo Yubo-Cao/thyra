@@ -15,7 +15,7 @@ private let usb = MicrophonePort(uid: "usb", name: "Studio", type: .usbAudio)
 private let base: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothA2DP]
 private let bluetooth = base.union(.allowBluetoothHFP)
 
-private final class TestMicrophone: MicrophoneSession {
+final class TestMicrophone: MicrophoneSession {
     enum Call: Equatable {
         case configure(AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)
         case active(Bool, AVAudioSession.SetActiveOptions)

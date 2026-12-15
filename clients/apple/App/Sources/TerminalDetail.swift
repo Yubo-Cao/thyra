@@ -563,9 +563,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                       let target = link.uri ?? link.url else { return nil }
                 return (target, link.regions.map { ($0.row, $0.start_col, $0.end_col) })
             }
-            controller.toggleMicrophone = { [weak tab] in
-                if let tab = tab?.voiceTarget, tab.recorder.canToggle(tab) { tab.recorder.handle(.toggle, tab: tab) }
-            }
+            tab.bindMicrophoneShortcut(to: controller)
         }
         return controller
     }

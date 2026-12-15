@@ -256,6 +256,15 @@ final class PaneRecorder {
         self.microphone = microphone
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    // Only the input device and the cached result of route discovery are
+    // supplied by tests. Recording, focus and delivery use the real session.
+    convenience init(settings: SettingsStore, testSession: any MicrophoneSession, mode: ThyraVoice.Mode) {
+        self.init(settings: settings, microphone: VoiceCapture(testSession: testSession))
+        self.mode = mode
+    }
+    #endif
+
     func sceneChanged(_ scene: ScenePhase) {
         // A first-use permission alert makes the scene inactive during startup.
         if scene == .background || scene == .inactive && phase == .recording { cancel() }
@@ -388,7 +397,11 @@ final class PaneRecorder {
         trace.mark("mic.down")
         Logger.events.continuation.yield(trace.target)
         trace.mark("mic.permission.check")
+        #if DEBUG && targetEnvironment(simulator)
+        let granted = microphone !== VoiceCapture.shared || AVAudioApplication.shared.recordPermission == .granted
+        #else
         let granted = AVAudioApplication.shared.recordPermission == .granted
+        #endif
         let choice = settings?.value.microphone ?? .automatic
         let capture = UUID()
         self.capture = capture

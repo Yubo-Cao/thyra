@@ -5,7 +5,15 @@ import ThyraKit
 
 extension OpenTerminal {
     var pane: ThyraSession? { session.backend as? ThyraSession }
-    var voiceTarget: OpenTerminal { stage?.recording ?? self }
+    var voiceTarget: OpenTerminal { stage?.recording ?? stage?.current ?? self }
+
+    func bindMicrophoneShortcut(to controller: TerminalViewController) {
+        controller.toggleMicrophone = { [weak self] in
+            guard let target = self?.voiceTarget, target.recorder.canToggle(target) else { return }
+            target.recorder.handle(.toggle, tab: target)
+        }
+    }
+
     var stageLabel: String {
         guard let stage, let pane = stage.model?.pane(for: self) else { return sidebarText(title) }
         if let label = pane.label, !label.isEmpty, pane.brand == .shell || PaneBrand.identify(label) != pane.brand {
