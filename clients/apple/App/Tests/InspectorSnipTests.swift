@@ -1,4 +1,5 @@
 import PDFKit
+import PencilKit
 import Testing
 import ThyraKit
 import UIKit
@@ -81,9 +82,20 @@ struct InspectorSnipTests {
             Issue.record("Expected the file inspector")
             return
         }
-        let png = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 32)).pngData { renderer in
-            renderer.fill(CGRect(x: 0, y: 0, width: 24, height: 32))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 32)).image { _ in }
+        let points = (0...8).map { index in
+            PKStrokePoint(location: CGPoint(x: 16 + index * 2, y: 32), timeOffset: Double(index) / 60,
+                          size: CGSize(width: 8, height: 8), opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
         }
+        let stroke = PKStroke(ink: PKInk(.pen, color: .red), path: PKStrokePath(controlPoints: points, creationDate: .now))
+        let png = await SnipInk.png(image, drawing: PKDrawing(strokes: [stroke]),
+                                    viewport: CGRect(x: 0, y: 0, width: 48, height: 64))
+        let bitmap = try #require(UIImage(data: png)?.cgImage)
+        let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixel.draw(bitmap, in: CGRect(x: -bitmap.width / 2, y: -bitmap.height / 2, width: bitmap.width, height: bitmap.height))
+        let rgba = try #require(pixel.data?.assumingMemoryBound(to: UInt8.self))
+        #expect(rgba[0] > 200 && rgba[3] > 200)
         let caption = "(docs/Guide.pdf p.3) See here"
         let path = "'/tmp/Atlas preview.png'"
         model.showPane(other, on: server)
