@@ -122,9 +122,7 @@ enum PaneImage {
             tab.insertDraft(text, separate: true)
             tab.thumbnails += chips
         } else if let pane = tab.pane {
-            await pane.focus()
-            try checkTarget()
-            try await pane.insertTranscript(text, to: paneID)
+            await pane.paste(text)
         } else {
             #if DEBUG
             if let fake = tab.session.backend as? FakeSession { await fake.send(Data(text.utf8)) }
