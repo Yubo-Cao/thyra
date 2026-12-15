@@ -5,6 +5,7 @@ import ThyraKit
 
 struct InspectorDocument: View {
     let model: AppEnvironment
+    let route: InspectorRoute
     let files: any InspectorSource
     let location: InspectorLocation
     @State private var file: ThyraRPC.FilePreview
@@ -13,6 +14,11 @@ struct InspectorDocument: View {
     @State private var editing = false
     @State private var source: Bool
     @State private var revision = 0
+    @State private var media: InspectorMedia?
+    @State private var selecting = false
+    @State private var region: CGRect?
+    @State private var snip: InspectorSnip?
+    @State private var inserted = false
     @State private var temporary: TemporaryFile?
     private struct Export: Identifiable {
         let id = UUID()
@@ -32,8 +38,9 @@ struct InspectorDocument: View {
     @Environment(\.scenePhase) private var scene
     @Environment(\.colorScheme) private var scheme
 
-    init(model: AppEnvironment, files: any InspectorSource, location: InspectorLocation, initial: ThyraRPC.FilePreview) {
+    init(model: AppEnvironment, route: InspectorRoute, files: any InspectorSource, location: InspectorLocation, initial: ThyraRPC.FilePreview) {
         self.model = model
+        self.route = route
         self.files = files
         self.location = location
         _file = State(initialValue: initial)
@@ -63,6 +70,10 @@ struct InspectorDocument: View {
                 Text("Showing a partial preview").font(.footnote).foregroundStyle(.secondary).padding(8)
             }
             content
+                .allowsHitTesting(!selecting)
+                .overlay {
+                    if selecting { SnipSelection(rect: $region) }
+                }
             if !binary && !rendered {
                 HStack {
                     Text(language?.rawValue ?? "Plain text")
@@ -78,12 +89,32 @@ struct InspectorDocument: View {
             }
         }
         .disabled(reloading)
-        .navigationBarBackButtonHidden(editing)
-        .interactiveDismissDisabled(editor.dirty || editor.saving)
+        .navigationBarBackButtonHidden(editing || selecting)
+        .interactiveDismissDisabled(editor.dirty || editor.saving || selecting)
         .navigationDestination(item: $linked) { item in
-            InspectorPage(model: model, files: files, location: item)
+            InspectorPage(model: model, route: route, files: files, location: item)
         }
-        .toolbar { actions }
+        .toolbar {
+            if selecting { selectionActions } else { actions }
+        }
+        .sheet(item: $snip) { item in
+            SnipAnnotation(model: model, route: route, snip: item, path: path, checkout: file.checkout_path) {
+                snip = nil
+                selecting = false
+                inserted = true
+            }
+        }
+        .overlay(alignment: .top) {
+            if inserted {
+                Label("Inserted", systemImage: "checkmark.circle.fill")
+                    .padding(.horizontal).padding(.vertical, 10).background(.regularMaterial, in: .capsule)
+                    .padding(.top, 12).allowsHitTesting(false)
+                    .task {
+                        try? await Task.sleep(for: .seconds(2))
+                        inserted = false
+                    }
+            }
+        }
         .sheet(item: $exporting) { FileExport($0.file, share: $0.share) }
         .sheet(item: $page) { PortBrowser(page: $0) }
         .sheet(isPresented: $state.conflict) {
@@ -129,7 +160,11 @@ struct InspectorDocument: View {
 
     @ViewBuilder private var content: some View {
         if binary {
-            if let temporary { QuickLookPreview(temporary) }
+            if let media {
+                media.overlay(alignment: .topLeading) {
+                    if case .pdf(let view) = media, !selecting { PDFPageIndicator(view: view) }
+                }
+            } else if let temporary { QuickLookPreview(temporary) }
             else if downloading { ProgressView("Downloading").frame(maxHeight: .infinity) }
             else { ContentUnavailableView("No Preview", systemImage: "doc", description: Text("Try Download or Share.")) }
         } else if rendered && kind == .markdown {
@@ -157,8 +192,38 @@ struct InspectorDocument: View {
         UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
     }
 
+    @ToolbarContentBuilder private var selectionActions: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel") { selecting = false }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button(kind == .pdf ? "Whole page" : kind == .image ? "Whole image" : "Visible area") {
+                annotate(nil)
+            }
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Annotate") { annotate(region) }
+                .disabled(region == nil).accessibilityIdentifier("snip.annotate")
+        }
+    }
+
+    private func annotate(_ rect: CGRect?) {
+        if let media {
+            snip = media.snip(rect)
+        } else if let image = commands.snapshot(in: rect) {
+            snip = InspectorSnip(image: image, kind: .code)
+        }
+        if snip == nil { issue = "Select an area inside the document." }
+    }
+
     @ToolbarContentBuilder private var actions: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            if media != nil || (!binary && !rendered) {
+                Button("Snip", systemImage: "viewfinder") {
+                    region = nil
+                    selecting = true
+                }.disabled(reloading || editor.saving).accessibilityIdentifier("inspector.snip")
+            }
             if file.editable == true && !binary {
                 if editing {
                     Button("Save", systemImage: "checkmark") { save() }
@@ -211,6 +276,7 @@ struct InspectorDocument: View {
         do {
             let asset = try TemporaryFile(name: location.name)
             try await files.download(file, to: asset.url)
+            media = InspectorMedia(url: asset.url, kind: kind)
             temporary = asset
         } catch { issue = error.localizedDescription }
     }
@@ -232,6 +298,7 @@ struct InspectorDocument: View {
                 file = next
                 editor.reload(text: next.text ?? "", etag: next.etag ?? "")
                 editing = false
+                media = nil
                 temporary = nil
                 revision += 1
             } catch { editor.conflict = false; issue = error.localizedDescription }

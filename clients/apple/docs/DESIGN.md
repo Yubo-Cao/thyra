@@ -126,6 +126,10 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 - The folder button or Shift-Command-I opens the pane's working directory and workspace files.
   A terminal path opens the corresponding preview, highlighting a supplied source line.
   Share downloads the original file (up to 64 MiB). HTML previews disable scripts and network loads.
+  Snip selects a region of a PDF page, image or visible source. PDFKit renders the selected page
+  coordinates, and image crops use native pixels. Mark up the result with PencilKit and copy, share
+  or insert it with a source caption and optional note. Insert follows the opening tab's pane and
+  uses its composer when visible. Viewers can copy and share.
   Web links open in Safari inside the app. Hold a link to copy, share or open externally.
 - Native iOS 26 look (system Liquid Glass components), light and dark, icon-first, SF Symbols.
 - VS Code: per SSH host, "Open VS Code" runs `VSCodeLaunch.defaultCommand` (or the profile's command) over

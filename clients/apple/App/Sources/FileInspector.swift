@@ -80,10 +80,10 @@ struct FileInspector: View {
     var body: some View {
         Group {
             if let files {
-                InspectorPage(model: model, files: files, location: route.file ?? .init(path: route.cwd ?? "", directory: true),
+                InspectorPage(model: model, route: route, files: files, location: route.file ?? .init(path: route.cwd ?? "", directory: true),
                               root: true, cwd: route.cwd)
                     .navigationDestination(for: InspectorLocation.self) { location in
-                        InspectorPage(model: model, files: files, location: location)
+                        InspectorPage(model: model, route: route, files: files, location: location)
                     }
             } else if let issue {
                 ContentUnavailableView("Files Unavailable", systemImage: "folder", description: Text(issue))
@@ -110,6 +110,7 @@ struct FileInspector: View {
 
 struct InspectorPage: View {
     let model: AppEnvironment
+    let route: InspectorRoute
     let files: any InspectorSource
     let location: InspectorLocation
     var root = false
@@ -126,7 +127,7 @@ struct InspectorPage: View {
             if let listing {
                 directory(listing)
             } else if let file {
-                InspectorDocument(model: model, files: files, location: location, initial: file)
+                InspectorDocument(model: model, route: route, files: files, location: location, initial: file)
             } else if let issue {
                 ContentUnavailableView {
                     Label("Preview Unavailable", systemImage: "doc.badge.ellipsis")

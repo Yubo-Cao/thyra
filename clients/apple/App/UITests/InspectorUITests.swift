@@ -48,6 +48,27 @@ final class InspectorUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["swift"].exists)
         XCTAssertEqual(code.value as? String, "Text(name) at column 5")
     }
+    func testSnipPDF() {
+        launch()
+        tapGrid(x: 233)
+        press("inspector.snip")
+        func drag(_ identifier: String, from: CGVector, to: CGVector) {
+            let area = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+            XCTAssertTrue(area.waitForExistence(timeout: 10), app.debugDescription)
+            area.coordinate(withNormalizedOffset: from).press(forDuration: 0.15, thenDragTo:
+                area.coordinate(withNormalizedOffset: to))
+        }
+        drag("snip.selection", from: .init(dx: 0.10, dy: 0.25), to: .init(dx: 0.81, dy: 0.57))
+        press("snip.annotate")
+        drag("snip.canvas", from: .init(dx: 0.22, dy: 0.36), to: .init(dx: 0.63, dy: 0.68))
+        XCTAssertTrue(app.buttons["snip.clear"].wait(for: \.isEnabled, toEqual: true, timeout: 5), app.debugDescription)
+        press("snip.insert")
+        press("inspector.done")
+        XCTAssertTrue(app.staticTexts["pane.attach_image p0"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["'/tmp/Atlas preview.png' (Module/Guide.pdf p.1)"].waitForExistence(timeout: 8),
+                      app.debugDescription)
+    }
+
     func testImagePaste() {
         launch()
         press("terminal.insertImage")
@@ -94,15 +115,14 @@ final class InspectorUITests: XCTestCase {
         press("Discard Changes")
         XCTAssertTrue(app.buttons["terminal.insertImage"].waitForExistence(timeout: 6))
     }
-    // Quick Look and the system export sheets load out of process. A visible
-    // presentation alone can still be an entirely blank remote view.
+    // PDFKit can display the page before the document tiles finish drawing.
     private func waitForPDF() async throws {
         let deadline = ContinuousClock.now + .seconds(90)
         repeat {
             if let page = XCUIScreen.main.screenshot().image.cgImage, hasGuideStripe(page) { return }
             try await Task.sleep(for: .seconds(1))
         } while ContinuousClock.now < deadline
-        XCTFail("Quick Look did not render the guide")
+        XCTFail("PDFKit did not render the guide")
     }
 
     private func hasGuideStripe(_ image: CGImage) -> Bool {
