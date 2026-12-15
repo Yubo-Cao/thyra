@@ -144,6 +144,8 @@ private struct OutboxStrip: View {
             } else {
                 MarkdownCopyButton(text: entry.text).accessibilityLabel("Copy")
             }
+        case .partial:
+            MarkdownCopyButton(text: entry.text).accessibilityLabel("Copy")
         case .sending, .delivered:
             EmptyView()
         }
@@ -158,6 +160,8 @@ private struct OutboxStrip: View {
                 Text("Sending \(max(0, context.date.timeIntervalSince(start)), specifier: "%.1f")s")
                     .monospacedDigit()
             }
+        case .partial:
+            Text("Text inserted. Check terminal.").foregroundStyle(.orange)
         case .failed(let reason):
             Text("Failed").foregroundStyle(.red).accessibilityValue(reason).help(reason)
         case .delivered:

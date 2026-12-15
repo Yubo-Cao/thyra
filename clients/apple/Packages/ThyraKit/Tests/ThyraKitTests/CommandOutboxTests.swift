@@ -67,6 +67,25 @@ struct CommandOutboxTests {
         #expect(outbox.entries.map(\.text) == ["3", "4", "5", "6"])
     }
 
+    @Test func acknowledgedPasteCannotBeRetriedOrEditedAfterEnterFails() async throws {
+        let sent = Mutex<[String]>([])
+        let outbox = CommandOutbox { item in
+            sent.withLock { $0.append(item.text) }
+            if item.text == "first" { throw PartialSubmission() }
+        }
+        let head = outbox.enqueue("first", kind: .paste)
+        outbox.enqueue("second")
+        try await waitForDelivery { outbox.entries.first?.state == .partial }
+        outbox.connectionRecovered()
+        outbox.retry(head.id)
+        #expect(outbox.takeForEdit(head.id) == nil)
+        #expect(outbox.entries.map(\.state) == [.partial, .queued])
+        #expect(outbox.pendingCount == 2)
+        outbox.cancel(head.id)
+        try await waitForDelivery { outbox.pendingCount == 0 }
+        #expect(sent.withLock { $0 } == ["first", "second"])
+    }
+
     @Test func explicitRetryAfterPermanentError() async throws {
         let failing = Mutex(true)
         let outbox = CommandOutbox { _ in
