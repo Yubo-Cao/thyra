@@ -1,0 +1,20 @@
+  >_ OpenAI Codex (v0.177.3)
+     /private/tmp/…/codex/work
+
+  Tip: Use the desktop app. Run codex app to
+  open it. It installs automatically if needed.
+
+
+› Reply only OK.
+  No tools or work.
+
+
+• OK
+
+  Worked for 10s • 11:54 AM
+
+
+› Ask Codex to do anything
+
+  GPT-6.2-Astra default · /private/tmp/thyra-co…
+  ← for agents · ? for shortcuts

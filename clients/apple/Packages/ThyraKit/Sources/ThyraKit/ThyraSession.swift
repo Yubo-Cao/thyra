@@ -611,33 +611,52 @@ public actor ThyraSession: TerminalSession {
     }
 
     public func pastePreservingDisplay(_ text: String) async {
-        guard !text.isEmpty, attached, let context else { return }
-        guard let pane else { output.yield(.status("No pane available for paste.")); return }
-        let params = Self.pasteParams(text, pane: pane)
-        do {
-            try await connection.orderedInput(terminal, in: context) { client in
-                let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
-                _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
-            }
-        } catch { output.yield(.status(error.localizedDescription)) }
+        do { try await insertTranscript(text) }
+        catch { output.yield(.status(error.localizedDescription)) }
     }
 
-    /// Submit text and its Enter in one acknowledged operation. In paste mode
-    /// Herdr applies the pane's bracketed-paste and keyboard modes atomically.
+    /// Leave Enter to the user. A failed fast upload must retain its take
+    /// until the pane acknowledges the insertion.
+    public func insertTranscript(_ text: String) async throws {
+        guard !text.isEmpty else { return }
+        guard attached, let context else { throw ThyraClient.Failure.disconnected }
+        guard let pane else { throw ThyraClient.Failure.invalidTerminal }
+        let params = Self.pasteParams(text, pane: pane)
+        try await connection.orderedInput(terminal, in: context) { client in
+            let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
+            _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
+        }
+    }
+
+    /// Keep the entire submission on one ordered input lane. Codex inline
+    /// interprets raw slash commands as picker keystrokes. Cursor consumes
+    /// Enter as part of a bracketed paste when both share a PTY write.
     public func submitPrompt(_ text: String, asPaste: Bool) async throws {
         guard !text.isEmpty else { return }
         await focusForTyping()
         guard let context, attached, !closed else { throw ThyraClient.Failure.disconnected }
         let target = terminal
-        let paste = asPaste || text.contains(where: \.isNewline)
+        let cursor = voiceAgent == "cursor" || voiceAgent == "cursor-agent"
+        let paste = cursor || voiceAgent == "codex" || asPaste || text.contains(where: \.isNewline)
         let paneID = pane
         try await connection.orderedInput(target, in: context) { client in
             if paste {
                 guard let paneID else { throw ThyraClient.Failure.invalidTerminal }
                 let normalized = Self.pasteParams(text, pane: paneID)
-                let params = ThyraRPC.PaneSendInputParams(text: normalized.text, keys: ["Enter"], pane_id: paneID)
+                let params = ThyraRPC.PaneSendInputParams(text: normalized.text, keys: cursor ? [] : ["Enter"], pane_id: paneID)
                 let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
                 _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
+                if cursor {
+                    do {
+                        try await Task.sleep(for: .milliseconds(100))
+                        let enter = ThyraRPC.PaneSendInputParams(text: "", keys: ["Enter"], pane_id: paneID)
+                        let sent = try client.begin(.paneSendInput, enter, in: context, timeout: client.inputTimeout)
+                        _ = try await sent.value(ThyraRPC.PaneSendInputResult.self)
+                    } catch {
+                        // Never replay acknowledged text after a partial delivery.
+                        throw PartialSubmission()
+                    }
+                }
             } else {
                 let input = ThyraConnection.Input.text(Data((text + "\r").utf8))
                 let reply = try input.start(on: client, terminal: target, context: context)
@@ -911,4 +930,8 @@ extension ThyraSession {
         return try await connection.call(.terminalHistory, ThyraRPC.TerminalHistoryParams(lines: 1000, pane_id: pane),
                                          as: ThyraRPC.TerminalHistoryData.self, in: context)
     }
+}
+
+struct PartialSubmission: LocalizedError {
+    var errorDescription: String? { "Text inserted. Check the terminal before submitting again." }
 }

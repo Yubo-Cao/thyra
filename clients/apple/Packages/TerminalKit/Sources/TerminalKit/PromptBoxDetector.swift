@@ -30,6 +30,7 @@ public struct TerminalScreenSummary: Sendable, Equatable {
     public let cursorVisible: Bool
     public let promptBox: DetectedPromptBox?
     #if canImport(CoreGraphics)
+    /// Input rows only, including the marker gutter, in controller points.
     public let promptBoxFrame: CGRect?
     #endif
 }
@@ -37,6 +38,21 @@ public struct TerminalScreenSummary: Sendable, Equatable {
 /// Scans *rendered* rows, never the incoming VT stream. Keep the layouts and
 /// footer limits in sync with web/src/promptBoxDetect.ts.
 public enum PromptBoxDetector {
+    // Herdr can materialize reverse video as two explicit RGB colors.
+    // Cursor's first placeholder glyph is then the only non-dim cell
+    // between its dim arrow gutter and the remainder of the hint.
+    static func undimmedLine(_ cells: [(text: String, dim: Bool, inverse: Bool)]) -> String {
+        cells.enumerated().map { index, cell -> String in
+            if cell.dim { return " " }
+            if index + 1 < cells.count, cells[index + 1].dim {
+                let cursorHint = index >= 2 && cells[index - 2].text == "\u{2192}"
+                    && cells[index - 2].dim && cells[index - 1].dim
+                if cell.inverse || cursorHint { return " " }
+            }
+            return cell.text
+        }.joined().rightTrimmed
+    }
+
     public static func detect(rows: [String], cursorRow: Int, cursorCol: Int) -> DetectedPromptBox? {
         // A text-only caller can supply padded rows. SwiftTerm drops unwritten
         // cells, so the live view supplies its actual terminal width instead.
@@ -44,20 +60,23 @@ public enum PromptBoxDetector {
         return detect(rows: rows, cursorRow: cursorRow, cursorCol: cursorCol, columns: columns)
     }
 
-    static func detect(rows: [String], cursorRow: Int, cursorCol: Int, columns: Int) -> DetectedPromptBox? {
+    static func detect(rows: [String], cursorRow: Int, cursorCol: Int, columns: Int,
+                       undimmed: ((ClosedRange<Int>) -> [String]?)? = nil) -> DetectedPromptBox? {
         let rows = rows.map { $0.rightTrimmed }
         guard let region = ruled(rows, columns: columns) ?? framed(rows) ?? composer(rows, columns: columns) else {
             return nil
         }
         let isFramed = region.kind == .claudeFramed
         let marker = rows[region.inputTop].dropFirst(region.inputLeft - 2).prefix(1)
-        var text = (region.inputTop...region.inputBottom).map { row in
-            let line = isFramed ? rows[row].dropLast() : rows[row][...]
+        let range = region.inputTop...region.inputBottom
+        let styled = undimmed?(range)
+        var text = (styled ?? Array(rows[range])).map { row in
+            let line = isFramed ? row.dropLast() : row[...]
             return String(line.dropFirst(region.inputLeft)).rightTrimmed
         }.joined(separator: "\n")
         // A real draft can itself say `Try "..."`. Only blank a known hint
         // when the insertion point hasn't advanced through that text.
-        if (cursorRow != region.inputTop || cursorCol <= region.inputLeft),
+        if styled == nil, (cursorRow != region.inputTop || cursorCol <= region.inputLeft),
            text.matches(#"(?i)^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|plan, search, build anything|add a follow-up(?:\s+ctrl\+c to stop)?)$"#) {
             text = ""
         }
@@ -82,6 +101,13 @@ public enum PromptBoxDetector {
     }
 
     private static func ruled(_ rows: [String], columns: Int) -> Region? {
+        // Claude clips the bottom rule on a short landscape keyboard viewport.
+        let last = rows.count - 1
+        if last > 0, rows.count <= 8, fullRule(rows[last - 1], columns: columns),
+           rows[last].matches(#"^❯(?:\s|$)"#), !rows[last].matches(pointerOption) {
+            return Region(kind: .claudeRuled, top: last - 1, bottom: last, inputTop: last,
+                          inputBottom: last, inputLeft: 2, right: columns)
+        }
         guard let bottom = rows.lastIndex(where: { fullRule($0, columns: columns) }), bottom >= 2,
               validFooter(rows[(bottom + 1)...], limit: 10),
               let top = rows[..<bottom].lastIndex(where: { fullRule($0, columns: columns) }),
@@ -107,12 +133,20 @@ public enum PromptBoxDetector {
     }
 
     private static func composer(_ rows: [String], columns: Int) -> Region? {
-        guard let end = rows.lastIndex(where: { !$0.isEmpty }),
+        guard var end = rows.lastIndex(where: { !$0.isEmpty }),
               let marker = rows[...end].lastIndex(where: {
                   $0.hasPrefix("›") || $0.hasPrefix("  →") || $0.hasPrefix("→")
               }) else { return nil }
+        // Inline Codex can keep an empty marker *below* a picker.
+        // Its compact hints use a centered dot instead of "to".
+        if rows[marker].hasPrefix("›"), rows[...marker].suffix(5).contains(where: { $0.matches(compactMenu) }) { return nil }
         let first = rows[marker]
         let cursor = !first.hasPrefix("›")
+        if cursor, let error = rows.lastIndex(of: "  Error: Server error"),
+           error > marker, end - error <= 5, rows[error - 1].isEmpty,
+           let footerEnd = rows[..<error].lastIndex(where: { !$0.isEmpty }) {
+            end = footerEnd
+        }
         let left = first.hasPrefix("  →") ? 4 : 2
         guard first.matches(#"^(?:›|(?:  )?→)(?:\s|$)"#), !first.matches(pointerOption) else { return nil }
         if cursor && rows[(marker + 1)...].contains(where: { $0.matches(#"^(?: {3}→\s+| {5})/"#) }) { return nil }
@@ -139,7 +173,8 @@ public enum PromptBoxDetector {
                       inputBottom: last, inputLeft: left, right: columns - inset)
     }
 
-    private static let menuHint = #"(?i)\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter continue|to navigate\b)"#
+    private static let compactMenu = #"(?i)\besc\s+·\s+(?:close|cancel|back)\b"#
+    private static let menuHint = #"(?i)\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter (?:continue|select)|esc (?:back|close|cancel)|to navigate\b)"#
     private static let pointerOption = #"^\s*(?:│\s*)?[❯›>▶►▸●→]\s*\d+[.)](?:\s|$)"#
     private static let approval = #"(?i)(?:[\[(]\s*[yn]\s*/\s*[yn]\s*[\])]|\byes\s*/\s*no\b|\ballow\s*/\s*deny\b)"#
 
@@ -160,7 +195,7 @@ public enum PromptBoxDetector {
             if let belowRow, index <= belowRow { break }
             let line = rows[index]
             if line.allSatisfy(\.isWhitespace) { continue }
-            if line.matches(menuHint) || line.matches(pointerOption) || line.matches(approval) { return true }
+            if line.matches(menuHint) || line.matches(compactMenu) || line.matches(pointerOption) || line.matches(approval) { return true }
             count += 1
             if count == 14 { break }
         }

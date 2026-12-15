@@ -189,8 +189,7 @@ final class WindowGridTests: XCTestCase {
             XCTAssertEqual(model.paneSize, frame.size)
             tab.composerOpen = true
             try await settle()
-            let reduced = try XCTUnwrap(model.navigation.surface?.bounds)
-            XCTAssertLessThan(reduced.height, frame.height)
+            XCTAssertEqual(model.navigation.surface?.bounds, frame)
             XCTAssertEqual(model.paneSize, frame.size)
             tab.composerOpen = false
             try await settle()

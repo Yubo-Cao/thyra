@@ -112,7 +112,13 @@ export function undimmedLine(line: TerminalBufferLine | undefined): string {
   }
   return cells
     .map((cell, index) =>
-      cell.isDim() || (cell.isInverse?.() && cells[index + 1]?.isDim())
+      cell.isDim() ||
+      (cells[index + 1]?.isDim() &&
+        (cell.isInverse?.() ||
+          // Herdr may resolve Cursor's inverse first glyph to RGB colors.
+          (cells[index - 2]?.getChars() === "\u2192" &&
+            cells[index - 2].isDim() &&
+            cells[index - 1].isDim())))
         ? " "
         : cell.getChars() || " ",
     )

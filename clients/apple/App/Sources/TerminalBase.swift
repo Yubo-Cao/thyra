@@ -14,13 +14,9 @@ struct TerminalBase: View {
                 Divider()
             }
             NavigationStack {
-                // UIKit sizes the bare grid with its keyboard guide. SwiftUI
-                // must keep the native composer and outbox above the keyboard.
-                let showInput = model.showTerminal && model.current.map {
-                    $0.isComposerVisible || $0.outbox.pendingCount > 0
-                } == true
+                // UIKit's keyboard guide is the only owner of the grid height.
                 TerminalDetail(model: model)
-                    .ignoresSafeArea(.keyboard, edges: showInput ? [] : .bottom)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             .accessibilityHidden(model.sidebarOverlay)
         }

@@ -25,6 +25,7 @@ enum DeliveryRetry {
     static let delays: [Duration] = [.milliseconds(1500), .seconds(3), .seconds(6)]
 
     static func isTransient(_ error: any Error) -> Bool {
+        if error is PartialSubmission { return false }
         if let failure = error as? ThyraClient.Failure {
             return failure == .disconnected || failure == .timedOut
         }
@@ -46,6 +47,8 @@ enum DeliveryRetry {
 @MainActor @Observable
 public final class CommandOutbox {
     public private(set) var entries: [OutboxEntry] = []
+    // A queued paste echoes when delivery starts, possibly long after Send.
+    @ObservationIgnored public private(set) var lastAttempt: ContinuousClock.Instant?
     public var pendingCount: Int { entries.count { $0.state != .delivered } }
 
     private let deliver: @Sendable (OutboxEntry) async throws -> Void
@@ -127,6 +130,7 @@ public final class CommandOutbox {
     private func start(_ id: UUID) -> OutboxEntry? {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return nil }
         entries[i].attempt += 1
+        lastAttempt = .now
         entries[i].state = .sending(startedAt: Date())
         return entries[i]
     }

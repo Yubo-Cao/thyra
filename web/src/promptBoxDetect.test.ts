@@ -87,6 +87,11 @@ describe("Claude Code prompt box", () => {
     });
   });
 
+  test("a clipped Claude rule alone is not an input", () => {
+    const { rows, cols } = screen("claude-landscape-90");
+    expect(detectClaudePromptBox(rows.slice(0, -1), cols)).toBeNull();
+  });
+
   test("a transcript `❯` line without rules is not the box", () => {
     const rows = ["❯ an earlier message", "", "⏺ reply", "", "", ""];
     expect(detectClaudePromptBox(rows, 40)).toBeNull();
@@ -421,5 +426,38 @@ describe("editor frame", () => {
       ...defaultColumns,
     });
     expect(promptEditorFrame({ mode: "hidden" }, 24, 1)).toBeNull();
+  });
+});
+
+// Rendered input and footer excerpts at 82 columns. Placeholder cells are
+// removed by undimmedLine after scanning the unmodified rows.
+describe("phone-width prompt captures", () => {
+  test.each([
+    ["claude", "claude-landscape-90", 5],
+    ["codex", "codex-compact-48", 16],
+    ["cursor", "cursor-compact-48", 9],
+    ["claude", "claude-retry-82", 2],
+    ["codex", "codex-inline-82", 9],
+    ["cursor", "cursor-auto-82", 9],
+    ["cursor", "cursor-error-82", 2],
+  ] as const)("%s shows an input row", (agent, name, index) => {
+    const { rows, cols } = screen(name);
+    const scan = scanPromptBox(agent, rows, cols);
+    if (scan.state !== "box") throw new Error(name);
+    expect([scan.region.inputTop, scan.region.inputBottom]).toEqual([
+      index,
+      index,
+    ]);
+    rows[index] = rows[index].split(/[❯›→]/)[0];
+    expect(agentInputHasText(rows, scan.region)).toBe(false);
+  });
+
+  test.each([
+    ["codex", "codex-permissions-loading-82"],
+    ["codex", "codex-presets-82"],
+    ["cursor", "cursor-commands-82"],
+  ] as const)("%s gives the picker the keyboard", (agent, name) => {
+    const { rows, cols } = screen(name);
+    expect(scanPromptBox(agent, rows, cols)).toEqual({ state: "absent" });
   });
 });

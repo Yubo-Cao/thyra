@@ -6,7 +6,8 @@ import Testing
 @testable import ThyraKit
 
 struct ResilienceTransportTests {
-    @Test func binaryAttachChunkAckResumeAndOrderedBatches() async throws {
+    @Test(arguments: ["shell", "codex", "cursor"])
+    func binaryAttachChunkAckResumeAndOrderedBatches(agent: String) async throws {
         let server = try LoopbackWebSocket { _ in true }
         defer { server.stop() }
         let port = try await server.start()
@@ -33,7 +34,7 @@ struct ResilienceTransportTests {
                     try #require(list.method == "pane.list")
                     #expect(list.connection_generation == 42)
                     let pane = ThyraRPC.Pane(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "a",
-                                             focused: true, agent_status: "idle", revision: 1)
+                                             focused: true, agent: agent, agent_status: "idle", revision: 1)
                     try await peer.reply(list, result: ThyraRPC.PaneListResult(panes: [pane]))
                     let attach = try await peer.receive(ThyraRPC.RpcRequest.self)
                     try #require(attach.method == "terminal.attach")
@@ -82,14 +83,29 @@ struct ResilienceTransportTests {
                     let key = try await peer.receive(ThyraRPC.RpcRequest.self)
                     #expect(key.method == "terminal.key")
                     try await peer.reply(key, result: ThyraRPC.TerminalKeyResult(ok: true))
-                    let prompt = try await peer.receive(ThyraRPC.RpcRequest.self)
-                    #expect(prompt.method == "terminal.input" && prompt.params?["data"] == .string("b2sN"))
-                    try await peer.reply(prompt, result: ThyraRPC.TerminalInputResult(ok: true))
-                    let paste = try await peer.receive(ThyraRPC.RpcRequest.self)
-                    #expect(paste.method == "pane.send_input")
-                    let line = try convert(paste.params, to: ThyraRPC.PaneSendInputParams.self)
-                    #expect(line.text == "multi\rline" && line.keys == ["Enter"])
-                    try await peer.reply(paste, result: ThyraRPC.PaneSendInputResult(type: "ok"))
+                    for text in ["ok", "multi\rline"] {
+                        let prompt = try await peer.receive(ThyraRPC.RpcRequest.self)
+                        if agent == "shell", text == "ok" {
+                            #expect(prompt.method == "terminal.input" && prompt.params?["data"] == .string("b2sN"))
+                            try await peer.reply(prompt, result: ThyraRPC.TerminalInputResult(ok: true))
+                            continue
+                        }
+                        #expect(prompt.method == "pane.send_input")
+                        let line = try convert(prompt.params, to: ThyraRPC.PaneSendInputParams.self)
+                        #expect(line.text == text && line.keys == (agent == "cursor" ? [] : ["Enter"]))
+                        try await peer.reply(prompt, result: ThyraRPC.PaneSendInputResult(type: "ok"))
+                        if agent == "cursor" {
+                            let submit = try await peer.receive(ThyraRPC.RpcRequest.self)
+                            let returnKey = try convert(submit.params, to: ThyraRPC.PaneSendInputParams.self)
+                            #expect(returnKey.text == "" && returnKey.keys == ["Enter"])
+                            try await peer.reply(submit, result: ThyraRPC.PaneSendInputResult(type: "ok"))
+                        }
+                    }
+                    let transcript = try await peer.receive(ThyraRPC.RpcRequest.self)
+                    #expect(transcript.method == "pane.send_input")
+                    let dictated = try convert(transcript.params, to: ThyraRPC.PaneSendInputParams.self)
+                    #expect(dictated.text == "voice" && dictated.keys == [])
+                    try await peer.reply(transcript, result: ThyraRPC.PaneSendInputResult(type: "ok"))
                     let release = try await peer.receive(ThyraRPC.RpcRequest.self)
                     #expect(release.method == "collaboration.release")
                     try await peer.reply(release, result: ThyraRPC.CollaborationReleaseResult(released: true))
@@ -131,6 +147,7 @@ struct ResilienceTransportTests {
                 try await connection.enqueueBurst(session.id)
                 try await session.submitPrompt("ok", asPaste: false)
                 try await session.submitPrompt("multi\nline", asPaste: true)
+                try await session.insertTranscript("voice")
                 await session.close()
             }
             group.addTask {

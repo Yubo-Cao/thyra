@@ -1,100 +1,97 @@
-import Foundation
 import SwiftUI
+import TerminalKit
 import ThyraKit
 
-/// The terminal stays mounted while focus moves between its grid and this
-/// native field. Neither a keystroke nor a preview update sends terminal input.
+/// Controller coordinates and the overlay share the same origin. Nothing in
+/// this layer contributes to the terminal's proposed size or keyboard guide.
 struct AgentPromptComposer: View {
-    @Bindable var tab: OpenTerminal
-    @FocusState private var focused: Bool
-    @State private var preview = false
-    @Environment(\.verticalSizeClass) private var height
-
-    var body: some View {
-        VStack(spacing: 6) {
-            if tab.outbox.pendingCount > 0 {
-                OutboxStrip(tab: tab) { focused = true }
-            }
-            if tab.isComposerVisible {
-                if preview && !tab.composerDraft.isEmpty {
-                    ScrollView {
-                        MarkdownView(tab.composerDraft, selectable: false)
-                            .equatable()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                    }
-                    .frame(maxHeight: height == .compact ? 72 : 176)
-                    .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                    .accessibilityIdentifier("composer.preview")
-                }
-                inputBar
-                    .onAppear { if tab.composerOpen == true { focused = true } }
-                    .onDisappear { tab.composerEditing = false }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.bottom, tab.isComposerVisible || tab.outbox.pendingCount > 0 ? 6 : 0)
-        .onChange(of: focused) { tab.composerEditing = focused }
-    }
-
-    private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            Button {
-                tab.composerOpen = false
-                focused = false
-            } label: {
-                Label("Close Composer", systemImage: "chevron.down")
-                    .frame(width: 34, height: 42).contentShape(Rectangle())
-            }
-            Button {
-                preview.toggle()
-            } label: {
-                Label(preview ? "Hide Markdown Preview" : "Preview Markdown", systemImage: "doc.richtext")
-                    .frame(width: 36, height: 42).contentShape(Rectangle())
-                    .foregroundStyle(preview ? Color.terminalAccent : .secondary)
-            }
-            .accessibilityIdentifier("composer.togglePreview")
-            TextField("Prompt", text: $tab.composerDraft, axis: .vertical)
-                .lineLimit(1...5).textFieldStyle(.plain)
-                .padding(.horizontal, 6).padding(.vertical, 10)
-                .focused($focused).accessibilityIdentifier("composer.input")
-            if tab.session.backend is ThyraSession {
-                VoiceButton(tab: tab).frame(width: 36, height: 42)
-                    .accessibilityIdentifier("composer.microphone")
-            }
-            Button {
-                tab.submitDraft()
-                focused = true
-            } label: {
-                Label("Send Prompt", systemImage: "arrow.up")
-                    .font(.headline).frame(width: 36, height: 36)
-                    .foregroundStyle(.white).background(Color.terminalAccent, in: Circle())
-            }
-            .keyboardShortcut(.return, modifiers: .command)
-            .disabled(tab.composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .padding(3).accessibilityIdentifier("composer.send")
-        }
-        .buttonStyle(.plain).labelStyle(.iconOnly)
-        .padding(4).glassEffect(.regular, in: .rect(cornerRadius: 25))
-    }
-}
-
-struct ComposerLauncher: View {
     let tab: OpenTerminal
+    let model: AppEnvironment
+    @State private var lines = 1
+    @State private var preview = false
 
     var body: some View {
-        if !tab.ended, tab.composerMode != .off, !tab.isComposerVisible,
-           tab.composerMode == .manual || tab.promptAvailable || !tab.composerDraft.isEmpty {
-            Button("Compose", systemImage: "square.and.pencil") { tab.composerOpen = true }
-                .font(.subheadline.weight(.medium)).buttonStyle(.glass)
-                .padding(8).accessibilityIdentifier("composer.open")
+        GeometryReader { geometry in
+            let bounds = CGRect(origin: .zero, size: geometry.size)
+            let surface = tab.prompt.surface.isEmpty ? bounds : tab.prompt.surface
+            let frame = tab.prompt.frame ?? CGRect(x: surface.minX, y: surface.maxY - 40, width: surface.width, height: 40)
+            let inputRows = tab.prompt.box.map { $0.inputBottom - $0.inputTop + 1 } ?? 2
+            let height = frame.height / CGFloat(inputRows)
+            // Cursor can place its prompt on row zero in phone landscape.
+            // Grow only into available rows, then let UITextView scroll.
+            let above = max(0, frame.minY - surface.minY)
+            let extra = min(above, height * CGFloat(max(0, lines - inputRows)))
+            let rect = CGRect(x: frame.minX, y: frame.minY - extra, width: frame.width, height: frame.height + extra)
+            // Keep the first responder mounted while the keyboard guide
+            // moves ahead of the terminal's next painted frame.
+            let visible = tab.isComposerVisible && (tab.composerEditing || frame.intersects(surface))
+            if visible {
+                PromptField(tab: tab, model: model, lineHeight: height, lines: $lines, preview: $preview)
+                    .frame(width: rect.width, height: rect.height)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Color.terminalAccent.opacity(0.7)).frame(width: 1).allowsHitTesting(false)
+                    }
+                    .position(x: rect.midX, y: rect.midY)
+                    .onAppear { Logger.log("composer.show", session: tab.session.id) }
+                    .onDisappear {
+                        tab.composerEditing = false
+                        Logger.log("composer.hide", session: tab.session.id, reason: tab.hideReason)
+                    }
+            }
+            let bottom = min(surface.maxY, visible ? rect.minY : frame.minY)
+            let below = bottom - surface.minY < 48 && surface.maxY - frame.maxY >= 48
+            let space = max(0, below ? surface.maxY - frame.maxY : bottom - surface.minY)
+            VStack(alignment: .trailing, spacing: 4) {
+                if tab.outbox.pendingCount > 0 { OutboxStrip(tab: tab) }
+                if visible {
+                    if preview && !tab.composerDraft.isEmpty {
+                        ScrollView {
+                            MarkdownView(tab.composerDraft, selectable: false).equatable()
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                        }
+                        .frame(maxHeight: min(176, max(0, space - 48)))
+                        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+                        .accessibilityIdentifier("composer.preview")
+                    }
+                    if !tab.thumbnails.isEmpty {
+                        HStack {
+                            ForEach(tab.thumbnails) { item in
+                                Image(uiImage: item.image).resizable().scaledToFill()
+                                    .frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 6))
+                                    .accessibilityLabel("Inserted image")
+                            }
+                        }.allowsHitTesting(false)
+                    }
+                    if !tab.composerDraft.isEmpty && (!tab.composerEditing || tab.grid?.inputAccessoryHeight == 0) {
+                        HStack {
+                            Button("Preview Markdown", systemImage: "doc.richtext") { preview.toggle() }
+                                .accessibilityIdentifier("composer.togglePreview")
+                            Button("Send Prompt", systemImage: "arrow.up.circle.fill") { tab.submitDraft() }
+                                .accessibilityIdentifier("composer.send")
+                        }.labelStyle(.iconOnly).buttonStyle(.glass)
+                    }
+                } else if tab.canCompose && !tab.dictatingToPane && frame.intersects(surface)
+                            && (tab.prompt.box != nil || tab.composerMode == .manual || !tab.composerDraft.isEmpty) {
+                    Button("Compose", systemImage: "square.and.pencil") { tab.compose() }
+                        .font(.subheadline.weight(.medium)).buttonStyle(.glass)
+                        .accessibilityIdentifier("composer.open")
+                }
+            }
+            .padding(.horizontal, 8).padding(below ? .top : .bottom, 4)
+            .frame(width: surface.width, height: space, alignment: below ? .topTrailing : .bottomTrailing)
+            .offset(x: surface.minX, y: below ? frame.maxY : surface.minY)
         }
+        .clipped()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+            tab.keyboardTransitionUntil = .now + .seconds(duration) + .milliseconds(500)
+        }
+        .transaction { $0.animation = nil }
     }
 }
 
 private struct OutboxStrip: View {
     let tab: OpenTerminal
-    let focus: () -> Void
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -137,13 +134,12 @@ private struct OutboxStrip: View {
     @ViewBuilder private func editButton(_ entry: OutboxEntry) -> some View {
         switch entry.state {
         case .queued, .failed:
-            if tab.composerMode != .off && !tab.ended {
+            if tab.canCompose {
                 Button("Edit", systemImage: "pencil") {
                     guard let text = tab.outbox.takeForEdit(entry.id) else { return }
                     if !tab.composerDraft.isEmpty { tab.composerDraft += "\n" }
                     tab.composerDraft += text
-                    tab.composerOpen = true
-                    focus()
+                    tab.compose()
                 }.accessibilityLabel("Edit")
             } else {
                 MarkdownCopyButton(text: entry.text).accessibilityLabel("Copy")
