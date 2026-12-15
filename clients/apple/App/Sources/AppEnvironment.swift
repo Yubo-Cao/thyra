@@ -102,6 +102,9 @@ final class OpenTerminal: Identifiable {
                                   requestRepaint: { Task { await pane.requestRepaint() } })
             updateBandwidthMode()
             Task { [weak self] in
+                await pane.setClosureHandler { [weak self] closure in
+                    self?.closed(closure)
+                }
                 await pane.setIdentityHandler { [weak self] id, _, _ in
                     guard let self, self.paneID != id else { return }
                     self.paneID = id
@@ -130,6 +133,13 @@ final class OpenTerminal: Identifiable {
                 }
             }
         }
+    }
+
+    // Keep the session subscription for the lifetime of this tab, including
+    // after a split collapses. Only confirmed member loss belongs to a stage.
+    func closed(_ closure: ThyraSession.Closure) {
+        guard case .paneClosed(let id, _) = closure else { return }
+        stage?.memberClosed(paneID: id)
     }
 
     func updateBandwidthMode() {

@@ -58,10 +58,6 @@ final class TabStage {
         tab.stage = self
         if let pane = tab.session.backend as? ThyraSession {
             Task { [weak self, weak tab] in
-                await pane.setClosureHandler { [weak self, weak tab] closure in
-                    guard case .paneClosed(let id, _) = closure, let self, tab?.stage === self else { return }
-                    self.memberClosed(paneID: id)
-                }
                 await pane.setFollowHandler { [weak self, weak tab] follows in
                     tab?.frameFollows = follows
                     self?.ownershipChanged(tab)
@@ -169,9 +165,8 @@ final class TabStage {
         guard next != projection else { return }
         if next.mode != projection?.mode { log("stage.mode", projection: next) }
         let changed = projection?.rects != next.rects
-        let surfaceChanged = projection?.surface != next.surface
         projection = next
-        if measured || changed { synchronize(measured: measured || surfaceChanged) }
+        if measured || changed { synchronize(measured: measured) }
     }
 
     var scale: CGFloat? {
@@ -227,8 +222,12 @@ final class TabStage {
             stage.previousLead = lead
             let pane = lead.pane
             await pane?.setSurface(projection.surface, members: Set(stage.members.keys))
-            let promoted = old != nil && old !== lead
-            if promoted, let size = await pane?.frameSize { await pane?.adoptRequest(size: size) }
+            // The first lead can already be running at the single-pane grid.
+            // Its cached start won't apply the tile request on a later join.
+            if old !== lead, let pane {
+                let frame = old == nil ? nil : await pane.frameSize
+                await pane.adoptRequest(size: frame ?? request)
+            }
             await pane?.setRole(.lead)
             guard stage.presenter == host, stage.current === lead else { return }
             await stage.start(lead, host: host, size: request)
@@ -353,13 +352,15 @@ final class TabStage {
         presenter = nil
         Task {
             guard let pane = survivor.pane else { return }
-            await pane.setClosureHandler(nil)
             await pane.setFollowHandler(nil)
             await pane.setPeerDisplayHandler(nil)
             await pane.setSurface(nil)
+            // The survivor may already have expanded. Take at its live grid
+            // and leave the single-pane renderer to commit the local size.
+            if let frame = await pane.frameSize { await pane.adoptRequest(size: frame) }
             await pane.setRole(.lead)
-            try? await pane.setMinimumFrameInterval(milliseconds: 0)
             if controlled && visible { await pane.focus() }
+            try? await pane.setMinimumFrameInterval(milliseconds: 0)
         }
     }
 

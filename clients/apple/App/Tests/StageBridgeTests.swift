@@ -78,7 +78,25 @@ final class StageBridgeTests: XCTestCase {
             let a = try XCTUnwrap(workspace.tabs.first?.panes.first)
             try await tree.splitPane(a.paneID, vertical: false)
             let b = try XCTUnwrap(tree.workspaces.first { $0.id == workspace.id }?.tabs.first?.panes.first { $0.paneID != a.paneID })
-            _ = try await tree.fetchLayout(a.paneID)
+            // Mount the actual swipe neighbor before committing selection.
+            let destination = try XCTUnwrap(model.destinations.first { $0.workspace.id == workspace.id })
+            let preview = SessionPreview(destination, model: model)
+            XCTAssertNotNil(preview.split(in: model))
+            model.sceneActive = true
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            defer { window.isHidden = true }
+            window.rootViewController = UIHostingController(rootView: NeighborPreview(model: model, preview: preview))
+            window.makeKeyAndVisible()
+            try await wait("two passive preview reads") {
+                Set(calls.filter { $0.method == "terminal.preview_text" }.compactMap { call -> String? in
+                    if case .string(let pane) = call.params?["pane_id"] { return pane }
+                    return nil
+                }) == [a.paneID, b.paneID]
+            }
+            XCTAssertTrue(model.stages.isEmpty && model.tabs.isEmpty)
+            XCTAssertFalse(calls.contains { ["terminal.attach", "terminal.display", "terminal.resize"].contains($0.method) })
+            window.isHidden = true
             model.showPane(a, on: profile)
             let stage = try XCTUnwrap(model.current?.stage)
             let host = UUID()
@@ -137,6 +155,7 @@ final class StageBridgeTests: XCTestCase {
             XCTAssertEqual(claims.compactMap { $0.params?["pane_id"] }, [.string(a.paneID), .string(b.paneID)])
             await desktop.close()
             let closing = try XCTUnwrap(stage.current)
+            let closeOffset = calls.count
             try await tree.closePane(b.paneID)
             try await wait("confirmed member loss") { closing.ended }
             XCTAssertEqual(stage.members.count, 1)
@@ -148,6 +167,48 @@ final class StageBridgeTests: XCTestCase {
             }
             let role = await model.current?.pane?.role
             XCTAssertEqual(role, .lead)
+            // Emulate the settled single-pane measurement. The first take
+            // must not issue an intermediate resize to the old half-grid.
+            let survivor = try XCTUnwrap(model.current)
+            let full = TerminalSize(columns: 65, rows: 60)
+            await survivor.session.resize(full)
+            let resizes = calls.dropFirst(closeOffset).filter { $0.method == "terminal.resize" }
+            XCTAssertLessThanOrEqual(resizes.count, 1)
+            for resize in resizes {
+                XCTAssertEqual(resize.params?["cols"], .number(65))
+                XCTAssertEqual(resize.params?["rows"], .number(60))
+            }
+            print("Stage closure: \(resizes.count) resize(s) to the single-pane grid")
+
+            // Split the already running pane, then park and rejoin while
+            // still controlling the tab. A fresh start cannot mask a stale request.
+            let splitOffset = calls.count
+            try await tree.splitPane(a.paneID, vertical: false)
+            try await wait("split on a running session") { survivor.stage?.layout != nil }
+            let next = try XCTUnwrap(survivor.stage)
+            defer { next.present(false, from: host) }
+            next.measure(CGSize(width: 390, height: 720), cell: CGSize(width: 6, height: 12))
+            next.present(true, from: host)
+            try await wait("new sibling streams") {
+                calls.dropFirst(splitOffset).contains { $0.params?["min_frame_interval_ms"] == .number(100) }
+            }
+            next.present(false, from: host)
+            try await wait("both tiles parked") {
+                calls.dropFirst(splitOffset).filter { $0.method == "terminal.detach" }.count == 2
+            }
+            let joinOffset = calls.count
+            next.present(true, from: host)
+            try await wait("controlling join and follower ready") {
+                !next.follows && calls.dropFirst(joinOffset).contains { $0.params?["min_frame_interval_ms"] == .number(100) }
+            }
+            let join = try XCTUnwrap(calls.dropFirst(joinOffset).first { $0.method == "terminal.attach" })
+            let tile = try XCTUnwrap(next.projection?.requests[a.paneID])
+            XCTAssertEqual(join.params?["display"], .string("join"))
+            XCTAssertEqual(join.params?["rows"], .number(Double(tile.rows)))
+            XCTAssertEqual(join.params?["cols"], .number(Double(tile.columns)))
+            XCTAssertLessThan(tile.rows, full.rows)
+            XCTAssertFalse(calls.dropFirst(splitOffset).contains { $0.method == "terminal.resize" })
+            print("Running pane split and rejoined at \(tile.columns)x\(tile.rows) with no resize")
             model.close(stage.id)
         } catch {
             try? await tree.closeWorkspace(workspace.id)

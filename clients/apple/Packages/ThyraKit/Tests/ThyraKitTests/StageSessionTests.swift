@@ -16,8 +16,15 @@ extension LoopbackWebSocket.Peer {
         }
     }
 
-    func presence(_ pane: String) async throws {
-        let rpc = try await request(.collaborationUpdate)
+    func presence(_ pane: String, renewal: Bool = false) async throws {
+        var rpc = try await receive(ThyraRPC.RpcRequest.self)
+        // A delayed heartbeat can cross the idle threshold between the last
+        // frame and renewal. Answer its probe before checking the lead.
+        if renewal && rpc.method == ThyraRPC.Method.bridgePing.rawValue {
+            try await reply(rpc, result: ThyraRPC.BridgePingResult(ok: true))
+            rpc = try await receive(ThyraRPC.RpcRequest.self)
+        }
+        try #require(rpc.method == ThyraRPC.Method.collaborationUpdate.rawValue)
         #expect(rpc.params?["pane_id"] == .string(pane))
         try await reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
             participants: [], pane_claims: [], display_owners: [], lease_ttl_ms: 45000)))
@@ -120,9 +127,8 @@ struct StageSessionTests {
         let foreign = ThyraRPC.CollaborationDisplayOwner(pane_id: "b", participant_id: "desktop", pinned: true, since_unix_ms: 2)
         try await peer.event("collaboration.display", convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [foreign])))
         try await sendFrame(follow: true)
-        // The recent frame suppresses an idle probe. Presence still renews
-        // for the new lead, even while another device owns its display.
-        try await peer.presence("b")
+        // Presence still renews for the new lead under a foreign owner.
+        try await peer.presence("b", renewal: true)
         renewed.yield()
         let release = try await peer.request(.collaborationRelease)
         #expect(release.params?["pane_id"] == .string("a"))
