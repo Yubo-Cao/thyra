@@ -261,13 +261,15 @@ export class TerminalEndpointPresentation {
       viewport &&
       (frame.size.cols > viewport.cols || frame.size.rows > viewport.rows)
     ) {
-      if (frame.incremental) {
-        this.incrementalResyncPending = true;
-        this.onIncrementalResync?.();
-      }
+      // A resync now would replay the same oversized grid until the
+      // debounced resize arrives. Only ask if a fitting delta needs it.
+      this.screenChanged();
       return;
     }
-    if (frame?.incremental && !this.screenAligned) {
+    const viewportKey = viewport ? `${viewport.cols}x${viewport.rows}` : null;
+    const aligned =
+      this.screenAligned && this.displayedViewport === viewportKey;
+    if (frame?.incremental && !aligned) {
       this.incrementalResyncPending = true;
       this.onIncrementalResync?.();
       return;
@@ -289,7 +291,14 @@ export class TerminalEndpointPresentation {
     let text: string | null = null;
     let linksChanged = true;
     const displayed = this.displayedFrame;
-    if (frame && !frame.incremental && displayed && !prefix) {
+    if (
+      frame &&
+      !frame.incremental &&
+      displayed &&
+      !displayed.incremental &&
+      aligned &&
+      !prefix
+    ) {
       const change = frameChange(
         displayed,
         frame,
@@ -308,7 +317,6 @@ export class TerminalEndpointPresentation {
         linksChanged = false;
       }
     }
-    const viewportKey = viewport ? `${viewport.cols}x${viewport.rows}` : null;
     if (
       linksChanged &&
       frame?.parts &&

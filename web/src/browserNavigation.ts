@@ -1,4 +1,68 @@
+import type { BridgePrincipal } from "../../shared/protocol/generated";
 import type { Pane, PaneLayout, Tab, Workspace } from "./types";
+
+/** Only remember IDs in this tab's history entry. Never restore a cached
+ * layout or an attachment without matching the current server's pane list. */
+export function navigationScope(
+  connectionId: string,
+  generation: number | null,
+  principal?: BridgePrincipal,
+) {
+  if (!principal || principal.kind === "guest" || generation === null)
+    return null;
+  return JSON.stringify([
+    principal.kind,
+    principal.user?.id,
+    connectionId,
+    generation,
+  ]);
+}
+
+function paneHistoryKey(scope: string, pane: Pane) {
+  return JSON.stringify([
+    scope,
+    pane.workspace_id,
+    pane.tab_id,
+    pane.pane_id,
+    pane.terminal_id,
+  ]);
+}
+
+export function rememberBrowserPane(
+  scope: string | null,
+  pane: Pane | undefined,
+  history: Pick<History, "state" | "replaceState"> = window.history,
+) {
+  if (!scope || !pane) return;
+  try {
+    const thyraPane = paneHistoryKey(scope, pane);
+    if (history.state?.thyraPane !== thyraPane)
+      history.replaceState({ ...history.state, thyraPane }, "");
+  } catch {
+    // A browser may restrict history writes. In-memory navigation still works.
+  }
+}
+
+export function restoreBrowserPane(
+  navigation: BrowserNavigation,
+  scope: string | null,
+  panes: Pane[],
+  history: Pick<History, "state"> | undefined = globalThis.history,
+): BrowserNavigation {
+  if (!scope || navigation.workspaceId || navigation.revision)
+    return navigation;
+  const saved = history?.state?.thyraPane;
+  if (typeof saved !== "string") return navigation;
+  const pane = panes.find((p) => paneHistoryKey(scope, p) === saved);
+  return pane
+    ? selectBrowserTarget(
+        navigation,
+        pane.workspace_id,
+        pane.tab_id,
+        pane.pane_id,
+      )
+    : navigation;
+}
 
 /** Browser-memory selection, partitioned by the store's connection/runtime lease. */
 export interface BrowserNavigation {

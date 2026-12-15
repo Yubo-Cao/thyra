@@ -1429,7 +1429,11 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
               attachingTerminal.current !== terminalId)
           )
             return false;
-          requestTerminalResync(client, terminalId);
+          requestTerminalResync(
+            client,
+            terminalId,
+            binaryDecoder.needsJsonResync,
+          );
           return true;
         },
       );
@@ -1462,7 +1466,11 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       }
       if (decoded.kind === "none") return;
       if (decoded.kind === "resync") {
-        requestTerminalResync(client, frame.terminal_id);
+        requestTerminalResync(
+          client,
+          frame.terminal_id,
+          binaryDecoder.needsJsonResync,
+        );
         resync.arm();
         return;
       }
@@ -1608,7 +1616,10 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
 
   const resizeSync = new TerminalResizeSync((size) => {
     const terminalId = attachedTerminal.current;
-    if (!terminalId || refs.followShared.current) return false;
+    // The pane control gate skips hidden-page resizes. Do not mark a
+    // skipped size as synced or the foreground fit will be deduplicated.
+    if (!terminalId || refs.followShared.current || document.hidden)
+      return false;
     client
       .call("terminal.resize", {
         terminal_id: terminalId,

@@ -132,6 +132,7 @@ export class TerminalFrameStream {
   }[] = [];
   private progress?: { plan: DeltaPlan; index: number };
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private retriedWithoutAck = false;
   private intervalTimer: ReturnType<typeof setTimeout> | null = null;
   private minIntervalMs = 0;
   private lastSentAt = 0;
@@ -203,6 +204,7 @@ export class TerminalFrameStream {
   /** The viewer's screen is unknown (attach, resize): repaint it fully. */
   reset(encoding = this.encoding): void {
     this.encoding = encoding;
+    this.retriedWithoutAck = false;
     this.progress = undefined;
     this.cancelInterval();
     this.inflight = [];
@@ -255,6 +257,7 @@ export class TerminalFrameStream {
   ack(seq: number): void {
     const index = this.inflight.findIndex((frame) => frame.seq === seq);
     if (index < 0) return;
+    this.retriedWithoutAck = false;
     const sample = Math.max(0, Date.now() - this.inflight[index].sentAt);
     this.srttMs =
       this.srttMs === undefined ? sample : this.srttMs * 0.875 + sample * 0.125;
@@ -522,6 +525,20 @@ export class TerminalFrameStream {
       this.ackTimer = null;
       this.inflight = [];
       this.flush();
+      // The last frame itself may have been lost. A quiet pane has no
+      // subsequent delta to expose the gap. Retry once from a clean grid
+      // and dictionary, then let a suspended viewer drain at its own pace.
+      if (
+        !this.inflight.length &&
+        !this.dirty &&
+        this.latest &&
+        !this.retriedWithoutAck
+      ) {
+        this.retriedWithoutAck = true;
+        this.sent = null;
+        this.dirty = true;
+        this.flush();
+      }
     }, this.limits.ackTimeoutMs);
   }
 }

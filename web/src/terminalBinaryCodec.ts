@@ -556,6 +556,11 @@ export class TerminalBinaryStreamDecoder {
   private awaitingFull = false;
   private requestedAt = 0;
   private resyncAttempts = 0;
+  private codecFailed = false;
+
+  get needsJsonResync(): boolean {
+    return this.codecFailed;
+  }
 
   decode(
     frame: BinaryStreamFrameInput,
@@ -566,12 +571,6 @@ export class TerminalBinaryStreamDecoder {
 
     const isFullStart = frame.full && frame.base_seq === undefined;
     if (!isFullStart) {
-      if (this.awaitingFull) {
-        if (now - this.requestedAt < this.retryDelayMs()) {
-          return { kind: "none" };
-        }
-        return this.lost(now);
-      }
       if (this.lastSeq === null || frame.base_seq !== this.lastSeq) {
         return this.lost(now);
       }
@@ -591,6 +590,9 @@ export class TerminalBinaryStreamDecoder {
           frame.outer_codec,
         );
       } catch {
+        // Repeating a full repaint with the same codec can fail forever.
+        // Keep the sequenced ANSI stream but ask for its JSON transport.
+        this.codecFailed = true;
         return this.lost(now);
       }
       nextHistory = appendTerminalHistory(dictBase, raw);
@@ -609,6 +611,7 @@ export class TerminalBinaryStreamDecoder {
     this.history = nextHistory;
     this.awaitingFull = false;
     this.resyncAttempts = 0;
+    this.codecFailed = false;
 
     const complete =
       frame.chunk_index === undefined ||
@@ -647,6 +650,7 @@ export class TerminalBinaryStreamDecoder {
     this.history = EMPTY;
     this.awaitingFull = false;
     this.resyncAttempts = 0;
+    this.codecFailed = false;
   }
 
   private retryDelayMs(): number {
@@ -657,6 +661,8 @@ export class TerminalBinaryStreamDecoder {
   }
 
   private lost(now: number): TerminalBinaryDecodeResult {
+    if (this.awaitingFull && now - this.requestedAt < this.retryDelayMs())
+      return { kind: "none" };
     this.lastSeq = null;
     this.history = EMPTY;
     this.awaitingFull = true;

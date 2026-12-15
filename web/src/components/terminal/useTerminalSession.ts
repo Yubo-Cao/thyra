@@ -310,6 +310,9 @@ export function useTerminalAttach(
       refs.presentation.current?.reset();
     if (terminalAttachEpoch.current !== attachEpoch) {
       refs.presentation.current?.reset();
+      // A reset discards queued paints, including an acknowledged base
+      // that may not have reached the screen before the socket changed.
+      refs.resumeFrame.current = null;
       terminalAttachEpoch.current = attachEpoch;
       attachedTerminal.current = null;
       attachingTerminal.current = null;
@@ -562,9 +565,14 @@ export function useTerminalAttach(
       refs.term.current?.refresh();
       if (!desiredTerminal.current) return;
       if (store.get().status !== "connected") return;
+      if (attachedTerminal.current) {
+        const size = fitVisibleTerminal();
+        if (size) refs.resizeSync.current?.sendNow(size);
+        return;
+      }
       // A live attach keeps streaming on its own; only a terminal that lost
       // its attach (watchdog give-up, failed attach) needs a nudge.
-      if (attachedTerminal.current || attachingTerminal.current) return;
+      if (attachingTerminal.current) return;
       ui.retryAttach();
     };
     const onVisibilityChange = () => {
@@ -586,7 +594,7 @@ export function useTerminalAttach(
     // only visibilitychange's measurement may arm the last-resort reload.
     onProthyraResume(onForegroundEvent, signal);
     return () => listeners.abort();
-  }, [refs, ui]);
+  }, [fitVisibleTerminal, refs, ui]);
 }
 
 /** Applies theme, UI scale and font changes to the live terminal in place. */

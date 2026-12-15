@@ -52,7 +52,18 @@ export function acknowledgeTerminalFrame(
 export function requestTerminalResync(
   client: FrameAckClient,
   terminalId: string,
+  disableBinary = false,
 ): void {
+  if (disableBinary) {
+    void client
+      .call("terminal.stream", {
+        terminal_id: terminalId,
+        binary: false,
+        resync: true,
+      })
+      .catch(() => {});
+    return;
+  }
   void client
     .call("terminal.frame_ack", { terminal_id: terminalId, resync: true })
     .catch(() => {});

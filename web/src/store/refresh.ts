@@ -1,11 +1,13 @@
-import type { ProtocolClient } from "../api";
+import { bridge, type ProtocolClient } from "../api";
 // Metadata refresh: pull workspaces, tabs, panes and the active layout for the
 // active connection, publish only what changed, and resolve in-flight focus.
 import type { HerdrEventMsg } from "../api";
 import { withAgentActivity } from "../agentOrder";
 import {
+  navigationScope,
   projectBrowserLayout,
   projectBrowserNavigation,
+  restoreBrowserPane,
 } from "../browserNavigation";
 import { parseEndpointAvailability } from "../endpointAvailability";
 import { forgetTabLayoutsExcept, rememberTabLayout } from "../tabLayout";
@@ -137,7 +139,15 @@ export async function refreshNow(lease = captureConnectionLease()) {
     Object.assign(
       next,
       projectBrowserNavigation(
-        state.browserNavigation,
+        restoreBrowserPane(
+          state.browserNavigation,
+          navigationScope(
+            lease.connectionId,
+            lease.client.serverRuntimeGeneration,
+            bridge.hello?.principal,
+          ),
+          panes,
+        ),
         workspaces,
         tabs,
         panes,

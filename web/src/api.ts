@@ -287,9 +287,9 @@ const CLIENT_SESSION = Array.from(
   (byte) => byte.toString(16).padStart(2, "0"),
 ).join("");
 
-function wsUrl(): string {
+function wsUrl(compression: boolean): string {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  return `${proto}://${location.host}/ws?client_session=${CLIENT_SESSION}&enc=zstd,deflate`;
+  return `${proto}://${location.host}/ws?client_session=${CLIENT_SESSION}${compression ? "&enc=zstd,deflate" : ""}`;
 }
 
 function scopedPayload<T extends object>(
@@ -388,7 +388,10 @@ export class Bridge {
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatInFlight = false;
-  private lastMessageAt = Number.NEGATIVE_INFINITY;
+  private missedHeartbeats = 0;
+  private receivedMessages = 0;
+  private allowBinaryFrames = true;
+  private allowCompressedEnvelopes = true;
   private reconnectEnabled = true;
   private _status: ConnectionStatus = "disconnected";
   private _activeConnectionId = LEGACY_DEFAULT_CONNECTION_ID;
@@ -523,6 +526,7 @@ export class Bridge {
       serverRuntimeGeneration,
       supports: (capability) =>
         this.helloAcceptedForSocket &&
+        (capability !== "terminal_binary_frames" || this.allowBinaryFrames) &&
         this._hello?.capabilities?.[capability] === true,
       transportEpoch: () => this.socketEpoch,
       notify: (method, params = {}) => {
@@ -637,7 +641,7 @@ export class Bridge {
     this.setStatus("connecting");
     let ws: WebSocket;
     try {
-      ws = new WebSocket(wsUrl());
+      ws = new WebSocket(wsUrl(this.allowCompressedEnvelopes));
       ws.binaryType = "arraybuffer";
     } catch {
       this.handleDisconnect(null, {
@@ -675,7 +679,7 @@ export class Bridge {
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
-      this.lastMessageAt = performance.now();
+      this.receivedMessages++;
       const data = ev.data;
       if (typeof data === "string") {
         this.onMessage(data);
@@ -739,11 +743,13 @@ export class Bridge {
       !old ||
       this._status !== "connected" ||
       !this.helloAcceptedForSocket ||
+      this.swapHelloTimer ||
       next.readyState !== WebSocket.OPEN
     ) {
       return false;
     }
     this.ws = next;
+    this.stopHeartbeat();
     this.socketEpoch += 1;
     this.swapHelloTimer = setTimeout(() => {
       this.swapHelloTimer = null;
@@ -753,9 +759,11 @@ export class Bridge {
         message: msg("bridge hello timed out"),
       });
     }, this.connectTimeoutMs);
-    this.attachSocket(next);
+    // Setting RTC onmessage can synchronously deliver a queued hello. Take
+    // the old socket's pending snapshot before hello starts new requests.
     this.retireSocket(old);
     this.setTransport(transport);
+    this.attachSocket(next);
     return true;
   }
 
@@ -863,10 +871,10 @@ export class Bridge {
 
   private startHeartbeat() {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-    this.heartbeatTimer = setInterval(() => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      this.runHeartbeatProbe();
-    }, HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer = setInterval(
+      () => this.probeConnectionNow(),
+      HEARTBEAT_INTERVAL_MS,
+    );
     // A first round trip right away, so latency-driven choices (the local
     // editors' Auto mode) need not wait a whole interval after a connect.
     if (this.probeOnConnect) this.runHeartbeatProbe();
@@ -875,29 +883,28 @@ export class Bridge {
   readonly recentRoundTrips: number[] = [];
 
   private runHeartbeatProbe() {
-    if (this.heartbeatInFlight) return;
+    const ws = this.ws;
+    if (!ws || this.swapHelloTimer || this.heartbeatInFlight) return;
     this.heartbeatInFlight = true;
+    const received = this.receivedMessages;
     const probeStartedAt = performance.now();
     this.call("bridge.ping", {}, { timeoutMs: HEARTBEAT_TIMEOUT_MS }).then(
       () => {
+        if (this.ws !== ws) return;
         this.heartbeatInFlight = false;
+        this.missedHeartbeats = 0;
         this.recentRoundTrips.push(performance.now() - probeStartedAt);
         if (this.recentRoundTrips.length > 9) this.recentRoundTrips.shift();
       },
       () => {
+        if (this.ws !== ws) return;
         this.heartbeatInFlight = false;
-        // A rejected ping can also arrive because the socket was already
-        // torn down (rejectPending during handleDisconnect). Only a live
-        // connection may be force-reconnected; otherwise the extra
-        // handleDisconnect would advance the client generation a second
-        // time without a status transition, silently desyncing every
-        // generation-scoped client captured at the first transition.
-        // On a slow link the pong can sit behind frames still downloading.
-        // Anything received during the probe proves the socket is alive;
-        // reconnecting would only repeat the attach and its full repaints.
+        // A busy download may delay a pong once. Pushes alone cannot prove
+        // that the return path for input and frame acks still works.
+        this.missedHeartbeats++;
         if (
           this._status === "connected" &&
-          this.lastMessageAt < probeStartedAt
+          (this.receivedMessages === received || this.missedHeartbeats >= 2)
         ) {
           this.forceReconnect({
             code: "heartbeat_timeout",
@@ -934,6 +941,7 @@ export class Bridge {
 
   private stopHeartbeat() {
     this.recentRoundTrips.length = 0;
+    this.missedHeartbeats = 0;
     if (!this.heartbeatTimer) return;
     clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = null;
@@ -1062,26 +1070,40 @@ export class Bridge {
     }
   }
 
+  private invalidBinaryMessage(kind: "envelope" | "terminal") {
+    // Without a readable header there is no trustworthy terminal or RPC
+    // to resync. Re-attach using the compatible format for this page.
+    if (kind === "envelope") this.allowCompressedEnvelopes = false;
+    else this.allowBinaryFrames = false;
+    console.warn("[bridge] invalid binary message, reconnecting", kind);
+    this.forceReconnect({
+      code: "protocol",
+      message: msg("bridge disconnected"),
+    });
+  }
+
   private onBinaryMessage(bytes: Uint8Array) {
-    if (bytes.length >= 2 && bytes[0] === COMPRESSED_ENVELOPE_MAGIC) {
+    if (bytes[0] === COMPRESSED_ENVELOPE_MAGIC) {
       let json: string;
       try {
         json = decodeCompressedEnvelope(bytes);
       } catch {
-        return;
+        return this.invalidBinaryMessage("envelope");
       }
-      this.onMessage(json);
+      this.onMessage(json, false, true);
       return;
     }
-    if (!this.helloAcceptedForSocket || bytes.length < 2 || bytes[0] !== 1) {
+    if (!this.helloAcceptedForSocket || bytes[0] !== 1) {
       return;
     }
     let decoded: ReturnType<typeof decodeBinaryTerminalFrame>;
     try {
       decoded = decodeBinaryTerminalFrame(bytes);
     } catch {
-      return;
+      return this.invalidBinaryMessage("terminal");
     }
+    if (decoded.frame_seq === undefined)
+      return this.invalidBinaryMessage("terminal");
     const requiresRuntimeGeneration =
       this._hello?.capabilities?.connection_runtime_generation === true;
     const runtimeGen = requiresRuntimeGeneration
@@ -1122,11 +1144,12 @@ export class Bridge {
     this.terminalHandlers.forEach((handler) => handler(push));
   }
 
-  private onMessage(raw: string, repliesOnly = false) {
+  private onMessage(raw: string, repliesOnly = false, compressed = false) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
+      if (compressed) this.invalidBinaryMessage("envelope");
       return;
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;

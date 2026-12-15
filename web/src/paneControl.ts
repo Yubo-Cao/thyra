@@ -227,6 +227,7 @@ export function paneControlClient(
     transportEpoch: () => client.transportEpoch?.() ?? 0,
     // One-way messages carry no input; they pass every gate below.
     notify: (method, params) => client.notify?.(method, params) === true,
+    sendBinary: (bytes) => client.sendBinary?.(bytes) === true,
     async call(method, params, timeout) {
       const access = read();
       const input = paneInput.has(method);

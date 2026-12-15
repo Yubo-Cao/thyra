@@ -5,6 +5,7 @@ import type { ConnectionManager } from "../connections/manager";
 import type { LegacyConnectionRuntime } from "../connections/runtime";
 import type { createIdentityServiceFromEnv } from "../identity/from-env";
 import type { Logger } from "../utils/logger";
+import { isRtcSocket } from "./socket-data";
 import {
   sendWebSocketMessage,
   WebSocketCleanupTracker,
@@ -228,6 +229,9 @@ export function createClientRegistry(deps: {
     context = "message",
     coalesceKey?: string,
   ): boolean {
+    // A visibilitychange can send a final presence update just before
+    // navigation closes the page. Its async reply outlives the socket.
+    if (!clients.has(ws)) return false;
     return sendWebSocketMessage(ws, payload, {
       cleanup: () => {
         webSocketCleanup.cleanup(ws);
@@ -236,6 +240,9 @@ export function createClientRegistry(deps: {
       context,
       warn: (message) =>
         logger.warn("websocket send failed", {
+          client: clientLabel(ws),
+          transport: isRtcSocket(ws) ? "rtc" : "ws",
+          readyState: ws.readyState,
           detail: message.replace(/^\[bridge\] /, ""),
         }),
     });

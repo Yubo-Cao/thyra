@@ -325,6 +325,7 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
     return (
       <PaneContent
         key={mountKeyForPane(activePaneId)}
+        paneId={activePaneId ?? undefined}
         agentPaneId={activePaneId}
         {...props}
       />

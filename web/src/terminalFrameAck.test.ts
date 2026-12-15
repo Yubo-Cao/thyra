@@ -83,6 +83,14 @@ test("a resync is requested with a reply on every bridge", () => {
   ]);
 });
 
+test("codec recovery resets only the affected terminal in JSON mode", () => {
+  const { client, calls } = fakeClient({ capability: true });
+  requestTerminalResync(client, "t1", true);
+  expect(calls).toEqual([
+    ["terminal.stream", { terminal_id: "t1", binary: false, resync: true }],
+  ]);
+});
+
 test("uses compact binary 0x02 ack when terminal_binary_frames is supported", () => {
   const binaries: Uint8Array[] = [];
   const notes: unknown[][] = [];

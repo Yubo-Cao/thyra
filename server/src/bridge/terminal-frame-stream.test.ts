@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import type { FrameData } from "./frame-codec";
+import { decodeBinaryFrame } from "./terminal-binary";
 import { frameToAnsiParts } from "./frame-to-ansi";
 import {
   TerminalGraphicsStore,
@@ -321,6 +322,37 @@ describe("TerminalFrameStream", () => {
     frames.reset();
     frames.offer(parts(["current", "b", "c"]), meta);
     expect(sent.at(-1)).toMatchObject({ rows: ["current", "b", "c"] });
+    frames.dispose();
+  });
+
+  test("a quiet lost delta gets one independent repaint until acknowledgements resume", () => {
+    jest.useFakeTimers();
+    const sent: ReturnType<typeof decodeBinaryFrame>[] = [];
+    const frames = new TerminalFrameStream(() => null, {
+      connectionId: "local",
+      terminalId: "t1",
+      sendBinary(bytes) {
+        sent.push(decodeBinaryFrame(bytes));
+      },
+    });
+    frames.configure({ binary: true });
+    frames.offer(parts(["a", "b", "c"]), meta);
+    frames.ack(sent[0].frame_seq!);
+    frames.offer(parts(["x", "b", "c"]), meta);
+    expect(sent[1].base_seq).toBe(sent[0].frame_seq);
+    jest.advanceTimersByTime(3 * FRAME_STREAM_ACK_TIMEOUT_MS);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ full: true, dict_reset: true });
+    expect(sent[2].base_seq).toBeUndefined();
+    frames.offer(parts(["y", "b", "c"]), meta);
+    frames.ack(sent.at(-1)!.frame_seq!);
+    frames.offer(parts(["z", "b", "c"]), meta);
+    frames.configure({ paused: true });
+    jest.advanceTimersByTime(FRAME_STREAM_ACK_TIMEOUT_MS);
+    expect(sent).toHaveLength(5);
+    frames.configure({ paused: false });
+    expect(sent).toHaveLength(6);
+    expect(sent[5].full).toBe(true);
     frames.dispose();
   });
 

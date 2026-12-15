@@ -8,6 +8,7 @@ import {
   type PaneControlState,
 } from "./paneControl";
 import type { ConnectionClient } from "./api";
+import { acknowledgeTerminalFrame } from "./terminalFrameAck";
 import type { CollaborationSnapshot } from "./collaboration";
 
 const snapshot: CollaborationSnapshot = {
@@ -126,6 +127,29 @@ test("names the owner's device so another device of the same person is clear", (
   expect(paneControlState(annotated, "p1", "bob", false, 200).ownerName).toBe(
     "Alice (iPhone)",
   );
+});
+test("the pane gate forwards compact frame acks even in view mode", () => {
+  const sent: Uint8Array[] = [];
+  const client = paneControlClient(
+    {
+      connectionId: "local",
+      generation: 1,
+      serverRuntimeGeneration: 1,
+      isCurrent: () => true,
+      acceptsServerGeneration: () => true,
+      supports: () => true,
+      sendBinary(bytes) {
+        sent.push(bytes);
+        return true;
+      },
+      call: () => {
+        throw new Error("unexpected RPC");
+      },
+    },
+    () => paneControlState(snapshot, "p1", "bob", true, 200),
+  );
+  acknowledgeTerminalFrame(client, "terminal", 45);
+  expect(sent[0]?.[0]).toBe(2);
 });
 test("one live gate blocks keys, IME, paste/composer and resizing while preserving history", async () => {
   const calls: [string, Record<string, unknown> | undefined][] = [];

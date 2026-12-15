@@ -140,6 +140,20 @@ test.each([false, true])(
   },
 );
 
+test("late presence replies never send to or clean up a departed page again", () => {
+  const { registry, open } = harness(async () => undefined);
+  const page = open("page");
+  page.ws.close();
+  const replacement = open("page");
+  expect(registry.safeSend(page.ws, "{}", "collaboration.update")).toBe(false);
+  expect(page.sent).toHaveLength(1);
+  expect(page.closed).toHaveLength(1);
+  expect(registry.safeSend(replacement.ws, "{}", "collaboration.update")).toBe(
+    true,
+  );
+  expect(replacement.sent).toHaveLength(2);
+});
+
 test("the hello names the terminal protocol capabilities", () => {
   const { open } = harness(async () => undefined);
   const { sent } = open("page");

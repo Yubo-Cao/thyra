@@ -305,6 +305,34 @@ describe("rtc bridge socket", () => {
     return { socket, channel, pc, sent, deliver };
   }
 
+  test("a queued RTC hello cannot put fresh attach requests on the retiring socket", async () => {
+    const { bridge, ws } = connectedBridge();
+    bridge.probeConnectionNow();
+    const { socket, deliver, sent } = fakePeer();
+    const receive = (message: object) =>
+      encodeRtcMessage(JSON.stringify(message)).forEach(deliver);
+    receive({
+      hello: true,
+      bridge_protocol_version: 2,
+      default_connection_id: "local",
+      capabilities: { connection_id: true },
+    });
+    let attached: Promise<unknown> | undefined;
+    bridge.onSocketSwap(() => {
+      attached = bridge.call("terminal.attach", { terminal_id: "t1" });
+    });
+    bridge.adoptSocket(socket as unknown as WebSocket, "p2p");
+    ws.close(1006);
+    await Promise.resolve();
+    expect(bridge.status).toBe("connected");
+    const message = new RtcFrameDecoder().push(sent[0]!);
+    if (message?.kind !== "message" || typeof message.data !== "string")
+      throw new Error("missing attach");
+    const { id } = JSON.parse(message.data);
+    receive({ id, connection_id: "local", result: { ok: true } });
+    expect(await attached).toEqual({ ok: true });
+  });
+
   test("keeps messages until onmessage is set and reassembles chunks", () => {
     globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
     const { socket, deliver, channel } = fakePeer();

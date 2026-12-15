@@ -308,6 +308,24 @@ describe("web/src/terminalBinaryCodec server interop", () => {
     expect(decoder.awaitingResync).toBe(false);
   });
 
+  test("an undecodable full repaint switches to JSON without a resync loop", () => {
+    const decoder = new TerminalBinaryStreamDecoder();
+    const bad = {
+      full: true,
+      frame_seq: 20,
+      compression: 2 as const,
+      binary_payload: Uint8Array.of(128),
+    };
+    expect(decoder.decode(bad, 0)).toEqual({ kind: "resync" });
+    expect(decoder.needsJsonResync).toBe(true);
+    expect(decoder.decode(bad, 5)).toEqual({ kind: "none" });
+    expect(
+      decoder.decode({ full: true, frame_seq: 22, bytes: btoa("fresh") }, 10),
+    ).toMatchObject({ kind: "frame", text: "fresh", incremental: false });
+    expect(decoder.awaitingResync).toBe(false);
+    expect(decoder.needsJsonResync).toBe(false);
+  });
+
   test("encodes compact binary 0x02 ack decoded identically by server", () => {
     const wire = encodeBinaryTerminalAck({
       connection_id: "local",

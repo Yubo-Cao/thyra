@@ -6,6 +6,9 @@ import { terminalThemeFor } from "./terminalThemes";
 import {
   browserPaneInDirection,
   emptyBrowserNavigation,
+  navigationScope,
+  rememberBrowserPane,
+  restoreBrowserPane,
   projectBrowserLayout,
   projectBrowserNavigation,
   selectBrowserTarget,
@@ -69,6 +72,41 @@ function navigationLayout(pane: Pane, panes: Pane[]): PaneLayout {
 }
 
 describe("browser navigation projection", () => {
+  test("reload restores only the same live terminal in this history entry", () => {
+    const { workspaces, tabs, panes } = navigationTopology();
+    const principal = { kind: "local", role: "admin", user: null } as const;
+    const scope = navigationScope("local", 1, principal);
+    const history = {
+      state: { other: 1 },
+      replaceState(state: { other: number }) {
+        this.state = state;
+      },
+    };
+    const target = panes[3]!;
+    rememberBrowserPane(scope, target, history);
+    expect(history.state.other).toBe(1);
+    const initial = emptyBrowserNavigation();
+    const restore = (key = scope, live = panes) =>
+      restoreBrowserPane(initial, key, live, history);
+    expect(
+      projectBrowserNavigation(restore(), workspaces, tabs, panes)
+        .selectedPaneId,
+    ).toBe("b1p");
+    expect(restore(navigationScope("local", 2, principal))).toBe(initial);
+    expect(restore(navigationScope("remote", 1, principal))).toBe(initial);
+    expect(
+      restore(navigationScope("local", 1, { ...principal, kind: "guest" })),
+    ).toBe(initial);
+    expect(restore(scope, [{ ...target, terminal_id: "replacement" }])).toBe(
+      initial,
+    );
+    expect(restore(scope, [{ ...target, workspace_id: "a" }])).toBe(initial);
+    expect(restoreBrowserPane(initial, scope, panes, { state: null })).toBe(
+      initial,
+    );
+    const explicit = selectBrowserTarget(initial, "a", "a2", "a2p");
+    expect(restoreBrowserPane(explicit, scope, panes, history)).toBe(explicit);
+  });
   test("reproduces shared snapshot clobber but isolates two browser selections", () => {
     const { workspaces, tabs, panes } = navigationTopology();
     const a = selectBrowserTarget(emptyBrowserNavigation(), "a", "a2", "a2p");

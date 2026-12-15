@@ -8,6 +8,7 @@ import { refreshAgentBrowserStatus } from "../agentBrowser";
 import { setAgentSessionsAvailable } from "../agentSessions";
 import { reloadWatchedPanes } from "../paneWatch";
 import { bridge, type ConnectionSummary } from "../api";
+import { navigationScope, rememberBrowserPane } from "../browserNavigation";
 import { prepareAppUpdate, servesOtherBuild } from "../appServiceWorker";
 import { hostCapable } from "../capabilities";
 import { t } from "../i18n";
@@ -79,6 +80,23 @@ let offeredWebEntry: string | undefined;
 
 function init() {
   if (!markInitialized()) return;
+  subscribe((next, previous) => {
+    if (
+      next.selectedPaneId === previous.selectedPaneId &&
+      next.panes === previous.panes &&
+      next.activeConnectionId === previous.activeConnectionId
+    )
+      return;
+    const pane = next.panes.find((p) => p.pane_id === next.selectedPaneId);
+    rememberBrowserPane(
+      navigationScope(
+        next.activeConnectionId,
+        next.serverRuntimeGeneration,
+        bridge.hello?.principal,
+      ),
+      pane,
+    );
+  });
   // Background-notification sync (service worker, push subscription) is
   // not needed for the first terminal output.
   afterStartup(() => void restoreTaskNotifications());

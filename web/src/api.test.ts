@@ -1678,7 +1678,7 @@ describe("one-way messages and protocol capabilities", () => {
     static instance: RecordingSocket;
     sent: Record<string, unknown>[] = [];
 
-    constructor() {
+    constructor(readonly url: string) {
       super();
       RecordingSocket.instance = this;
       this.readyState = HangingWebSocket.OPEN;
@@ -1706,6 +1706,70 @@ describe("one-way messages and protocol capabilities", () => {
   };
   const pendingCount = (bridge: Bridge) =>
     (bridge as unknown as { pending: Map<string, unknown> }).pending.size;
+
+  test.each([1, 3])(
+    "unreadable binary message %i recovers with a compatible transport",
+    (magic) => {
+      const { bridge, socket } = connect({ terminal_binary_frames: true });
+      socket.onmessage?.({
+        data: new Uint8Array([magic, 255]),
+      } as MessageEvent);
+      expect(bridge.status).toBe("disconnected");
+      bridge.connect();
+      const replacement = RecordingSocket.instance;
+      expect(new URL(replacement.url).searchParams.has("enc")).toBe(
+        magic !== 3,
+      );
+      replacement.onmessage?.({
+        data: JSON.stringify({
+          hello: true,
+          bridge_protocol_version: 2,
+          default_connection_id: "alpha",
+          capabilities: { connection_id: true, terminal_binary_frames: true },
+        }),
+      } as MessageEvent);
+      expect(
+        bridge.connection("alpha").supports?.("terminal_binary_frames"),
+      ).toBe(magic !== 1);
+      socket.onmessage?.({ data: new Uint8Array([1]) } as MessageEvent);
+      expect(bridge.status).toBe("connected");
+    },
+  );
+
+  test("background pushes cannot hide a broken return path indefinitely", async () => {
+    jest.useFakeTimers();
+    try {
+      const { bridge, socket } = connect({});
+      for (let i = 0; i < 2; i++) {
+        bridge.probeConnectionNow();
+        expect(socket.sent[socket.sent.length - 1]?.method).toBe("bridge.ping");
+        socket.onmessage?.({
+          data: JSON.stringify({
+            connection_id: "alpha",
+            event: "collaboration.updated",
+            data: {},
+          }),
+        } as MessageEvent);
+        jest.advanceTimersByTime(6000);
+        await Promise.resolve();
+        expect(bridge.status).toBe(i === 0 ? "connected" : "disconnected");
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("the scheduled heartbeat recovers a silent close without a focus event", () => {
+    jest.useFakeTimers();
+    try {
+      const { bridge, socket } = connect({});
+      socket.readyState = HangingWebSocket.CLOSED;
+      jest.advanceTimersByTime(10000);
+      expect(bridge.status).toBe("disconnected");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("a bridge that names no terminal capability offers none", () => {
     const { client } = connect({});

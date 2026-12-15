@@ -491,6 +491,47 @@ describe("endpoint row updates", () => {
   const size = { cols: 10, rows: 3 };
   const frame = (rows: string[]) => ({ rows, tail });
 
+  test("a resize waits for a fitting frame and never patches a discarded base", () => {
+    let viewport = size;
+    let requests = 0;
+    const writes: string[] = [];
+    const view = new TerminalEndpointPresentation(
+      () => false,
+      (text, parsed) => {
+        writes.push(text);
+        parsed();
+      },
+      () => viewport,
+      undefined,
+      undefined,
+      () => requests++,
+    );
+    const delta = () =>
+      view.update(
+        "patch",
+        false,
+        size,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+    view.update("base", false, size);
+    viewport = { ...size, cols: 9 };
+    delta();
+    view.update("discarded", false, size);
+    delta();
+    expect(requests).toBe(0);
+    viewport = size;
+    delta();
+    expect(requests).toBe(1);
+    expect(writes).toHaveLength(1);
+    view.update("base", false, size);
+    delta();
+    expect(writes.slice(1)).toEqual(["base", "patch"]);
+  });
+
   test("writes only changed rows while the terminal viewport is unchanged", () => {
     let viewport = { ...size };
     const writes: string[] = [];
