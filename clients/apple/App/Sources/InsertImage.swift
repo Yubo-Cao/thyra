@@ -70,48 +70,76 @@ enum PaneImage {
         Task { [forDraft] in
             defer { progress = nil }
             do {
-                @MainActor func checkTarget() throws {
+                try await deliver(to: tab, paneID: paneID, forDraft: forDraft, count: count, read: { index in
+                    try await PaneImage.encoded(read(index))
+                }) {
                     guard model.current?.voiceTarget === tab, !tab.ended, model.pane(for: tab)?.paneID == paneID else {
                         throw SettingsFailure.invalid("The original pane is no longer active.")
                     }
                 }
-                var paths: [String] = []
-                var chips: [PromptImage] = []
-                for index in 0..<count {
-                    try checkTarget()
-                    progress = "Uploading \(index + 1) of \(count)"
-                    let image = try await PaneImage.encoded(read(index))
-                    try checkTarget()
-                    if let pane = tab.session.backend as? ThyraSession {
-                        paths.append(try await pane.uploadImage(image, to: paneID))
-                    }
-                    #if DEBUG
-                    if let fake = tab.session.backend as? FakeSession {
-                        let result = try fake.attachImage(.init(image_base64: image.base64EncodedString(), pane_id: paneID))
-                        paths.append(result.path)
-                    }
-                    #endif
-                    if forDraft, let path = paths.last, let bitmap = UIImage(data: image),
-                       let thumbnail = await bitmap.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) {
-                        chips.append(PromptImage(path: PaneImage.quote(path), image: thumbnail))
-                    }
-                }
-                try checkTarget()
-                let text = paths.map(PaneImage.quote).joined(separator: " ")
-                Logger.log("composer.image", session: tab.session.id, code: paths.count, reason: forDraft ? "draft" : "pane")
-                if forDraft {
-                    tab.insertDraft(text, separate: true)
-                    tab.thumbnails += chips
-                    return
-                }
-                if let pane = tab.session.backend as? ThyraSession {
-                    await pane.paste(text)
-                }
-                #if DEBUG
-                if let fake = tab.session.backend as? FakeSession { await fake.send(Data(text.utf8)) }
-                #endif
             } catch { issue = error.localizedDescription }
         }
+    }
+
+    func insert(_ png: Data, caption: String? = nil, from route: InspectorRoute, in model: AppEnvironment) async throws {
+        guard progress == nil else { throw SettingsFailure.invalid("Another upload is in progress.") }
+        let tab = try route.target(in: model)
+        let paneID = try route.paneID(in: model)
+        progress = "Preparing image"
+        defer { progress = nil }
+        try await deliver(to: tab, paneID: paneID, forDraft: tab.isComposerVisible, count: 1, caption: caption, read: { _ in
+            if png.count <= PaneImage.maxBytes { return png }
+            return try await PaneImage.encoded(png)
+        }) {
+            guard route.canUpload(in: model), try route.target(in: model) === tab,
+                  try route.paneID(in: model) == paneID else {
+                throw SettingsFailure.invalid("The original pane is no longer available for input.")
+            }
+        }
+    }
+
+    private func deliver(to tab: OpenTerminal, paneID: String, forDraft: Bool, count: Int, caption: String? = nil,
+                         read: (Int) async throws -> Data, checkTarget: () throws -> Void) async throws {
+        var paths: [String] = []
+        var chips: [PromptImage] = []
+        for index in 0..<count {
+            try checkTarget()
+            progress = "Uploading \(index + 1) of \(count)"
+            let image = try await read(index)
+            try checkTarget()
+            let path = PaneImage.quote(try await attach(image, to: tab, paneID: paneID))
+            paths.append(path)
+            if forDraft, let bitmap = UIImage(data: image),
+               let thumbnail = await bitmap.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) {
+                chips.append(PromptImage(path: path, image: thumbnail))
+            }
+        }
+        try checkTarget()
+        var text = paths.joined(separator: " ")
+        if let caption, !caption.isEmpty { text += " " + caption }
+        Logger.log("composer.image", session: tab.session.id, code: paths.count, reason: forDraft ? "draft" : "pane")
+        if forDraft {
+            tab.insertDraft(text, separate: true)
+            tab.thumbnails += chips
+        } else if let pane = tab.pane {
+            await pane.focus()
+            try checkTarget()
+            try await pane.insertTranscript(text, to: paneID)
+        } else {
+            #if DEBUG
+            if let fake = tab.session.backend as? FakeSession { await fake.send(Data(text.utf8)) }
+            #endif
+        }
+    }
+
+    private func attach(_ data: Data, to tab: OpenTerminal, paneID: String) async throws -> String {
+        if let pane = tab.pane { return try await pane.uploadImage(data, to: paneID) }
+        #if DEBUG
+        if let fake = tab.session.backend as? FakeSession {
+            return try fake.attachImage(.init(image_base64: data.base64EncodedString(), pane_id: paneID)).path
+        }
+        #endif
+        throw ThyraClient.Failure.disconnected
     }
 }
 

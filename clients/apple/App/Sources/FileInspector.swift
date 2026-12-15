@@ -27,9 +27,22 @@ struct InspectorRoute: Equatable {
     let tabID: UUID
 
     // Keep the document and workspace fixed, even if selection changes or the tree lags a move.
+    @MainActor func target(in model: AppEnvironment) throws -> OpenTerminal {
+        guard let tab = model.tabs.first(where: { $0.id == tabID }), !tab.ended else {
+            throw ThyraClient.Failure.disconnected
+        }
+        return tab
+    }
+
+    @MainActor func canUpload(in model: AppEnvironment) -> Bool {
+        guard let item = model.workspaces[workspace.server]?.workspaces.first(where: { $0.id == workspace.workspace })
+        else { return false }
+        return item.canEdit != false
+    }
+
     @MainActor func paneID(in model: AppEnvironment) throws -> String {
-        guard let tab = model.tabs.first(where: { $0.id == tabID }),
-              let pane = tab.paneID ?? model.pane(for: tab)?.paneID else {
+        let tab = try target(in: model)
+        guard let pane = tab.paneID ?? model.pane(for: tab)?.paneID else {
             throw ThyraClient.Failure.disconnected
         }
         return pane

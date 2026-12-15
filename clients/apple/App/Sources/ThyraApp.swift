@@ -264,7 +264,9 @@ extension AppEnvironment {
             if arguments.contains("--pane-exit-test") && i == 1 {
                 tabs.append(.init(id: "t3", title: "Build", panes: [.init(id: "p3", title: "Compile", agent: "shell")]))
             }
-            return ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: tabs)
+            var workspace = ThyraWorkspaceModel.Workspace(id: "w" + String(i), title: title, tabs: tabs)
+            workspace.canEdit = !arguments.contains("--viewer")
+            return workspace
         }
         self.workspace(server).restoreSnapshot(samples)
         let histories = [
