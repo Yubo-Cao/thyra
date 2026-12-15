@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { undimmedLine } from "./components/promptEditor/metrics";
+import styles from "./promptBoxFixtures/input-styles.json";
 import {
   agentInputHasText,
   detectClaudePromptBox,
@@ -8,6 +10,7 @@ import {
   detectCursorPromptBox,
   promptEditorFrame,
   scanPromptBox,
+  screenShowsSelection,
 } from "./promptBoxDetect";
 
 // Fixtures cover Claude Code 2.1, Codex 0.158 and Cursor CLI 2026.12.10
@@ -429,8 +432,39 @@ describe("editor frame", () => {
   });
 });
 
-// Rendered input and footer excerpts at 82 columns. Placeholder cells are
-// removed by undimmedLine after scanning the unmodified rows.
+// Shared with TerminalKit. Runs omit trailing blanks. Cursor's raw PTY
+// uses inverse video, while the bridge paints the same glyph in RGB.
+type Run = {
+  text: string;
+  dim?: boolean;
+  inverse?: boolean;
+  bold?: boolean;
+  fg?: string;
+  bg?: string;
+};
+function renderedInput(runs: Run[], styled: boolean) {
+  const cells = runs.flatMap((run) =>
+    Array.from(run.text, (glyph) => ({
+      getChars: () => glyph,
+      getCode: () => glyph.codePointAt(0) ?? 0,
+      getWidth: () => 1,
+      isBold: () => !!run.bold,
+      isDim: () => styled && !!run.dim,
+      isInverse: () => styled && !!run.inverse,
+      isItalic: () => false,
+      isUnderline: () => false,
+      foreground: () => run.fg ?? "",
+      background: () => run.bg ?? "",
+    })),
+  );
+  return undimmedLine({
+    length: cells.length,
+    isWrapped: false,
+    getCell: (i) => cells[i],
+    translateToString: () => cells.map((c) => c.getChars()).join(""),
+  });
+}
+
 describe("phone-width prompt captures", () => {
   test.each([
     ["claude", "claude-landscape-90", 5],
@@ -448,16 +482,31 @@ describe("phone-width prompt captures", () => {
       index,
       index,
     ]);
-    rows[index] = rows[index].split(/[❯›→]/)[0];
-    expect(agentInputHasText(rows, scan.region)).toBe(false);
+    const variants =
+      agent === "cursor"
+        ? [styles.cursor, styles.cursorInverse]
+        : [styles[agent]];
+    for (const runs of variants) {
+      expect(runs.map((r) => r.text).join("")).toBe(rows[index]);
+      for (const styled of [true, false]) {
+        const input = [...rows];
+        input[index] = renderedInput(runs, styled);
+        expect(agentInputHasText(input, scan.region)).toBe(!styled);
+      }
+    }
   });
 
   test.each([
+    ["claude", "claude-approval-82"],
+    ["codex", "codex-approval-82"],
+    ["cursor", "cursor-approval-82"],
     ["codex", "codex-permissions-loading-82"],
     ["codex", "codex-presets-82"],
     ["cursor", "cursor-commands-82"],
   ] as const)("%s gives the picker the keyboard", (agent, name) => {
     const { rows, cols } = screen(name);
     expect(scanPromptBox(agent, rows, cols)).toEqual({ state: "absent" });
+    if (name.includes("approval"))
+      expect(screenShowsSelection(rows)).toBe(true);
   });
 });

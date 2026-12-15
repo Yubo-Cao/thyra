@@ -120,23 +120,39 @@ extension PromptBoxDetectorTests {
         return rows
     }
 
-    @Test func cursorHintAfterServerResolvesReverseVideo() throws {
-        let rows = try capture("cursor-auto")
-        let line = try #require(rows.first { $0.hasPrefix("  \u{2192} Plan") })
-        var cells = line.enumerated().map { index, glyph in
-            (text: String(glyph), dim: index == 2 || index == 3 || index >= 5, inverse: false)
+    private struct Run: Decodable {
+        let text: String
+        let dim, inverse: Bool?
+    }
+
+    // Use the same cells as TerminalGridView, including the inverse PTY
+    // glyph and the RGB version with the inverse bit cleared by Herdr.
+    private func checkInput(_ rows: [String], name: String, columns: Int, index: Int, left: Int) throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let path = directory.appending(path: "../../../../../../web/src/promptBoxFixtures/input-styles.json")
+        let styles = try JSONDecoder().decode([String: [Run]].self, from: Data(contentsOf: path))
+        let agent = String(name.prefix { $0 != "-" })
+        for key in agent == "cursor" ? [agent, "cursorInverse"] : [agent] {
+            let runs = try #require(styles[key])
+            try #require(runs.map(\.text).joined() == rows[index])
+            for styled in [true, false] {
+                let cells = runs.flatMap { run in
+                    run.text.map { (text: String($0), dim: styled && run.dim == true, inverse: styled && run.inverse == true) }
+                }
+                let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: left,
+                                                               columns: columns, undimmed: { range in
+                    range.map { $0 == index ? PromptBoxDetector.undimmedLine(cells) : rows[$0] }
+                }))
+                #expect(box.inputTop == index && box.inputBottom == index && box.inputLeft == left)
+                #expect(box.isEmpty == styled)
+            }
         }
-        #expect(PromptBoxDetector.undimmedLine(cells).isEmpty)
-        cells[5].dim = false
-        #expect(PromptBoxDetector.undimmedLine(cells).hasSuffix("Pl"))
     }
 
     @Test func compactCaptures() throws {
         for (name, columns, index) in [("claude-landscape", 90, 5), ("codex-compact", 48, 16), ("cursor-compact", 48, 9)] {
             let rows = try capture(name, columns: columns)
-            let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: 2,
-                                                           columns: columns, undimmed: { _ in [""] }))
-            #expect(box.inputTop == index && box.inputBottom == index)
+            try checkInput(rows, name: name, columns: columns, index: index, left: name.hasPrefix("cursor") ? 4 : 2)
             if name == "claude-landscape" {
                 #expect(PromptBoxDetector.detect(rows: Array(rows.dropLast()), cursorRow: index - 1,
                                                 cursorCol: 0, columns: columns) == nil)
@@ -147,13 +163,12 @@ extension PromptBoxDetectorTests {
     @Test func mobileCaptures() throws {
         for (name, index, left) in [("claude-retry", 2, 2), ("codex-inline", 9, 2), ("cursor-auto", 9, 4), ("cursor-error", 2, 4)] {
             let rows = try capture(name)
-            let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: left,
-                                                           columns: 82, undimmed: { _ in [""] }))
-            #expect(box.inputTop == index && box.inputBottom == index && box.inputLeft == left)
-            #expect(box.isEmpty)
-            let recalled = PromptBoxDetector.detect(rows: rows, cursorRow: index, cursorCol: left, columns: 82,
-                                                    undimmed: { $0.map { rows[$0] } })
-            #expect(recalled?.isEmpty == false)
+            try checkInput(rows, name: name, columns: 82, index: index, left: left)
+        }
+        for name in ["claude-approval", "codex-approval", "cursor-approval"] {
+            let rows = try capture(name)
+            #expect(PromptBoxDetector.screenShowsSelection(rows: rows, belowRow: nil))
+            #expect(PromptBoxDetector.detect(rows: rows, cursorRow: 0, cursorCol: 0, columns: 82) == nil)
         }
         for name in ["codex-permissions-loading", "codex-presets", "cursor-commands"] {
             let rows = try capture(name)
