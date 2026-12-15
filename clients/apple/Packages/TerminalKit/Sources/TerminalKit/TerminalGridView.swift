@@ -218,8 +218,9 @@ final class TerminalGridView: TerminalView {
             return
         }
         // Pinyin and other IMEs deliver the first letter as marked text.
-        // With a modifier down that letter is the chord, not a composition.
-        if let accessory, accessory.hasModifiers, marked.utf8.count == 1,
+        // Only intercept the start of composition. A modifier tapped later
+        // must not consume the letter already displayed on the previous frame.
+        if preedit.isHidden, let accessory, accessory.hasModifiers, marked.utf8.count == 1,
            let byte = marked.utf8.first, (32...126).contains(byte) {
             setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0))
             preedit.isHidden = true

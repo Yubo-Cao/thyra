@@ -239,6 +239,38 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
     }
 
+    func testPhoneShiftAndSymbolMenu() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        let app = XCUIApplication()
+        app.launchArguments = ["--software-keyboard", "--settings-json", #"{"appearance":{"cursorBlinks":false},"servers":[]}"#]
+        app.launch()
+        let local = app.buttons["open.local"]
+        XCTAssertTrue(local.waitForExistence(timeout: 8))
+        local.tap()
+        showKeyboard(app)
+
+        let shift = app.buttons["terminal.accessoryShift"]
+        shift.tap()
+        XCTAssertTrue(shift.isSelected)
+        XCTAssertEqual(shift.value as? String, "Next key")
+        app.buttons["terminal.accessoryMore"].tap()
+        let slash = app.buttons["/"].firstMatch
+        XCTAssertTrue(slash.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        slash.tap()
+        XCTAssertTrue(slash.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(shift.isSelected)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        waitForRow("?", in: app)
+        shift.tap()
+        app.keyboards.keys["b"].tap()
+        waitForRow("?B", in: app)
+        XCTAssertFalse(shift.isSelected)
+        // Commit plain text even when the simulator uses a composing keyboard.
+        app.typeText("a")
+        waitForRow("?Ba", in: app)
+    }
+
     func testPaneComposerAndMarkdown() throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
