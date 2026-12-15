@@ -466,6 +466,15 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         viewport?.fit(PaneExtent())
     }
 
+    #if DEBUG
+    // The UI tests calculate row positions from the rendered grid, independently
+    // of the prompt detector and the overlay's layout.
+    public var gridFrameInWindow: CGRect {
+        guard let grid else { return .zero }
+        return grid.convert(CGRect(origin: .zero, size: grid.getOptimalFrameSize().size), to: nil)
+    }
+    #endif
+
     public var keyboardAccessory: UIView? { grid?.accessory }
     public var inputAccessoryHeight: CGFloat { grid?.inputAccessoryView?.bounds.height ?? 0 }
     public var terminalFont: UIFont? {

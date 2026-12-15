@@ -13,11 +13,17 @@ final class ComposerUITests: XCTestCase {
         await MainActor.run { XCUIDevice.shared.orientation = .portrait }
     }
 
+    private var live = false
+
     private func launch(_ mode: String, port: UInt16? = nil, modeOnAttach: String = "control") {
         let origin = port.map { "http://127.0.0.1:\($0)" } ?? "https://example.invalid"
         app.launchArguments = ["--software-keyboard", "--composer-probe", "-debug.checkForUpdates", "NO", "--settings-json",
             #"{"defaultPaneMode":"\#(modeOnAttach)","promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
-        if port == nil {
+        live = port != nil
+        if live {
+            app.launchArguments.append("--composer-live-probe")
+            if mode == "off" { app.launchArguments.append("--composer-test-image") }
+        } else {
             app.launchArguments += ["--fake-sessions", "--navigation-test", "--inspector-test", "--composer-test", "--fail-prompt"]
         }
         app.launch()
@@ -38,9 +44,15 @@ final class ComposerUITests: XCTestCase {
 
     private func focusGrid() {
         let top = surface.coordinate(withNormalizedOffset: .zero)
-        let offset = field.exists && field.frame.minY < surface.frame.minY + 24
-            ? field.frame.maxY - surface.frame.minY + 12 : 12
-        top.withOffset(CGVector(dx: 38, dy: offset)).tap()
+        // Inline transcripts can start with a tappable path such as /review.
+        // Prefer the padding or rule next to the input, even at row zero.
+        var offset: CGFloat = 12
+        if field.exists {
+            let frame = field.frame
+            let above = frame.minY - surface.frame.minY
+            offset = above >= 19 ? above - 9 : frame.maxY - surface.frame.minY + 9
+        }
+        top.withOffset(CGVector(dx: surface.frame.width * 0.75, dy: offset)).tap()
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
         waitValue("|grid|")
         XCTAssertTrue(field.waitForNonExistence(timeout: 4))
@@ -48,18 +60,30 @@ final class ComposerUITests: XCTestCase {
 
     private func align(_ name: String? = nil) {
         XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 12), "\(values)")
-        let expected = values[1].split(separator: ",").compactMap { Double($0) }
+        let snapshot = values
+        let size = snapshot[0].split(separator: "x").compactMap { Int($0) }
+        let canvas = snapshot[1].split(separator: ",").compactMap { Double($0) }
+        guard size.count == 2, size.min() ?? 0 > 0, canvas.count == 4 else { return XCTFail("\(snapshot)") }
+        // FakeSession.paint uses a one-based ANSI cursor address of rows - 4.
+        // Live panes report the marker found in rendered text, before detection.
+        var row = max(3, size[1] - 4) - 1
+        var inset = 0
+        if live {
+            let marker = snapshot[5].dropFirst(4).split(separator: ",").compactMap { Int($0) }
+            guard marker.count == 2, marker[0] >= 0 else { return XCTFail("\(snapshot)") }
+            row = marker[0]
+            inset = marker[1]
+        }
+        let dx = canvas[2] / Double(size[0]) * Double(inset)
+        let height = canvas[3] / Double(size[1])
+        let expected = [canvas[0] + dx, canvas[1] + height * Double(row), canvas[2] - 2 * dx, height]
         let frame = field.frame
-        XCTAssertEqual(expected.count, 4)
         for (actual, requested) in zip([frame.minX, frame.minY, frame.width, frame.height], expected) {
             XCTAssertEqual(actual, CGFloat(requested), accuracy: 1, "\(values)")
         }
         if let name {
-            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            shot.name = name
-            shot.lifetime = .keepAlways
-            add(shot)
-            print("COMPOSER_RECT \(name) \(values.prefix(3)) \(frame) screen=\(app.frame)")
+            attachScreen(name)
+            print("COMPOSER_RECT \(name) \(snapshot[0]) \(expected.map { String($0) }.joined(separator: ",")) \(frame) screen=\(app.frame)")
         }
     }
 
@@ -210,6 +234,49 @@ final class ComposerUITests: XCTestCase {
         print("COMPOSER_SENT")
     }
 
+    func testLiveGridImagePaste() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["THYRAKIT_GRID_PASTE_PORT"].flatMap(UInt16.init), port != 8787, port != 8788 else {
+            throw XCTSkip("Requires a disposable echo pane on a loopback bridge")
+        }
+        launch("off", port: port)
+        focusGrid()
+        waitValue("images=0")
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.16)).press(forDuration: 0.9)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
+        XCTAssertTrue(paste.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        paste.tap()
+        waitValue("images=1")
+        app.typeKey("v", modifierFlags: .command)
+        waitValue("images=2")
+        XCTAssertFalse(field.exists)
+        attachScreen("grid-images")
+    }
+
+    func testLiveApproval() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["THYRAKIT_APPROVAL_PORT"].flatMap(UInt16.init), port != 8787, port != 8788 else {
+            throw XCTSkip("Requires a disposable pane waiting for approval")
+        }
+        launch("automatic", port: port)
+        waitValue("menu=true")
+        XCTAssertFalse(field.exists)
+        XCTAssertFalse(app.buttons["composer.open"].exists)
+        attachScreen("approval-\(port)")
+        // The first line can be an actionable path (e.g. /init).
+        // Focus the grid away from the links and the approval choices.
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35)).tap()
+        waitValue("|grid|")
+        XCTAssertFalse(field.exists)
+    }
+
+    private func attachScreen(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testLiveAgent() throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["THYRAKIT_COMPOSER_PORT"].flatMap(UInt16.init), port != 8787, port != 8788 else {
@@ -228,7 +295,9 @@ final class ComposerUITests: XCTestCase {
             XCTAssertEqual(field.value as? String, "a\nb")
             app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
             XCTAssertEqual(field.value as? String ?? "", "")
-            print("COMPOSER_KEYBOARD \(name) \(app.keyboards.firstMatch.frame)")
+            let keyboard = app.keyboards.firstMatch.frame
+            XCTAssertGreaterThan(keyboard.intersection(app.frame).height, 100, "Software keyboard is offscreen")
+            print("COMPOSER_KEYBOARD \(name) \(keyboard)")
             align(name + "-up")
             focusGrid()
             compose()
