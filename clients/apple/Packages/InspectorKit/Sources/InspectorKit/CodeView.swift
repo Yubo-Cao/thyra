@@ -79,6 +79,17 @@ private final class CodeTheme: Runestone.Theme {
 @MainActor public final class CodeCommands {
     fileprivate weak var view: Runestone.TextView?
     public init() {}
+    /// Capture just the editor viewport, including the gutter and current highlights.
+    public func snapshot(in selection: CGRect?) -> UIImage? {
+        guard let view else { return nil }
+        let viewport = CGRect(origin: .zero, size: view.bounds.size)
+        let rect = viewport.intersection(selection ?? viewport)
+        guard !rect.isEmpty else { return nil }
+        return UIGraphicsImageRenderer(size: rect.size).image { _ in
+            view.drawHierarchy(in: viewport.offsetBy(dx: -rect.minX, dy: -rect.minY), afterScreenUpdates: true)
+        }
+    }
+
     public func find(replace: Bool) {
         view?.findInteraction?.presentFindNavigator(showingReplace: replace)
     }
