@@ -386,7 +386,7 @@ final class PaneRecorder {
         let trace = MicTrace(session: pane.id)
         self.trace = trace
         trace.mark("mic.down")
-        trace.mark("mic.target")
+        Logger.events.continuation.yield(trace.target)
         trace.mark("mic.permission.check")
         let granted = AVAudioApplication.shared.recordPermission == .granted
         let choice = settings?.value.microphone ?? .automatic

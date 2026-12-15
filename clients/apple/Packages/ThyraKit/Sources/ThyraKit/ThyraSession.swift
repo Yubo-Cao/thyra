@@ -834,8 +834,8 @@ public actor ThyraSession: TerminalSession {
                                  stagePanes: stagePanes, in: context)
     }
 
-    /// Snapshot the actual wire resize count for stage activation diagnostics.
-    public func displayActivity() async -> (controls: Bool, resizes: Int) {
+    /// Snapshot successful display takes, focus acknowledgements and wire resizes for stage activation diagnostics.
+    public func displayActivity() async -> (controls: Bool, takes: Int, focuses: Int, resizes: Int) {
         await connection.displayActivity(id, terminal: terminal)
     }
 

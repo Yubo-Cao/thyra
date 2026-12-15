@@ -17,6 +17,8 @@ extension ThyraConnection {
         var following: Bool?
         var foreignOwner = false
         var revision = 0
+        var takes = 0
+        var focuses = 0
         var resizes = 0
         var announced: UUID?
         var lastSize: TerminalSize?
@@ -85,8 +87,9 @@ extension ThyraConnection {
         }
     }
 
-    func displayActivity(_ viewer: UUID, terminal: String) -> (controls: Bool, resizes: Int) {
-        (controlsGrid(viewer, terminal: terminal), attachments[terminal]?.display.resizes ?? 0)
+    func displayActivity(_ viewer: UUID, terminal: String) -> (controls: Bool, takes: Int, focuses: Int, resizes: Int) {
+        let display = attachments[terminal]?.display
+        return (controlsGrid(viewer, terminal: terminal), display?.takes ?? 0, display?.focuses ?? 0, display?.resizes ?? 0)
     }
 
     func controlsGrid(_ viewer: UUID, terminal: String) -> Bool {
@@ -174,6 +177,7 @@ extension ThyraConnection {
                 guard revision == display.revision else { return }
                 let owner = result.display_owners.first { $0.pane_id == pane }
                 display.tookDisplay = owner?.participant_id == participant
+                if action == .take && display.tookDisplay { display.takes += 1 }
                 display.foreignOwner = owner != nil && !display.tookDisplay
                 guard current() else { return }
                 guard display.tookDisplay else {
@@ -184,6 +188,7 @@ extension ThyraConnection {
             report(.init("display.focus", "acquire"), to: viewer)
             let focus = try await call(.terminalFocus, ThyraRPC.TerminalFocusParams(terminal_id: terminal),
                                        as: ThyraRPC.TerminalFocusResult.self, in: scope)
+            if focus.ok && focus.skipped != true { display.focuses += 1 }
             let permitted = display.tookDisplay || hello?.participant_id == nil || display.pane == nil
             display.canResize = current() && permitted && focus.ok && focus.skipped != true
             if current(), !display.canResize {

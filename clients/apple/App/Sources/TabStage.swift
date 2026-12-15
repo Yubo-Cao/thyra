@@ -238,7 +238,8 @@ final class TabStage {
             }
             if let from {
                 let after = await pane?.displayActivity()
-                stage.log("stage.activate", projection: projection, from: from, took: after?.controls == true,
+                stage.log("stage.activate", projection: projection, from: from,
+                          took: before?.takes != after?.takes, focused: before?.focuses != after?.focuses,
                           resized: before?.resizes != after?.resizes)
             }
             for (id, member) in stage.members where member !== lead {
@@ -364,7 +365,8 @@ final class TabStage {
         }
     }
 
-    private func log(_ event: StaticString, projection: StageLayout.Presentation, from: String? = nil, took: Bool? = nil, resized: Bool? = nil) {
+    private func log(_ event: StaticString, projection: StageLayout.Presentation, from: String? = nil,
+                     took: Bool? = nil, focused: Bool? = nil, resized: Bool? = nil) {
         let mode: StaticString = switch projection.mode {
         case .single: "single"
         case .split: "split"
@@ -372,6 +374,7 @@ final class TabStage {
         }
         Logger.events.continuation.yield(.init(name: event, session: current?.session.id, kind: .thyra,
             code: members.count, reason: mode, grid: projection.surface ?? projection.requests[active],
-            stage: .init(tab: id, from: from.flatMap { members[$0]?.session.id }, took: took, resized: resized)))
+            stage: .init(tab: id, from: from.flatMap { members[$0]?.session.id }, to: from == nil ? nil : current?.session.id,
+                         took: took, focused: focused, resized: resized)))
     }
 }

@@ -83,3 +83,27 @@ struct TabStageTests {
         #expect(stage.recording == nil)
     }
 }
+
+extension TabStageTests {
+    @Test func diagnosticTargetsUseStableSessionIDs() throws {
+        let (model, stage) = try fixture()
+        let origin = try #require(model.current?.session.id)
+        let target = try #require(stage.members["p1"]?.session.id)
+        let trace = MicTrace(session: target)
+        let context = RemoteLogContext(device: "test", build: "test")
+        func fields(_ event: RemoteLogEvent) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: context.encode(event)) as? [String: Any])
+        }
+        let mic = try fields(trace.target)
+        #expect(mic["event"] as? String == "mic.target")
+        #expect(mic["pane"] as? String == target.uuidString)
+        let activation = try fields(.init(name: "stage.activate", session: target,
+            stage: .init(tab: stage.id, from: origin, to: target, took: true, focused: false, resized: false)))
+        let details = try #require(activation["stage"] as? [String: Any])
+        #expect(details["from"] as? String == origin.uuidString)
+        #expect(details["to"] as? String == target.uuidString)
+        #expect(details["took"] as? Bool == true)
+        #expect(details["focused"] as? Bool == false)
+        #expect(details["resized"] as? Bool == false)
+    }
+}
