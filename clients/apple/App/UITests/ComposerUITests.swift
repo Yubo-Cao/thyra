@@ -182,6 +182,12 @@ final class ComposerUITests: XCTestCase {
         // History may recall a multi-line prompt. Return to the empty entry.
         app.typeKey(.downArrow, modifierFlags: [])
         app.typeKey("u", modifierFlags: .control)
+        if !open.waitForExistence(timeout: 2) {
+            // Cursor navigates the recalled text one line at a time.
+            app.typeKey("k", modifierFlags: .control)
+            app.typeText(XCUIKeyboardKey.delete.rawValue)
+            app.typeKey("u", modifierFlags: .control)
+        }
         XCTAssertTrue(open.waitForExistence(timeout: 6))
         app.typeText("/")
         XCTAssertTrue(open.waitForNonExistence(timeout: 6))
