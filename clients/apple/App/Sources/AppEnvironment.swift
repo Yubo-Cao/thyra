@@ -77,10 +77,15 @@ final class OpenTerminal: Identifiable {
     @ObservationIgnored var draftSelection: NSRange?
     var composerOpen: Bool?
     var composerEditing = false
+    var composerHasTools = false
     var requestComposerFocus = false
     var gridFocused = false
     var dictatingToPane = false
-    var voiceAgent: String?
+    var voiceAgent: String? {
+        didSet {
+            if oldValue != voiceAgent { prompt.seen = false }
+        }
+    }
     var agent: String?
     @ObservationIgnored var binding: PaneBinding?
     private(set) var awaitingControl = false

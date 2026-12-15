@@ -332,7 +332,7 @@ open class TerminalViewController: UIViewController, TerminalViewDelegate {
         refreshKeyboard()
     }
 
-    private var hasHardwareKeyboard: Bool {
+    public var hasHardwareKeyboard: Bool {
         #if DEBUG && targetEnvironment(simulator)
         // XCTest attaches a virtual keyboard even during software input.
         if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { return false }

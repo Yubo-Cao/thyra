@@ -62,7 +62,7 @@ struct AgentPromptComposer: View {
                             }
                         }.allowsHitTesting(false)
                     }
-                    if !tab.composerDraft.isEmpty && (!tab.composerEditing || tab.grid?.inputAccessoryHeight == 0) {
+                    if !tab.composerDraft.isEmpty && (!tab.composerEditing || !tab.composerHasTools) {
                         HStack {
                             Button("Preview Markdown", systemImage: "doc.richtext") { preview.toggle() }
                                 .accessibilityIdentifier("composer.togglePreview")

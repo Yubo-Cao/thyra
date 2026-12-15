@@ -110,6 +110,58 @@ import UIKit
 #endif
 
 #if DEBUG
+@MainActor @Test func manualComposeAfterAgentExitsOrSSHBoxDisappears() throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = SettingsStore(file: file, seed: Data(#"{"servers":[],"promptComposer":"manual"}"#.utf8))
+    let tab = OpenTerminal(FakeSession(.localShell), settings: store)
+    tab.voiceAgent = "codex"
+    tab.prompt = PromptScan(seen: true)
+    #expect(!tab.canCompose)
+    tab.voiceAgent = nil
+    #expect(!tab.prompt.seen && tab.canCompose)
+    tab.compose()
+    #expect(tab.isComposerVisible && tab.promptDecision.placement == .dock)
+    let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
+    tab.prompt = PromptScan(seen: true, box: box, occupied: true)
+    tab.screenSummary = nil
+    #expect(!tab.isComposerVisible && tab.canCompose)
+    tab.compose()
+    #expect(tab.isComposerVisible)
+    tab.prompt.menu = true
+    #expect(!tab.canCompose)
+}
+
+@MainActor @Test func promptKeyboardUsesFieldToolsAndHardwareReturn() throws {
+    let tab = OpenTerminal(FakeSession(.localShell))
+    let field = PromptTextView()
+    field.tab = tab
+    field.textViewDidBeginEditing(field)
+    #expect(tab.composerEditing && !tab.composerHasTools)
+    field.textViewDidEndEditing(field)
+    field.inputAccessoryView = UIView()
+    field.textViewDidBeginEditing(field)
+    #expect(tab.composerHasTools)
+    field.text = "first"
+    field.selectedRange = NSRange(location: 5, length: 0)
+    field.textViewDidChange(field)
+    #expect(field.promptCommands(hardware: false)?.contains { $0.input == "\r" && $0.modifierFlags.isEmpty } == false)
+    #expect(field.textView(field, shouldChangeTextIn: field.selectedRange, replacementText: "\n"))
+    func press(_ flags: UIKeyModifierFlags) throws {
+        let command = try #require(field.promptCommands(hardware: true)?.first { $0.input == "\r" && $0.modifierFlags == flags })
+        let selector = try #require(command.action)
+        try #require(UIApplication.shared.sendAction(selector, to: field, from: command, for: nil))
+    }
+    try press(.shift)
+    #expect(tab.composerDraft == "first\n")
+    #expect(tab.outbox.pendingCount == 0)
+    try press([])
+    #expect(tab.outbox.entries.map(\.text) == ["first\n"])
+    #expect(tab.composerDraft.isEmpty)
+}
+#endif
+
+#if DEBUG
 @MainActor @Test func recorderLocksTheRouteAtMicDownAndRestoresAnEmptyPrompt() async throws {
     let tab = OpenTerminal(FakeSession(.localShell))
     tab.voiceAgent = "claude"
