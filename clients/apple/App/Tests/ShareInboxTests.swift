@@ -1,5 +1,7 @@
 import Foundation
+import SessionKit
 import Testing
+import UIKit
 import UniformTypeIdentifiers
 @testable import Thyra
 
@@ -74,5 +76,59 @@ struct ShareInboxTests {
         #expect(fileManifest.items.count == 1)
         #expect(fileManifest.items.first?.kind == .file)
         #expect(fileManifest.items.first?.filename == tempFile.lastPathComponent)
+    }
+
+    @Test func shareBridgeStoreRoundTripsSnapshotAndCredentials() async throws {
+        let store = ShareBridgeStore(service: "fun.yubo.thyra.share.test.\(UUID().uuidString)", accessGroup: nil)
+        let server = ThyraServerProfile(
+            name: "kitu",
+            origin: URL(string: "https://dev.yubo.fun")!,
+            usesAuthCookie: true
+        )
+        defer {
+            store.removeCredentials(for: server)
+            try? store.setRawData(nil, for: "snapshot")
+        }
+
+        let snapshot = ShareBridgeStore.Snapshot(
+            servers: [server],
+            preferredServerID: server.id,
+            preferredWorkspaceID: "w1",
+            preferredPaneID: "w1:p2",
+            preferredDirectory: "/home/yubo/work",
+            updatedAt: Date()
+        )
+        try store.saveSnapshot(snapshot)
+        try store.saveCookie("thyra_session=abc123", for: server)
+
+        let loaded = try #require(store.loadSnapshot())
+        #expect(loaded == snapshot)
+        #expect(store.loadCookie(for: server) == "thyra_session=abc123")
+
+        let source = ShareBridgeServerSource(servers: loaded.servers, store: store)
+        #expect(await source.server(id: server.id) == server)
+        #expect(await source.authCookie(serverID: server.id) == "thyra_session=abc123")
+
+        store.removeCredentials(for: server)
+        #expect(store.loadCookie(for: server) == nil)
+        #expect(await source.authCookie(serverID: server.id) == nil)
+    }
+
+    @Test func shellQuoteAndThumbnailWork() throws {
+        #expect(ShareInbox.shellQuote("/tmp/report.pdf") == "/tmp/report.pdf")
+        #expect(ShareInbox.shellQuote("/tmp/my file's.pdf") == "'/tmp/my file'\\''s.pdf'")
+
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16))
+        let png = renderer.pngData { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }
+        let imgURL = URL.temporaryDirectory.appending(path: "thumb-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: imgURL) }
+        try png.write(to: imgURL)
+        let thumb = try #require(ShareInbox.thumbnail(for: imgURL, maxPixelSize: 32))
+        #expect(thumb.size.width > 0 && thumb.size.height > 0)
+        let encoded = try ShareInbox.encodeImageForPane(at: imgURL)
+        #expect(!encoded.isEmpty && encoded.count <= ShareInbox.maxAttachImageBytes)
     }
 }

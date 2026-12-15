@@ -62,7 +62,11 @@ struct ServerEditor: View {
                 do {
                     try model.credentials.secrets.set(nil, for: SecretStore.tailnet(original))
                     try model.credentials.secrets.set(nil, for: SecretStore.cookie(original))
-                    if model.settings.edit({ $0.servers.removeAll { $0.id == server.id } }) { model.panel = nil }
+                    if !model.fake { ShareBridgeStore.shared.removeCredentials(for: original) }
+                    if model.settings.edit({ $0.servers.removeAll { $0.id == server.id } }) {
+                        model.syncShareBridge()
+                        model.panel = nil
+                    }
                 } catch { model.error = error.localizedDescription }
             }
         }
@@ -77,9 +81,11 @@ struct ServerEditor: View {
             }
             if server.usesAuthCookie || original.origin != url {
                 try model.credentials.secrets.set(nil, for: SecretStore.tailnet(original))
+                if !model.fake { try? ShareBridgeStore.shared.saveTailnetSession(nil, for: original) }
             }
             if !server.usesAuthCookie || original.origin != url {
                 try model.credentials.secrets.set(nil, for: SecretStore.cookie(original))
+                if !model.fake { try? ShareBridgeStore.shared.saveCookie(nil, for: original) }
             }
             if model.settings.edit({ s in
                 if let i = s.servers.firstIndex(where: { $0.id == server.id }) {
@@ -88,6 +94,7 @@ struct ServerEditor: View {
                     s.servers.append(server)
                 }
             }) {
+                model.syncShareBridge()
                 model.panel = nil
             }
         } catch { model.error = error.localizedDescription }

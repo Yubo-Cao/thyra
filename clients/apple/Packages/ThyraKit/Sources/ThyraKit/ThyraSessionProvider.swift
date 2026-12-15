@@ -657,6 +657,25 @@ public final class ThyraWorkspaceModel {
         try await mutate(.workspaceClose, ThyraRPC.WorkspaceCloseParams(workspace_id: id, close_group: closeGroup),
                          ThyraRPC.WorkspaceCloseResult.self, removing: panes)
     }
+
+    /// Insert text or uploaded paths into a live pane without attaching a full terminal stream.
+    public func sendInput(_ text: String, to paneID: String) async throws {
+        guard !text.isEmpty else { return }
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        let params = ThyraRPC.PaneSendInputParams(text: normalized, keys: [], pane_id: paneID)
+        _ = try await connection.call(.paneSendInput, params, as: ThyraRPC.PaneSendInputResult.self, in: context)
+    }
+
+    /// Upload an encoded image attachment for a live pane without attaching a full terminal stream.
+    public func attachImage(_ data: Data, to paneID: String) async throws -> String {
+        guard let context else { throw ThyraClient.Failure.disconnected }
+        let params = ThyraRPC.PaneAttachImageParams(image_base64: data.base64EncodedString(), pane_id: paneID)
+        let image = try await connection.call(.paneAttachImage, params, as: ThyraRPC.PaneAttachImageResult.self, in: context)
+        guard self.context == context, image.path.hasPrefix("/"),
+              image.path.rangeOfCharacter(from: .controlCharacters) == nil else { throw ThyraClient.Failure.unexpectedResponse }
+        return image.path
+    }
 }
 
 extension ThyraWorkspaceModel {

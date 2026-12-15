@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 
 /// Shared file-staging inbox between the iOS Share Extension and the Thyra app.
@@ -192,5 +194,50 @@ enum ShareInbox {
         let resolvedKind = kind ?? (isImage(url: destination, uti: uti) ? .image : .file)
         return Item(id: UUID(), kind: resolvedKind, filename: preferred, relativePath: relativeName,
                     uti: uti, size: Int64(data.count), text: nil, urlString: nil)
+    }
+
+    static let maxAttachImageBytes = 3_670_016
+
+    /// Decode a bounded thumbnail directly from disk so large photos stay well inside extension memory limits.
+    static func thumbnail(for url: URL, maxPixelSize: CGFloat = 96) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    /// Downsample and transcode an image file on disk for `pane.attach_image` without decoding a full-size bitmap.
+    static func encodeImageForPane(at url: URL) throws -> Data {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2560,
+        ]
+        guard let bitmap = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        let image = UIImage(cgImage: bitmap)
+        if CGImageSourceGetType(source) as String? == UTType.png.identifier,
+           let png = image.pngData(), png.count <= maxAttachImageBytes {
+            return png
+        }
+        for quality: CGFloat in [0.9, 0.75, 0.55, 0.35] {
+            if let bytes = image.jpegData(compressionQuality: quality), bytes.count <= maxAttachImageBytes {
+                return bytes
+            }
+        }
+        throw URLError(.dataLengthExceedsMaximum)
+    }
+
+    static func shellQuote(_ path: String) -> String {
+        if path.range(of: #"^[A-Za-z0-9_./-]+$"#, options: .regularExpression) != nil { return path }
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

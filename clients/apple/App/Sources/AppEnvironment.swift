@@ -629,6 +629,7 @@ final class AppEnvironment {
             self.reconcilePanes(model)
             self.reconcileStages(server: server)
             cache?.save(tree)
+            self.syncShareBridge()
         }
         if let cache {
             Task { [weak self, weak model] in
@@ -660,8 +661,10 @@ final class AppEnvironment {
             workspaces.removeValue(forKey: id)?.invalidateConnection()
             connectedProfiles.removeValue(forKey: id)
             WorkspaceCache(server: old).remove()
+            if !fake { ShareBridgeStore.shared.removeCredentials(for: old) }
         }
         for server in settings.value.servers { _ = workspace(server) }
+        syncShareBridge()
     }
     func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true,
               paneMode: ThyraSession.DisplayMode? = nil, paneID: String? = nil) {
@@ -709,6 +712,7 @@ final class AppEnvironment {
         tab.lastSelected = .now
         selected = id
         showTerminal = true
+        syncShareBridge()
     }
     func take(_ id: UUID, selectNext: Bool = true) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id && !$0.gone }) else { return nil }
@@ -861,6 +865,9 @@ extension Credentials {
     func saveTailnetSession(_ session: TailnetSignIn.Session?, for server: ThyraServerProfile) async throws {
         guard settings.value.servers.contains(server) else { throw ThyraClient.Failure.unknownConnection }
         try secrets.set(try session.map { try JSONEncoder().encode($0) }, for: SecretStore.tailnet(server))
+        if secrets.service == "fun.yubo.thyra.credentials" {
+            try? ShareBridgeStore.shared.saveTailnetSession(session, for: server)
+        }
     }
 }
 

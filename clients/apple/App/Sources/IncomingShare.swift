@@ -3,6 +3,59 @@ import ThyraKit
 import UniformTypeIdentifiers
 
 extension AppEnvironment {
+    /// Mirror configured servers, credentials, and the currently active workspace/pane into
+    /// the shared Keychain group so the iOS Share Extension can upload directly.
+    func syncShareBridge(store: ShareBridgeStore = .shared) {
+        guard !fake else { return }
+        let servers = settings.value.servers
+        var preferredServerID: UUID?
+        var preferredWorkspaceID: String?
+        var preferredPaneID: String?
+        var preferredDirectory: String?
+
+        if let active = current?.voiceTarget, !active.ended,
+           let destination = destination(for: active) {
+            let pane = pane(for: active)
+            preferredServerID = destination.server.id
+            preferredWorkspaceID = destination.workspace.id
+            preferredPaneID = active.paneID ?? pane?.paneID
+            preferredDirectory = pane?.cwd
+        } else if let firstServer = servers.first {
+            preferredServerID = firstServer.id
+            if let firstWorkspace = workspaces[firstServer.id]?.workspaces.first(where: { $0.canEdit != false }) {
+                preferredWorkspaceID = firstWorkspace.id
+                let firstPane = firstWorkspace.tabs.flatMap(\.panes).first
+                preferredPaneID = firstPane?.paneID
+                preferredDirectory = firstPane?.cwd
+            }
+        }
+
+        let snapshot = ShareBridgeStore.Snapshot(
+            servers: servers,
+            preferredServerID: preferredServerID,
+            preferredWorkspaceID: preferredWorkspaceID,
+            preferredPaneID: preferredPaneID,
+            preferredDirectory: preferredDirectory,
+            updatedAt: Date()
+        )
+        try? store.saveSnapshot(snapshot)
+
+        for server in servers {
+            if server.usesAuthCookie,
+               let data = try? credentials.secrets.data(SecretStore.cookie(server)) {
+                try? store.saveCookie(String(decoding: data, as: UTF8.self), for: server)
+            } else {
+                try? store.saveCookie(nil, for: server)
+            }
+            if let data = try? credentials.secrets.data(SecretStore.tailnet(server)),
+               let session = try? JSONDecoder().decode(TailnetSignIn.Session.self, from: data) {
+                try? store.saveTailnetSession(session, for: server)
+            } else {
+                try? store.saveTailnetSession(nil, for: server)
+            }
+        }
+    }
+
     /// Open a staged transfer from the iOS Share Extension (`thyra://share/<id>`)
     /// or a file opened via Files / Mail / AirDrop ("Open in Thyra").
     func handleIncomingURL(_ url: URL) {
@@ -407,7 +460,7 @@ struct IncomingShareSheet: View {
     private func itemRow(_ item: ShareInbox.Item) -> some View {
         HStack(spacing: 12) {
             if item.kind == .image, let url = ShareInbox.fileURL(for: item, in: manifest),
-               let uiImage = UIImage(contentsOfFile: url.path) {
+               let uiImage = ShareInbox.thumbnail(for: url) {
                 Image(uiImage: uiImage)
                     .resizable().scaledToFill()
                     .frame(width: 40, height: 40)

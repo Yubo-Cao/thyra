@@ -51,6 +51,9 @@ targetTemplates:
     type: app-extension
     platform: iOS
     sources: [ShareExtension, ShareShared]
+    dependencies:
+      - package: ThyraKit
+      - package: SessionKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: fun.yubo.thyra.ShareExtension
@@ -59,13 +62,16 @@ targetTemplates:
     entitlements:
       path: ShareExtension/ShareExtension.entitlements
       properties:
-        com.apple.security.application-groups: [group.fun.yubo.thyra]
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)fun.yubo.thyra.share
     info:
       path: ShareExtension/Info.plist
       properties:
         CFBundleDisplayName: Thyra
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ShareKeychainAccessGroup: $(AppIdentifierPrefix)fun.yubo.thyra.share
+        NSLocalNetworkUsageDescription: Connect to Thyra servers on your network to upload shared files.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -83,6 +89,10 @@ targets:
     sources: [App/Sources, PushShared, ShareShared]
     entitlements:
       path: App/Thyra.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)fun.yubo.thyra
+          - $(AppIdentifierPrefix)fun.yubo.thyra.share
     dependencies:
       - package: SessionKit
       - package: TerminalKit
@@ -110,6 +120,7 @@ targets:
               - UISceneClassName: $(PRODUCT_MODULE_NAME).TerminalScene
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        ShareKeychainAccessGroup: $(AppIdentifierPrefix)fun.yubo.thyra.share
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: fun.yubo.thyra.url

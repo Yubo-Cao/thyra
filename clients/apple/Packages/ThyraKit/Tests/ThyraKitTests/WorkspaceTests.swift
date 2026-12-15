@@ -369,4 +369,63 @@ extension WorkspaceTests {
         #expect(model.workspaces.isEmpty)
         #expect(sawEvidenceDuringSnapshot)
     }
+
+    @Test @MainActor func sendInputAndAttachImageWorkDirectlyOnWorkspaceModel() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let source = TestServerSource(profile: .init(name: "Test", origin: URL(string: "http://127.0.0.1:\(port)")!))
+        let model = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        defer { model.disconnect() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let peer = try await server.accept()
+                defer { peer.close() }
+                try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
+                    default_connection_id: "local", capabilities: .init()))
+                while !Task.isCancelled {
+                    let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+                    switch ThyraRPC.Method(rawValue: rpc.method) {
+                    case .workspaceList:
+                        try await peer.reply(rpc, result: ThyraRPC.WorkspaceListResult(workspaces: [
+                            .init(workspace_id: "w", number: 1, label: "Work", focused: true, pane_count: 1, tab_count: 1,
+                                  agent_status: "idle")
+                        ]))
+                    case .tabList:
+                        try await peer.reply(rpc, result: ThyraRPC.TabListResult(tabs: [
+                            .init(tab_id: "tab", workspace_id: "w", number: 1, label: "Shell", focused: true,
+                                  pane_count: 1, agent_status: "idle")
+                        ]))
+                    case .paneList:
+                        try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                            .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "tab",
+                                  focused: true, agent_status: "idle", revision: 1)
+                        ]))
+                    case .agentList: try await peer.reply(rpc, result: ThyraRPC.AgentListResult(agents: []))
+                    case .paneSendInput:
+                        #expect(rpc.params?["pane_id"] == .string("p"))
+                        #expect(rpc.params?["text"] == .string("line1\rline2"))
+                        try await peer.reply(rpc, result: ThyraRPC.PaneSendInputResult(type: "pane_input_sent"))
+                    case .paneAttachImage:
+                        #expect(rpc.params?["pane_id"] == .string("p"))
+                        #expect(rpc.params?["image_base64"] == .string(Data("png".utf8).base64EncodedString()))
+                        try await peer.reply(rpc, result: ThyraRPC.PaneAttachImageResult(path: "/tmp/img.png"))
+                    default: throw ThyraClient.Failure.unexpectedResponse
+                    }
+                }
+            }
+            group.addTask {
+                await model.connect()
+                try await model.sendInput("line1\nline2", to: "p")
+                let remotePath = try await model.attachImage(Data("png".utf8), to: "p")
+                #expect(remotePath == "/tmp/img.png")
+            }
+            group.addTask {
+                try await Task.sleep(for: .seconds(5))
+                throw LoopbackWebSocket.Failure.timedOut
+            }
+            defer { group.cancelAll() }
+            try await group.next()
+        }
+    }
 }
