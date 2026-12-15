@@ -92,6 +92,14 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 - The terminal captures external keyboard input except for app shortcuts. The default
   shortcut prefix is Control-Option-Command. The iPhone soft-key bar sits above the
   keyboard. Pinch with two fingers to change font size.
+- Automatic shows the native composer over an empty supported prompt on both iPhone and iPad,
+  regardless of link speed. Manual waits for Compose and also supports a floating editor in a shell.
+  Off leaves input to the terminal. The editor never reserves grid rows. Tapping the grid hides the
+  editor and keeps its draft. With a hardware keyboard, Return sends a draft and Shift-Return
+  adds a line. On the software keyboard Return adds a line to a draft.
+- Dictation goes to the pane unless the visible composer has a draft at microphone down.
+  Image insertion targets the surface active when the picker opens. If a paste was acknowledged
+  but submission failed, check the terminal before continuing the queue.
 - Swipe horizontally with two or three fingers to cycle workspace sessions (Control-Command-Left/Right).
   Within a single workspace the gesture walks tabs, keeping split panes together. SSH and local shells use open tabs. On compact
   screens a one-finger horizontal swipe still switches open tabs. A vertical two-finger drag scrolls history.

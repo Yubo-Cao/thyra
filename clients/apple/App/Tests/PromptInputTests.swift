@@ -108,3 +108,130 @@ import UIKit
     #expect(tab.outbox.pendingCount == 0)
 }
 #endif
+
+#if DEBUG
+@MainActor @Test func manualComposeAfterAgentExitsOrSSHBoxDisappears() throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let store = SettingsStore(file: file, seed: Data(#"{"servers":[],"promptComposer":"manual"}"#.utf8))
+    let tab = OpenTerminal(FakeSession(.localShell), settings: store)
+    tab.voiceAgent = "codex"
+    tab.prompt = PromptScan(seen: true)
+    #expect(!tab.canCompose)
+    tab.voiceAgent = nil
+    #expect(!tab.prompt.seen && tab.canCompose)
+    tab.compose()
+    #expect(tab.isComposerVisible && tab.promptDecision.placement == .dock)
+    let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
+    tab.prompt = PromptScan(seen: true, box: box, occupied: true)
+    tab.screenSummary = nil
+    #expect(!tab.isComposerVisible && tab.canCompose)
+    tab.compose()
+    #expect(tab.isComposerVisible)
+    tab.prompt.menu = true
+    #expect(!tab.canCompose)
+}
+
+@MainActor @Test func promptKeyboardUsesFieldToolsAndHardwareReturn() throws {
+    let tab = OpenTerminal(FakeSession(.localShell))
+    let field = PromptTextView()
+    field.tab = tab
+    field.textViewDidBeginEditing(field)
+    #expect(tab.composerEditing && !tab.composerHasTools)
+    field.textViewDidEndEditing(field)
+    field.inputAccessoryView = UIView()
+    field.textViewDidBeginEditing(field)
+    #expect(tab.composerHasTools)
+    field.text = "first"
+    field.selectedRange = NSRange(location: 5, length: 0)
+    field.textViewDidChange(field)
+    #expect(field.promptCommands(hardware: false)?.contains { $0.input == "\r" && $0.modifierFlags.isEmpty } == false)
+    #expect(field.textView(field, shouldChangeTextIn: field.selectedRange, replacementText: "\n"))
+    func press(_ flags: UIKeyModifierFlags) throws {
+        let command = try #require(field.promptCommands(hardware: true)?.first { $0.input == "\r" && $0.modifierFlags == flags })
+        let selector = try #require(command.action)
+        try #require(UIApplication.shared.sendAction(selector, to: field, from: command, for: nil))
+    }
+    try press(.shift)
+    #expect(tab.composerDraft == "first\n")
+    #expect(tab.outbox.pendingCount == 0)
+    try press([])
+    #expect(tab.outbox.entries.map(\.text) == ["first\n"])
+    #expect(tab.composerDraft.isEmpty)
+}
+#endif
+
+#if DEBUG
+@MainActor @Test func recorderLocksTheRouteAtMicDownAndRestoresAnEmptyPrompt() async throws {
+    let tab = OpenTerminal(FakeSession(.localShell))
+    tab.voiceAgent = "claude"
+    let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
+    tab.prompt = PromptScan(seen: true, box: box)
+    let recorder = tab.recorder
+    let pane = recorder.beginTake(tab)
+    #expect(!pane.forDraft && pane.agent == "claude")
+    #expect(tab.dictatingToPane && !tab.isComposerVisible)
+    let start = ContinuousClock.now
+    await recorder.restorePromptAfterDictation(tab)
+    #expect(start.duration(to: .now) >= .milliseconds(500))
+    #expect(!tab.dictatingToPane && tab.isComposerVisible)
+    tab.composerDraft = "ab"
+    tab.draftSelection = NSRange(location: 1, length: 0)
+    let draft = recorder.beginTake(tab)
+    #expect(draft.forDraft && draft.agent == nil)
+    tab.gridFocusChanged(true)
+    try await tab.insertTranscript("voice", forDraft: draft.forDraft)
+    #expect(tab.composerDraft == "avoiceb")
+    #expect(!recorder.beginTake(tab).forDraft)
+}
+
+@MainActor @Test func uploadRecoveryReusesRecognizedTextAndNeverReplaysAnUncertainPaste() async throws {
+    var uploads = 0
+    var inserted: [String] = []
+    let recorder = PaneRecorder(transcribe: { _, _ in
+        uploads += 1
+        if uploads == 1 { throw ThyraClient.Failure.timedOut }
+        return " voice\nfixture "
+    }, insert: { _, text, draft in
+        #expect(!draft)
+        inserted.append(text)
+        if inserted.count == 1 { throw ThyraClient.Failure.disconnected }
+        throw ThyraClient.Failure.timedOut
+    })
+    let tab = OpenTerminal(FakeSession(.localShell), recorder: recorder)
+    let take = recorder.beginTake(tab)
+    recorder.enqueueUpload(Data([1, 2]), forDraft: take.forDraft, tab: tab)
+    tab.composerDraft = "later"
+    func waitUntil(_ ready: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(5)
+        while !ready() {
+            guard ContinuousClock.now < end else { throw ThyraClient.Failure.timedOut }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+    for attempt in 1...2 {
+        try await waitUntil {
+            if case .retrying = recorder.pendingUploads.first?.state { return true }
+            return false
+        }
+        #expect(uploads == attempt)
+        #expect(!recorder.canRestorePrompt(tab))
+        recorder.connectionRecovered(tab: tab)
+    }
+    try await waitUntil {
+        if case .uncertain = recorder.pendingUploads.first?.state { return true }
+        return false
+    }
+    let item = try #require(recorder.pendingUploads.first)
+    #expect(item.transcript == "voice fixture")
+    recorder.connectionRecovered(tab: tab)
+    recorder.retryUpload(item.id, tab: tab)
+    guard case .uncertain = recorder.pendingUploads.first?.state else {
+        Issue.record("A timed-out paste was requeued")
+        return
+    }
+    #expect(uploads == 2 && inserted == ["voice fixture", "voice fixture"])
+    recorder.discardUpload(item.id, tab: tab)
+    #expect(recorder.pendingUploads.isEmpty && recorder.canRestorePrompt(tab))
+}
+#endif

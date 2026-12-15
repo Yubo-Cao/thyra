@@ -645,9 +645,9 @@ final class NavigationDriver: NSObject {
                 do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
                 guard let self, let stage = overlay else { return }
                 let elapsed = start.duration(to: .now)
-                let stage = model?.current?.stage
-                let ready = stage?.hasRepaint ?? model?.current?.binding?.hasRepaint ?? true
-                if ready || elapsed >= (stage == nil ? .seconds(1) : .milliseconds(300)) { break }
+                let tabStage = model?.current?.stage
+                let ready = tabStage?.hasRepaint ?? model?.current?.binding?.hasRepaint ?? true
+                if ready || elapsed >= (tabStage == nil ? .seconds(1) : .milliseconds(300)) { break }
                 if elapsed > .milliseconds(250), spinner == nil {
                     let mark = UIActivityIndicatorView(style: .medium)
                     mark.center = CGPoint(x: stage.bounds.midX, y: stage.bounds.midY)

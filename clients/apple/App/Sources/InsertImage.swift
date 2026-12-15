@@ -45,7 +45,7 @@ enum PaneImage {
     private var forDraft = false
 
     func start(_ model: AppEnvironment, paste: Bool = false) {
-        guard progress == nil, let tab = model.current, !tab.ended, let pane = model.pane(for: tab) else { return }
+        guard progress == nil, let tab = model.current?.voiceTarget, !tab.ended, let pane = model.pane(for: tab) else { return }
         target = tab
         forDraft = tab.isComposerVisible
         paneID = pane.paneID
@@ -71,7 +71,7 @@ enum PaneImage {
             defer { progress = nil }
             do {
                 @MainActor func checkTarget() throws {
-                    guard model.current === tab, !tab.ended, model.pane(for: tab)?.paneID == paneID else {
+                    guard model.current?.voiceTarget === tab, !tab.ended, model.pane(for: tab)?.paneID == paneID else {
                         throw SettingsFailure.invalid("The original pane is no longer active.")
                     }
                 }

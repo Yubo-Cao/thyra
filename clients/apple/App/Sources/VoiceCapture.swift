@@ -70,6 +70,14 @@ actor VoiceCapture {
         }
     #endif
 
+    nonisolated var hasRecordPermission: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        // A unit-test session produces synthetic samples without opening a device.
+        if !(session is DeviceMicrophoneSession) { return true }
+        #endif
+        return AVAudioApplication.shared.recordPermission == .granted
+    }
+
     func warm() {
         guard !Task.isCancelled, prepared == nil,
               let format = lastFormat ?? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1) else { return }

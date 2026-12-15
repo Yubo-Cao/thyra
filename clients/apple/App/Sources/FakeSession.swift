@@ -171,11 +171,12 @@
 /// negotiated with the backend independently of the SwiftUI overlay's size.
 struct ComposerProbe: View {
     let tab: OpenTerminal
+    @State private var evidence = ""
 
     var body: some View {
         let fake = tab.session.backend as? FakeSession
         let size = fake?.lastSize ?? tab.remotePaneSize
-        let rect = tab.prompt.frame.map { tab.grid?.view.convert($0, to: nil) ?? .zero } ?? .zero
+        let rect = tab.grid?.gridFrameInWindow ?? .zero
         let frame = [rect.minX, rect.minY, rect.width, rect.height].map { String(Double($0)) }.joined(separator: ",")
         let focus = tab.gridFocused ? "grid" : tab.composerEditing ? "field" : "idle"
         let info = "\(size?.columns ?? 0)x\(size?.rows ?? 0)|\(frame)|\(focus)|\(fake?.submissions.count ?? 0)|\(fake?.input ?? "")"
@@ -188,7 +189,26 @@ struct ComposerProbe: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("composer.probe")
         .accessibilityLabel("Insert test transcript")
-        .accessibilityValue(info)
+        .accessibilityValue(info + "|" + evidence)
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard args.contains("--composer-live-probe") else { return }
+            if args.contains("--composer-test-image") {
+                UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image {
+                    UIColor.systemBlue.setFill()
+                    $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+                }
+            }
+            while !Task.isCancelled {
+                let rows = tab.screenSummary?.rows ?? []
+                let images = rows.joined().components(separatedBy: ".png").count - 1
+                let row = rows.lastIndex { $0.hasPrefix("❯") || $0.hasPrefix("›") || $0.hasPrefix("  →") }
+                let inset = row.map { rows[$0].hasPrefix("  →") ? 1 : 0 } ?? 0
+                let menu = PromptBoxDetector.screenShowsSelection(rows: rows, belowRow: nil)
+                evidence = "row=\(row ?? -1),\(inset)|images=\(images)|menu=\(menu)"
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+        }
     }
 }
 #endif

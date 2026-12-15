@@ -430,7 +430,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         refreshKeyboard()
     }
 
-    private var hasHardwareKeyboard: Bool {
+    public var hasHardwareKeyboard: Bool {
         #if DEBUG && targetEnvironment(simulator)
         // XCTest attaches a virtual keyboard even during software input.
         if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { return false }
@@ -574,6 +574,15 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         grid?.feedSender.resetScreen()
         viewport?.fit(PaneExtent())
     }
+
+    #if DEBUG
+    // The UI tests calculate row positions from the rendered grid, independently
+    // of the prompt detector and the overlay's layout.
+    public var gridFrameInWindow: CGRect {
+        guard let grid else { return .zero }
+        return grid.convert(CGRect(origin: .zero, size: grid.getOptimalFrameSize().size), to: nil)
+    }
+    #endif
 
     public var keyboardAccessory: UIView? { grid?.accessory }
     public var inputAccessoryHeight: CGFloat { grid?.inputAccessoryView?.bounds.height ?? 0 }

@@ -158,6 +158,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        tab?.composerHasTools = inputAccessoryView != nil
         tab?.composerEditing = true
         tab?.requestComposerFocus = false
         tab?.focusPane()
@@ -187,7 +188,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     override func paste(_ sender: Any?) {
-        if acceptsImage, let model, model.current === tab { model.imageInsertion.start(model, paste: true) }
+        if acceptsImage, let model, model.current?.voiceTarget === tab { model.imageInsertion.start(model, paste: true) }
         else { super.paste(sender) }
     }
 
@@ -205,8 +206,15 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     override var keyCommands: [UIKeyCommand]? {
+        promptCommands(hardware: tab?.grid?.hasHardwareKeyboard == true)
+    }
+
+    func promptCommands(hardware: Bool) -> [UIKeyCommand]? {
         guard markedTextRange == nil, let tab else { return super.keyCommands }
         var bindings: [(String, UIKeyModifierFlags)] = [("\r", .command), ("\r", .control), ("m", .control)]
+        if hardware && !text.isEmpty {
+            bindings += [("\r", []), ("\r", .shift)]
+        }
         if text.isEmpty {
             bindings += [(UIKeyCommand.inputEscape, UIKeyModifierFlags()), (UIKeyCommand.inputUpArrow, UIKeyModifierFlags()), (UIKeyCommand.inputDownArrow, UIKeyModifierFlags()),
                          ("\t", UIKeyModifierFlags()), ("\t", .shift), ("c", .control), ("r", .control), ("l", .control)]
@@ -221,7 +229,11 @@ final class PromptTextView: UITextView, UITextViewDelegate {
 
     @objc private func handleKey(_ command: UIKeyCommand) {
         guard let tab, let input = command.input, markedTextRange == nil, isUserInteractionEnabled else { return }
-        if input == "\r" { sendDraft(); return }
+        if input == "\r" {
+            if command.modifierFlags == .shift { insertText("\n") }
+            else { sendDraft() }
+            return
+        }
         if input == "m" { tab.grid?.toggleMicrophone?(); return }
         guard text.isEmpty else { return }
         let key = [UIKeyCommand.inputEscape: "Escape", UIKeyCommand.inputUpArrow: "ArrowUp",

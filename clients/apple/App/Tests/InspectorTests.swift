@@ -160,3 +160,53 @@ import ThyraKit
     #expect(fake.input == "clipboard text")
     #expect(fake.history.filter { $0 == "pane.attach_image p0" }.count == 1)
 }
+
+#if DEBUG
+@MainActor @Test func imageInsertionKeepsTheTargetChosenBeforeThePickerOpened() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let settings = SettingsStore(file: file, seed: Data(#"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#.utf8))
+    let server = try #require(settings.value.servers.first)
+    let model = AppEnvironment(settings: settings, fake: true)
+    let pane = ThyraWorkspaceModel.Pane(id: "p0", title: "Atlas", agent: "shell", state: "idle")
+    model.workspace(server).restoreSnapshot([.init(id: "w1", title: "Atlas", tabs: [
+        .init(id: "t0", title: "Review", panes: [pane])
+    ])])
+    model.showPane(pane, on: server)
+    let tab = try #require(model.current)
+    let fake = try #require(tab.session.backend as? FakeSession)
+    let image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 80)).image { context in
+        context.fill(CGRect(x: 0, y: 0, width: 160, height: 80))
+    }
+    let bytes = try #require(image.pngData())
+    let images = model.imageInsertion
+    func upload() async throws {
+        images.upload(model, count: 1) { _ in bytes }
+        try #require(images.progress != nil)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while images.progress != nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(images.progress == nil && images.issue == nil)
+    }
+    let path = "'/tmp/Atlas preview.png'"
+    tab.compose()
+    tab.composerDraft = "ab"
+    tab.draftSelection = NSRange(location: 1, length: 0)
+    images.start(model)
+    tab.gridFocusChanged(true)
+    try await upload()
+    #expect(tab.composerDraft == "a " + path + " b")
+    #expect(tab.thumbnails.map(\.path) == [path])
+    #expect(fake.input.isEmpty)
+    tab.composerDraft = "ab"
+    #expect(tab.thumbnails.isEmpty)
+    images.start(model)
+    tab.gridFocusChanged(false)
+    tab.compose()
+    try await upload()
+    #expect(tab.composerDraft == "ab" && tab.thumbnails.isEmpty)
+    #expect(fake.input == path)
+    #expect(fake.history.filter { $0 == "pane.attach_image p0" }.count == 2)
+}
+#endif

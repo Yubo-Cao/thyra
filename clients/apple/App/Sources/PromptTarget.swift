@@ -41,8 +41,9 @@ extension OpenTerminal {
 
     var promptDecision: (placement: PromptScan.Placement, selection: Bool) {
         let supported = ["claude", "claude-code", "codex", "cursor", "cursor-agent"].contains(voiceAgent?.lowercased() ?? "")
-        // During attach the screen may identify a TUI before pane metadata arrives.
-        return prompt.decision(supported: supported || (voiceAgent == nil && prompt.seen), blocked: agent == "blocked")
+        // SSH has no agent metadata. A disappeared box must yield focus,
+        // but a subsequent explicit Compose can still dock in the shell.
+        return prompt.decision(supported: supported, blocked: agent == "blocked")
     }
 
     var canCompose: Bool { !ended && composerMode != .off && promptDecision.placement != .hidden }
@@ -107,13 +108,17 @@ extension OpenTerminal {
         promptSettle?.cancel()
         promptSettle = nil
         let box = screenSummary?.promptBox
-        let next = PromptScan(seen: prompt.seen || box != nil, box: box,
+        let next = PromptScan(seen: box != nil || (voiceAgent != nil && prompt.seen), box: box,
                               frame: screenSummary?.promptBoxFrame, surface: grid?.visibleSurface ?? .zero,
                               menu: PromptBoxDetector.screenShowsSelection(rows: screenSummary?.rows ?? [], belowRow: nil),
                               occupied: box?.isEmpty == false)
+        let lostBox = prompt.box != nil && box == nil && voiceAgent == nil
+        if lostBox {
+            composerOpen = nil
+        }
         if next != prompt { prompt = next }
         if dictatingToPane && next.occupied { dictatingToPane = false }
-        if promptDecision.placement == .hidden {
+        if lostBox || promptDecision.placement == .hidden {
             requestComposerFocus = false
             if composerEditing, let grid, !grid.inputSuspended { grid.focusKeyboard() }
         }

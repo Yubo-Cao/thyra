@@ -178,14 +178,15 @@ struct TerminalDetail: View {
                     model.panel = .conversation(server, pane.paneID)
                 }
             }
-            if current.composerMode != .off && !current.ended {
-                Button(current.isComposerVisible ? "Close Composer" : "Open Composer", systemImage: "square.and.pencil") {
-                    if current.isComposerVisible { current.composerOpen = false }
-                    else { current.compose() }
+            let composerTarget = current.voiceTarget
+            if composerTarget.composerMode != .off && !composerTarget.ended {
+                Button(composerTarget.isComposerVisible ? "Close Composer" : "Open Composer", systemImage: "square.and.pencil") {
+                    if composerTarget.isComposerVisible { composerTarget.composerOpen = false }
+                    else { composerTarget.compose() }
                 }
-                .disabled(!current.canCompose)
+                .disabled(!composerTarget.canCompose)
             }
-            Button("Read Output as Markdown", systemImage: "doc.richtext") { reader = current }
+            Button("Read Output as Markdown", systemImage: "doc.richtext") { reader = composerTarget }
             #if DEBUG
             if model.fake, let stage = current.stage {
                 Button("Exit pane") { stage.exitFixturePane() }
@@ -337,7 +338,8 @@ private struct TerminalPage: View {
             #endif
         }
         .overlay {
-            AgentPromptComposer(tab: tab, model: model).id(tab.session.id)
+            let active = tab.voiceTarget
+            AgentPromptComposer(tab: active, model: model).id(active.session.id)
                 .disabled(model.inputSuspended)
         }
         .overlay(alignment: .bottomTrailing) {
@@ -475,6 +477,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         #endif
         host.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
         tab.controller = host
+        if tab.voiceTarget !== tab { tab.voiceTarget.controller = host }
         guard host.parent !== parent else { return }
         let old = parent.children.first
         let focused = (old as? TerminalViewController)?.hasKeyboardFocus == true
@@ -504,18 +507,19 @@ private struct PersistentSurface: UIViewControllerRepresentable {
     }
 
     private func realSurface(_ appearance: TerminalAppearance) -> TerminalViewController {
+        let target = tab.voiceTarget
         var surface = TerminalSurface(
-            session: tab.session, appearance: appearance,
+            session: target.session, appearance: appearance,
             isAppShortcut: { [weak model] key in model?.isShortcut(key) ?? false },
-            onEvent: { [weak tab] event in tab?.receive(event) })
+            onEvent: { [weak target] event in target?.receive(event) })
         surface.accessoryKeys = model.settings.value.accessoryKeys
         surface.predictiveEchoMode = model.settings.value.predictiveEcho
-        surface.measuredLinkRTTMs = tab.linkQuality.rttMs
-        surface.onOpenURL = { [weak tab, weak model] url in
-            if let tab { model?.openTerminalLink(url, in: tab) }
+        surface.measuredLinkRTTMs = target.linkQuality.rttMs
+        surface.onOpenURL = { [weak target, weak model] url in
+            if let target { model?.openTerminalLink(url, in: target) }
         }
         surface.hapticBell = model.settings.value.hapticBell
-        surface.isFollowingPane = !tab.controlsPane && !tab.awaitingControl
+        surface.isFollowingPane = !target.controlsPane && !target.awaitingControl
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
         }
@@ -523,7 +527,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         if let binding = tab.binding {
             controller = model.paneController ?? TerminalViewController(session: tab.session, appearance: appearance)
             model.paneController = controller
-            let start: ContinuousClock.Instant? = controller.session !== tab.session ? .now : nil
+            let start: ContinuousClock.Instant? = controller.session !== target.session ? .now : nil
             if let stage = tab.stage {
                 controller.showStage(active: stage.active, frames: stage.visible,
                                      bindings: stage.members.compactMapValues(\.binding), scale: stage.scale) { id, tile in
@@ -557,26 +561,26 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 }
                 surface.isFollowingPane = false
             } else { controller.showPane(binding) }
-            if let start { Logger.log("pane.switch", session: tab.session.id, duration: start.duration(to: .now)) }
+            if let start { Logger.log("pane.switch", session: target.session.id, duration: start.duration(to: .now)) }
         } else {
             controller = tab.controller as? TerminalViewController
                 ?? TerminalViewController(session: tab.session, appearance: appearance)
         }
-        controller.onFocusChange = { [weak tab, id = tab.session.id] focused in
-            tab?.gridFocusChanged(focused)
+        controller.onFocusChange = { [weak target, id = target.session.id] focused in
+            target?.gridFocusChanged(focused)
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
-        controller.onScreenSummaryChange = { [weak tab, weak controller] summary in
-            guard let tab, let controller, controller.session === tab.session else { return }
-            tab.gridFocusChanged(controller.hasKeyboardFocus)
-            tab.screenSummary = summary
+        controller.onScreenSummaryChange = { [weak target, weak controller] summary in
+            guard let target, let controller, controller.session === target.session else { return }
+            target.gridFocusChanged(controller.hasKeyboardFocus)
+            target.screenSummary = summary
         }
         controller.inputSuspended = inputSuspended
         controller.transitioning = model.switching
         controller.onCancelSuspension = { [weak model] in model?.cancelSuspension() }
         surface.configure(controller)
         if tab.session.descriptor.kind == .thyra {
-            let voice = VoiceButton(tab: tab.voiceTarget)
+            let voice = VoiceButton(tab: target)
             if controller.accessoryLeadingButton == nil {
                 let button = voice.makeButton()
                 button.accessibilityIdentifier = "terminal.accessoryMicrophone"
@@ -592,17 +596,17 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             model.installImageButton(on: controller)
         }
         #if DEBUG
-        if let fake = tab.session.backend as? FakeSession, fake.inspectorTest {
+        if let fake = target.session.backend as? FakeSession, fake.inspectorTest {
             controller.resolvePaneLink = { _, _ in nil }
             controller.resolvePaneFile = { [weak fake] path in await fake?.resolveFile(path) }
             controller.pasteToPane = { [weak fake] text in await fake?.send(Data(text.utf8)) }
         }
         #endif
-        if let pane = tab.session.backend as? ThyraSession {
-            controller.remotePaneSize = tab.remotePaneSize
-            controller.paneOverlayHeight = tab.stage != nil ? 30 : (tab.controlsPane || tab.awaitingControl ? 0 : bannerHeight)
-            controller.onTerminalTap = { [weak tab] in tab?.focusPane() }
-            controller.holdPaneSize = model.switching || model.inspecting || tab.voiceTarget.recorder.phase != .idle || tab.voiceTarget.recorder.error != nil
+        if let pane = target.session.backend as? ThyraSession {
+            if tab.stage == nil { controller.remotePaneSize = target.remotePaneSize }
+            controller.paneOverlayHeight = tab.stage != nil ? 30 : (target.controlsPane || target.awaitingControl ? 0 : bannerHeight)
+            controller.onTerminalTap = { [weak target] in target?.focusPane() }
+            controller.holdPaneSize = model.switching || model.inspecting || target.recorder.phase != .idle || target.recorder.error != nil
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }
             controller.resolvePaneLink = { [weak pane] row, col in

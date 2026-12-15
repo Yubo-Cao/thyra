@@ -7,6 +7,7 @@ public struct OutboxEntry: Identifiable, Sendable, Equatable {
         case sending(startedAt: Date)
         case delivered
         case failed(String)
+        case partial
     }
 
     public enum DeliveryKind: String, Sendable, Equatable {
@@ -25,7 +26,6 @@ enum DeliveryRetry {
     static let delays: [Duration] = [.milliseconds(1500), .seconds(3), .seconds(6)]
 
     static func isTransient(_ error: any Error) -> Bool {
-        if error is PartialSubmission { return false }
         if let failure = error as? ThyraClient.Failure {
             return failure == .disconnected || failure == .timedOut
         }
@@ -76,7 +76,7 @@ public final class CommandOutbox {
             entries[i].attempt = 0
             entries[i].state = .queued
             drain()
-        case .sending, .delivered: break
+        case .sending, .partial, .delivered: break
         }
     }
 
@@ -94,7 +94,7 @@ public final class CommandOutbox {
         case .queued, .failed:
             cancel(id)
             return entry.text
-        case .sending, .delivered: return nil
+        case .sending, .partial, .delivered: return nil
         }
     }
 
@@ -142,6 +142,10 @@ public final class CommandOutbox {
         guard let error else {
             entries[i].state = .delivered
             if i >= 4 { entries.removeFirst(i - 3) }
+            return
+        }
+        if error is PartialSubmission {
+            entries[i].state = .partial
             return
         }
         let attempt = entries[i].attempt

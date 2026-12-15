@@ -195,6 +195,10 @@ open class TerminalViewController: UIViewController {
     }
 
     public var session: any TerminalSession { activeTile.session }
+    public var hasHardwareKeyboard: Bool { activeTile.hasHardwareKeyboard }
+    #if DEBUG
+    public var gridFrameInWindow: CGRect { activeTile.gridFrameInWindow }
+    #endif
     public var keyboardAccessory: UIView? { activeTile.keyboardAccessory }
     public var inputAccessoryHeight: CGFloat { activeTile.inputAccessoryHeight }
     public var terminalFont: UIFont? { activeTile.terminalFont }

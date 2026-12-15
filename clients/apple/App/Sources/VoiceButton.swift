@@ -140,12 +140,8 @@ struct VoiceIndicator: View {
                 await recorder.warm(tab)
             }
         }
-        .task(id: tab.dictatingToPane && recorder.phase == .idle && recorder.pendingUploads.isEmpty) {
-            guard tab.dictatingToPane, recorder.phase == .idle, recorder.pendingUploads.isEmpty else { return }
-            // Allow the acknowledged paste to repaint. Cancellation, denied
-            // permission and silent takes otherwise leave an empty box hidden.
-            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            tab.dictatingToPane = false
+        .task(id: recorder.canRestorePrompt(tab)) {
+            await recorder.restorePromptAfterDictation(tab)
         }
         .onDisappear {
             // A stage replaces this indicator when activation changes.
@@ -192,15 +188,21 @@ struct VoiceIndicator: View {
     private func uploadStatus(_ upload: PaneRecorder.PendingUpload) -> some View {
         HStack(spacing: 10) {
             switch upload.state {
-            case .queued, .uploading:
+            case .queued:
                 ProgressView().controlSize(.small)
                 Text("Uploading…")
             case .transcribing:
                 ProgressView().controlSize(.small)
                 Text("Transcribing…")
+            case .inserting:
+                ProgressView().controlSize(.small)
+                Text("Inserting…")
             case .retrying:
                 Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
                 Text("Retrying…")
+            case .uncertain:
+                Text("Check terminal before pasting.").foregroundStyle(.secondary)
+                if let text = upload.transcript { MarkdownCopyButton(text: text) }
             case .failed(let message, _):
                 Text(message).lineLimit(2).foregroundStyle(.secondary)
                 Button("Retry") { recorder.retryUpload(upload.id, tab: tab) }
@@ -248,17 +250,30 @@ final class PaneRecorder {
 
     struct PendingUpload: Identifiable {
         enum State {
-            case queued, uploading, transcribing, retrying, failed(String, recoverable: Bool)
+            case queued, transcribing, inserting, retrying, uncertain, failed(String, recoverable: Bool)
         }
         let id = UUID()
         let pcm: Data
         let forDraft: Bool
+        var transcript: String?
         var state = State.queued
     }
     private(set) var pendingUploads: [PendingUpload] = []
     @ObservationIgnored private var uploadTask: Task<Void, Never>?
 
-    init(settings: SettingsStore? = nil, microphone: VoiceCapture = .shared) {
+    private let transcribe: @MainActor (OpenTerminal, Data) async throws -> String
+    private let insert: @MainActor (OpenTerminal, String, Bool) async throws -> Void
+
+    init(settings: SettingsStore? = nil, microphone: VoiceCapture = .shared,
+         transcribe: @escaping @MainActor (OpenTerminal, Data) async throws -> String = { tab, pcm in
+             guard let pane = tab.session.backend as? ThyraSession else { throw ThyraClient.Failure.invalidTerminal }
+             return try await pane.voice().uploadAudio(pcm: pcm)
+         },
+         insert: @escaping @MainActor (OpenTerminal, String, Bool) async throws -> Void = { tab, text, draft in
+             try await tab.insertTranscript(text, forDraft: draft)
+         }) {
+        self.transcribe = transcribe
+        self.insert = insert
         self.settings = settings
         self.microphone = microphone
     }
@@ -392,6 +407,25 @@ final class PaneRecorder {
         }
     }
 
+    // A host voice key types directly in the CLI. A native draft
+    // requires a transcript even for agents with live microphone mode.
+    func beginTake(_ tab: OpenTerminal) -> (forDraft: Bool, agent: String?) {
+        let draft = tab.beginDictation()
+        return (draft, draft ? nil : tab.voiceAgent)
+    }
+
+    func canRestorePrompt(_ tab: OpenTerminal) -> Bool {
+        tab.dictatingToPane && phase == .idle && pendingUploads.isEmpty
+    }
+
+    func restorePromptAfterDictation(_ tab: OpenTerminal) async {
+        // Allow the acknowledged paste to repaint. Cancellation, denied
+        // permission and silent takes otherwise leave an empty box hidden.
+        guard canRestorePrompt(tab) else { return }
+        do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        if canRestorePrompt(tab) { tab.dictatingToPane = false }
+    }
+
     private func start(_ pane: ThyraSession, tab: OpenTerminal) {
         guard Self.current == nil else {
             hold = VoiceHold()
@@ -404,19 +438,12 @@ final class PaneRecorder {
         trace.mark("mic.down")
         Logger.events.continuation.yield(trace.target)
         trace.mark("mic.permission.check")
-        #if DEBUG && targetEnvironment(simulator)
-        let granted = microphone !== VoiceCapture.shared || AVAudioApplication.shared.recordPermission == .granted
-        #else
-        let granted = AVAudioApplication.shared.recordPermission == .granted
-        #endif
+        let granted = microphone.hasRecordPermission
         let choice = settings?.value.microphone ?? .automatic
         let capture = UUID()
         self.capture = capture
         recordingLocally = usesFastUpload(tab)
-        let forDraft = tab.beginDictation()
-        // A host voice key types directly in the CLI. A native draft
-        // requires a transcript even for agents with live microphone mode.
-        let routeAgent = forDraft ? nil : tab.voiceAgent
+        let (forDraft, routeAgent) = beginTake(tab)
         let source = Task.detached(priority: .userInitiated) { [self, stopping] in
             if !granted {
                 guard await AVAudioApplication.requestRecordPermission() else {
@@ -461,8 +488,7 @@ final class PaneRecorder {
                     try Task.checkCancellation()
                     if self.capture == capture { finishLocalCapture() } // Five-minute cap.
                     guard !pcm.isEmpty else { return }
-                    pendingUploads.append(PendingUpload(pcm: pcm, forDraft: forDraft))
-                    drainUploads(tab)
+                    enqueueUpload(pcm, forDraft: forDraft, tab: tab)
                 } catch {
                     guard !Task.isCancelled else { return }
                     if self.capture == capture { cancel() }
@@ -537,39 +563,54 @@ final class PaneRecorder {
 
     // One request at a time keeps successive takes in spoken order. The PCM
     // stays on the pane until a transcript has a new owner or the user discards it.
+    func enqueueUpload(_ pcm: Data, forDraft: Bool, tab: OpenTerminal) {
+        pendingUploads.append(PendingUpload(pcm: pcm, forDraft: forDraft))
+        drainUploads(tab)
+    }
+
     private func drainUploads(_ tab: OpenTerminal) {
-        guard uploadTask == nil, let item = pendingUploads.first, case .queued = item.state,
-              let pane = tab.session.backend as? ThyraSession else { return }
+        guard uploadTask == nil, let item = pendingUploads.first, case .queued = item.state else { return }
         uploadTask = Task { [weak self, tab] in
             let delays: [Duration] = [.seconds(1), .seconds(3), .seconds(6)]
             for attempt in 0...delays.count {
-                guard !Task.isCancelled, self?.pendingUploads.first?.id == item.id else { return }
+                guard let self, !Task.isCancelled, pendingUploads.first?.id == item.id else { return }
                 do {
-                    self?.pendingUploads[0].state = .uploading
-                    let voice = try await pane.voice()
-                    try Task.checkCancellation()
-                    self?.pendingUploads[0].state = .transcribing
-                    let transcript = try await voice.uploadAudio(pcm: item.pcm)
-                    try Task.checkCancellation()
-                    guard let self, self.pendingUploads.first?.id == item.id else { return }
-                    let text = Self.clean(transcript)
-                    guard !text.isEmpty else { throw SettingsFailure.invalid("No speech recognized.") }
+                    if pendingUploads[0].transcript == nil {
+                        pendingUploads[0].state = .transcribing
+                        let text = Self.clean(try await transcribe(tab, item.pcm))
+                        guard !Task.isCancelled, pendingUploads.first?.id == item.id else { return }
+                        guard !text.isEmpty else { throw SettingsFailure.invalid("No speech recognized.") }
+                        pendingUploads[0].transcript = text
+                    }
+                    guard let text = pendingUploads[0].transcript else { return }
                     if let stash { stash(text) }
                     else if tab.ended { tab.owner?.stash(text, for: tab.id, transcript: true) }
-                    else { try await tab.insertTranscript(text, forDraft: item.forDraft) }
+                    else {
+                        pendingUploads[0].state = .inserting
+                        try await insert(tab, text, item.forDraft)
+                    }
+                    guard !Task.isCancelled, pendingUploads.first?.id == item.id else { return }
                     pendingUploads.removeFirst()
                     uploadTask = nil
                     drainUploads(tab)
                     return
                 } catch {
-                    guard !Task.isCancelled, self?.pendingUploads.first?.id == item.id else { return }
-                    let recoverable = Self.recoverable(error)
-                    guard recoverable, attempt < delays.count else {
-                        self?.pendingUploads[0].state = .failed(error.localizedDescription, recoverable: recoverable)
-                        self?.uploadTask = nil
+                    guard !Task.isCancelled, pendingUploads.first?.id == item.id else { return }
+                    // A timed-out paste may already be on screen. Keep the
+                    // transcript for Copy, but never replay the insertion.
+                    if pendingUploads[0].transcript != nil,
+                       (error as? ThyraClient.Failure) == .timedOut || (error as? URLError)?.code == .timedOut {
+                        pendingUploads[0].state = .uncertain
+                        uploadTask = nil
                         return
                     }
-                    self?.pendingUploads[0].state = .retrying
+                    let recoverable = Self.recoverable(error)
+                    guard recoverable, attempt < delays.count else {
+                        pendingUploads[0].state = .failed(error.localizedDescription, recoverable: recoverable)
+                        uploadTask = nil
+                        return
+                    }
+                    pendingUploads[0].state = .retrying
                     do { try await Task.sleep(for: delays[attempt]) } catch { return }
                 }
             }
@@ -597,7 +638,11 @@ final class PaneRecorder {
     }
 
     func retryUpload(_ id: UUID, tab: OpenTerminal) {
-        guard pendingUploads.first?.id == id else { return }
+        guard let head = pendingUploads.first, head.id == id else { return }
+        switch head.state {
+        case .retrying, .failed: break
+        default: return
+        }
         uploadTask?.cancel()
         uploadTask = nil
         pendingUploads[0].state = .queued
