@@ -187,4 +187,48 @@ private struct OfflineServer: ThyraServerSource {
     }
     #expect(fake.history.isEmpty)
 }
+
+@MainActor @Test func fastUploadLocksItsDestinationBeforeCaptureStarts() async throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
+    defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    let settings = SettingsStore(file: file, seed: Data(#"{"servers":[],"voiceInputMode":"fastUpload"}"#.utf8))
+    let provider = ThyraSessionProvider(source: OfflineServer())
+    let pane = try provider.makeSession(for: .init(kind: .thyra, profileID: UUID(), target: "test", title: "Pane"))
+    var pastes: [String] = []
+    let recorder = PaneRecorder(settings: settings, microphone: VoiceCapture(testSession: TestMicrophone()),
+                                transcribe: { _, bytes in
+        #expect(!bytes.isEmpty)
+        return "speech"
+    }, insert: { tab, text, draft in
+        if draft { try await tab.insertTranscript(text, forDraft: true) }
+        else { pastes.append(text) }
+    })
+    let tab = OpenTerminal(pane, recorder: recorder)
+    defer { recorder.cancel() }
+    func finish(until inserted: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while recorder.phase != .recording && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(recorder.phase == .recording)
+        recorder.handle(.stop, tab: tab)
+        while !inserted() && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(recorder.pendingUploads.isEmpty)
+    }
+    tab.compose()
+    recorder.handle(.down, tab: tab)
+    #expect(tab.dictatingToPane && !tab.isComposerVisible)
+    tab.compose()
+    tab.composerDraft = "later"
+    try await finish { !pastes.isEmpty }
+    #expect(pastes == ["speech"] && tab.composerDraft == "later")
+    tab.draftSelection = NSRange(location: 2, length: 0)
+    recorder.handle(.down, tab: tab)
+    #expect(!tab.dictatingToPane)
+    tab.gridFocusChanged(true)
+    try await finish { tab.composerDraft.contains("speech") }
+    #expect(pastes == ["speech"] && tab.composerDraft == "laspeechter")
+}
 #endif
