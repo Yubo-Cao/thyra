@@ -321,6 +321,11 @@ open class TerminalViewController: UIViewController {
         get { activeTile.accessoryLeadingButton }
         set { activeTile.accessoryLeadingButton = newValue }
     }
+    /// Extra actions appear in More on iPhone and inline on iPad.
+    public var accessoryExtras: [UIAction] {
+        get { activeTile.accessoryExtras }
+        set { activeTile.accessoryExtras = newValue }
+    }
     public var accessoryKeys: [AccessoryKey] {
         get { activeTile.accessoryKeys }
         set { activeTile.accessoryKeys = newValue }

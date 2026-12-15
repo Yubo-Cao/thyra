@@ -78,6 +78,7 @@ final class InspectorUITests: XCTestCase {
     func testAccessoryImage() {
         launch()
         tapGrid(x: 80, y: 125)
+        if UIDevice.current.userInterfaceIdiom == .phone { press("terminal.accessoryMore") }
         press("terminal.accessoryImage")
         press("Paste Image")
         assertImage()

@@ -6,15 +6,17 @@ import UIKit
 final class AccessoryBar: UIInputView {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
+    private let compact = UIDevice.current.userInterfaceIdiom == .phone
     private let row = UIStackView()
+    private var iconWidth: NSLayoutDimension?
     private let scroller = UIScrollView()
     private var modifiers = AccessoryModifiers()
-    private var modifierButtons: [(UIButton, TerminalKey.Modifiers)] = []
+    private var modifierButtons: [(UIButton, TerminalKey.Modifiers, String)] = []
     var dismiss: () -> Void = {}
     var send: (TerminalKey) -> Void = { _ in }
     var hasModifiers: Bool { modifiers.hasModifiers }
 
-    init(keys: [AccessoryKey], leadingButton: UIButton?) {
+    init(keys: [AccessoryKey], leadingButton: UIButton?, extras: [UIAction]) {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
         autoresizingMask = [.flexibleWidth]
         scroller.showsHorizontalScrollIndicator = false
@@ -22,7 +24,8 @@ final class AccessoryBar: UIInputView {
         scroller.translatesAutoresizingMaskIntoConstraints = false
         row.translatesAutoresizingMaskIntoConstraints = false
         row.alignment = .center
-        row.spacing = 4
+        row.spacing = compact ? 2 : 4
+        let inset: CGFloat = compact ? 2 : 6
         addSubview(scroller)
         scroller.addSubview(row)
         let safe = safeAreaLayoutGuide
@@ -35,10 +38,10 @@ final class AccessoryBar: UIInputView {
                 leadingButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
                 leadingButton.topAnchor.constraint(equalTo: topAnchor),
                 leadingButton.bottomAnchor.constraint(equalTo: bottomAnchor),
-                leadingButton.widthAnchor.constraint(equalToConstant: 44),
             ])
+            if !compact { leadingButton.widthAnchor.constraint(equalToConstant: 44).isActive = true }
         }
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        if compact {
             // Keep dismissal reachable even when the configured row scrolls.
             let hide = UIButton(type: .system)
             hide.translatesAutoresizingMaskIntoConstraints = false
@@ -51,48 +54,100 @@ final class AccessoryBar: UIInputView {
                 hide.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
                 hide.topAnchor.constraint(equalTo: topAnchor),
                 hide.bottomAnchor.constraint(equalTo: bottomAnchor),
-                hide.widthAnchor.constraint(equalToConstant: 44),
+                hide.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+                hide.widthAnchor.constraint(lessThanOrEqualToConstant: 44),
                 scroller.trailingAnchor.constraint(equalTo: hide.leadingAnchor),
             ])
+            leadingButton?.widthAnchor.constraint(equalTo: hide.widthAnchor).isActive = true
+            // Keep both end controls at 44pt when possible. Shrink them together
+            // on narrow phones before allowing the row to scroll.
+            let ends = hide.widthAnchor.constraint(equalToConstant: 44)
+            ends.priority = UILayoutPriority(900)
+            let fit = scroller.contentLayoutGuide.widthAnchor.constraint(equalTo: scroller.frameLayoutGuide.widthAnchor)
+            fit.priority = UILayoutPriority(999)
+            NSLayoutConstraint.activate([ends, fit])
         } else {
             scroller.trailingAnchor.constraint(equalTo: safe.trailingAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
             scroller.leadingAnchor.constraint(equalTo: leadingButton?.trailingAnchor ?? safe.leadingAnchor),
             scroller.topAnchor.constraint(equalTo: topAnchor), scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
-            row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: 6),
-            row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor, constant: inset),
+            row.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor, constant: -inset),
             row.topAnchor.constraint(equalTo: scroller.contentLayoutGuide.topAnchor),
             row.bottomAnchor.constraint(equalTo: scroller.contentLayoutGuide.bottomAnchor),
             row.heightAnchor.constraint(equalTo: scroller.frameLayoutGuide.heightAnchor),
         ])
+        installKeys(keys, extras: extras)
+    }
+
+    private func installKeys(_ keys: [AccessoryKey], extras: [UIAction]) {
+        if !compact {
+            for action in extras {
+                let button = UIButton(type: .system)
+                if let image = action.image { button.setImage(image, for: .normal) }
+                else { button.setTitle(action.title, for: .normal) }
+                button.accessibilityLabel = action.title
+                button.accessibilityIdentifier = action.accessibilityIdentifier
+                button.addAction(action, for: .touchUpInside)
+                row.addArrangedSubview(button)
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
+                button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+            }
+        }
+        var menu: [UIAction] = []
         for key in keys {
+            if compact, let item = key.phoneMenuItem {
+                menu.append(UIAction(title: item.label) { [weak self] _ in self?.emit(item.key) })
+                continue
+            }
             switch key {
-            case .control: modifierButton("Ctrl", .control)
-            case .alt: modifierButton("Alt", .option)
-            case .shift: modifierButton("Shift", .shift)
+            case .control: modifierButton("Ctrl", .control, symbol: "control", label: "Control")
+            case .alt: modifierButton("Alt", .option, symbol: "option", label: "Option")
+            case .shift: modifierButton("Shift", .shift, symbol: "shift", label: "Shift")
             case let .key(label, stroke):
-                _ = button(label, in: row) { [weak self] in self?.emit(stroke) }
+                let icon = compact ? Self.keySymbols[stroke.key] : nil
+                let key = button(label, symbol: icon, in: row) { [weak self] in self?.emit(stroke) }
+                if stroke.key == "Escape" { key.accessibilityLabel = "Escape" }
             case .arrowPad: installArrows()
             }
+        }
+        if compact, !menu.isEmpty || !extras.isEmpty {
+            let more = button("More", symbol: "ellipsis", in: row)
+            more.accessibilityIdentifier = "terminal.accessoryMore"
+            more.menu = UIMenu(children: menu + extras)
+            more.showsMenuAsPrimaryAction = true
         }
         refresh()
     }
 
+    private static let keySymbols = ["Escape": "escape", "Tab": "arrow.right.to.line"]
+
     required init?(coder: NSCoder) { fatalError() }
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 46) }
 
-    private func button(_ title: String, symbol: String? = nil, in stack: UIStackView, action: @escaping () -> Void) -> UIButton {
+    private func button(_ title: String, symbol: String? = nil, in stack: UIStackView, action: (() -> Void)? = nil) -> UIButton {
         let button = UIButton(type: .system)
         var config = UIButton.Configuration.tinted()
         config.cornerStyle = .medium
-        config.contentInsets = .init(top: 6, leading: 5, bottom: 6, trailing: 5)
+        let inset: CGFloat = compact ? 2 : 5
+        config.contentInsets = .init(top: 6, leading: inset, bottom: 6, trailing: inset)
+        if compact { config.preferredSymbolConfigurationForImage = .init(pointSize: 15, weight: .medium) }
         if let symbol { config.image = UIImage(systemName: symbol) } else { config.title = title }
         button.configuration = config
         button.accessibilityLabel = title
-        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        if let action { button.addAction(UIAction { _ in action() }, for: .touchUpInside) }
         stack.addArrangedSubview(button)
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 33).isActive = true
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: compact ? 28 : 33).isActive = true
+        if compact, symbol != nil {
+            if let iconWidth { button.widthAnchor.constraint(equalTo: iconWidth).isActive = true }
+            else {
+                iconWidth = button.widthAnchor
+                button.widthAnchor.constraint(lessThanOrEqualToConstant: 38).isActive = true
+            }
+        } else {
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
         button.heightAnchor.constraint(equalToConstant: 38).isActive = true
         return button
     }
@@ -124,20 +179,28 @@ final class AccessoryBar: UIInputView {
         pan.setTranslation(horizontal ? CGPoint(x: distance - consumed, y: 0) : CGPoint(x: 0, y: distance - consumed), in: pan.view)
     }
 
-    private func modifierButton(_ title: String, _ modifier: TerminalKey.Modifiers) {
-        let button = button(title, in: row) { [weak self] in
+    private func modifierButton(_ title: String, _ modifier: TerminalKey.Modifiers, symbol: String, label: String) {
+        let button = button(title, symbol: compact ? symbol : nil, in: row) { [weak self] in
             guard let self else { return }
             modifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
             refresh()
         }
-        modifierButtons.append((button, modifier))
+        button.accessibilityLabel = label
+        button.accessibilityIdentifier = "terminal.accessory" + label
+        modifierButtons.append((button, modifier, symbol))
     }
 
     private func refresh() {
-        for (button, modifier) in modifierButtons {
+        for (button, modifier, symbol) in modifierButtons {
             let state = modifiers.state(of: modifier)
             button.isSelected = state != .off
-            button.configuration?.image = state == .locked ? UIImage(systemName: "lock.fill") : nil
+            let image: String?
+            if compact, modifier == .shift {
+                image = state == .locked ? "capslock.fill" : (state == .once ? "shift.fill" : "shift")
+            } else {
+                image = state == .locked ? "lock.fill" : (compact ? symbol : nil)
+            }
+            button.configuration?.image = image.flatMap { UIImage(systemName: $0) }
             button.accessibilityValue = state == .locked ? "Locked" : (state == .once ? "Next key" : "Off")
         }
     }

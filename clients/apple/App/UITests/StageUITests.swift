@@ -78,7 +78,7 @@ final class StageUITests: XCTestCase {
         // as a keyboard. The mic stays available without the software keys.
         let accessoryOnly = UIDevice.current.userInterfaceIdiom == .pad && keyboard.frame.height < 120
         if accessoryOnly {
-            XCTAssertTrue(app.buttons["Ctrl"].exists)
+            XCTAssertTrue(app.buttons["terminal.accessoryControl"].exists)
             XCTAssertTrue(mic.isHittable)
         } else {
             XCTAssertTrue(mic.waitForNonExistence(timeout: 4))

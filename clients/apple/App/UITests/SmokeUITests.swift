@@ -201,7 +201,7 @@ final class SmokeUITests: XCTestCase {
         terminal.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.78)).tap()
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.buttons["Ctrl"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["terminal.accessoryControl"].waitForExistence(timeout: 5))
     }
 
     private func tapReturn(_ app: XCUIApplication) {
@@ -229,12 +229,12 @@ final class SmokeUITests: XCTestCase {
         waitForRow("~/proof", in: app)
         app.typeText("discard")
         waitForRow("discard", in: app)
-        app.buttons["Ctrl"].tap()
+        app.buttons["terminal.accessoryControl"].tap()
         app.keyboards.keys["c"].tap()
         app.typeText("again")
         waitForRow("again", in: app)
         app.typeKey("c", modifierFlags: .control)
-        app.buttons["Ctrl"].tap()
+        app.buttons["terminal.accessoryControl"].tap()
         app.keyboards.keys["d"].tap()
         XCTAssertTrue(app.buttons["Reconnect"].waitForExistence(timeout: 5))
     }
@@ -317,7 +317,7 @@ final class SmokeUITests: XCTestCase {
             XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
             // Use the real accessory key with the software keyboard.
             // WindowGridTests dispatches hardware Escape via UIResponder.
-            app.buttons["Esc"].tap()
+            app.buttons["Escape"].tap()
             XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
             XCTAssertTrue(app.keyboards.firstMatch.exists)
         }
@@ -343,7 +343,7 @@ final class SmokeUITests: XCTestCase {
         showKeyboard(app)
         app.typeText("ok")
         tapReturn(app)
-        app.buttons["Ctrl"].tap()
+        app.buttons["terminal.accessoryControl"].tap()
         app.keyboards.keys["c"].tap()
         app.typeKey("d", modifierFlags: .control)
         app.typeKey("c", modifierFlags: .control)
@@ -457,8 +457,8 @@ final class SmokeUITests: XCTestCase {
             let mic = app.buttons["terminal.accessoryMicrophone"]
             XCTAssertTrue(mic.waitForExistence(timeout: 5))
             XCTAssertTrue(mic.isHittable)
-            XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
-            XCTAssertFalse(app.buttons["Escape"].exists)
+            XCTAssertEqual(app.buttons.matching(identifier: "Escape").count, 1)
+            XCTAssertFalse(app.buttons["Esc"].exists)
         }
         try await Task.sleep(for: .seconds(1))
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -483,8 +483,8 @@ final class SmokeUITests: XCTestCase {
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
         let dismiss = app.buttons["terminal.dismissKeyboard"]
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons.matching(identifier: "Esc").count, 1)
-        XCTAssertFalse(app.buttons["Escape"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "Escape").count, 1)
+        XCTAssertFalse(app.buttons["Esc"].exists)
         XCTAssertFalse(app.buttons["terminal.accessoryMicrophone"].exists)
         device.orientation = .landscapeLeft
         XCTAssertTrue(app.navigationBars["Local Shell"].waitForNonExistence(timeout: 5))

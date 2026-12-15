@@ -107,7 +107,7 @@ final class ComposerUITests: XCTestCase {
         let down = surface.frame
         let downSize = values[0]
         focusGrid()
-        XCTAssertTrue(app.buttons["Ctrl"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["terminal.accessoryControl"].waitForExistence(timeout: 6))
         let off = surface.frame
         let size = values[0]
         app.terminate()

@@ -228,19 +228,13 @@ struct ImageCamera: UIViewControllerRepresentable {
 
 extension AppEnvironment {
     func installImageButton(on controller: TerminalViewController) {
-        guard let bar = controller.keyboardAccessory,
-              let row = bar.subviews.compactMap({ $0 as? UIScrollView }).first?.subviews.compactMap({ $0 as? UIStackView }).first,
-              !row.arrangedSubviews.contains(where: { $0.accessibilityIdentifier == "terminal.accessoryImage" }) else { return }
-        let button = UIButton(type: .system)
-        button.setImage(UIImage(systemName: "photo.badge.plus"), for: .normal)
-        button.accessibilityLabel = "Insert Image"
-        button.accessibilityIdentifier = "terminal.accessoryImage"
-        button.addAction(UIAction { [weak self] _ in
+        let id = "terminal.accessoryImage"
+        guard !controller.accessoryExtras.contains(where: { $0.accessibilityIdentifier == id }) else { return }
+        let action = UIAction(title: "Insert Image", image: UIImage(systemName: "photo.badge.plus")) { [weak self] _ in
             guard let self else { return }
             imageInsertion.start(self)
-        }, for: .touchUpInside)
-        row.insertArrangedSubview(button, at: 0)
-        button.widthAnchor.constraint(equalToConstant: 42).isActive = true
-        button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+        }
+        action.accessibilityIdentifier = id
+        controller.accessoryExtras.append(action)
     }
 }

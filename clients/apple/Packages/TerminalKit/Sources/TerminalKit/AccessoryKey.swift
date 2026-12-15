@@ -5,6 +5,12 @@ public enum AccessoryKey: Equatable, Sendable {
     case key(label: String, key: TerminalKey)
     case control, alt, shift, arrowPad
 
+    // Classify by stroke because an arrow or Return can have a single-glyph label.
+    var phoneMenuItem: (label: String, key: TerminalKey)? {
+        guard case let .key(label, key) = self, key.key.count == 1 else { return nil }
+        return (label, key)
+    }
+
     public static let defaults: [Self] = [
         .key(label: "Esc", key: .init(key: "Escape", code: "Escape")), .control, .alt, .shift,
         .key(label: "Tab", key: .init(key: "Tab", code: "Tab")), .arrowPad,

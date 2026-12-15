@@ -90,8 +90,11 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   the optional tab strip on regular windows. Drag a session to another window or choose
   Move to New Window from its menu.
 - The terminal captures external keyboard input except for app shortcuts. The default
-  shortcut prefix is Control-Option-Command. The iPhone soft-key bar sits above the
-  keyboard. Pinch with two fingers to change font size.
+  shortcut prefix is Control-Option-Command. Pinch with two fingers to change font size.
+- Above the keyboard, tap Control, Option or Shift for the next key, double-tap to lock,
+  and tap again to unlock. Shift-Tab sends back-tab. Swipe across the arrows to steer.
+  On iPhone, More contains single-character keys and Insert Image when available.
+  On iPad these actions stay inline.
 - Automatic shows the native composer over an empty supported prompt on both iPhone and iPad,
   regardless of link speed. Manual waits for Compose and also supports a floating editor in a shell.
   Off leaves input to the terminal. The editor never reserves grid rows. Tapping the grid hides the

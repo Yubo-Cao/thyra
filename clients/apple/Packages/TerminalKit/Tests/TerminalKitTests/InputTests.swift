@@ -166,3 +166,18 @@ import Testing
     #expect(!modifiers.hasModifiers)
     #expect(modifiers.apply(to: .init(key: "a")).key == "a")
 }
+
+@Test func phoneMenuKeysConsumeCurrentModifiers() throws {
+    let keys = AccessoryKey.defaults + [
+        .key(label: "\u{2190}", key: .init(key: "ArrowLeft")), .key(label: "colon", key: .init(key: ";")),
+    ]
+    let items = keys.compactMap(\.phoneMenuItem)
+    #expect(items.map { $0.label } == ["|", "~", "/", "-", "colon"])
+    let item = try #require(items.last)
+    var modifiers = AccessoryModifiers()
+    modifiers.tap(.option, at: 1)
+    modifiers.tap(.shift, at: 2)
+    #expect(KeyEncoder.xterm(modifiers.apply(to: item.key)) == "\u{1b}:")
+    #expect(!modifiers.hasModifiers)
+    #expect(modifiers.apply(to: item.key) == item.key)
+}

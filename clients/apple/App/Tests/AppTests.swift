@@ -6,6 +6,7 @@ import SessionKit
 import Testing
 import TerminalKit
 import ThyraKit
+import UIKit
 
 @testable import Thyra
 
@@ -187,6 +188,27 @@ private func decode(_ json: String) throws -> AppSettings {
             .control, .key(label: "|", key: .init(key: "|")),
         ])
         #expect(try decode(#"{"softKeys":[]}"#).accessoryKeys.isEmpty)
+    }
+
+    @MainActor @Test func phoneAccessoryFitsWithBothEndButtons() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        let controller = TerminalViewController(session: FakeSession(.localShell))
+        controller.accessoryLeadingButton = UIButton(type: .system)
+        controller.accessoryExtras = [UIAction(title: "Insert Image") { _ in }]
+        controller.loadViewIfNeeded()
+        defer { TerminalSurface.dismantleUIViewController(controller, coordinator: ()) }
+
+        func overflow() throws -> CGFloat {
+            let bar = try #require(controller.keyboardAccessory)
+            bar.frame = CGRect(x: 0, y: 0, width: 393, height: 46)
+            bar.layoutIfNeeded()
+            let scroll = try #require(bar.subviews.compactMap { $0 as? UIScrollView }.first)
+            #expect(scroll.contentSize.width > 0)
+            return scroll.contentSize.width - scroll.bounds.width
+        }
+        #expect(try overflow() <= 0)
+        controller.accessoryKeys.append(.key(label: "Backspace", key: .init(key: "Backspace")))
+        #expect(try overflow() > 0)
     }
 
     @MainActor @Test func fakeInputAndSoftModifiers() async throws {

@@ -89,6 +89,9 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public var accessoryLeadingButton: UIButton? {
         didSet { if oldValue !== accessoryLeadingButton { installAccessory() } }
     }
+    public var accessoryExtras: [UIAction] = [] {
+        didSet { if oldValue != accessoryExtras { installAccessory() } }
+    }
     public var accessoryKeys = AccessoryKey.defaults { didSet { if oldValue != accessoryKeys { installAccessory() } } }
 
     private var grid: TerminalGridView?
@@ -406,6 +409,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         grid.inputAccessoryView = nil
         next.active = false
         next.accessoryKeys = accessoryKeys
+        next.accessoryExtras = accessoryExtras
         next.accessoryLeadingButton = accessoryLeadingButton
         next.active = true
         next.installAccessory(accessory)
@@ -413,7 +417,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
 
     private func installAccessory(_ shared: AccessoryBar? = nil) {
         guard active, let grid else { return }
-        let accessory = shared ?? (accessoryKeys.isEmpty ? nil : AccessoryBar(keys: accessoryKeys, leadingButton: accessoryLeadingButton))
+        let accessory = shared ?? (accessoryKeys.isEmpty ? nil : AccessoryBar(
+            keys: accessoryKeys, leadingButton: accessoryLeadingButton, extras: accessoryExtras))
         accessory?.send = { [weak self] key in
             guard let self else { return }
             if key.modifiers == .control, key.key.lowercased() == "m", !isAppShortcut(key), let toggleMicrophone {

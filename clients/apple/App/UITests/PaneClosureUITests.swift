@@ -199,7 +199,7 @@ final class PaneClosureUITests: XCTestCase {
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
         grid.coordinate(withNormalizedOffset: .init(dx: 0.22, dy: 0.78)).tap()
         if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
-        let escape = button("Esc")
+        let escape = button("Escape")
         button("workspace.overview").tap()
         button("navigation.advance").tap()
         let page = element("navigation.page")
