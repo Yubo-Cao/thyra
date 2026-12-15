@@ -145,3 +145,24 @@ import Testing
     #expect(TerminalLink.url("file:///x#L12C3")?.fragment == "L12C3")
     #expect(TerminalPath("src/a.rs#L10-L15")?.endLine == 15)
 }
+
+@Test func accessoryShiftLatchesAndEncodesTerminalKeys() {
+    var modifiers = AccessoryModifiers()
+    modifiers.tap(.shift, at: 1)
+    #expect(modifiers.hasModifiers)
+    #expect(modifiers.state(of: .shift) == .once)
+    let tab = modifiers.apply(to: .init(key: "Tab", code: "Tab"))
+    #expect(KeyEncoder.xterm(tab) == "\u{1b}[Z")
+    #expect(!modifiers.hasModifiers)
+
+    modifiers.tap(.shift, at: 2)
+    modifiers.tap(.shift, at: 2.1)
+    #expect(modifiers.state(of: .shift) == .locked)
+    #expect(KeyEncoder.xterm(modifiers.apply(to: .init(key: "ArrowUp"))) == "\u{1b}[1;2A")
+    #expect(modifiers.apply(to: .init(key: "a")) == .init(key: "A", modifiers: .shift))
+    #expect(KeyEncoder.xterm(modifiers.apply(to: .init(key: "1"))) == "!")
+    #expect(modifiers.apply(to: .init(key: "1", modifiers: .shift)).key == "1")
+    modifiers.tap(.shift, at: 3)
+    #expect(!modifiers.hasModifiers)
+    #expect(modifiers.apply(to: .init(key: "a")).key == "a")
+}

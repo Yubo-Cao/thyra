@@ -24,8 +24,12 @@ struct AppSettings: Codable, Equatable {
     static let formerDevID = oldSeeds[1].id
     // Once saved, an intentional edit back to the public listener must stick.
     private var serverSeedVersion = 2
-    static let standardKeys = [
+    private var softKeysVersion = 1
+    private static let oldStandardKeys = [
         "Escape", "Control", "Option", "Tab", "ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "|", "~", "/", "-",
+    ]
+    static let standardKeys = [
+        "Escape", "Control", "Option", "Shift", "Tab", "ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "|", "~", "/", "-",
     ]
     var servers = seededServers
     var hosts: [SSHHostProfile] = []
@@ -50,6 +54,7 @@ struct AppSettings: Codable, Equatable {
             switch key {
             case "Control": result.append(.control)
             case "Option": result.append(.alt)
+            case "Shift": result.append(.shift)
             default:
                 result.append(.key(label: labels[key] ?? key, key: .init(key: key, code: key.count == 1 ? nil : key)))
             }
@@ -71,7 +76,7 @@ struct AppSettings: Codable, Equatable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case serverSeedVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
+        case serverSeedVersion, softKeysVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
         case defaultPaneMode, microphone, showSessionTabs
         case promptComposer, predictiveEcho, lowBandwidthMode, voiceInputMode
     }
@@ -112,6 +117,10 @@ struct AppSettings: Codable, Equatable {
                 0, try a.decodeIfPresent(Int.self, forKey: .scrollbackLines) ?? appearance.scrollbackLines)
         }
         softKeys = try values.decodeIfPresent([String].self, forKey: .softKeys) ?? softKeys
+        // Once saved, intentionally removing just Shift must stick.
+        if !values.contains(.softKeysVersion), softKeys == Self.oldStandardKeys {
+            softKeys = Self.standardKeys
+        }
         keybindings.merge(try values.decodeIfPresent([String: String].self, forKey: .keybindings) ?? [:]) { _, new in
             new
         }

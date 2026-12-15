@@ -736,7 +736,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             if input == "c", grid.hasActiveSelection { grid.copy(nil); return }
             send(.init(key: input, code: "Key" + input.uppercased(), modifiers: .command))
         } else if input == "\t" {
-            send(.init(key: "Tab", code: "Tab", modifiers: command.modifierFlags.contains(.shift) ? .shift : []))
+            let tab = TerminalKey(key: "Tab", code: "Tab", modifiers: command.modifierFlags.contains(.shift) ? .shift : [])
+            send(grid.accessory?.applyingModifiers(to: tab) ?? tab)
         } else {
             send(.init(key: " ", code: "Space", modifiers: .control))
         }

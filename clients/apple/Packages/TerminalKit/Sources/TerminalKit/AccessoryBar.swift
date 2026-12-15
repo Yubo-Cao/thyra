@@ -8,13 +8,11 @@ final class AccessoryBar: UIInputView {
 
     private let row = UIStackView()
     private let scroller = UIScrollView()
-    private var ctrl = ModifierLatch()
-    private var alt = ModifierLatch()
-    private var ctrlButton: UIButton?
-    private var altButton: UIButton?
+    private var modifiers = AccessoryModifiers()
+    private var modifierButtons: [(UIButton, TerminalKey.Modifiers)] = []
     var dismiss: () -> Void = {}
     var send: (TerminalKey) -> Void = { _ in }
-    var hasModifiers: Bool { ctrl.state != .off || alt.state != .off }
+    var hasModifiers: Bool { modifiers.hasModifiers }
 
     init(keys: [AccessoryKey], leadingButton: UIButton?) {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 46), inputViewStyle: .keyboard)
@@ -70,13 +68,15 @@ final class AccessoryBar: UIInputView {
         ])
         for key in keys {
             switch key {
-            case .control: ctrlButton = button("Ctrl", in: row) { [weak self] in self?.toggle(control: true) }
-            case .alt: altButton = button("Alt", in: row) { [weak self] in self?.toggle(control: false) }
+            case .control: modifierButton("Ctrl", .control)
+            case .alt: modifierButton("Alt", .option)
+            case .shift: modifierButton("Shift", .shift)
             case let .key(label, stroke):
                 _ = button(label, in: row) { [weak self] in self?.emit(stroke) }
             case .arrowPad: installArrows()
             }
         }
+        refresh()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -124,24 +124,27 @@ final class AccessoryBar: UIInputView {
         pan.setTranslation(horizontal ? CGPoint(x: distance - consumed, y: 0) : CGPoint(x: 0, y: distance - consumed), in: pan.view)
     }
 
-    private func toggle(control: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        if control { ctrl.tap(at: now) } else { alt.tap(at: now) }
-        refresh()
+    private func modifierButton(_ title: String, _ modifier: TerminalKey.Modifiers) {
+        let button = button(title, in: row) { [weak self] in
+            guard let self else { return }
+            modifiers.tap(modifier, at: ProcessInfo.processInfo.systemUptime)
+            refresh()
+        }
+        modifierButtons.append((button, modifier))
     }
 
     private func refresh() {
-        for (button, latch) in [(ctrlButton, ctrl), (altButton, alt)] {
-            button?.isSelected = latch.state != .off
-            button?.configuration?.image = latch.state == .locked ? UIImage(systemName: "lock.fill") : nil
-            button?.accessibilityValue = latch.state == .locked ? "Locked" : (latch.state == .once ? "Next key" : "Off")
+        for (button, modifier) in modifierButtons {
+            let state = modifiers.state(of: modifier)
+            button.isSelected = state != .off
+            button.configuration?.image = state == .locked ? UIImage(systemName: "lock.fill") : nil
+            button.accessibilityValue = state == .locked ? "Locked" : (state == .once ? "Next key" : "Off")
         }
     }
 
     func resetModifiers() {
         guard hasModifiers else { return }
-        ctrl = ModifierLatch()
-        alt = ModifierLatch()
+        modifiers = AccessoryModifiers()
         refresh()
     }
 
@@ -149,13 +152,9 @@ final class AccessoryBar: UIInputView {
 
     func applyingModifiers(to key: TerminalKey) -> TerminalKey {
         guard hasModifiers else { return key }
-        var key = key
-        if ctrl.state != .off { key.modifiers.insert(.control) }
-        if alt.state != .off { key.modifiers.insert(.option) }
-        ctrl.consume()
-        alt.consume()
+        let stroke = modifiers.apply(to: key)
         refresh()
-        return key
+        return stroke
     }
 }
 #endif

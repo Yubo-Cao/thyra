@@ -33,3 +33,23 @@ import Testing
     let updated = try JSONEncoder().encode(settings)
     #expect(try JSONDecoder().decode(AppSettings.self, from: updated) == settings)
 }
+
+@Test func migrateOnlyThePreviousStandardSoftKeys() throws {
+    let old = ["Escape", "Control", "Option", "Tab", "ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "|", "~", "/", "-"]
+    func legacy(_ keys: [String]) throws -> AppSettings {
+        let data = try JSONEncoder().encode(["softKeys": keys])
+        return try JSONDecoder().decode(AppSettings.self, from: data)
+    }
+    var settings = try legacy(old)
+    #expect(settings.softKeys == AppSettings.standardKeys)
+    #expect(settings.accessoryKeys == AccessoryKey.defaults)
+    #expect(settings.accessoryKeys[3] == .shift)
+    #expect(try legacy(Array(old.reversed())).softKeys == Array(old.reversed()))
+    #expect(try legacy(old + ["Enter"]).softKeys == old + ["Enter"])
+    #expect(try legacy([]).softKeys.isEmpty)
+    #expect(try legacy(["Shift", "Option"]).accessoryKeys == [.shift, .alt])
+
+    settings.softKeys = old
+    let saved = try JSONEncoder().encode(settings)
+    #expect(try JSONDecoder().decode(AppSettings.self, from: saved).softKeys == old)
+}

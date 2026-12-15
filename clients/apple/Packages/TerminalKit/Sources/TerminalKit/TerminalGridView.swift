@@ -271,7 +271,7 @@ final class TerminalGridView: TerminalView {
         }
         let enter = text == "\n" || text == "\r" || text == "\r\n"
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
-            accessory.emit(.init(key: enter ? "Enter" : text))
+            accessory.emit(.init(key: enter ? "Enter" : (text == "\t" ? "Tab" : text)))
         } else {
             if enter { cancelPredictions() }
             else { updatePrediction(.insert(text)) }
