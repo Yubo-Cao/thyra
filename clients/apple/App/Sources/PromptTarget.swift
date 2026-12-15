@@ -91,7 +91,7 @@ extension OpenTerminal {
             guard promptSettle == nil else { return }
             var until = ContinuousClock.now + .milliseconds(250)
             if !occupied, let keyboardTransitionUntil { until = max(until, keyboardTransitionUntil) }
-            if occupied, let lastSubmission { until = max(until, lastSubmission + .milliseconds(1500)) }
+            if let attempt = outbox.lastAttempt { until = max(until, attempt + .milliseconds(1500)) }
             promptSettle = Task { [weak self] in
                 do { try await Task.sleep(until: until, clock: .continuous) } catch { return }
                 guard let self else { return }

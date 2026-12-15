@@ -77,9 +77,12 @@ struct CommandOutboxTests {
             if case .failed = outbox.entries[0].state { return true }
             return false
         }
+        let original = try #require(outbox.lastAttempt)
         failing.withLock { $0 = false }
         outbox.retry(item.id)
         try await waitForDelivery { outbox.pendingCount == 0 }
+        let retried = try #require(outbox.lastAttempt)
+        #expect(retried > original)
         #expect(outbox.entries.first?.state == .delivered)
     }
 }
