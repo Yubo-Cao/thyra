@@ -10,6 +10,18 @@ struct WorkspaceTests {
         }
     }
 
+    @Test func preservesWorkspaceEditPermission() {
+        func editable(_ access: ThyraRPC.WorkspaceAccess?, _ capabilities: [ThyraRPC.WorkspaceCapability]?) -> Bool? {
+            let ws = ThyraRPC.Workspace(workspace_id: "w", number: 1, label: "Work", focused: true,
+                pane_count: 0, tab_count: 0, agent_status: "idle", access: access, capabilities: capabilities)
+            return ThyraWorkspaceModel.tree([ws], [], [], []).first?.canEdit
+        }
+        #expect(editable(.viewer, []) == false)
+        #expect(editable(.viewer, nil) == false)
+        #expect(editable(.editor, [.edit]) == true)
+        #expect(editable(nil, nil) == nil)
+    }
+
     @Test func preservesTabOrderAndJoinsAgentIdentityByPane() {
         let ws = ThyraRPC.Workspace(workspace_id: "w", number: 1, label: "Work", focused: true, pane_count: 2, tab_count: 2,
                                     agent_status: "idle")

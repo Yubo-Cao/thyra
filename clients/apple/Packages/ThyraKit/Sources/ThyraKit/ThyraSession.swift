@@ -651,10 +651,11 @@ public actor ThyraSession: TerminalSession {
 
     /// Leave Enter to the user. A failed fast upload must retain its take
     /// until the pane acknowledges the insertion.
-    public func insertTranscript(_ text: String) async throws {
+    public func insertTranscript(_ text: String, to expectedPane: String? = nil) async throws {
         guard !text.isEmpty else { return }
         guard attached, let context else { throw ThyraClient.Failure.disconnected }
         guard let pane else { throw ThyraClient.Failure.invalidTerminal }
+        if let expectedPane, pane != expectedPane { throw ThyraClient.Failure.invalidTerminal }
         let params = Self.pasteParams(text, pane: pane)
         try await connection.orderedInput(terminal, in: context) { client in
             let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)

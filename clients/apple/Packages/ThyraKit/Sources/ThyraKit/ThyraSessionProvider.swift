@@ -92,6 +92,8 @@ public final class ThyraWorkspaceModel {
         /// Fallback for a workspace whose panes don't yet report agent states.
         public var state: String?
         public var activeTabID: String?
+        /// Older bridges and saved snapshots may omit workspace permissions.
+        public var canEdit: Bool?
         public init(id: String, title: String, tabs: [Tab], activeTabID: String? = nil) {
             self.id = id; self.title = title; self.tabs = tabs; self.activeTabID = activeTabID
         }
@@ -554,6 +556,7 @@ public final class ThyraWorkspaceModel {
                     return pane
                 })
             })
+            workspace.canEdit = ws.capabilities?.contains(.edit) ?? ws.access.map { $0 == .owner || $0 == .editor }
             workspace.activeTabID = ws.active_tab_id
             workspace.state = ws.agent_status
             return workspace
