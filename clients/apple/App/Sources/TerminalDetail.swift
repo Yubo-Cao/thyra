@@ -2,6 +2,7 @@ import SessionKit
 import SwiftUI
 import TerminalKit
 import ThyraKit
+import UniformTypeIdentifiers
 
 struct TerminalDetail: View {
     let model: AppEnvironment
@@ -10,6 +11,7 @@ struct TerminalDetail: View {
     @Environment(\.colorScheme) private var scheme
     @State private var keyboardVisible = false
     @State private var reader: OpenTerminal?
+    @State private var dropTargeted = false
 
     private var fullScreenTyping: Bool {
         model.current?.stage == nil && layout.phone && layout.vertical == .compact && keyboardVisible
@@ -27,6 +29,17 @@ struct TerminalDetail: View {
                     if showTabs { strip.frame(height: PaneBar.tabsHeight) }
                     TerminalPage(tab: current, model: model, scheme: scheme, keyboardVisible: keyboardVisible)
                         .modifier(ImageInsertionHost(model: model))
+                        .onDrop(of: [.fileURL, .image, .url, .plainText], isTargeted: $dropTargeted) { providers in
+                            model.receiveDrop(providers)
+                        }
+                        .overlay {
+                            if dropTargeted {
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(Color.terminalAccent, lineWidth: 3)
+                                    .padding(6)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                 }
                 .background(paper.ignoresSafeArea())
                 .toolbarBackground(paper, for: .navigationBar)

@@ -503,6 +503,13 @@ public actor ThyraConnection {
         return try WorkspaceFiles.request(file, pane: pane, upgrade: upgrade, scope: scope)
     }
 
+    func uploadRequest(workspace: String, directory: String, filename: String, filesystem: Bool,
+                       in scope: Context) throws -> URLRequest {
+        guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
+        return try WorkspaceFiles.uploadRequest(workspace: workspace, directory: directory, filename: filename,
+                                                filesystem: filesystem, upgrade: upgrade, scope: scope)
+    }
+
     func voice(for terminal: String, in scope: Context) throws -> ThyraVoice {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
         var voice = ThyraVoice(network: session, upgrade: upgrade, connection: scope.id,

@@ -2,6 +2,7 @@ import SwiftUI
 import ThyraKit
 import InspectorKit
 import TerminalKit
+import UniformTypeIdentifiers
 
 struct InspectorLocation: Hashable {
     let path: String
@@ -65,6 +66,7 @@ protocol InspectorSource: Sendable {
     func list(_ path: String) async throws -> ThyraRPC.FileExplorerList
     func preview(_ path: String) async throws -> ThyraRPC.FilePreview
     func download(_ preview: ThyraRPC.FilePreview, to: URL) async throws
+    func upload(_ fileURL: URL, to directory: String, filename: String?) async throws -> WorkspaceFiles.UploadedFile
     func stat(_ path: String) async throws -> ThyraRPC.FileStat
     func write(_ path: String, text: String, etag: String, force: Bool) async throws -> ThyraRPC.SavedFile
     func editorRequest() async throws -> URLRequest?
@@ -121,6 +123,17 @@ struct InspectorPage: View {
     @State private var query = ""
     @State private var hidden = false
     @State private var retry = 0
+    @State private var importing = false
+    @State private var transferStatus: String?
+    @State private var transferError: String?
+    @State private var insertedToast = false
+    @State private var dropTargeted = false
+    private struct RowExport: Identifiable {
+        let id = UUID()
+        let file: TemporaryFile
+        let share: Bool
+    }
+    @State private var exporting: RowExport?
 
     var body: some View {
         Group {
@@ -177,6 +190,19 @@ struct InspectorPage: View {
                             }
                         }.frame(minHeight: 34)
                     }
+                    .contextMenu {
+                        if !item.directory {
+                            Button("Share", systemImage: "square.and.arrow.up") { exportEntry(entry, share: true) }
+                            Button("Save to Files", systemImage: "square.and.arrow.down") { exportEntry(entry, share: false) }
+                            Divider()
+                        }
+                        Button("Copy Path", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = fullPath(for: entry, in: list)
+                        }
+                        Button("Insert Path in Pane", systemImage: "arrow.turn.down.left") {
+                            insertEntryPath(entry, in: list)
+                        }
+                    }
                 }
             } header: {
                 Text(location.path.isEmpty ? list.checkout_path : location.path)
@@ -188,9 +214,139 @@ struct InspectorPage: View {
         }
         .searchable(text: $query, prompt: "Filter files")
         .refreshable { await load() }
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropTargeted) { providers in
+            guard route.canUpload(in: model) else { return false }
+            return handleDirectoryDrop(providers)
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.terminalAccent, lineWidth: 3)
+                    .padding(6)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let transferStatus {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(transferStatus).font(.subheadline)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.regularMaterial, in: .capsule)
+                .padding(.top, 8).allowsHitTesting(false)
+            } else if insertedToast {
+                Label("Inserted path", systemImage: "checkmark.circle.fill")
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.regularMaterial, in: .capsule)
+                    .padding(.top, 8).allowsHitTesting(false)
+                    .task {
+                        try? await Task.sleep(for: .seconds(2))
+                        insertedToast = false
+                    }
+            }
+        }
         .toolbar {
+            if route.canUpload(in: model) {
+                Button("Upload File", systemImage: "square.and.arrow.up.on.square") { importing = true }
+                    .disabled(transferStatus != nil)
+                    .accessibilityIdentifier("inspector.upload")
+            }
             Toggle("Hidden Files", systemImage: hidden ? "eye" : "eye.slash", isOn: $hidden)
         }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): uploadFiles(urls)
+            case .failure(let error): transferError = error.localizedDescription
+            }
+        }
+        .sheet(item: $exporting) { FileExport($0.file, share: $0.share) }
+        .alert("Transfer Failed", isPresented: Binding(get: { transferError != nil }, set: { _ in transferError = nil })) {
+            Button("OK") { transferError = nil }
+        } message: { Text(transferError ?? "") }
+    }
+
+    private func fullPath(for entry: ThyraRPC.FileExplorerEntry, in list: ThyraRPC.FileExplorerList) -> String {
+        if WorkspaceFiles.absolute(entry.path) { return entry.path }
+        let base = list.checkout_path.hasSuffix("/") ? String(list.checkout_path.dropLast()) : list.checkout_path
+        return base + "/" + entry.path
+    }
+
+    private func insertEntryPath(_ entry: ThyraRPC.FileExplorerEntry, in list: ThyraRPC.FileExplorerList) {
+        let path = PaneImage.quote(fullPath(for: entry, in: list))
+        Task {
+            guard let tab = try? route.target(in: model) else { return }
+            await model.insertText(path, into: tab)
+            insertedToast = true
+        }
+    }
+
+    private func exportEntry(_ entry: ThyraRPC.FileExplorerEntry, share: Bool) {
+        guard transferStatus == nil else { return }
+        transferStatus = "Preparing \(entry.name)…"
+        Task {
+            defer { transferStatus = nil }
+            do {
+                let preview = try await files.preview(entry.path)
+                let asset = try TemporaryFile(name: entry.name)
+                try await files.download(preview, to: asset.url)
+                exporting = RowExport(file: asset, share: share)
+            } catch { transferError = error.localizedDescription }
+        }
+    }
+
+    private func uploadFiles(_ urls: [URL]) {
+        guard !urls.isEmpty, transferStatus == nil else { return }
+        Task {
+            defer { transferStatus = nil }
+            do {
+                for (index, url) in urls.enumerated() {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    transferStatus = "Uploading \(url.lastPathComponent) (\(index + 1)/\(urls.count))…"
+                    _ = try await files.upload(url, to: location.path, filename: url.lastPathComponent)
+                }
+                await load()
+            } catch { transferError = error.localizedDescription }
+        }
+    }
+
+    private func handleDirectoryDrop(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) ||
+            $0.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        }
+        guard !matching.isEmpty else { return false }
+        Task {
+            defer { transferStatus = nil }
+            let stagingID = UUID()
+            guard let dir = try? ShareInbox.prepareTransferDirectory(id: stagingID, inAppGroup: false) else { return }
+            defer { ShareInbox.remove(id: stagingID) }
+            var staged: [(url: URL, name: String)] = []
+            for provider in matching.prefix(ShareInbox.maxItems) {
+                let typeID = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+                    ? UTType.fileURL.identifier : UTType.image.identifier
+                let suggested = provider.suggestedName
+                let item: ShareInbox.Item? = await withCheckedContinuation { continuation in
+                    provider.loadFileRepresentation(forTypeIdentifier: typeID) { url, _ in
+                        guard let url else { continuation.resume(returning: nil); return }
+                        continuation.resume(returning: try? ShareInbox.copyFile(url, preferredName: suggested ?? url.lastPathComponent, uti: typeID, into: dir))
+                    }
+                }
+                if let item, let rel = item.relativePath {
+                    staged.append((dir.appending(path: rel), item.filename ?? rel))
+                }
+            }
+            guard !staged.isEmpty else { return }
+            do {
+                for (index, entry) in staged.enumerated() {
+                    transferStatus = "Uploading \(entry.name) (\(index + 1)/\(staged.count))…"
+                    _ = try await files.upload(entry.url, to: location.path, filename: entry.name)
+                }
+                await load()
+            } catch { transferError = error.localizedDescription }
+        }
+        return true
     }
 
     private func load() async {

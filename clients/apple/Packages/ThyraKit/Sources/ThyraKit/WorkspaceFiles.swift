@@ -1,6 +1,23 @@
 import Foundation
 
 public struct WorkspaceFiles: Sendable {
+    public struct UploadedFile: Decodable, Sendable, Equatable {
+        public let path: String
+        public let size: Int
+        public let overwritten: Bool
+        public let directory: String?
+        public let filename: String?
+        public init(path: String, size: Int, overwritten: Bool, directory: String? = nil, filename: String? = nil) {
+            self.path = path
+            self.size = size
+            self.overwritten = overwritten
+            self.directory = directory
+            self.filename = filename
+        }
+    }
+
+    public static let maxUploadBytes = 128 * 1024 * 1024
+
     let connection: ThyraConnection
     let scope: ThyraConnection.Context
     let workspace: String
@@ -11,7 +28,7 @@ public struct WorkspaceFiles: Sendable {
         return await connection.hello?.principal?.role == .admin
     }
 
-    static func absolute(_ path: String) -> Bool {
+    public static func absolute(_ path: String) -> Bool {
         path.hasPrefix("/") || path == "~" || path.hasPrefix("~/") ||
             path.range(of: #"^[A-Za-z]:[/\\]"#, options: .regularExpression) != nil
     }
@@ -78,6 +95,82 @@ public struct WorkspaceFiles: Sendable {
         try await download(preview, to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         return try Data(contentsOf: file, options: .mappedIfSafe)
+    }
+
+    /// Stream a local file up to 128 MiB into `directory` (workspace-relative, or an absolute host path for admins).
+    public func upload(_ fileURL: URL, to directory: String, filename: String? = nil) async throws -> UploadedFile {
+        let name = Self.sanitizeFilename(filename ?? fileURL.lastPathComponent)
+        if let size = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > Self.maxUploadBytes {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        let filesystem = await host(directory)
+        let request = try await connection.uploadRequest(workspace: workspace, directory: directory, filename: name,
+                                                         filesystem: filesystem, in: scope)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await session.upload(for: request, fromFile: fileURL, delegate: DownloadPolicy())
+        return try await decodeUpload(data: data, response: response)
+    }
+
+    public func upload(_ data: Data, to directory: String, filename: String) async throws -> UploadedFile {
+        guard data.count <= Self.maxUploadBytes else { throw URLError(.dataLengthExceedsMaximum) }
+        let name = Self.sanitizeFilename(filename)
+        let filesystem = await host(directory)
+        let request = try await connection.uploadRequest(workspace: workspace, directory: directory, filename: name,
+                                                         filesystem: filesystem, in: scope)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (body, response) = try await session.upload(for: request, from: data, delegate: DownloadPolicy())
+        return try await decodeUpload(data: body, response: response)
+    }
+
+    private func decodeUpload(data: Data, response: URLResponse) async throws -> UploadedFile {
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard try await connection.context() == scope else { throw ThyraClient.Failure.disconnected }
+        if http.statusCode != 200 {
+            struct FailurePayload: Decodable { let error: String? }
+            if let message = (try? JSONDecoder().decode(FailurePayload.self, from: data))?.error, !message.isEmpty {
+                throw ThyraRPC.RpcError(code: "upload_failed", current_etag: nil, message: message)
+            }
+            if http.statusCode == 413 { throw URLError(.dataLengthExceedsMaximum) }
+            throw URLError(.badServerResponse)
+        }
+        return try JSONDecoder().decode(UploadedFile.self, from: data)
+    }
+
+    public static func sanitizeFilename(_ raw: String) -> String {
+        let leaf = (raw as NSString).lastPathComponent
+        let cleaned = leaf.replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return "shared-file" }
+        return cleaned
+    }
+
+    static func uploadRequest(workspace: String, directory: String, filename: String, filesystem: Bool,
+                              upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {
+        guard let origin = upgrade.value(forHTTPHeaderField: "Origin"), var parts = URLComponents(string: origin),
+              !scope.id.isEmpty, ![".", ".."].contains(scope.id),
+              let id = scope.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+        else { throw ThyraClient.Failure.invalidOrigin }
+        parts.percentEncodedPath = "/api/connections/" + id + "/file/upload"
+        var query = [
+            URLQueryItem(name: "workspace_id", value: workspace),
+            URLQueryItem(name: "directory", value: directory),
+            URLQueryItem(name: "filename", value: sanitizeFilename(filename)),
+        ]
+        if let generation = scope.generation { query.append(.init(name: "connection_generation", value: String(generation))) }
+        if filesystem { query.append(.init(name: "scope", value: "filesystem")) }
+        parts.queryItems = query
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = parts.url else { throw ThyraClient.Failure.invalidOrigin }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpShouldHandleCookies = false
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        request.setValue(upgrade.value(forHTTPHeaderField: "Cookie"), forHTTPHeaderField: "Cookie")
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        return request
     }
 
     static func request(_ preview: ThyraRPC.FilePreview, pane: String?, upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {

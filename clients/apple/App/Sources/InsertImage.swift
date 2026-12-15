@@ -33,11 +33,12 @@ enum PaneImage {
 }
 
 @MainActor @Observable final class ImageInsertion {
-    enum Pick: String, Identifiable { case camera, photos, files, paste; var id: String { rawValue } }
+    enum Pick: String, Identifiable { case camera, photos, files, uploadFile, paste; var id: String { rawValue } }
     var choice = false
     var photos = false
     var camera = false
     var files = false
+    var anyFiles = false
     var progress: String?
     var issue: String?
     private weak var target: OpenTerminal?
@@ -57,6 +58,7 @@ enum PaneImage {
         case .photos: photos = true
         case .camera: camera = true
         case .files: files = true
+        case .uploadFile: anyFiles = true
         case .paste:
             guard let data = UIPasteboard.general.image?.pngData() else { issue = "No image on the clipboard."; return }
             upload(model, count: 1) { _ in data }
@@ -161,6 +163,15 @@ struct ImageInsertionHost: ViewModifier {
                     Button("Camera") { images.select(.camera, model: model) }
                 }
                 Button("Files") { images.select(.files, model: model) }
+                Button("Upload Any File…") { images.select(.uploadFile, model: model) }
+            }
+            .background {
+                Color.clear.fileImporter(isPresented: $images.anyFiles, allowedContentTypes: [.item],
+                                         allowsMultipleSelection: true) { result in
+                    do {
+                        model.receiveSharedFiles(try result.get())
+                    } catch { images.issue = error.localizedDescription }
+                }
             }
             .photosPicker(isPresented: $images.photos, selection: $selection, maxSelectionCount: PaneImage.limit,
                           selectionBehavior: .ordered, matching: .images)

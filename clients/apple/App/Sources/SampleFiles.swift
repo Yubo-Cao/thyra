@@ -78,5 +78,12 @@ actor SampleFiles: InspectorSource {
         guard !ProcessInfo.processInfo.arguments.contains("--viewer") else { return nil }
         return URLRequest(url: URL(string: "https://example.invalid/vscode/")!)
     }
+
+    func upload(_ fileURL: URL, to directory: String, filename: String?) async throws -> WorkspaceFiles.UploadedFile {
+        let name = WorkspaceFiles.sanitizeFilename(filename ?? fileURL.lastPathComponent)
+        let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let joined = directory.isEmpty ? name : (directory.hasSuffix("/") ? directory + name : directory + "/" + name)
+        return .init(path: joined, size: size, overwritten: false, directory: directory, filename: name)
+    }
 }
 #endif

@@ -146,8 +146,10 @@ struct TerminalWindow: View {
             // Only an actual background transition hands back its display.
             if phase == .background { model.navigation.finishImmediately() }
             if phase != .inactive { model.foreground(phase == .active) }
+            if phase == .active { model.consumePendingShares() }
             if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
         }
+        .onOpenURL { url in model.handleIncomingURL(url) }
         .onChange(of: model.panel) { if model.panel != nil { model.navigation.finishImmediately() } }
         .onChange(of: model.settings.value.servers) { model.reconcileServers() }
         .onChange(of: model.tabs.filter { !$0.ended }.count) { WindowDirectory.shared.refreshIdleTimer() }
@@ -378,10 +380,17 @@ extension Color {
 struct PanelContent: View {
     let model: AppEnvironment
     let panel: Panel
+    private var hasOwnChrome: Bool {
+        switch panel {
+        case .inspector, .share: true
+        default: false
+        }
+    }
     var body: some View {
         Group {
             switch panel {
             case .inspector(let route): FileInspector(model: model, route: route)
+            case .share(let manifest): IncomingShareSheet(model: model, manifest: manifest)
             case .launch(let kind, let target): SessionLauncher(model: model, kind: kind, target: target)
             case .conversation(let server, let pane):
                 if let tree = model.workspaces[server] { ConversationView(tree: tree, pane: pane) }
@@ -394,7 +403,7 @@ struct PanelContent: View {
             }
         }
         .toolbar {
-            if !model.inspecting {
+            if !hasOwnChrome {
                 ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { model.panel = nil } }
             }
         }

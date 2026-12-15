@@ -233,6 +233,11 @@ struct InspectorDocument: View {
                         .disabled(reloading).accessibilityIdentifier("inspector.edit")
                 }
             }
+            if !editing {
+                Button("Share", systemImage: "square.and.arrow.up") { export(share: true) }
+                    .disabled(downloading || editor.dirty)
+                    .accessibilityIdentifier("inspector.share")
+            }
             Menu("File Actions", systemImage: "ellipsis.circle") {
                 if !binary && !rendered {
                     Button("Find", systemImage: "magnifyingglass") { commands.find(replace: false) }.keyboardShortcut("f")
@@ -246,6 +251,13 @@ struct InspectorDocument: View {
                     Button("Share", systemImage: "square.and.arrow.up") { export(share: true) }
                     Button("Download", systemImage: "square.and.arrow.down") { export(share: false) }
                 }.disabled(downloading || editor.dirty)
+                Button("Insert Path in Pane", systemImage: "arrow.turn.down.left") {
+                    Task {
+                        guard let tab = try? route.target(in: model) else { return }
+                        await model.insertText(PaneImage.quote(path), into: tab)
+                        inserted = true
+                    }
+                }
                 Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = path }
                 if path.hasPrefix(file.checkout_path + "/") {
                     Button("Copy Relative Path") { UIPasteboard.general.string = String(path.dropFirst(file.checkout_path.count + 1)) }

@@ -224,6 +224,31 @@ extension WorkspaceTests {
         #expect(WorkspaceFiles.absolute("~/folder"))
         #expect(!WorkspaceFiles.absolute("folder/src"))
     }
+
+    @Test func scopedUploadPreservesHostPathAndFilename() throws {
+        let context = ThyraConnection.Context(epoch: UUID(), id: "remote dev", generation: 7)
+        let upgrade = try ThyraConnection.upgrade(origin: #require(URL(string: "https://example.invalid")), cookie: "test=mock", nonce: "")
+        let hostReq = try WorkspaceFiles.uploadRequest(workspace: "w&1", directory: "/a+b/dir", filename: "../c+d #1.pdf",
+                                                       filesystem: true, upgrade: upgrade, scope: context)
+        let hostURL = try #require(hostReq.url)
+        #expect(hostReq.httpMethod == "POST")
+        #expect(hostURL.host == "example.invalid")
+        #expect(hostURL.absoluteString.contains("/api/connections/remote%20dev/file/upload?"))
+        #expect(hostURL.absoluteString.contains("directory=/a%2Bb/dir"))
+        #expect(hostURL.absoluteString.contains("filename=c%2Bd%20%231.pdf"))
+        #expect(hostURL.absoluteString.contains("connection_generation=7&scope=filesystem"))
+        #expect(hostReq.value(forHTTPHeaderField: "Origin") == "https://example.invalid")
+        #expect(hostReq.value(forHTTPHeaderField: "Cookie") == "test=mock")
+        #expect(!hostReq.httpShouldHandleCookies)
+
+        let relReq = try WorkspaceFiles.uploadRequest(workspace: "w1", directory: "docs", filename: "notes.txt",
+                                                      filesystem: false, upgrade: upgrade, scope: context)
+        let relURL = try #require(relReq.url)
+        #expect(!relURL.absoluteString.contains("scope=filesystem"))
+        #expect(relURL.absoluteString.contains("directory=docs&filename=notes.txt"))
+        #expect(WorkspaceFiles.sanitizeFilename("..") == "shared-file")
+        #expect(WorkspaceFiles.sanitizeFilename("  ") == "shared-file")
+    }
 }
 
 extension WorkspaceTests {

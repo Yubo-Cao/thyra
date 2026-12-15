@@ -13,6 +13,7 @@ enum Panel: Identifiable, Equatable {
     case launch(LaunchKind?, WorkspaceDestination.ID?)
     case conversation(UUID, String)
     case inspector(InspectorRoute)
+    case share(ShareInbox.Manifest)
     case server(ThyraServerProfile)
     case host(SSHHostProfile)
     case importHosts
@@ -22,6 +23,7 @@ enum Panel: Identifiable, Equatable {
         case .settings: "settings"
         case .launch: "launch"
         case .inspector: "inspector"
+        case .share(let m): "share-\(m.id.uuidString)"
         case .conversation(let server, let pane): "conversation-\(server)-\(pane)"
         case .picker: "picker"
         case .palette: "palette"

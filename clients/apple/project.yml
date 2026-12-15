@@ -47,11 +47,40 @@ targetTemplates:
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources: [ShareExtension, ShareShared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: fun.yubo.thyra.ShareExtension
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    entitlements:
+      path: ShareExtension/ShareExtension.entitlements
+      properties:
+        com.apple.security.application-groups: [group.fun.yubo.thyra]
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Thyra
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 10
+              NSExtensionActivationSupportsWebURLWithMaxCount: 5
+              NSExtensionActivationSupportsText: true
 targets:
   Thyra:
     type: application
     platform: iOS
-    sources: [App/Sources, PushShared]
+    sources: [App/Sources, PushShared, ShareShared]
     entitlements:
       path: App/Thyra.entitlements
     dependencies:
@@ -81,6 +110,14 @@ targets:
               - UISceneClassName: $(PRODUCT_MODULE_NAME).TerminalScene
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: fun.yubo.thyra.url
+            CFBundleURLSchemes: [thyra]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: All Files
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.item, public.data, public.content]
         NSLocalNetworkUsageDescription: Connect to SSH hosts and Thyra servers on your network.
         NSFaceIDUsageDescription: Unlock saved SSH keys and passwords.
         NSMicrophoneUsageDescription: Stream your voice to the selected Thyra host or transcribe it into the active pane.

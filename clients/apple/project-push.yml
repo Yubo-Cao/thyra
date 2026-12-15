@@ -9,6 +9,8 @@ targets:
     dependencies:
       - target: NotificationService
         embed: true
+      - target: ShareExtension
+        embed: true
     entitlements:
       properties:
         aps-environment: $(PUSH_ENVIRONMENT)
@@ -22,3 +24,5 @@ targets:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PUSH_RELAY
   NotificationService:
     templates: [NotificationService]
+  ShareExtension:
+    templates: [ShareExtension]
