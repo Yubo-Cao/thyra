@@ -11,6 +11,7 @@ final class PaneDissolve: UIView {
     private let backing = UIView()
     private let veil = UIView()
     private let reduced: Bool
+    private let compactPhone: Bool
     private var started: TimeInterval = 0
     private var step = 0
     private var done: (() -> Void)?
@@ -25,10 +26,12 @@ final class PaneDissolve: UIView {
     private let manual = false
     #endif
 
-    init(window: UIWindow, image: UIView, reduced: Bool, painted: Bool) {
+    init(window: UIWindow, image: UIView, reduced: Bool, painted: Bool, groupedBackdrop: Bool = false) {
+        let phone = !manual && window.traitCollection.userInterfaceIdiom == .phone
+        self.compactPhone = phone
         // Capture only the already committed render tree, before changing the
         // destination. Bound texture size even on a full-screen external display.
-        if !reduced && painted {
+        if !reduced && painted && !phone {
             let format = UIGraphicsImageRendererFormat()
             format.scale = min(window.traitCollection.displayScale, 2048 / max(window.bounds.width, window.bounds.height))
             format.opaque = true
@@ -39,15 +42,15 @@ final class PaneDissolve: UIView {
         } else { texture = nil }
         self.snapshot = image
         self.reduced = reduced
-        duration = reduced ? 0.16 : 0.64
+        duration = reduced ? 0.16 : (phone ? 0.28 : 0.64)
         super.init(frame: window.bounds)
         underneath = window.rootViewController?.view
-        backing.backgroundColor = .systemBackground
+        backing.backgroundColor = groupedBackdrop ? .systemGroupedBackground : .systemBackground
         backing.frame = bounds
         window.insertSubview(backing, at: 0)
         if texture != nil {
             veil.frame = bounds
-            veil.backgroundColor = .secondarySystemBackground
+            veil.backgroundColor = groupedBackdrop ? .systemGroupedBackground : .secondarySystemBackground
             veil.isUserInteractionEnabled = false
             addSubview(veil)
         }
@@ -62,7 +65,7 @@ final class PaneDissolve: UIView {
         pieces.isHidden = true
         sheet.layer.addSublayer(pieces)
         if texture != nil {
-            let side = max(20, ceil(sqrt(bounds.width * bounds.height / 800)))
+            let side = max(32, ceil(sqrt(bounds.width * bounds.height / 260)))
             for y in stride(from: CGFloat.zero, to: bounds.height, by: side) {
                 for x in stride(from: CGFloat.zero, to: bounds.width, by: side) {
                     tiles.append(bounds.intersection(CGRect(x: x, y: y, width: side, height: side)))
@@ -167,6 +170,18 @@ final class PaneDissolve: UIView {
             sheet.alpha = 1 - p * p * (3 - 2 * p)
             return
         }
+        if compactPhone {
+            let p = t / duration
+            let ease = 1 - pow(1 - p, 3)
+            let scale = 1 - 0.08 * ease
+            sheet.transform = CGAffineTransform(translationX: 0, y: -10 * ease).scaledBy(x: scale, y: scale)
+            sheet.layer.cornerRadius = 28 * ease
+            sheet.alpha = 1 - pow(p, 1.5)
+            // Keep UIKit geometry and safe areas fixed; scale only composited children.
+            let base = 0.97 + 0.03 * ease
+            underneath?.layer.sublayerTransform = CATransform3DMakeScale(base, base, 1)
+            return
+        }
         let spring = MotionSpring(start: 0, target: 1, velocity: 0, params: .critical).value(after: t)
         let scale = 1 - 0.08 * spring
         sheet.transform = CGAffineTransform(scaleX: scale, y: scale)
@@ -174,8 +189,10 @@ final class PaneDissolve: UIView {
         let revealTime = texture == nil ? t : max(0, t - 0.245)
         veil.alpha = 1 - Self.reveal(at: t)
         let base = 0.94 + 0.06 * MotionSpring(start: 0, target: 1, velocity: 0).value(after: revealTime)
-        underneath?.transform = CGAffineTransform(scaleX: base, y: base)
+        underneath?.layer.sublayerTransform = CATransform3DMakeScale(base, base, 1)
         if prepared && t >= 0.105 && texture != nil {
+            sheet.alpha = 1
+            sheet.clipsToBounds = false
             snapshot.isHidden = true
             pieces.isHidden = false
             pieces.timeOffset = t
@@ -197,7 +214,7 @@ final class PaneDissolve: UIView {
         done = nil
         clock?.stop()
         backing.removeFromSuperview()
-        underneath?.transform = .identity
+        underneath?.layer.sublayerTransform = CATransform3DIdentity
         removeFromSuperview()
         completion()
     }

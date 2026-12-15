@@ -11,7 +11,8 @@ struct AppCommand: Identifiable, Hashable {
     static let all: [Self] =
         [
             newSession,
-            .init(id: "close", title: "Close Session", chord: "cmd+w"),
+            .init(id: "close", title: "Detach View", chord: "cmd+w"),
+            .init(id: "terminate", title: "Terminate Session", chord: "cmd+shift+w"),
             .init(id: "search", title: "Command Palette", chord: "cmd+shift+p"),
             .init(id: "clear", title: "Clear Terminal", chord: "cmd+k"),
             .init(id: "find", title: "Find in Scrollback", chord: "cmd+f"),

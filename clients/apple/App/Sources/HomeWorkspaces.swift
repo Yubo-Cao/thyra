@@ -100,7 +100,14 @@ struct HomeWorkspace: View {
             .contextMenu {
                 Button("New Tab", systemImage: "plus.rectangle") { model.start(.shell, in: item) }
                 Button("Rename Workspace", systemImage: "pencil") { draft = title; rename = true }
-                Button("Close Workspace", systemImage: "xmark", role: .destructive) { close = true }
+                Button(role: .destructive) { close = true } label: {
+                    Label {
+                        Text("Close Workspace")
+                        Text("End all sessions on \(item.server.name)")
+                    } icon: {
+                        Image(systemName: "xmark.octagon")
+                    }
+                }
             }
             .swipeActions(allowsFullSwipe: false) {
                 Button("Close", role: .destructive) { close = true }

@@ -1,3 +1,4 @@
+import SessionKit
 import SwiftUI
 import TerminalKit
 import ThyraKit
@@ -5,6 +6,16 @@ import ThyraKit
 struct PaneKey: Hashable {
     let server: UUID
     let pane: String
+}
+
+struct TerminationTarget: Identifiable, Equatable {
+    let id = UUID()
+    let tabID: UUID?
+    let serverID: UUID
+    let serverName: String
+    let paneID: String
+    let title: String
+    let isSplitPane: Bool
 }
 
 struct PaneDeparture {
@@ -81,7 +92,7 @@ extension AppEnvironment {
     private func scheduleClosures() {
         guard closureTask == nil else { return }
         closureTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
+            try? await Task.sleep(for: .milliseconds(50))
             guard let self else { return }
             if let exit = departures.first(where: \.visible), !fake,
                let tree = workspaces[exit.key.server],
@@ -98,7 +109,7 @@ extension AppEnvironment {
     // that UIKit boundary. Model state changes also call this synchronously.
     func drainClosures() {
         guard closuresReady, !departures.isEmpty, !closing, !switching, !sidebarOverlay,
-              panel == nil, credentials.requests.isEmpty, error == nil else { return }
+              panel == nil, pendingTermination == nil, credentials.requests.isEmpty, error == nil else { return }
         if departures.contains(where: \.visible), !sceneActive { return }
         if navigation.hasPresentation {
             if closureTask == nil {
@@ -126,7 +137,7 @@ extension AppEnvironment {
         let remaining = destinations.first { $0.id == foreground.workspace?.id }
         Logger.log("pane.close.plan", session: foreground.tab.session.id, reason: remaining == nil ? "home" : "overview")
         closing = true
-        navigation.dismissPane { [weak self] in
+        navigation.dismissPane(groupedBackdrop: remaining != nil) { [weak self] in
             guard let self else { return }
             if remaining == nil { ghost = foreground }
             land(in: remaining)
@@ -170,11 +181,124 @@ extension AppEnvironment {
         }
     }
 
+    func serverName(for tab: OpenTerminal) -> String {
+        guard let id = tab.session.descriptor.profileID,
+              let server = settings.value.servers.first(where: { $0.id == id }) else { return "server" }
+        return server.name
+    }
+
+    func terminationTarget(for tab: OpenTerminal) -> TerminationTarget? {
+        let active = tab.voiceTarget
+        guard active.session.descriptor.kind == .thyra,
+              let serverID = active.session.descriptor.profileID,
+              let server = settings.value.servers.first(where: { $0.id == serverID }) else { return nil }
+        let resolvedPane = pane(for: active)
+        guard let paneID = active.paneID ?? resolvedPane?.paneID else { return nil }
+        let title = resolvedPane?.sidebarTitle(tab: active.title) ?? active.title
+        let isSplit = (tab.stage?.members.count ?? 1) > 1
+        return TerminationTarget(tabID: tab.id, serverID: serverID, serverName: server.name,
+                                 paneID: paneID, title: title, isSplitPane: isSplit)
+    }
+
+    func requestTerminate(_ tab: OpenTerminal) {
+        if tab.session.descriptor.kind != .thyra {
+            close(tab.id)
+            return
+        }
+        guard let target = terminationTarget(for: tab) else {
+            close(tab.id)
+            return
+        }
+        pendingTermination = target
+    }
+
+    func requestTerminate(pane: ThyraWorkspaceModel.Pane, tabTitle: String,
+                          on server: ThyraServerProfile, isSplitPane: Bool) {
+        pendingTermination = TerminationTarget(
+            tabID: openSession(for: pane, on: server)?.id,
+            serverID: server.id,
+            serverName: server.name,
+            paneID: pane.paneID,
+            title: pane.sidebarTitle(tab: tabTitle),
+            isSplitPane: isSplitPane
+        )
+    }
+
+    func confirmTerminate(_ target: TerminationTarget) {
+        if pendingTermination?.id == target.id { pendingTermination = nil }
+        guard let tree = workspaces[target.serverID] else {
+            retireClosedPane(server: target.serverID, paneID: target.paneID, tabID: target.tabID)
+            return
+        }
+        if fake {
+            let pruned = tree.workspaces.compactMap { ws -> ThyraWorkspaceModel.Workspace? in
+                var copy = ws
+                copy.tabs = ws.tabs.compactMap { tab in
+                    var t = tab
+                    t.panes.removeAll { $0.paneID == target.paneID }
+                    return t.panes.isEmpty ? nil : t
+                }
+                return copy.tabs.isEmpty ? nil : copy
+            }
+            tree.restoreSnapshot(pruned)
+            retireClosedPane(server: target.serverID, paneID: target.paneID, tabID: target.tabID)
+            return
+        }
+        guard tree.state == .connected else {
+            error = "Reconnect to \(target.serverName) to terminate this \(target.isSplitPane ? "pane" : "session")."
+            return
+        }
+        Task { [weak self, weak tree] in
+            guard let self, let tree, self.workspaces[target.serverID] === tree else { return }
+            do {
+                try await tree.closePane(target.paneID)
+                self.retireClosedPane(server: target.serverID, paneID: target.paneID, tabID: target.tabID)
+            } catch {
+                let message = error.localizedDescription
+                if message.localizedCaseInsensitiveContains("not found") ||
+                   message.localizedCaseInsensitiveContains("pane_not_found") {
+                    await tree.refreshWorkspaces()
+                    let stillExists = tree.workspaces.contains { $0.tabs.flatMap(\.panes).contains { $0.paneID == target.paneID } }
+                    if !stillExists {
+                        self.retireClosedPane(server: target.serverID, paneID: target.paneID, tabID: target.tabID)
+                        return
+                    }
+                }
+                self.error = message
+            }
+        }
+    }
+
+    private func retireClosedPane(server: UUID, paneID: String, tabID: UUID? = nil) {
+        for tab in tabs where !tab.gone && tab.session.descriptor.profileID == server {
+            if let stage = tab.stage, stage.members[paneID] != nil {
+                if stage.memberClosed(paneID: paneID) { return }
+                paneClosed(tab, pane: paneID, workspace: tab.lastWorkspace?.workspace.id, reason: "event")
+                return
+            }
+            if tab.paneID == paneID || (tabID != nil && tab.id == tabID) {
+                paneClosed(tab, pane: paneID, workspace: tab.lastWorkspace?.workspace.id, reason: "event")
+                return
+            }
+        }
+    }
+
     func reconcilePanes(_ tree: ThyraWorkspaceModel) {
         let server = tree.serverID
         let ids = Set(tree.workspaces.flatMap(\.tabs).flatMap(\.panes).map(\.paneID))
         closedPanes = closedPanes.filter { $0.server != server || ids.contains($0.pane) }
         for tab in tabs where !tab.gone && tab.session.descriptor.profileID == server {
+            if let stage = tab.stage {
+                let goneMembers = stage.members.keys.filter { !ids.contains($0) && tree.removalEvidence.contains($0) }
+                for memberID in goneMembers {
+                    if !stage.memberClosed(paneID: memberID) {
+                        paneClosed(tab, pane: memberID, workspace: tab.lastWorkspace?.workspace.id, reason: "event")
+                        break
+                    }
+                }
+                if !tab.gone { rememberWorkspace(tab) }
+                continue
+            }
             guard let id = tab.paneID else { continue }
             if !ids.contains(id), tree.removalEvidence.contains(id) {
                 paneClosed(tab, pane: id, workspace: tab.lastWorkspace?.workspace.id, reason: "event")

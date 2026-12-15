@@ -22,6 +22,7 @@ final class NavigationDriver: NSObject {
     private var windowSize = CGSize.zero
     private var overlay: UIView?
     private var dissolve: PaneDissolve?
+    private var pendingDismiss: (() -> Void)?
 
     var hasPresentation: Bool {
         (surface ?? placeholder)?.window?.rootViewController?.presentedViewController != nil
@@ -32,7 +33,7 @@ final class NavigationDriver: NSObject {
         surface?.window?.endEditing(true)
     }
 
-    func dismissPane(landing: () -> Void, completion: @escaping () -> Void) {
+    func dismissPane(groupedBackdrop: Bool = false, landing: () -> Void, completion: @escaping () -> Void) {
         guard let window = surface?.window else { landing(); completion(); return }
         let painted = model?.current?.binding?.hasRepaint != false
         let image = painted ? window.snapshotView(afterScreenUpdates: false)
@@ -42,7 +43,8 @@ final class NavigationDriver: NSObject {
         #if DEBUG
         reduced = reduced || ProcessInfo.processInfo.arguments.contains("--reduce-motion")
         #endif
-        let effect = PaneDissolve(window: window, image: image, reduced: reduced, painted: painted)
+        let effect = PaneDissolve(window: window, image: image, reduced: reduced, painted: painted,
+                                  groupedBackdrop: groupedBackdrop)
         dissolve = effect
         window.addSubview(effect)
         landing()
@@ -211,15 +213,22 @@ final class NavigationDriver: NSObject {
     func showOverview() { dismiss(to: .overview) }
     func showHome() { dismiss(to: .home) }
 
-    func dismiss(to value: Route) {
-        guard let model else { return }
-        if overlay != nil, route == value, machine.phase != .handoff { settle(to: 1); return }
-        if enqueueIfMoving({ $0.navigation.dismiss(to: value) }) { return }
+    func dismiss(to value: Route, afterDismiss: (() -> Void)? = nil) {
+        guard let model else { afterDismiss?(); return }
+        if overlay != nil, route == value, machine.phase != .handoff {
+            if let afterDismiss { pendingDismiss = afterDismiss }
+            settle(to: 1)
+            return
+        }
+        if enqueueIfMoving({ $0.navigation.dismiss(to: value, afterDismiss: afterDismiss) }) { return }
         model.dismissSidebarOverlay()
-        if model.showTerminal, !model.overview, begin(value) { settle(to: 1) }
-        else {
+        if model.showTerminal, !model.overview, begin(value) {
+            pendingDismiss = afterDismiss
+            settle(to: 1)
+        } else {
             model.overview = value == .overview
             if value == .home { model.showTerminal = false }
+            afterDismiss?()
         }
     }
 
@@ -619,9 +628,14 @@ final class NavigationDriver: NSObject {
 
     private func complete(animated: Bool = true) {
         guard let model else { clear(); return }
+        let afterDismiss = pendingDismiss
+        pendingDismiss = nil
         let entry = route == .sessions ? neighbors[Int(target)] ?? preview : (target == 0 ? preview : nil)
         if route == .overview { model.overview = target == 1 }
-        if route == .home && target == 1 { model.showTerminal = false }
+        if route == .home && target == 1 {
+            model.showTerminal = false
+            afterDismiss?()
+        }
         if let entry {
             let change = entry.tab != source || !model.showTerminal
             entry.enter(model)
@@ -692,6 +706,7 @@ final class NavigationDriver: NSObject {
         clock.stop()
         wait?.cancel()
         wait = nil
+        pendingDismiss = nil
         bridge = nil
         restoreFace()
         cover.removeFromSuperview()

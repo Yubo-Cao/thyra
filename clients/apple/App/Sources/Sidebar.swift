@@ -135,7 +135,20 @@ struct Sidebar: View {
                 .foregroundStyle(model.selected == tab.id ? Color.terminalAccent : .primary)
                 .onDrag { tab.dragItem() }
                 .contextMenu { SessionActions(model: model, tab: tab) }
-                .swipeActions { Button("Close", role: .destructive) { model.close(tab.id) } }
+                .swipeActions(allowsFullSwipe: false) {
+                    if tab.session.descriptor.kind == .thyra {
+                        Button("Terminate", systemImage: "xmark.octagon", role: .destructive) {
+                            model.requestTerminate(tab)
+                        }
+                        Button("Detach", systemImage: "rectangle.portrait.and.arrow.right") {
+                            model.close(tab.id)
+                        }.tint(.secondary)
+                    } else {
+                        Button("Terminate", systemImage: "xmark.octagon", role: .destructive) {
+                            model.close(tab.id)
+                        }
+                    }
+                }
             }
         case .hosts:
             ForEach(index.hosts) { host in

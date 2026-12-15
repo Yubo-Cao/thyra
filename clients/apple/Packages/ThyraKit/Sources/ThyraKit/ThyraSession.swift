@@ -151,6 +151,7 @@ public actor ThyraSession: TerminalSession {
     private var following = true
     private var followHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var peerDisplayHandler: (@MainActor @Sendable (Set<String>) -> Void)?
+    private var pinnedHandler: (@MainActor @Sendable (Bool) -> Void)?
 
     init(descriptor: SessionDescriptor, connection: ThyraConnection,
          onDiagnostic: (@Sendable (UUID, ThyraDiagnostic) -> Void)? = nil) throws {
@@ -591,12 +592,20 @@ public actor ThyraSession: TerminalSession {
         let target = pane ?? terminal
         switch event.name {
         case "collaboration.display":
-            guard role == .lead, let peerDisplayHandler,
-                  let owners = try? convert(event.data, to: ThyraRPC.CollaborationDisplayEvent.self),
+            guard let owners = try? convert(event.data, to: ThyraRPC.CollaborationDisplayEvent.self),
                   let local = await connection.hello?.participant_id else { return }
-            await peerDisplayHandler(Set(owners.display_owners.compactMap {
-                $0.participant_id == local ? nil : $0.pane_id
-            }))
+            if role == .lead, let peerDisplayHandler {
+                await peerDisplayHandler(Set(owners.display_owners.compactMap {
+                    $0.participant_id == local ? nil : $0.pane_id
+                }))
+            }
+            if let pinnedHandler {
+                let watched = stagePanes.isEmpty ? (pane.map { Set([$0]) } ?? []) : stagePanes
+                let pinned = owners.display_owners.contains {
+                    $0.pinned && $0.participant_id != local && watched.contains($0.pane_id)
+                }
+                await pinnedHandler(pinned)
+            }
         case "pane.exited", "pane.closed":
             guard event.data["pane_id"] == .string(target) else { return }
             await confirmGone(in: scope, hint: target, streamEnded: false)
@@ -804,6 +813,7 @@ public actor ThyraSession: TerminalSession {
 
     private func updateControl(_ value: Bool) async {
         let controls = role == .lead && value && presentation == .active && mode == .control && attached
+        if controls { await pinnedHandler?(false) }
         guard controls != controlsDisplay else { return }
         controlsDisplay = controls
         await controlHandler?(controls)
@@ -858,6 +868,11 @@ public actor ThyraSession: TerminalSession {
         peerDisplayHandler = handler
     }
 
+    public func setPinnedHandler(_ handler: (@MainActor @Sendable (Bool) -> Void)?) async {
+        pinnedHandler = handler
+        await handler?(await connection.isPinnedElsewhere(terminal: terminal))
+    }
+
     public func voice() async throws -> ThyraVoice {
         guard attached, let context else { throw ThyraClient.Failure.disconnected }
         var voice = try await connection.voice(for: terminal, in: context)
@@ -868,10 +883,13 @@ public actor ThyraSession: TerminalSession {
     /// Explicit interaction only. Layout, recorder traffic and reconnect
     /// notifications must not be mistaken for keyboard focus.
     public func focus(explicit: Bool = false) async {
+        guard role == .lead, presentation == .active, mode == .control else { return }
+        if !attached, let attaching { await attaching.value }
         guard role == .lead, let context, attached, presentation == .active, mode == .control else { return }
         openedControl = true
         await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, explicit: explicit,
                                  stagePanes: stagePanes, in: context)
+        await pinnedHandler?(await connection.isPinnedElsewhere(terminal: terminal))
     }
 
     /// Snapshot successful display takes, focus acknowledgements and wire resizes for stage activation diagnostics.

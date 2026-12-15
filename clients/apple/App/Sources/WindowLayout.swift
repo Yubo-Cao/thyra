@@ -2,6 +2,7 @@ import SwiftUI
 
 struct WindowLayout: Equatable {
     var width: CGFloat = 0
+    var height: CGFloat = 0
     var horizontal: UserInterfaceSizeClass?
     var vertical: UserInterfaceSizeClass?
     var phone = false

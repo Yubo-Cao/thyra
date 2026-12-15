@@ -117,7 +117,8 @@ struct TerminalWindow: View {
             UnsentToast(model: model).animation(SpringParameters.chrome, value: model.unsent.count)
         }
         .onChange(of: model.switching || model.sidebarOverlay || model.panel != nil ||
-                  !model.credentials.requests.isEmpty || model.error != nil || !model.sceneActive) {
+                  model.pendingTermination != nil || !model.credentials.requests.isEmpty ||
+                  model.error != nil || !model.sceneActive) {
             model.drainClosures()
         }
         .focusedSceneValue(\.terminalWindow, model)
@@ -125,9 +126,11 @@ struct TerminalWindow: View {
             NavigationStack { PanelContent(model: model, panel: panel) }
                 .tint(.terminalAccent)
                 .modifier(PromptPresenter(credentials: model.credentials, enabled: true))
+                .modifier(TerminationPresenter(model: model, enabled: true))
                 .modifier(IssuePresenter(model: model, enabled: true))
         }
         .modifier(PromptPresenter(credentials: model.credentials, enabled: model.panel == nil))
+        .modifier(TerminationPresenter(model: model, enabled: model.panel == nil))
         .modifier(IssuePresenter(model: model, enabled: model.panel == nil))
         .onAppear(perform: restoreWindow)
         .onChange(of: TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark), initial: true) {
@@ -163,7 +166,7 @@ struct TerminalWindow: View {
             .modifier(NotificationHost(model: model))
             .environment(\.windowLayout, model.layout)
             .onGeometryChange(for: WindowLayout.self) {
-                WindowLayout(width: $0.size.width, horizontal: horizontal, vertical: vertical, phone: phone)
+                WindowLayout(width: $0.size.width, height: $0.size.height, horizontal: horizontal, vertical: vertical, phone: phone)
             } action: { model.layout = $0 }
             .onChange(of: model.sidebarPinned) { pinned = model.sidebarPinned }
     }
@@ -301,6 +304,29 @@ extension AppEnvironment {
 }
 #endif
 
+struct TerminationPresenter: ViewModifier {
+    let model: AppEnvironment
+    let enabled: Bool
+    func body(content: Content) -> some View {
+        let target = model.pendingTermination
+        content.alert(
+            target.map { "Terminate \($0.title)?" } ?? "Terminate Session?",
+            isPresented: Binding(
+                get: { enabled && model.pendingTermination != nil },
+                set: { if !$0 { model.pendingTermination = nil } }
+            ),
+            presenting: target
+        ) { target in
+            Button("Cancel", role: .cancel) { model.pendingTermination = nil }
+            Button(target.isSplitPane ? "Terminate Pane" : "Terminate Session", role: .destructive) {
+                model.confirmTerminate(target)
+            }
+        } message: { target in
+            Text("This ends the \(target.isSplitPane ? "pane" : "session") on \(target.serverName) for everyone.")
+        }
+    }
+}
+
 struct IssuePresenter: ViewModifier {
     let model: AppEnvironment
     let enabled: Bool
@@ -336,6 +362,11 @@ extension TerminalTheme {
     var paper: Color {
         Color(.sRGB, red: Double(background >> 16) / 255, green: Double((background >> 8) & 255) / 255,
               blue: Double(background & 255) / 255)
+    }
+
+    var ink: Color {
+        Color(.sRGB, red: Double(foreground >> 16) / 255, green: Double((foreground >> 8) & 255) / 255,
+              blue: Double(foreground & 255) / 255)
     }
 }
 

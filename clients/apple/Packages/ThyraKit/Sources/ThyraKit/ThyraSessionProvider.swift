@@ -564,9 +564,11 @@ public final class ThyraWorkspaceModel {
     }
 
     private func mutate<P: Encodable & Sendable, R: Decodable & Sendable>(_ method: ThyraRPC.Method, _ params: P,
-                                                                          _ type: R.Type) async throws {
+                                                                          _ type: R.Type,
+                                                                          removing: Set<String> = []) async throws {
         guard let context else { throw ThyraClient.Failure.disconnected }
         _ = try await connection.call(method, params, as: type, in: context)
+        if !removing.isEmpty { removalEvidence.formUnion(removing) }
         if let refresh { _ = try? await refresh.value }
         guard self.context == context else { throw ThyraClient.Failure.disconnected }
         try await reload(in: context)
@@ -624,7 +626,9 @@ public final class ThyraWorkspaceModel {
     }
 
     public func closePane(_ paneID: String) async throws {
-        try await mutate(.paneClose, ThyraRPC.PaneCloseParams(pane_id: pane(paneID)?.paneID ?? paneID), ThyraRPC.PaneCloseResult.self)
+        let target = pane(paneID)?.paneID ?? paneID
+        try await mutate(.paneClose, ThyraRPC.PaneCloseParams(pane_id: target), ThyraRPC.PaneCloseResult.self,
+                         removing: [target])
     }
 
     public func renamePane(_ paneID: String, title: String?) async throws {
@@ -649,7 +653,9 @@ public final class ThyraWorkspaceModel {
     }
 
     public func closeWorkspace(_ id: String, closeGroup: Bool = false) async throws {
-        try await mutate(.workspaceClose, ThyraRPC.WorkspaceCloseParams(workspace_id: id, close_group: closeGroup), ThyraRPC.WorkspaceCloseResult.self)
+        let panes = Set(workspaces.filter { $0.id == id }.flatMap(\.tabs).flatMap(\.panes).map(\.paneID))
+        try await mutate(.workspaceClose, ThyraRPC.WorkspaceCloseParams(workspace_id: id, close_group: closeGroup),
+                         ThyraRPC.WorkspaceCloseResult.self, removing: panes)
     }
 }
 

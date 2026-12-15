@@ -201,12 +201,15 @@ final class TabStage {
 
     /// Role changes and attach acknowledgements share one ordered lane.
     /// Recheck the committed host after each suspension before starting a sibling.
-    private func enqueue(_ work: @escaping @MainActor (TabStage) async -> Void) {
-        lane = Task { [weak self, previous = lane] in
+    @discardableResult
+    private func enqueue(_ work: @escaping @MainActor (TabStage) async -> Void) -> Task<Void, Never> {
+        let task = Task { [weak self, previous = lane] in
             await previous?.value
             guard let self, !Task.isCancelled else { return }
             await work(self)
         }
+        lane = task
+        return task
     }
 
     private func synchronize(measured: Bool = false, take: Bool = false, from: String? = nil) {
@@ -220,15 +223,17 @@ final class TabStage {
         enqueue { stage in
             guard stage.presenter == host, stage.current === lead else { return }
             let old = stage.previousLead
+            let wasControlling = old != nil && old?.controlsPane == true && old?.frameFollows != true
             if old !== lead { await old?.pane?.setRole(.follower) }
             stage.previousLead = lead
             let pane = lead.pane
             await pane?.setSurface(projection.surface, members: Set(stage.members.keys))
-            // The first lead can already be running at the single-pane grid.
-            // Its cached start won't apply the tile request on a later join.
+            // Keep Herdr's current tile grid when switching within a stage we
+            // already own; when taking over from a remote peer or opening fresh,
+            // adopt this device's projected tile size so control resizes cleanly.
             if old !== lead, let pane {
-                let frame = old == nil ? nil : await pane.frameSize
-                await pane.adoptRequest(size: frame ?? request)
+                let adopted = wasControlling ? (await pane.frameSize ?? request) : request
+                await pane.adoptRequest(size: adopted)
             }
             await pane?.setRole(.lead)
             guard stage.presenter == host, stage.current === lead else { return }
@@ -288,8 +293,26 @@ final class TabStage {
         }
     }
 
+    func takeControl(explicit: Bool) async {
+        guard let host = presenter, let projection, let lead = current,
+              let request = projection.requests[active], lead.paneMode == .control else { return }
+        let task = enqueue { stage in
+            guard stage.presenter == host, stage.current === lead, let pane = lead.pane else { return }
+            await pane.setSurface(projection.surface, members: Set(stage.members.keys))
+            await pane.adoptRequest(size: request)
+            await pane.setRole(.lead)
+            await pane.focus(explicit: explicit)
+        }
+        await task.value
+    }
+
     func activate(_ id: String) {
-        guard let tab = members[id], !tab.ended, id != active, layout?.zoomed != true else { return }
+        guard let tab = members[id], !tab.ended else { return }
+        if id == active {
+            if follows && tab.paneMode == .control { tab.focusPane() }
+            return
+        }
+        guard layout?.zoomed != true else { return }
         let from = active
         selectLocal(tab, id: id)
         project()

@@ -16,6 +16,7 @@ extension ThyraConnection {
         var canResize = false
         var following: Bool?
         var foreignOwner = false
+        var pinnedElsewhere = false
         var revision = 0
         var takes = 0
         var focuses = 0
@@ -49,6 +50,7 @@ extension ThyraConnection {
                 let owner = owners.display_owners.first { $0.pane_id == display.pane }
                 let ours = owner != nil && owner?.participant_id == hello?.participant_id
                 display.foreignOwner = owner != nil && !ours
+                display.pinnedElsewhere = owner != nil && !ours && owner?.pinned == true
                 if ours {
                     display.tookDisplay = true
                     if !display.windows.isEmpty && !display.canResize && display.operation == nil {
@@ -111,6 +113,10 @@ extension ThyraConnection {
         Task { await resizeDisplay(shared, terminal: terminal, scope: scope) }
     }
 
+    func isPinnedElsewhere(terminal: String) -> Bool {
+        attachments[terminal]?.display.pinnedElsewhere == true
+    }
+
     func present(viewer: UUID, terminal: String, pane: String?, size: TerminalSize,
                  take: Bool = true, explicit: Bool = false, stagePanes: Set<String> = [], in scope: Context) async {
         guard (try? context()) == scope, let shared = attachments[terminal], shared.viewers.contains(viewer) else { return }
@@ -124,6 +130,17 @@ extension ThyraConnection {
             display.windows.append(viewer)
         } else if !display.windows.contains(viewer) {
             display.windows.insert(viewer, at: 0)
+        }
+        // Never drop an explicit Take control or higher-priority take behind an
+        // in-flight automatic join/acquire. Wait for the previous op, then re-evaluate.
+        if let pending = display.operation {
+            await pending.value
+            guard (try? context()) == scope, attachments[terminal] === shared, shared.viewers.contains(viewer) else { return }
+            display.sizes[viewer] = size
+            if take {
+                display.windows.removeAll { $0 == viewer }
+                display.windows.append(viewer)
+            }
         }
         if (!display.canResize || explicit && !stagePanes.isEmpty) && display.operation == nil && (take || !display.registered) {
             display.operation = Task {
@@ -161,13 +178,15 @@ extension ThyraConnection {
                 // clear it. Claim the active pane last to make it the source.
                 if explicit {
                     for owner in presence.snapshot.display_owners ?? []
-                        where owner.pinned && owner.pane_id != pane && stagePanes.contains(owner.pane_id) {
+                        where owner.pinned && owner.pane_id != pane && owner.participant_id != participant && stagePanes.contains(owner.pane_id) {
                         let claim = ThyraRPC.TerminalDisplayParams(action: .take, pane_id: owner.pane_id)
                         _ = try await call(.terminalDisplay, claim, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
                         guard current(), display.windows.last == viewer else { return }
                     }
                 }
-                let pinned = (presence.snapshot.display_owners ?? []).contains { $0.pane_id == pane && $0.pinned }
+                let pinned = (presence.snapshot.display_owners ?? []).contains {
+                    $0.pane_id == pane && $0.pinned && $0.participant_id != participant
+                }
                 let revision = display.revision
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && (!pinned || explicit) ? .take : .join
                 let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: explicit ? nil : true, pane_id: pane)
@@ -179,6 +198,7 @@ extension ThyraConnection {
                 display.tookDisplay = owner?.participant_id == participant
                 if action == .take && display.tookDisplay { display.takes += 1 }
                 display.foreignOwner = owner != nil && !display.tookDisplay
+                display.pinnedElsewhere = owner != nil && !display.tookDisplay && owner?.pinned == true
                 guard current() else { return }
                 guard display.tookDisplay else {
                     report(.init("session.resize", pinned ? "pinned" : "display unavailable", size: display.sizes[viewer]), to: viewer)

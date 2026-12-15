@@ -74,6 +74,7 @@ struct WorkspaceOverview: View {
     let model: AppEnvironment
     @Environment(\.windowLayout) private var layout
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var closingWorkspace: WorkspaceDestination?
 
     var body: some View {
         let items = model.destinations
@@ -111,6 +112,17 @@ struct WorkspaceOverview: View {
                                     }
                                     .disabled(item.panes.isEmpty)
                                     .accessibilityIdentifier("overview." + item.workspace.id)
+                                    .contextMenu {
+                                        Button("New Tab", systemImage: "plus.rectangle") { model.start(.shell, in: item) }
+                                        Button(role: .destructive) { closingWorkspace = item } label: {
+                                            Label {
+                                                Text("Close Workspace")
+                                                Text("End all sessions on \(item.server.name)")
+                                            } icon: {
+                                                Image(systemName: "xmark.octagon")
+                                            }
+                                        }
+                                    }
                                     if model.expanded(item, on: .overview) {
                                         WorkspaceSessions(model: model, item: item, route: .overview)
                                     }
@@ -145,6 +157,29 @@ struct WorkspaceOverview: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .alert(
+            closingWorkspace.map { "Close \(sidebarText($0.workspace.title))?" } ?? "Close Workspace?",
+            isPresented: Binding(
+                get: { closingWorkspace != nil },
+                set: { if !$0 { closingWorkspace = nil } }
+            ),
+            presenting: closingWorkspace
+        ) { item in
+            Button("Cancel", role: .cancel) { closingWorkspace = nil }
+            Button("Close Workspace", role: .destructive) {
+                closingWorkspace = nil
+                Task {
+                    guard let tree = model.workspaces[item.server.id], tree.state == .connected else {
+                        model.error = "Reconnect to \(item.server.name) to close this workspace."
+                        return
+                    }
+                    do { try await tree.closeWorkspace(item.workspace.id) }
+                    catch { model.error = error.localizedDescription }
+                }
+            }
+        } message: { item in
+            Text("This closes the workspace and ends all its sessions on \(item.server.name) for everyone.")
+        }
         .accessibilityAction(.escape) { model.navigation.dismissOverview() }
         .accessibilityAddTraits(.isModal)
         .accessibilityHidden(!model.overview)

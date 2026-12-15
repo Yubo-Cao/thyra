@@ -8,9 +8,11 @@ struct WorkspaceCard: View {
     @State private var visible = false
     @State private var text = ""
     @State private var loadedPane: String?
+    @State private var splitTexts: [String: String] = [:]
+    @State private var loadedSplitTab: String?
 
     private var showing: Bool {
-        visible && model.sceneActive && model.panel == nil && !model.switching &&
+        visible && model.sceneActive && model.panel == nil && !model.switching && !model.closing &&
             (route == .home ? !model.showTerminal && !model.overview : model.overview)
     }
 
@@ -27,26 +29,52 @@ struct WorkspaceCard: View {
             #endif
             return loadedPane == pane?.paneID ? text : ""
         }
-        let read = PreviewRead(pane: pane?.paneID, activity: pane?.lastActivity, ready: showing && live)
+        let splitRow = preview.split(in: model)
+        let latestActivity = splitRow?.panes.compactMap(\.lastActivity).max() ?? pane?.lastActivity
+        let read = PreviewRead(pane: pane?.paneID, activity: latestActivity, ready: showing && live)
         VStack(alignment: .leading, spacing: 8) {
             Rectangle().fill(Color.terminalPaper)
                 .aspectRatio(model.paneAspect, contentMode: .fit)
                 .overlay {
                     ZoomAnchor(driver: model.navigation, id: item.id, route: route, preview: preview,
-                               text: faceText)
+                               text: faceText, splitTexts: loadedSplitTab == splitRow?.id ? splitTexts : [:])
                 }
                 .clipShape(.rect(cornerRadius: ZoomGeometry.radius))
                 .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                 .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
                 .task(id: read) {
-                    guard read.ready, pane != nil,
-                          !active || model.previews.snapshot(preview.tab, route: route) == nil else { return }
+                    guard read.ready, let pane,
+                          !model.previews.isFresh(preview.tab, pane: pane, route: route, selected: model.selected,
+                                                  activity: latestActivity) else { return }
                     if !model.fake {
                         do { try await model.previews.waitForRead(.workspace(item.id)) } catch { return }
                     }
-                    guard showing, let value = await preview.text(in: model), !Task.isCancelled else { return }
-                    text = value
-                    loadedPane = read.pane
+                    guard showing, !Task.isCancelled else { return }
+                    if let row = splitRow {
+                        if !model.fake, let tree = model.workspaces[item.server.id], preview.layout(in: model) == nil {
+                            _ = try? await tree.fetchLayout(pane.paneID)
+                        }
+                        var next: [String: String] = [:]
+                        for sibling in row.panes {
+                            guard showing, !Task.isCancelled else { return }
+                            var single = preview
+                            single.pane = sibling
+                            if let value = await single.text(in: model) { next[sibling.paneID] = value }
+                        }
+                        guard showing, !Task.isCancelled else { return }
+                        splitTexts = next
+                        loadedSplitTab = row.id
+                        if let primary = next[pane.paneID] {
+                            text = primary
+                            loadedPane = read.pane
+                        }
+                    } else {
+                        guard let value = await preview.text(in: model), !Task.isCancelled else { return }
+                        splitTexts = [:]
+                        loadedSplitTab = nil
+                        text = value
+                        loadedPane = read.pane
+                    }
                 }
             HStack(spacing: 5) {
                 if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.terminalAccent) }

@@ -176,4 +176,39 @@ struct PaneClosureTests {
         model.routeMissingNotification(server: server, workspace: "missing")
         #expect(!model.overview && !model.showTerminal && model.error == nil)
     }
+
+    @Test func terminateConfirmsRemovesRemotePaneAndRetiresSession() async throws {
+        let model = try fixture("--other-tabs")
+        let tab = try #require(model.current)
+        let paneID = try #require(tab.paneID)
+        model.requestTerminate(tab)
+        let target = try #require(model.pendingTermination)
+        #expect(target.paneID == paneID && !target.isSplitPane)
+        model.confirmTerminate(target)
+        #expect(model.pendingTermination == nil)
+        await model.closureTask?.value
+        #expect(!model.tabs.contains { $0 === tab })
+        #expect(!model.destinations.flatMap(\.panes).contains { $0.paneID == paneID })
+        #expect(model.overview && !model.showTerminal && model.selected == nil)
+    }
+
+    @Test func detachWithoutTabStripReturnsHomeInsteadOfJumpingToCachedTab() throws {
+        let model = try fixture()
+        model.layout = WindowLayout(width: 393, horizontal: .compact, vertical: .regular, phone: true)
+        let first = try #require(model.current)
+        #expect(model.tabs.count > 1)
+        model.close(first.id)
+        #expect(!model.tabs.contains { $0 === first })
+        #expect(!model.showTerminal && model.selected == nil)
+
+        // When the regular tab strip is enabled, closing a tab advances within the strip.
+        model.settings.edit { $0.showSessionTabs = true }
+        model.layout = WindowLayout(width: 1024, horizontal: .regular, vertical: .regular, phone: false)
+        let remaining = try #require(model.tabs.first)
+        model.select(remaining.id)
+        let extra = try #require(model.tabs.last)
+        #expect(extra !== remaining)
+        model.close(remaining.id)
+        #expect(model.showTerminal && model.selected == extra.id)
+    }
 }

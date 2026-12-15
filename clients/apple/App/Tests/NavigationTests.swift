@@ -1,5 +1,6 @@
 import UIKit
 import Testing
+import ThyraKit
 @testable import Thyra
 
 @Test func lockLeavesVerticalHistoryAndFontZoomAlone() {
@@ -139,6 +140,45 @@ import Testing
     let output = (1...55).map(String.init).joined(separator: "\n") + "\n$ "
     let rows = PreviewImage.rows(output, height: 950, lineHeight: 17)
     #expect(rows.count == 55 && rows.first == "2" && rows.last == "$ ")
+    let padded = "line 1\n$ \n   \n\n\t\n"
+    let trimmed = PreviewImage.rows(padded, height: 950, lineHeight: 17)
+    #expect(trimmed.map(String.init) == ["line 1", "$ "])
+}
+
+@MainActor @Test func ipadPreviewCanvasFollowsWindowOrientationAndSnapshotFreshness() {
+    let model = layoutFixture()
+    model.paneSize = .zero
+    model.layout = WindowLayout(width: 1194, height: 834, horizontal: .regular, vertical: .regular, phone: false)
+    let cold = model.previewCanvasSize
+    #expect(cold.width > cold.height)
+    #expect(abs(cold.width - 1194) < 1)
+    #expect(cold.height > 600 && cold.height < 834)
+    #expect(model.paneAspect > 1.2)
+
+    // Rotate to iPad portrait while paneSize still holds the old landscape measurement.
+    model.paneSize = CGSize(width: 1194, height: 740)
+    model.layout = WindowLayout(width: 834, height: 1194, horizontal: .regular, vertical: .regular, phone: false)
+    let rotated = model.previewCanvasSize
+    #expect(rotated.height > rotated.width)
+    #expect(model.paneAspect < 1)
+
+    // Live snapshots stay fresh until newer pane activity arrives or the pane changes.
+    let cache = PreviewCache()
+    let id = UUID()
+    let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    var pane = ThyraWorkspaceModel.Pane(id: "p1", title: "Shell", focused: true)
+    pane.lastActivity = t0
+    cache.store(UIView(), for: id, paneID: "p1", capturedAt: t0, route: .overview)
+    #expect(cache.isFresh(id, pane: pane, route: .overview, selected: nil))
+
+    var newer = pane
+    newer.lastActivity = t0.addingTimeInterval(5)
+    #expect(!cache.isFresh(id, pane: newer, route: .overview, selected: nil))
+    #expect(cache.isFresh(id, pane: newer, route: .overview, selected: id))
+
+    var switched = pane
+    switched.paneID = "p2"
+    #expect(!cache.isFresh(id, pane: switched, route: .overview, selected: nil))
 }
 
 @MainActor @Test func previewFontUsesTerminalSizeRangeAndDisablesCodingLigatures() throws {

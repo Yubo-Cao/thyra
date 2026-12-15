@@ -139,7 +139,6 @@ struct PaneRow: View {
     var route: NavigationMotion.Route = .home
     @ScaledMetric(relativeTo: .subheadline) private var titleSize = 14.0
     @State private var renaming = false
-    @State private var closing = false
     @State private var draft = ""
 
     var body: some View {
@@ -225,7 +224,17 @@ struct PaneRow: View {
             Button("Toggle Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
                 perform { try await tree.zoomPane(pane.paneID) }
             }
-            Button("Close Pane", systemImage: "xmark", role: .destructive) { closing = true }
+            let isSplit = !single || (entry?.workspace.tabs.first?.panes.count ?? 1) > 1
+            Button(role: .destructive) {
+                model.requestTerminate(pane: pane, tabTitle: tabTitle, on: server, isSplitPane: isSplit)
+            } label: {
+                Label {
+                    Text(isSplit ? "Terminate Pane" : "Terminate Session")
+                    Text("End process on \(server.name)")
+                } icon: {
+                    Image(systemName: "xmark.octagon")
+                }
+            }
         }
         .alert("Rename Pane", isPresented: $renaming) {
             TextField("Automatic title", text: $draft)
@@ -234,14 +243,6 @@ struct PaneRow: View {
                 let label = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 perform { try await tree.renamePane(pane.paneID, title: label.isEmpty ? nil : label) }
             }
-        }
-        .alert("Close \(title)?", isPresented: $closing) {
-            Button("Cancel", role: .cancel) {}
-            Button("Close Pane", role: .destructive) {
-                perform { try await tree.closePane(pane.paneID) }
-            }
-        } message: {
-            Text("This closes the pane on \(server.name) for everyone.")
         }
     }
 

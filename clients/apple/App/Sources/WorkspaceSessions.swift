@@ -92,7 +92,7 @@ struct SessionFace: View {
         let preview = SessionPreview(item, model: model, pane: pane)
         let key = AnchorKey.pane(item.server.id, pane.paneID)
         let tree = model.workspaces[item.server.id]
-        let visible = onscreen && (model.fake || tree?.state == .connected) && model.sceneActive && !model.switching && model.panel == nil &&
+        let visible = onscreen && (model.fake || tree?.state == .connected) && model.sceneActive && !model.switching && !model.closing && model.panel == nil &&
             (route == .overview ? model.overview : !model.showTerminal && !model.overview)
         let read = PreviewRead(pane: pane.paneID, activity: pane.lastActivity, ready: visible)
         ZoomAnchor(driver: model.navigation, id: item.id, route: route, key: key, preview: preview, text: text)

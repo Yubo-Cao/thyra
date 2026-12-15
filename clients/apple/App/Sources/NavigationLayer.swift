@@ -122,6 +122,8 @@ final class PreviewSlot: UIView {
     override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
     var terminal: String?
     var text: String?
+    var splitTexts: [String: String] = [:]
+    var showsSplit = false
     var hasPreview: Bool { content != nil }
     var content: UIView? { subviews.first { $0 !== map } }
     private var map: UIView?
@@ -181,6 +183,7 @@ struct ZoomAnchor: UIViewRepresentable {
     var key: AnchorKey?
     var preview: SessionPreview?
     var text = ""
+    var splitTexts: [String: String] = [:]
 
     func makeUIView(context: Context) -> PreviewSlot { PreviewSlot() }
 
@@ -188,22 +191,38 @@ struct ZoomAnchor: UIViewRepresentable {
         driver.register(slot, id: id, route: route, key: key)
         guard let preview, let model = driver.model, !model.switching else { return }
         let layout = preview.layout(in: model)
+        let splitRow = preview.split(in: model)
+        let latestActivity = splitRow?.panes.compactMap(\.lastActivity).max() ?? preview.pane?.lastActivity
         slot.showMap(layout.map { StageLayout($0).rects } ?? [:], active: preview.pane?.paneID)
         if key == nil, let saved = model.previews.snapshot(preview.tab, route: route),
-           preview.tab == model.selected || text.isEmpty {
+           model.previews.isFresh(preview.tab, pane: preview.pane, route: route, selected: model.selected,
+                                  activity: latestActivity) ||
+               (text.isEmpty && splitTexts.isEmpty) {
             slot.terminal = preview.pane?.paneID
             slot.text = nil
+            slot.splitTexts = [:]
+            slot.showsSplit = false
             if slot.content !== saved { slot.mount(saved, animated: true) }
             return
         }
-        let measured = model.paneSize
-        let size = measured.width > 0 && measured.height > 0 ? measured : CGSize(width: 390, height: 700)
-        guard slot.terminal != preview.pane?.paneID || slot.text != text || slot.content?.bounds.size != size else { return }
+        let size = model.previewCanvasSize
+        let wantsSplit = !splitTexts.isEmpty && splitRow != nil && layout != nil && layout?.zoomed != true
+        guard slot.terminal != preview.pane?.paneID || slot.text != text || slot.splitTexts != splitTexts ||
+              slot.showsSplit != wantsSplit || slot.content?.bounds.size != size else { return }
         slot.terminal = preview.pane?.paneID
         slot.text = text
-        let image = UIHostingConfiguration {
-            PreviewImage(model: model, preview: preview, text: text)
-        }.margins(.all, 0).makeContentView()
+        slot.splitTexts = splitTexts
+        slot.showsSplit = wantsSplit
+        let image: UIView
+        if wantsSplit, let row = splitRow, let layout {
+            image = UIHostingConfiguration {
+                SplitPreviewImage(model: model, preview: preview, row: row, layout: layout, texts: splitTexts)
+            }.margins(.all, 0).makeContentView()
+        } else {
+            image = UIHostingConfiguration {
+                PreviewImage(model: model, preview: preview, text: text)
+            }.margins(.all, 0).makeContentView()
+        }
         image.bounds.size = size
         slot.mount(image, animated: true)
     }

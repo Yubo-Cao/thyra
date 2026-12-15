@@ -47,6 +47,8 @@ struct SessionPreview {
 final class PreviewCache {
     typealias Route = NavigationMotion.Route
     private let snapshots = NSCache<NSString, UIView>()
+    private var capturedAt: [NSString: Date] = [:]
+    private var capturedPane: [NSString: String] = [:]
     private var lastRead: [AnchorKey: ContinuousClock.Instant] = [:]
     var costLimit: Int { snapshots.totalCostLimit }
 
@@ -60,21 +62,51 @@ final class PreviewCache {
         let scale = view.traitCollection.displayScale
         func cost(_ size: CGSize) -> Int { Int(size.width * size.height * scale * scale * 4) }
         snapshots.totalCostLimit = 12 * cost(window.bounds.size)
+        let now = Date()
+        let paneID = tab.voiceTarget.paneID ?? tab.paneID
         // Both destinations stay mounted. A snapshot view has only one parent.
         for destination in [Route.home, .overview] {
             if let snapshot = view.snapshotView(afterScreenUpdates: false) {
-                snapshots.setObject(snapshot, forKey: key(tab.id, destination), cost: cost(view.bounds.size))
+                store(snapshot, for: tab.id, paneID: paneID, capturedAt: now, route: destination,
+                      cost: cost(view.bounds.size))
             }
         }
         return snapshot(tab.id, route: route)
+    }
+
+    func store(_ snapshot: UIView, for id: UUID, paneID: String?, capturedAt date: Date = Date(),
+               route: Route, cost: Int = 0) {
+        let k = key(id, route)
+        snapshots.setObject(snapshot, forKey: k, cost: cost)
+        capturedAt[k] = date
+        if let paneID { capturedPane[k] = paneID }
+        else { capturedPane.removeValue(forKey: k) }
     }
 
     func snapshot(_ id: UUID?, route: Route) -> UIView? {
         id.flatMap { snapshots.object(forKey: key($0, route)) }
     }
 
+    /// True when a cached live snapshot for this route is still current for the pane
+    /// (avoiding downgrading a crisp full-color terminal snapshot into monochrome text).
+    func isFresh(_ id: UUID?, pane: ThyraWorkspaceModel.Pane?, route: Route, selected: UUID?,
+                 activity: Date? = nil) -> Bool {
+        guard let id, snapshot(id, route: route) != nil else { return false }
+        if id == selected { return true }
+        let k = key(id, route)
+        if let paneID = pane?.paneID, let saved = capturedPane[k], saved != paneID { return false }
+        guard let captured = capturedAt[k] else { return false }
+        if let latest = activity ?? pane?.lastActivity { return latest <= captured.addingTimeInterval(1) }
+        return true
+    }
+
     func forget(_ id: UUID) {
-        for route in Route.allCases { snapshots.removeObject(forKey: key(id, route)) }
+        for route in Route.allCases {
+            let k = key(id, route)
+            snapshots.removeObject(forKey: k)
+            capturedAt.removeValue(forKey: k)
+            capturedPane.removeValue(forKey: k)
+        }
     }
 
     // Share the deadline across scroll eviction, search, and route changes.
@@ -95,6 +127,12 @@ final class PreviewCache {
 }
 
 extension SessionPreview {
+    func withPane(_ next: ThyraWorkspaceModel.Pane) -> SessionPreview {
+        var copy = self
+        copy.pane = next
+        return copy
+    }
+
     func text(in model: AppEnvironment) async -> String? {
         #if DEBUG
         if model.fake, let session = model.tabs.first(where: { $0.id == tab })?.session.backend as? FakeSession {
@@ -104,7 +142,7 @@ extension SessionPreview {
         guard !model.fake, let item = workspace, let pane, let tree = model.workspaces[item.server.id],
               model.sceneActive, !Task.isCancelled else { return nil }
         let font = PreviewImage.font(model.settings.value.appearance)
-        let lines = Int(model.paneSize.height / font.lineHeight)
+        let lines = Int(model.previewCanvasSize.height / font.lineHeight)
         return try? await tree.thumbnail(pane, lines: lines > 0 ? lines : 28)
     }
 }
@@ -136,25 +174,71 @@ struct PreviewImage: View {
     }
 
     static func rows(_ text: String, height: CGFloat, lineHeight: CGFloat) -> ArraySlice<Substring> {
-        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .suffix(max(1, Int(height / lineHeight)))
+        var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        while lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast() }
+        return lines.suffix(max(1, Int(height / lineHeight)))
     }
 
     var body: some View {
         let appearance = model.settings.value.appearance
         let theme = TerminalTheme.resolve(appearance.theme, dark: scheme == .dark)
         theme.paper.overlay(alignment: .topLeading) {
-            if !text.isEmpty {
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let font = Self.font(appearance)
+                let insetX = max(8, font.lineHeight * 0.55)
+                let insetY = max(6, font.lineHeight * 0.35)
                 Canvas { context, size in
-                    let rows = Self.rows(text, height: size.height, lineHeight: font.lineHeight)
+                    let available = max(font.lineHeight, size.height - insetY * 2)
+                    let rows = Self.rows(text, height: available, lineHeight: font.lineHeight)
                     for (index, row) in rows.enumerated() {
-                        let line = Text(verbatim: String(row)).font(Font(font)).foregroundColor(theme.isDark ? .white : .black)
-                        context.draw(line, at: CGPoint(x: 0, y: CGFloat(index) * font.lineHeight), anchor: .topLeading)
+                        let line = Text(verbatim: String(row)).font(Font(font)).foregroundColor(theme.ink)
+                        context.draw(line, at: CGPoint(x: insetX, y: insetY + CGFloat(index) * font.lineHeight), anchor: .topLeading)
                     }
                 }
             } else {
-                AgentMark(brand: preview.brand).scaleEffect(1.8).padding(24)
+                GeometryReader { proxy in
+                    let side = min(proxy.size.width, proxy.size.height)
+                    let scale = max(1.6, min(6, side / 96))
+                    ZStack {
+                        RoundedRectangle(cornerRadius: scale * 8, style: .continuous)
+                            .fill((theme.isDark ? Color.white : Color.black).opacity(0.06))
+                            .frame(width: scale * 32, height: scale * 32)
+                        AgentMark(brand: preview.brand).scaleEffect(scale)
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                }
+            }
+        }.clipped().accessibilityHidden(true)
+    }
+}
+
+struct SplitPreviewImage: View {
+    let model: AppEnvironment
+    let preview: SessionPreview
+    let row: ThyraWorkspaceModel.Tab
+    let layout: ThyraRPC.PaneLayout
+    let texts: [String: String]
+
+    var body: some View {
+        GeometryReader { geometry in
+            let rects = StageLayout(layout).rects
+            let gap = max(2, min(4, geometry.size.width * 0.0025))
+            ZStack(alignment: .topLeading) {
+                Color.secondary.opacity(0.28)
+                ForEach(row.panes) { pane in
+                    if let rect = rects[pane.paneID] {
+                        let frame = rect.applying(.init(scaleX: geometry.size.width, y: geometry.size.height))
+                        PreviewImage(model: model, preview: preview.withPane(pane), text: texts[pane.paneID] ?? "")
+                            .overlay(alignment: .top) {
+                                if pane.paneID == preview.pane?.paneID {
+                                    Rectangle().fill(Color.terminalAccent).frame(height: max(2, gap))
+                                }
+                            }
+                            .frame(width: max(1, frame.width - (rect.maxX < 0.99999 ? gap : 0)),
+                                   height: max(1, frame.height - (rect.maxY < 0.99999 ? gap : 0)))
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
             }
         }.clipped().accessibilityHidden(true)
     }

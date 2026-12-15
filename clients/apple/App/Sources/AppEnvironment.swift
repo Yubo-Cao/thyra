@@ -99,6 +99,9 @@ final class OpenTerminal: Identifiable {
     var agent: String?
     @ObservationIgnored var binding: PaneBinding?
     private(set) var awaitingControl = false
+    private(set) var takingControl = false
+    private(set) var pinnedElsewhere = false
+    @ObservationIgnored private var focusRevision = 0
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
@@ -149,7 +152,11 @@ final class OpenTerminal: Identifiable {
                 await pane.setControlHandler { [weak self] controls in
                     guard let self else { return }
                     controlsPane = controls && presenter != nil && self.paneMode == .control
+                    if controlsPane { pinnedElsewhere = false }
                     self.stage?.ownershipChanged(self)
+                }
+                await pane.setPinnedHandler { [weak self] pinned in
+                    self?.pinnedElsewhere = pinned
                 }
             }
         }
@@ -238,13 +245,31 @@ final class OpenTerminal: Identifiable {
     }
 
     func focusPane(explicit: Bool = false) {
-        guard !ended, presenter != nil, paneMode == .control, stage?.follows ?? !controlsPane, let pane else { return }
-        Task { await pane.focus(explicit: explicit) }
+        let active = stage?.current ?? self
+        guard !active.ended, active.presenter != nil, active.paneMode == .control,
+              stage?.follows ?? !active.controlsPane, let pane = active.pane else { return }
+        active.focusRevision += 1
+        let revision = active.focusRevision
+        if explicit { active.takingControl = true }
+        Task { [weak active, weak stage] in
+            defer {
+                if active?.focusRevision == revision { active?.takingControl = false }
+            }
+            if let stage {
+                await stage.takeControl(explicit: explicit)
+            } else {
+                await pane.focus(explicit: explicit)
+            }
+        }
     }
 
     private func applyPresentation() {
         let visible = presenter != nil
-        if !visible || paneMode == .view { controlsPane = false }
+        if !visible || paneMode == .view {
+            controlsPane = false
+            takingControl = false
+            pinnedElsewhere = false
+        }
         awaitingControl = visible && paneMode == .control && !controlsPane
         presentationRevision += 1
         let revision = presentationRevision
@@ -514,7 +539,22 @@ final class AppEnvironment {
     var homeSearchRequest = 0
     var sceneActive = false
     var paneSize = CGSize.zero
-    var paneAspect: CGFloat { CardMetrics.aspect(pane: paneSize) }
+    var previewCanvasSize: CGSize {
+        let width = layout.width > 1 ? max(1, layout.width - (docked ? 320 : 0)) : 0
+        let height = layout.height > 1 ? max(1, layout.height - PaneBar.height) : 0
+        if paneSize.width > 1, paneSize.height > 1 {
+            if showTerminal || width <= 1 || height <= 1 ||
+                (paneSize.width > paneSize.height) == (width > height) {
+                return paneSize
+            }
+            return CGSize(width: width, height: height)
+        }
+        if width > 1 {
+            return CGSize(width: width, height: height > 1 ? height : max(1, width / CardMetrics.aspect(pane: .zero)))
+        }
+        return !layout.phone && layout.regular ? CGSize(width: 1024, height: 700) : CGSize(width: 390, height: 700)
+    }
+    var paneAspect: CGFloat { CardMetrics.aspect(pane: previewCanvasSize) }
 
     func dismissSidebarOverlay() {
         if sidebarOverlay { sidebarShown = false }
@@ -537,6 +577,7 @@ final class AppEnvironment {
     let imageInsertion = ImageInsertion()
     var homeVisible: Bool { !showTerminal && !overview }
     var panel: Panel?
+    var pendingTermination: TerminationTarget?
     var error: String?
     var active = false
     private(set) var workspaces: [UUID: ThyraWorkspaceModel] = [:]
@@ -667,13 +708,13 @@ final class AppEnvironment {
         selected = id
         showTerminal = true
     }
-    func take(_ id: UUID) -> OpenTerminal? {
+    func take(_ id: UUID, selectNext: Bool = true) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id && !$0.gone }) else { return nil }
         let old = tabs.remove(at: i)
         old.stage?.finish(with: old, controlled: false)
         previews.forget(id)
         if selected == id {
-            let next = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)]
+            let next = selectNext && !tabs.isEmpty ? tabs[min(i, tabs.count - 1)] : nil
             if showTerminal { navigation.present(tab: next, replacing: old) }
             else { selected = next?.id }
             previews.forget(id)
@@ -683,7 +724,16 @@ final class AppEnvironment {
     }
     func close(_ id: UUID) {
         if navigation.enqueueIfMoving({ $0.close(id) }) { return }
-        guard let tab = take(id) else { return }
+        let keepStripFocus = layout.regular && settings.value.showSessionTabs
+        if selected == id && showTerminal && !overview && !keepStripFocus {
+            guard tabs.contains(where: { $0.id == id && !$0.gone }) else { return }
+            navigation.dismiss(to: .home) { [weak self] in
+                guard let self, let tab = self.take(id, selectNext: false) else { return }
+                Task { await tab.session.close() }
+            }
+            return
+        }
+        guard let tab = take(id, selectNext: keepStripFocus) else { return }
         Task { await tab.session.close() }
     }
     func restore(_ archive: WindowArchive) {
@@ -739,6 +789,7 @@ final class AppEnvironment {
             } else { controller.showFind() }
         case "settings": panel = .settings
         case "close": if let selected { close(selected) }
+        case "terminate": if let current { requestTerminate(current) }
         case "local": open(.localShell)
         case "larger", "smaller", "reset":
             settings.edit { s in

@@ -85,10 +85,13 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             // application. Win its single-tap dependency before it can click.
             if grid.host?.active == false { focusOnly = true; return true }
             let pointer = touch.type == .indirectPointer
-            focusOnly = !pointer && !grid.isFirstResponder
+            let command = gestureRecognizer.modifierFlags.contains(.command)
+            focusOnly = !grid.isFirstResponder && !(pointer && command)
             if !pointer, touch.tapCount == 1 { highlight(at: touch.location(in: grid)) }
             if pointer, grid.terminalInputStateSnapshot()?.mouseMode != Terminal.MouseMode.off {
-                return gestureRecognizer.modifierFlags.contains(.command)
+                if focusOnly { return true }
+                if !command { grid.host?.onTerminalTap() }
+                return command
             }
         }
         return true

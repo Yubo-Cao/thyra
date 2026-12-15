@@ -89,7 +89,12 @@ struct TerminalDetail: View {
                         ? .secondary : (current.status == nil ? Color.terminalAccent : .orange)
                 )
                 .frame(width: 7, height: 7)
-                Text(current.status ?? ((current.stage.map { !$0.follows } ?? current.controlsPane) ? "Controlled here" : current.session.backend is ThyraSession ? "Viewing" : "Connected"))
+                Text(current.status ?? (
+                    current.takingControl || current.voiceTarget.takingControl ? "Taking control…"
+                        : (current.stage.map { !$0.follows } ?? current.controlsPane) ? "Controlled here"
+                        : current.voiceTarget.pinnedElsewhere || current.pinnedElsewhere ? "Pinned elsewhere"
+                        : current.session.backend is ThyraSession ? "Viewing" : "Connected"
+                ))
                     .fontWeight(.medium).layoutPriority(1)
                     .contentTransition(.opacity)
                     .animation(SpringParameters.chrome, value: current.status)
@@ -202,9 +207,7 @@ struct TerminalDetail: View {
                 }
             }
             Button("Settings", systemImage: "gearshape") { model.panel = .settings }
-            Button("Close Session", systemImage: "xmark", role: .destructive) {
-                model.close(current.id)
-            }
+            SessionLifecycleActions(model: model, tab: current)
         } label: {
             Label("Session Actions", systemImage: "ellipsis")
                 .frame(width: 42, height: 44).contentShape(Rectangle())
@@ -231,7 +234,7 @@ struct TerminalDetail: View {
                             } label: {
                                 Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
                                     .frame(width: 30, height: 30).contentShape(Rectangle())
-                            }.accessibilityLabel("Close \(tab.title)")
+                            }.accessibilityLabel(tab.session.descriptor.kind == .thyra ? "Detach \(tab.title)" : "Close \(tab.title)")
                         }
                         .font(.subheadline.weight(model.selected == tab.id ? .semibold : .regular))
                         .background(
@@ -263,6 +266,53 @@ extension OpenTerminal {
     }
 }
 
+struct SessionLifecycleActions: View {
+    let model: AppEnvironment
+    let tab: OpenTerminal
+
+    var body: some View {
+        if tab.session.descriptor.kind == .thyra {
+            let server = model.serverName(for: tab)
+            let isSplit = (tab.stage?.members.count ?? 1) > 1
+            Section {
+                Button {
+                    model.close(tab.id)
+                } label: {
+                    Label {
+                        Text("Detach View")
+                        Text("Keep running on \(server)")
+                    } icon: {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                    }
+                }
+                Button(role: .destructive) {
+                    model.requestTerminate(tab)
+                } label: {
+                    Label {
+                        Text(isSplit ? "Terminate Active Pane" : "Terminate Session")
+                        Text("End process on \(server)")
+                    } icon: {
+                        Image(systemName: "xmark.octagon")
+                    }
+                }
+            }
+        } else {
+            Section {
+                Button(role: .destructive) {
+                    model.close(tab.id)
+                } label: {
+                    Label {
+                        Text("Terminate Session")
+                        Text(tab.session.descriptor.kind == .ssh ? "Disconnect SSH session" : "End local shell")
+                    } icon: {
+                        Image(systemName: "xmark.octagon")
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct SessionActions: View {
     let model: AppEnvironment
     let tab: OpenTerminal
@@ -273,7 +323,7 @@ struct SessionActions: View {
         if UIApplication.shared.supportsMultipleScenes {
             Button("Move to New Window", systemImage: "macwindow.badge.plus") { openWindow(value: tab.id) }
         }
-        Button("Close Session", systemImage: "xmark", role: .destructive) { model.close(tab.id) }
+        SessionLifecycleActions(model: model, tab: tab)
     }
 }
 
@@ -377,18 +427,26 @@ private struct TerminalPage: View {
             if !tab.ended { LinkQualityPill(tab: tab) }
             if (tab.pane != nil || tab.stage != nil) && !tab.ended {
                 if tab.stage == nil { VoiceIndicator(tab: tab).id(tab.session.id) }
-                if tab.pane != nil && (tab.stage?.follows ?? !tab.controlsPane) && !tab.awaitingControl && !tab.ended
-                    && tab.status == nil && tab.voiceTarget.recorder.phase == .idle {
+                let target = tab.voiceTarget
+                if target.pane != nil && (tab.stage?.follows ?? !target.controlsPane) && !target.awaitingControl && !target.ended
+                    && target.status == nil && target.recorder.phase == .idle {
                     HStack(spacing: 10) {
-                        Text("Viewing")
-                            .font(.caption).fixedSize(horizontal: false, vertical: true)
-                        Button("Take control") { tab.chooseMode(.control) }
-                            .font(.subheadline.weight(.semibold))
-                            .accessibilityIdentifier("pane.takeControl")
+                        if target.takingControl || tab.takingControl {
+                            ProgressView().controlSize(.small)
+                            Text("Taking control")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text(target.pinnedElsewhere || tab.pinnedElsewhere ? "Pinned elsewhere" : "Viewing")
+                                .font(.caption).fixedSize(horizontal: false, vertical: true)
+                            Button("Take control") { target.chooseMode(.control) }
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityIdentifier("pane.takeControl")
+                        }
                     }
                     .padding(.horizontal, 14).frame(minHeight: 44)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.horizontal, 8)
+                    .padding(.top, tab.stage != nil ? 32 : 0)
                 }
             }
         }
@@ -542,6 +600,11 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                     if model.fake { tile.remotePaneSize = stage.projection?.requests[id] }
                     #endif
                     tile.activate = { [weak stage] in stage?.activate(id) }
+                    tile.onTerminalTap = { [weak member] in member?.focusPane() }
+                    tile.onFocusChange = { [weak member, id = member.session.id] focused in
+                        member?.gridFocusChanged(focused)
+                        Logger.log(focused ? "responder.become" : "responder.resign", session: id)
+                    }
                     tile.onEvent = { [weak member] event in member?.receive(event) }
                     tile.onFontSizeChange = surface.onFontSizeChange
                     tile.onOpenURL = { [weak member, weak model] url in
@@ -570,6 +633,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             target?.gridFocusChanged(focused)
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
         }
+        target.gridFocusChanged(controller.hasKeyboardFocus)
         controller.onScreenSummaryChange = { [weak target, weak controller] summary in
             guard let target, let controller, controller.session === target.session else { return }
             target.gridFocusChanged(controller.hasKeyboardFocus)

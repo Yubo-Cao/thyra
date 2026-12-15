@@ -286,4 +286,95 @@ extension PaneDisplayTests {
         let resize = granted ? ["82x37"] : []
         #expect(trace == ["take", "detach", "join"] + resize + ["release", "detach", "view", "detach"])
     }
+
+    @Test func explicitTakeOverridesInFlightJoinAndReportsPinnedPeer() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(2), monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
+        let grid = TerminalSize(columns: 120, rows: 40)
+        final class Box: @unchecked Sendable {
+            var pinnedEvents: [Bool] = []
+            var controlEvents: [Bool] = []
+        }
+        let box = Box()
+        await session.setPinnedHandler { box.pinnedEvents.append($0) }
+        await session.setControlHandler { box.controlEvents.append($0) }
+
+        let (joinSent, joinReady) = AsyncStream.makeStream(of: Void.self)
+        async let exercise: Void = {
+            await session.preparePresentation(active: true, mode: .control)
+            try await session.start(size: grid)
+            // Park and return via automatic join, then trigger an explicit Take control
+            // while that join is still in flight on the wire.
+            await session.setActive(false)
+            async let rejoin: Void = session.setActive(true)
+            for await _ in joinSent { break }
+            await session.focus(explicit: true)
+            await rejoin
+            await session.close()
+        }()
+
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
+                                                participant_id: "ipad", capabilities: .init()))
+        let desktopPin = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "desktop", pinned: true, since_unix_ms: 1)
+        let ipadOwner = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "ipad", pinned: false, since_unix_ms: 2)
+        var attaches = 0
+        var sawExplicitTake = false
+        var detaches = 0
+        while detaches < 2 {
+            let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+            switch ThyraRPC.Method(rawValue: rpc.method) {
+            case .paneList:
+                try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [
+                    .init(pane_id: "p", terminal_id: "t", workspace_id: "w", tab_id: "a",
+                          focused: true, agent_status: "idle", revision: 1)
+                ]))
+            case .terminalAttach:
+                attaches += 1
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
+                if attaches == 1 {
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: false))
+                    try await peer.send(ThyraRPC.HerdrEventMsg(
+                        connection_id: "local", event: "collaboration.display",
+                        data: try convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [desktopPin]))
+                    ))
+                } else {
+                    #expect(params.display == .join)
+                    joinReady.yield()
+                    joinReady.finish()
+                    try await Task.sleep(for: .milliseconds(40))
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: false))
+                }
+            case .collaborationUpdate:
+                try await peer.reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                    participants: [], pane_claims: [], display_owners: [desktopPin], lease_ttl_ms: 45000)))
+            case .terminalDisplay:
+                let params = try convert(rpc.params, to: ThyraRPC.TerminalDisplayParams.self)
+                if params.action == .take && params.automatic == nil {
+                    sawExplicitTake = true
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: [ipadOwner]))
+                } else {
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: []))
+                }
+            case .terminalFocus:
+                try await peer.reply(rpc, result: ThyraRPC.TerminalFocusResult(ok: true))
+            case .terminalResize:
+                try await peer.reply(rpc, result: ThyraRPC.TerminalResizeResult(ok: true))
+            case .terminalDetach:
+                detaches += 1
+                try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+            default: throw ThyraClient.Failure.unexpectedResponse
+            }
+        }
+        try await exercise
+        #expect(sawExplicitTake)
+        #expect(box.pinnedEvents.contains(true))
+        #expect(box.pinnedEvents.last == false)
+        #expect(box.controlEvents.contains(true))
+    }
 }
