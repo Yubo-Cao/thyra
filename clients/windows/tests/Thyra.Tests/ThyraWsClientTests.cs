@@ -19,8 +19,10 @@ public sealed class ThyraWsClientTests
          "capabilities":{"connection_runtime_generation":true,"terminal_frame_ack_notify":true}}
         """;
 
-    [Fact]
-    public async Task NegotiatesSequencedAnsiFromHello()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NegotiatesSequencedAnsiFromHello(bool advanced)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = timeout.Token;
@@ -31,12 +33,17 @@ public sealed class ThyraWsClientTests
         var connecting = client.ConnectAsync(origin, "thyra_session=example", ct);
         using var peer = await listener.AcceptTcpClientAsync(ct);
         using var server = await UpgradeAsync(peer, origin, "thyra_session=example", ct);
-        await SendAsync(server, Hello.Replace("\"capabilities\":{", "\"capabilities\":{\"terminal_stream_ansi\":true,"), ct);
+        var optional = advanced ? "\"terminal_stream_delta_v2\":true,\"terminal_stream_adaptive\":true," : "";
+        await SendAsync(server, Hello.Replace("\"capabilities\":{", "\"capabilities\":{\"terminal_stream_ansi\":true," + optional), ct);
         await connecting;
         await ReplyInitialPingAsync(server, client, ct);
         var attach = client.AttachTerminalAsync("local", 7, "t", "p", 80, 24, cancellationToken: ct);
         var request = await ReadAsync(server, ct);
-        Assert.Equal("ansi", request.GetProperty("params").GetProperty("encoding").GetString());
+        var parameters = request.GetProperty("params");
+        Assert.Equal("ansi", parameters.GetProperty("encoding").GetString());
+        Assert.Equal(advanced, parameters.TryGetProperty("delta_v2", out var delta) && delta.GetBoolean());
+        Assert.Equal(advanced, parameters.TryGetProperty("adaptive", out var adaptive) && adaptive.GetBoolean());
+        Assert.False(parameters.TryGetProperty("binary", out _));
         await ReplyAsync(server, request, """{"ok":true}""", ct, scoped: true);
         await attach;
     }

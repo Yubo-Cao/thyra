@@ -28,6 +28,11 @@ const latency = createStore(() => ({ high: false }));
 let users = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 
+// Terminal render callbacks share the editor's sampled verdict.
+export function highLatencyNow() {
+  return latency.getState().high;
+}
+
 /** Auto mode's latency verdict, updated once a second. */
 export function useHighLatency(): boolean {
   useEffect(() => {

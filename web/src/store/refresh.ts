@@ -89,7 +89,10 @@ export function stabilizeRefreshPatch(
 
 // --- Refresh ---
 
-export async function refreshNow(lease = captureConnectionLease()) {
+export async function refreshNow(
+  lease = captureConnectionLease(),
+  retryingLayout = false,
+) {
   if (
     state.connectionPaused ||
     state.status !== "connected" ||
@@ -103,6 +106,7 @@ export async function refreshNow(lease = captureConnectionLease()) {
     return;
   }
   refreshingConnectionKeys.add(refreshKey);
+  let retryLayout = false;
   lastRefreshStartedAt = Date.now();
   const navigationAtEntry = state.browserNavigation;
   const endpointAvailabilityAtEntry = state.endpointAvailability;
@@ -181,6 +185,17 @@ export async function refreshNow(lease = captureConnectionLease()) {
         rememberTabLayout(lease.connectionId, lease.generation, layout);
         next.layout = projectBrowserLayout(layout, next.selectedPaneId ?? null);
       } catch (error) {
+        // A close can land between pane.list and pane.layout. Discard this
+        // snapshot and re-read once instead of publishing a dead selection.
+        if (
+          error instanceof Error &&
+          /^pane_not_found\b/.test(error.message) &&
+          !retryingLayout
+        ) {
+          queuedConnectionKeys.add(refreshKey);
+          retryLayout = true;
+          return;
+        }
         next.layout = null;
         next.error = error instanceof Error ? error.message : String(error);
       }
@@ -208,11 +223,13 @@ export async function refreshNow(lease = captureConnectionLease()) {
     }
     notifyCompletedTasks(lease, completedPanes, workspaces, tabs);
   } catch (error) {
-    setForConnection(lease, { error: (error as Error).message });
+    if (navigationAtEntry === state.browserNavigation)
+      setForConnection(lease, { error: (error as Error).message });
+    else queuedConnectionKeys.add(refreshKey);
   } finally {
     refreshingConnectionKeys.delete(refreshKey);
     if (queuedConnectionKeys.delete(refreshKey) && leaseIsCurrent(lease)) {
-      void refreshNow(lease);
+      void refreshNow(lease, retryLayout);
     }
   }
 }

@@ -14,7 +14,7 @@ import {
   type ConnectionStatus,
   RETIRED_SOCKET_MAX_MS,
 } from "./api";
-import { rtcOptedOut, rtcRetryDelay } from "./rtcPath";
+import { preferRtc, rtcOptedOut, rtcRetryDelay } from "./rtcPath";
 import { RtcBridgeSocket } from "./rtcTransport";
 
 const originalWebSocket = globalThis.WebSocket;
@@ -267,6 +267,14 @@ describe("rtc path policy", () => {
     expect(rtcOptedOut("?rtc=1", "off")).toBe(false);
   });
 
+  test("keeps a better WebSocket and rejects a one-way RTC path", () => {
+    expect(preferRtc(null, [])).toBe(false);
+    expect(preferRtc(90, [])).toBe(true);
+    expect(preferRtc(245, [180, 190, 2000])).toBe(false);
+    expect(preferRtc(80, [180, 190, 2000])).toBe(true);
+    expect(preferRtc(55, [30])).toBe(true);
+  });
+
   test("retries after 30 seconds, 2 minutes, then every 10 minutes", () => {
     expect([0, 1, 2, 3, 4, 9].map(rtcRetryDelay)).toEqual([
       0, 30_000, 120_000, 600_000, 600_000, 600_000,
@@ -304,6 +312,38 @@ describe("rtc bridge socket", () => {
       channel.onmessage?.({ data: chunk.slice().buffer });
     return { socket, channel, pc, sent, deliver };
   }
+
+  test("an open channel with no ping reply times out", async () => {
+    jest.useFakeTimers();
+    try {
+      globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+      const { socket, deliver } = fakePeer();
+      const ping = socket.probe();
+      encodeRtcMessage('{"hello":true}').forEach(deliver);
+      jest.advanceTimersByTime(5000);
+      expect(await ping).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a round-trip probe consumes only its reply and keeps hello for adoption", async () => {
+    globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
+    const { socket, deliver, channel } = fakePeer();
+    const ping = socket.probe();
+    encodeRtcMessage('{"hello":true}').forEach(deliver);
+    encodeRtcMessage('{"id":"rtc-probe","result":{"ok":true}}').forEach(
+      deliver,
+    );
+    expect(await ping).toBeGreaterThanOrEqual(0);
+    const got: unknown[] = [];
+    socket.onmessage = (event) => got.push(event.data);
+    expect(got).toEqual(['{"hello":true}']);
+    socket.onmessage = null;
+    const failed = socket.probe();
+    channel.onclose?.();
+    expect(await failed).toBeNull();
+  });
 
   test("a queued RTC hello cannot put fresh attach requests on the retiring socket", async () => {
     const { bridge, ws } = connectedBridge();

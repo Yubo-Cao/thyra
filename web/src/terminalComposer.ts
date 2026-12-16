@@ -297,11 +297,19 @@ export function writeTerminalComposerSelection(
 }
 
 export function writeTerminalComposerDraft(key: string, text: string): void {
+  if (!terminalComposerDraftKeyIsActive(key)) return;
   if (!text) {
-    clearTerminalComposerDraft(key);
+    // Backspacing to empty edits the text only. An upload has no token to
+    // delete yet; its completion still belongs at the latest caret.
+    const images = readComposerImages(key);
+    if (images.length)
+      setComposerImages(
+        key,
+        images.filter((image) => image.path === null),
+      );
+    clearDraftText(key);
     return;
   }
-  if (!terminalComposerDraftKeyIsActive(key)) return;
   if (drafts.get(key) === text) return;
   drafts.set(key, text);
   notifyTerminalComposerDraft(key, text);
@@ -309,6 +317,10 @@ export function writeTerminalComposerDraft(key: string, text: string): void {
 
 export function clearTerminalComposerDraft(key: string): void {
   setComposerImages(key, []);
+  clearDraftText(key);
+}
+
+function clearDraftText(key: string) {
   selections.delete(key);
   if (!drafts.delete(key)) return;
   notifyTerminalComposerDraft(key, "");

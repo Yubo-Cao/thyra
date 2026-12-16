@@ -31,6 +31,7 @@ export class RtcBridgeSocket {
     | null = null;
   private readonly queued: Array<string | ArrayBuffer> = [];
   private readonly decoder = new RtcFrameDecoder();
+  private finishProbe?: (ok: boolean) => void;
   private closeEvent: CloseEventLike | null = null;
 
   constructor(
@@ -45,6 +46,28 @@ export class RtcBridgeSocket {
       if (pc.connectionState === "failed" || pc.connectionState === "closed")
         this.finish(1006, `rtc ${pc.connectionState}`);
     };
+  }
+
+  // Check both directions before retiring a working socket. Keep hello and
+  // any pushes in the normal queue for the bridge to consume on adoption.
+  async probe(): Promise<number | null> {
+    if (this.finishProbe || this.messageHandler) return null;
+    const started = performance.now();
+    const pending = new Promise<boolean>((resolve) => {
+      this.finishProbe = resolve;
+    });
+    const timer = setTimeout(() => this.finishProbe?.(false), 5000);
+    try {
+      this.send(
+        JSON.stringify({ id: "rtc-probe", method: "bridge.ping", params: {} }),
+      );
+      return (await pending) ? performance.now() - started : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      this.finishProbe = undefined;
+    }
   }
 
   get bufferedAmount(): number {
@@ -105,6 +128,21 @@ export class RtcBridgeSocket {
       typeof decoded.data === "string"
         ? decoded.data
         : new Uint8Array(decoded.data).buffer;
+    if (
+      this.finishProbe &&
+      typeof payload === "string" &&
+      payload.includes("rtc-probe")
+    ) {
+      try {
+        const reply = JSON.parse(payload);
+        if (reply.id === "rtc-probe") {
+          this.finishProbe(reply.result?.ok === true);
+          return;
+        }
+      } catch {
+        // Leave other messages to the normal bridge decoder.
+      }
+    }
     if (this.messageHandler) this.messageHandler({ data: payload });
     else this.queued.push(payload);
   }
@@ -112,6 +150,7 @@ export class RtcBridgeSocket {
   /** Close once, then report it like a WebSocket close event. */
   private finish(code: number, reason: string) {
     if (this.closeEvent) return;
+    this.finishProbe?.(false);
     this.closeEvent = { code, reason, wasClean: code !== 1006 };
     this.readyState = WebSocket.CLOSED;
     // Give a close frame a moment to leave before the association goes.

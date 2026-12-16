@@ -181,6 +181,9 @@ export function compressAdaptivePayload(
   history?: Uint8Array,
   encodings?: ReadonlySet<WireEncoding>,
 ): { mode: Compression; outerCodec: OuterCodec; payload: Uint8Array } {
+  // A match costs at least two bytes, and even empty deflate costs two.
+  // Most individual inline keystrokes never need the history index or zlib.
+  if (raw.length <= 2) return { mode: 0, outerCodec: "none", payload: raw };
   const dict = thyraDictLzEncode(raw, history);
   const choices: Array<{
     mode: Compression;

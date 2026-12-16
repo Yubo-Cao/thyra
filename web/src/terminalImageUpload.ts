@@ -1,4 +1,3 @@
-import { AGENT_PROMPT_IMAGE_MAX_BYTES } from "../../shared/agentSession";
 import type { ConnectionClient } from "./api";
 import { connectionHttpPath } from "./connectionHttp";
 import { t } from "./i18n";
@@ -79,8 +78,10 @@ export async function uploadPaneImage(
 ) {
   if (!client.isCurrent())
     throw new Error(t("connection changed during upload"));
-  if (file.size > AGENT_PROMPT_IMAGE_MAX_BYTES)
-    return uploadTerminalImage(client, file);
+  // Keep large base64 messages off the ordered keystroke/ack channel.
+  // Use the same generation-scoped raw HTTP path as the composer.
+  if (file.size > 16 * 1024)
+    return quotedPanePath(await uploadTerminalImage(client, file));
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
   for (let start = 0; start < bytes.length; start += 8192)
@@ -90,13 +91,19 @@ export async function uploadPaneImage(
     pane_id: paneId,
     image_base64,
   })) as { path: string };
+  if (!client.isCurrent())
+    throw new Error(t("connection changed during upload"));
+  return quotedPanePath(result.path);
+}
+
+function quotedPanePath(path: string) {
   if (
-    !client.isCurrent() ||
-    !result.path.startsWith("/") ||
-    /[\r\n\0]/.test(result.path)
+    typeof path !== "string" ||
+    !path.startsWith("/") ||
+    /[\r\n\0]/.test(path)
   )
     throw new Error(t("image upload response did not include a path"));
-  return /^[\w./-]+$/.test(result.path)
-    ? result.path
-    : "'" + result.path.replace(/'/g, "'\\''") + "'";
+  return /^[\w./-]+$/.test(path)
+    ? path
+    : "'" + path.replace(/'/g, "'\\''") + "'";
 }

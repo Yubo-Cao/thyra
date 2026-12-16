@@ -1,3 +1,5 @@
+import { installTerminalEcho } from "../../terminalEcho";
+import { highLatencyNow } from "../../latencyAuto";
 import { attachTerminalGraphics } from "../../terminalGraphics";
 import { TerminalGraphicsStore } from "../../../../shared/terminalGraphics";
 import {
@@ -1245,6 +1247,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
           smoothScroll.presented(frame);
         },
         reset: () => {
+          session.echo.reset();
           history.reset();
           graphics.update();
           smoothScroll.reset();
@@ -1339,6 +1342,17 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     // A clipboard write reserved inside a gesture for a later OSC 52 copy.
     reservedClipboard: null as PendingClipboardWrite | null,
     replayingWheel: false,
+    echo: installTerminalEcho(
+      term,
+      (): boolean =>
+        highLatencyNow() &&
+        session.acceptsInput() &&
+        !history.active &&
+        !presentation.mouseReporting &&
+        !!attachedTerminal.current &&
+        attachedTerminal.current === desiredTerminal.current,
+      abort.signal,
+    ),
     invalidateLinks,
     retireTouchLink,
     acceptsEndpointInput,
@@ -1579,7 +1593,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       store.remapTerminal(client, closed.terminal_id, replacement);
       if (!replacement) {
         ui.setTerminalLoading(false);
-        ui.setTerminalAttachError(t("This terminal is no longer in Herdr."));
+        ui.setTerminalAttachError("");
       }
       return;
     }

@@ -2,6 +2,7 @@ import type {
   Rect,
   TerminalLinkResolveResult,
 } from "../../../shared/protocol/generated";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PaneGraphicsCache } from "./endpoint-graphics";
 import {
@@ -149,7 +150,9 @@ export class EndpointTerminalSession extends EventEmitter {
     frame: FrameData;
     parts: ReturnType<typeof frameToAnsiParts>;
   };
-  private readonly linkSessionId = crypto.randomUUID();
+  // Every content change carries this opaque identifier, even a one-byte
+  // echo. Keep 128 random bits in 22 URL-safe characters.
+  private readonly linkSessionId = randomBytes(16).toString("base64url");
   // The newest displayed link frame, reused while its content is unchanged.
   private linkFrame: (LinkFrame & { content: string }) | null = null;
   // Newest last; lookups resolve against the frame the viewer names.

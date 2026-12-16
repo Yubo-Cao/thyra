@@ -256,6 +256,8 @@ public sealed partial class MainWindow : Window
     private bool _resizeQueued;
     private bool _switching;
     private bool _promptSending;
+    private readonly Dictionary<TerminalTarget, int> _promptUploads = new();
+
     private bool _selectionDismissed;
     private ContentDialog? _activeDialog;
     private bool _updatingQuickAddress;
@@ -910,9 +912,10 @@ public sealed partial class MainWindow : Window
                 return;
 
             bool replacing = closed.Reason == "terminal_replaced" && closed.ReplacementTerminalId is { Length: > 0 };
+            bool keepFrame = replacing || closed.Reason == "terminal_gone";
             if (target.PaneId == _paneId)
-                _showPreviousFrame = replacing && (state.Ready || _showPreviousFrame);
-            ReleaseAttachment(state, preserveFrame: replacing);
+                _showPreviousFrame = keepFrame && (state.Ready || _showPreviousFrame);
+            ReleaseAttachment(state, preserveFrame: keepFrame);
             if (replacing && closed.ReplacementTerminalId is { } replacement)
             {
                 var paneId = closed.PaneId ?? target.PaneId;
@@ -1332,14 +1335,22 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception exception)
         {
-            RemoveWarmTerminal(target);
-            if (ReferenceEquals(AttachmentFor(target), state) && !_closed)
+            // A close or handoff may have already retired this attachment
+            // while its RPC was still in flight. The successor owns the UI.
+            if (_closed || !IsCurrent(target.Scope) || !ReferenceEquals(AttachmentFor(target), state))
+                return;
+            if (exception is BridgeRpcException && exception.Message == $"terminal {target.TerminalId} is no longer in Herdr")
             {
-                ReleaseAttachment(state, preserveFrame: false);
-                if (target.PaneId == _paneId)
-                    _connectionError = exception.Message;
-                UpdateStatus();
+                // The bridge sends terminal_closed first. Let that event
+                // apply any replacement id before refreshing the selection.
+                ScheduleRefresh();
+                return;
             }
+            RemoveWarmTerminal(target);
+            ReleaseAttachment(state, preserveFrame: false);
+            if (target.PaneId == _paneId)
+                _connectionError = exception.Message;
+            UpdateStatus();
             throw;
         }
 
@@ -1822,16 +1833,32 @@ public sealed partial class MainWindow : Window
             return;
         bool wasActive = paneId == _paneId;
         var next = wasActive ? NearestVisiblePane(paneId) ?? _openPanes.LastOrDefault(id => id != paneId) : _paneId;
-        if (AttachmentForPane(paneId) is { } state)
-            await DetachPaneAsync(state);
-        ReleaseWarmTerminals(warm => warm.Scope == scope && warm.PaneId == paneId);
+        // Keep the current attachment until close succeeds. A refused close
+        // must leave a usable pane, and detaching first costs a full RTT.
         await _client.ClosePaneAsync(scope.Id, scope.Generation, paneId);
         if (!IsCurrent(scope))
             return;
+        if (AttachmentForPane(paneId) is { } state)
+            _ = DetachPaneAsync(state, preserveFrame: true);
+        ReleaseWarmTerminals(warm => warm.Scope == scope && warm.PaneId == paneId);
+        var remaining = _panes.Where(pane => pane.PaneId != paneId).ToArray();
+        var successor = remaining.FirstOrDefault(pane => pane.PaneId == next) ?? remaining.FirstOrDefault();
         _openPanes.Remove(paneId);
-        _paneId = next;
+        foreach (var tabId in _layouts.Where(pair => ContainsPane(pair.Value, paneId)).Select(pair => pair.Key).ToArray())
+            _layouts.Remove(tabId);
+        if (wasActive)
+        {
+            _paneId = successor?.PaneId;
+            _connectionError = null;
+            _showPreviousFrame = successor is not null;
+        }
         _app.QueueSave();
-        await RefreshTopologyAsync(focus: wasActive);
+        UpdateTopology(_workspaces, remaining);
+        ScheduleRefresh();
+        if (wasActive && successor is not null)
+            await SelectPaneAsync(scope, successor, focus: true);
+        else if (remaining.Length == 0)
+            ClearPaneHost();
     });
 
     private Task FocusDirectionAsync(string direction) => RunAsync(async () =>
@@ -3242,7 +3269,7 @@ public sealed partial class MainWindow : Window
             PaneHost.SetEnabled(hostEnabled);
         }
         SetEnabled(PromptText, ready && !_settingsOpen);
-        SetEnabled(PromptSend, ready && !_promptSending && !_settingsOpen);
+        SetEnabled(PromptSend, ready && !PromptBusy && !_settingsOpen);
         SetEnabled(NewWorkspace, !_switching && state == BridgeConnectionState.Connected && _scope is not null);
 
         bool connected = !_switching && state == BridgeConnectionState.Connected;
@@ -3741,9 +3768,11 @@ public sealed partial class MainWindow : Window
         return bytes;
     }
 
+    private bool PromptBusy => _promptSending || (InteractiveTarget() is { } target && _promptUploads.ContainsKey(target));
+
     private async Task SendPromptAsync()
     {
-        if (_promptSending || InteractiveTarget() is not { } target)
+        if (PromptBusy || InteractiveTarget() is not { } target)
             return;
         var text = PromptText.Text;
         if (string.IsNullOrWhiteSpace(text))
@@ -3827,7 +3856,22 @@ public sealed partial class MainWindow : Window
 
     private async Task PastePromptImageAsync(TerminalTarget target)
     {
-        var path = await ReadClipboardForTargetAsync(target, imagesOnly: true);
+        // Keep the text editable throughout the upload. Enter must not send
+        // a partial prompt or clear the draft before its paths arrive.
+        _promptUploads[target] = _promptUploads.GetValueOrDefault(target) + 1;
+        UpdateStatus();
+        string? path;
+        try
+        {
+            path = await ReadClipboardForTargetAsync(target, imagesOnly: true);
+        }
+        finally
+        {
+            if (--_promptUploads[target] == 0)
+                _promptUploads.Remove(target);
+            if (!_closed)
+                UpdateStatus();
+        }
         if (string.IsNullOrEmpty(path) || _closed || ActiveAttachment()?.Target != target)
             return;
 

@@ -906,6 +906,35 @@ describe("stabilizeRefreshPatch", () => {
     ).toBeNull();
   });
 
+  test("a closed split selects the survivor without waiting for layout", () => {
+    const snapshot = partitionState();
+    snapshot.panes.push({
+      ...snapshot.panes[0],
+      pane_id: "other",
+      terminal_id: "live",
+      focused: false,
+    });
+    const client = {
+      connectionId: "alpha",
+      generation: 10,
+      isCurrent: () => true,
+    } as ConnectionClient;
+    try {
+      __storeTesting.replaceState(snapshot);
+      store.remapTerminal(client, "same-terminal", null);
+      const next = store.get();
+      expect(next.selectedPaneId).toBe("other");
+      expect(next.layout?.panes.map((p) => p.pane_id)).toEqual(["other"]);
+      expect(next.error).toBeNull();
+      store.remapTerminal(client, "live", null);
+      expect(store.get().selectedPaneId).toBeNull();
+      expect(store.get().layout).toBeNull();
+      expect(store.get().error).toBeNull();
+    } finally {
+      __storeTesting.replaceState(partitionState());
+    }
+  });
+
   test("a replaced terminal follows its pane before the refresh lands", async () => {
     const snapshot = partitionState();
     const client = {
@@ -918,10 +947,57 @@ describe("stabilizeRefreshPatch", () => {
       store.remapTerminal(client, "other-terminal", "ignored");
       expect(store.get().panes).toBe(snapshot.panes);
       store.remapTerminal(client, "same-terminal", "term_new");
+      store.remapTerminal(client, "same-terminal", null);
       expect(store.get().panes.map((p) => [p.pane_id, p.terminal_id])).toEqual([
         ["same-pane", "term_new"],
       ]);
     } finally {
+      __storeTesting.replaceState(partitionState());
+    }
+  });
+
+  test("retries a pane closed between list and layout without flashing an error", async () => {
+    const originalConnection = bridge.connection;
+    const snapshot = partitionState();
+    const updated = Promise.withResolvers<void>();
+    const errors: string[] = [];
+    let layouts = 0;
+    bridge.connection = (() => ({
+      connectionId: "alpha",
+      generation: 10,
+      isCurrent: () => true,
+      call: (async (method: string) => {
+        if (method === "workspace.list")
+          return { workspaces: snapshot.workspaces };
+        if (method === "tab.list") return { tabs: snapshot.tabs };
+        if (method === "pane.list")
+          return {
+            panes: layouts
+              ? [{ ...snapshot.panes[0], pane_id: "next", terminal_id: "live" }]
+              : snapshot.panes,
+          };
+        if (method === "pane.layout") {
+          if (++layouts === 1) throw new Error("pane_not_found: same-pane");
+          return { layout: null };
+        }
+        return {};
+      }) as ConnectionClient["call"],
+    })) as typeof bridge.connection;
+    __storeTesting.replaceState(snapshot);
+    const unsubscribe = store.subscribe(() => {
+      const { error, selectedPaneId } = store.get();
+      if (error) errors.push(error);
+      if (error || selectedPaneId === "next") updated.resolve();
+    });
+    try {
+      await store.refresh();
+      await updated.promise;
+      expect(errors).toEqual([]);
+      expect(layouts).toBe(2);
+      expect(store.get().selectedPaneId).toBe("next");
+    } finally {
+      unsubscribe();
+      bridge.connection = originalConnection;
       __storeTesting.replaceState(partitionState());
     }
   });

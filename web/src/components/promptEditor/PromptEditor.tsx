@@ -382,7 +382,9 @@ export function PromptEditor({
   };
   const onKey = (event: KeyboardEvent, empty: boolean) => {
     const action = promptEditorKeyAction(event, {
-      empty,
+      // Pending images count as content even if Backspace just removed the
+      // last letter. Never forward Enter to the pane during the upload.
+      empty: empty && uploadCount === 0,
       applicationCursor: term.modes.applicationCursorKeysMode,
       bindings: getShortcutSnapshot().preset.bindings,
       enterSends,

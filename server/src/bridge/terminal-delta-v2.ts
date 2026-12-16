@@ -466,6 +466,66 @@ function paint(
   return chunks;
 }
 
+/**
+ * Every completed delta leaves normal rendition, no link, autowrap on and
+ * the cursor at the advertised cell. For a plain edit at that cursor, the
+ * literal bytes already produce the entire next grid, cursor included.
+ * Never infer an edit from input: check the two authoritative screens.
+ */
+export function inlineEdit(
+  previous: VirtualGrid,
+  target: VirtualGrid,
+): string | null {
+  const from = previous.cursor,
+    to = target.cursor;
+  if (
+    !from?.visible ||
+    !to?.visible ||
+    from.shape !== to.shape ||
+    from.y !== to.y ||
+    from.x === to.x ||
+    from.x >= target.width ||
+    to.x >= target.width ||
+    from.y >= target.rows.length ||
+    previous.width !== target.width ||
+    previous.rows.length !== target.rows.length
+  )
+    return null;
+  const start = Math.min(from.x, to.x);
+  const end = Math.max(from.x, to.x);
+  const old = previous.rows[from.y],
+    next = target.rows[from.y];
+  if (
+    end - start > 32 ||
+    (to.x < from.x && end - start !== 1) ||
+    old.end > from.x ||
+    next.end > to.x ||
+    old.widths?.[start] === 0 ||
+    next.widths?.[start] === 0
+  )
+    return null;
+  for (let y = 0; y < target.rows.length; y++)
+    if (y !== from.y && !sameRow(previous.rows[y], target.rows[y])) return null;
+  for (let x = 0; x < start; x++) if (!sameCell(old, next, x)) return null;
+  let text = "";
+  for (let x = start; x < end; x++) {
+    const cell = (to.x > from.x ? next : old).cells[x];
+    if (
+      cell.fg ||
+      cell.bg ||
+      cell.modifier ||
+      cell.skip ||
+      cell.hyperlink !== null ||
+      cell.symbol.length !== 1 ||
+      cell.symbol < " " ||
+      cell.symbol > "~"
+    )
+      return null;
+    text += cell.symbol;
+  }
+  return to.x > from.x ? text : "\b \b";
+}
+
 /** Plan against what was actually sent, never against an unsent backfill.
  * A live update during a progressive repaint must not clear the screen again. */
 export function planDelta(
@@ -475,7 +535,7 @@ export function planDelta(
   continuing = false,
 ): DeltaPlan {
   const height = target.rows.length;
-  const blank = rowSnapshot(new Array(target.width).fill(BLANK), []);
+  const blankRow = () => rowSnapshot(new Array(target.width).fill(BLANK), []);
   if (
     previous &&
     previous.width === target.width &&
@@ -488,9 +548,18 @@ export function planDelta(
         target,
         chunks: paint(previous, target, NO_WRAP, chunkBytes),
       };
+    const edit = inlineEdit(previous, target);
+    if (edit && (!chunkBytes || edit.length <= chunkBytes))
+      return {
+        full: false,
+        initial: previous,
+        target,
+        chunks: [{ text: edit, painted: [target.cursor!.y] }],
+      };
     let initial = previous;
     let chunks = paint(previous, target, NO_WRAP);
     if ((chunks[0]?.painted.length ?? 0) > 1) {
+      const blank = blankRow();
       const bands = scrollBands(previous.rows, target.rows, blank);
       if (bands.length) {
         const rows = previous.rows.slice();
@@ -520,8 +589,13 @@ export function planDelta(
       Buffer.byteLength(chunks[0].text) <= chunkBytes
     )
       return { full: false, initial, target, chunks };
-    // Splitting one oversized row does not justify clearing unrelated rows.
-    if (initial === previous && chunks[0].painted.length === 1)
+    // A burst can exceed one chunk while most of the viewport is intact.
+    // Keep its dictionary and untouched rows. Continuing an interrupted
+    // update already uses the exact partially painted grid above.
+    if (
+      initial === previous &&
+      (chunks[0].painted.length === 1 || chunks[0].painted.length * 2 <= height)
+    )
       return {
         full: false,
         initial,
@@ -531,7 +605,7 @@ export function planDelta(
   }
   const initial = {
     width: target.width,
-    rows: new Array(height).fill(blank),
+    rows: new Array(height).fill(blankRow()),
     cursor: null,
   };
   const chunks = paint(initial, target, TERMINAL_FRAME_HEAD, chunkBytes);

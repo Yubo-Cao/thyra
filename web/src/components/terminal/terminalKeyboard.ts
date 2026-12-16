@@ -79,6 +79,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   let pastePaneIdBeforeInput: string | null = null;
 
   const data = term.onData((data) => {
+    session.echo.reset();
     if (!isMouseWheelReport(data)) session.invalidateLinks();
     if (session.replayingWheel && session.acceptsEndpointInput()) {
       queueTerminalInput(
@@ -119,7 +120,9 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       term.clearSelection();
       presentation.cancelSelection();
     }
-    queueTerminalInput(client, [applyKeyModifiers(key)], terminalId);
+    const modified = applyKeyModifiers(key);
+    queueTerminalInput(client, [modified], terminalId);
+    session.echo.key(modified);
   };
   const pasteText = async (
     text: string,
@@ -133,6 +136,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       destinationPaneId !== (refs.paneId.current ?? null)
     )
       return;
+    session.echo.reset();
     if (destinationPaneId) {
       const request = terminalPasteRequest(destinationPaneId, text);
       const send = () => client.call(request.method, request.params);

@@ -45,6 +45,18 @@ test("pane uploads send bytes to the chosen pane and quote the returned path", a
   );
 });
 
+test("ordinary screenshots leave the ordered terminal channel free", async () => {
+  const file = new File([new Uint8Array(64 * 1024)], "shot.png", {
+    type: "image/png",
+  });
+  globalThis.fetch = (async (url: URL, init: RequestInit) => {
+    expect(url.searchParams.get("connection_generation")).toBe("3");
+    expect(init.body).toBe(file);
+    return Response.json({ path: "/tmp/a b.png" });
+  }) as unknown as typeof fetch;
+  expect(await uploadPaneImage(client, "w:p", file)).toBe("'/tmp/a b.png'");
+});
+
 test("large pane pastes keep the original image on the HTTP upload path", async () => {
   const file = new File(
     [new Uint8Array(AGENT_PROMPT_IMAGE_MAX_BYTES + 1)],

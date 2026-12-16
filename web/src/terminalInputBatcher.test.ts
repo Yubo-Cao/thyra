@@ -300,6 +300,33 @@ test("pipelined input does not straddle a move to another socket", async () => {
   expect(sent).toEqual(["a", "bc", "d"]);
 });
 
+test("compact key batches preserve non-default modifiers, repeats and releases", async () => {
+  const calls: unknown[] = [];
+  const client = {
+    connectionId: "compact",
+    generation: 1,
+    async call(_method: string, params?: Record<string, unknown>) {
+      calls.push(params?.keys);
+    },
+  };
+  queueTerminalInput(
+    client,
+    [
+      { key: "Char", char: "a", text: "a", mods: 0, kind: "press" },
+      { key: "Enter", mods: 1, kind: "repeat" },
+      { key: "Enter", mods: 0, kind: "release" },
+    ],
+    "term",
+  );
+  expect(calls).toEqual([
+    [
+      { key: "Char", char: "a", text: "a" },
+      { key: "Enter", mods: 1, kind: "repeat" },
+      { key: "Enter", kind: "release" },
+    ],
+  ]);
+});
+
 test("the shared queue pipelines only when the bridge names the capability", async () => {
   const run = async (capabilities: string[] | null) => {
     const calls: string[] = [];

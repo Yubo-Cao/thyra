@@ -57,6 +57,30 @@ test("thumbnail exists during upload, survives failed send and clears on success
   );
   expect(readComposerImages(key)).toHaveLength(0);
 });
+test("backspacing to empty keeps both the running and queued uploads", async () => {
+  activateTerminalComposerDraftScope("images", 2);
+  const key = terminalComposerDraftKey("images", 2, "editing");
+  writeTerminalComposerDraft(key, "a");
+  const first = Promise.withResolvers<string>();
+  const uploading = uploadTerminalComposerImages(
+    key,
+    [new File(["a"], "a.png"), new File(["b"], "b.png")],
+    (file) =>
+      file.name === "a.png" ? first.promise : Promise.resolve("/tmp/b.png"),
+    (target, path) => insertIntoTerminalComposerDraft(target, path),
+  );
+  writeTerminalComposerDraft(key, "");
+  expect(readComposerImages(key)).toHaveLength(2);
+  writeTerminalComposerDraft(key, "new");
+  first.resolve("/tmp/a.png");
+  await uploading;
+  expect(readTerminalComposerDraft(key)).toBe("new /tmp/a.png /tmp/b.png ");
+  expect(readComposerImages(key).map((image) => image.path)).toEqual([
+    "/tmp/a.png",
+    "/tmp/b.png",
+  ]);
+});
+
 test("clearing a pending upload prevents it from restoring the attachment or path", async () => {
   activateTerminalComposerDraftScope("images", 2);
   const key = terminalComposerDraftKey("images", 2, "pane");

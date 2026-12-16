@@ -33,6 +33,21 @@ export function rtcRetryDelay(failures: number): number {
   ]!;
 }
 
+/** Allow a little setup jitter but keep a clearly faster WebSocket. */
+export function preferRtc(
+  rtt: number | null,
+  samples: readonly number[],
+): boolean {
+  if (rtt === null) return false;
+  if (!samples.length) return true;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const median =
+    (sorted[Math.floor((sorted.length - 1) / 2)] +
+      sorted[Math.floor(sorted.length / 2)]) /
+    2;
+  return rtt <= median + Math.max(30, median * 0.2);
+}
+
 let failures = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let attempting = false;
@@ -78,7 +93,12 @@ async function attempt() {
         ),
       hello.rtc_ice_servers,
     );
-    if (!bridge.adoptSocket(socket as unknown as WebSocket, "p2p")) {
+    const rtt = await socket.probe();
+    if (
+      bridge.hello !== hello ||
+      !preferRtc(rtt, bridge.recentRoundTrips) ||
+      !bridge.adoptSocket(socket as unknown as WebSocket, "p2p")
+    ) {
       socket.close(1000, "not adopted");
       attempting = false;
       failed();

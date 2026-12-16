@@ -14,6 +14,7 @@ import { encodeBinaryFrame } from "./terminal-binary";
 import {
   appliedGrid,
   cosmeticChange,
+  inlineEdit,
   type DeltaPlan,
   planDelta,
   snapshotGrid,
@@ -305,24 +306,24 @@ export class TerminalFrameStream {
     );
   }
 
-  private windowOpen(): boolean {
+  private windowOpen(interactive = false): boolean {
     if (this.inflight.length === 0) return true;
     const limits = this.limits;
-    if (this.inflight.length >= limits.maxInflight) return false;
+    const count = interactive ? FRAME_STREAM_MAX_INFLIGHT : limits.maxInflight;
+    if (this.inflight.length >= count) return false;
     let bytes = 0;
     for (const frame of this.inflight) bytes += frame.bytes;
     return bytes < limits.maxInflightBytes;
   }
 
   private flush(): void {
-    if (
-      this.disposed ||
-      this.paused ||
-      !this.dirty ||
-      !this.latest ||
-      !this.windowOpen()
-    )
-      return;
+    if (this.disposed || this.paused || !this.dirty || !this.latest) return;
+    const paced = !this.windowOpen();
+    const now = Date.now();
+    const boost = this.adaptive && this.boostEcho && now < this.inputUntil;
+    // A long RTT alone need not serialize one-byte echoes. Keep the normal
+    // byte ceiling and hard frame cap, and never fast-track a repaint.
+    if (paced && (!boost || !this.windowOpen(true))) return;
     const { parts, meta, frameData } = this.latest;
     const previous = this.sent;
     let base =
@@ -334,8 +335,17 @@ export class TerminalFrameStream {
     const useGrid = this.deltaV2 || this.chunkBytes > 0;
     const v2 = !!frameData && useGrid;
     if ((v2 && !base?.grid) || (!v2 && base?.nextChunk)) base = null;
-    const now = Date.now();
-    const boost = this.adaptive && this.boostEcho && now < this.inputUntil;
+    const graphics = meta.graphics;
+    const hasNonEmptyGraphics = Boolean(
+      graphics &&
+        (graphics.placements.length > 0 || graphics.assets.length > 0),
+    );
+    const needsGraphicsEnvelope = hasNonEmptyGraphics || this.hadGraphics;
+    if (
+      paced &&
+      (!v2 || !base?.grid || base.nextChunk || needsGraphicsEnvelope)
+    )
+      return;
     // Do not even snapshot a grid that a newer offer could still supersede.
     if (base && !boost) {
       const wait = this.lastSentAt + this.limits.minIntervalMs - now;
@@ -346,6 +356,7 @@ export class TerminalFrameStream {
       frameData && (ansi || this.adaptive)
         ? (this.latest.grid ??= snapshotGrid(frameData, base?.grid))
         : undefined;
+    if (paced && (!base?.grid || !grid || !inlineEdit(base.grid, grid))) return;
     if (
       this.adaptive &&
       (this.srttMs ?? 0) >= 300 &&
@@ -429,12 +440,6 @@ export class TerminalFrameStream {
         tail: parts.tail,
       };
     }
-    const graphics = meta.graphics;
-    const hasNonEmptyGraphics = Boolean(
-      graphics &&
-        (graphics.placements.length > 0 || graphics.assets.length > 0),
-    );
-    const needsGraphicsEnvelope = hasNonEmptyGraphics || this.hadGraphics;
     if (graphics && terminal.base_seq !== undefined) {
       terminal.graphics = {
         ...graphics,
@@ -474,7 +479,10 @@ export class TerminalFrameStream {
     if (encoded && raw && this.transport) {
       bytes =
         this.transport.sendBinary(encoded) === false ? null : encoded.length;
-      history = appendHistory(base?.history, raw);
+      history =
+        !raw.length && base?.history
+          ? base.history
+          : appendHistory(base?.history, raw);
     } else {
       // JSON carries no dictionary flags. Reset on the next binary message
       // even if the client did not append this fallback to its dictionary.

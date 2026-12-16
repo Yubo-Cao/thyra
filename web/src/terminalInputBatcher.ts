@@ -215,7 +215,12 @@ function terminalInputQueue(
         Array.isArray(batch)
           ? client.call("terminal.key", {
               terminal_id: terminalId,
-              keys: batch,
+              // Omit wire defaults, retaining explicit repeats/releases and modifiers.
+              keys: batch.map(({ mods, kind, ...key }) => ({
+                ...key,
+                ...(mods ? { mods } : {}),
+                ...(kind && kind !== "press" ? { kind } : {}),
+              })),
             })
           : client.call("terminal.input", {
               terminal_id: terminalId,

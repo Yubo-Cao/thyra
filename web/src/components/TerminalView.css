@@ -638,3 +638,14 @@
     display: none;
   }
 }
+
+/* Unconfirmed local keystrokes sit over the cursor, outside the VT grid. */
+.terminal-echo {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  white-space: pre;
+  font-variant-ligatures: none;
+  text-decoration: underline dotted;
+  border-right: 1px solid currentColor;
+}

@@ -113,6 +113,46 @@ export function browserCreationSource(workspaceId: string | null) {
     : null;
 }
 
+// A close reply or terminal_gone is authoritative before the next list/layout
+// round trips. Reproject from surviving panes, invalidating any older refresh
+// through its browserNavigation identity check. Never retire a newer handoff.
+export function retireTerminals(
+  client: ConnectionClient,
+  ids: ReadonlySet<string>,
+) {
+  if (!client.isCurrent()) return;
+  const removed = state.panes.filter((pane) => ids.has(pane.terminal_id));
+  if (!removed.length) return;
+  const panes = state.panes.filter((pane) => !ids.has(pane.terminal_id));
+  const removedTabs = new Set(removed.map((pane) => pane.tab_id));
+  for (const pane of panes) removedTabs.delete(pane.tab_id);
+  const tabs = state.tabs.filter((tab) => !removedTabs.has(tab.tab_id));
+  const removedWorkspaces = new Set(removed.map((pane) => pane.workspace_id));
+  for (const tab of tabs) removedWorkspaces.delete(tab.workspace_id);
+  const projected = projectBrowserNavigation(
+    state.browserNavigation,
+    state.workspaces.filter(
+      (workspace) => !removedWorkspaces.has(workspace.workspace_id),
+    ),
+    tabs,
+    panes,
+  );
+  const tabId = projected.panes.find(
+    (pane) => pane.pane_id === projected.selectedPaneId,
+  )?.tab_id;
+  const layout = provisionalTabLayout(
+    state.layout?.tab_id === tabId
+      ? state.layout
+      : tabLayoutFor(client.connectionId, client.generation, tabId),
+    panes,
+    tabId,
+  );
+  set({
+    ...projected,
+    layout: projectBrowserLayout(layout, projected.selectedPaneId),
+  });
+}
+
 function navigateBrowser(workspaceId: string, tabId?: string, paneId?: string) {
   const navigation = selectBrowserTarget(
     state.browserNavigation,
@@ -210,7 +250,8 @@ export const navigationActions = {
     replacement: string | null,
   ) {
     if (!client.isCurrent()) return;
-    if (replacement && state.panes.some((p) => p.terminal_id === terminalId))
+    if (!replacement) retireTerminals(client, new Set([terminalId]));
+    else if (state.panes.some((p) => p.terminal_id === terminalId))
       set({
         panes: state.panes.map((pane) =>
           pane.terminal_id === terminalId

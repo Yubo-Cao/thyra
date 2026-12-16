@@ -503,3 +503,57 @@ describe("TerminalFrameStream", () => {
     expect(frameIntervalFromParams("100")).toBe(null);
   });
 });
+
+test("at 600ms RTT only verified inline edits may pipeline within the hard window", () => {
+  jest.useFakeTimers();
+  const { frames, sent } = stream();
+  function update(text: string) {
+    const frame: FrameData = {
+      width: 40,
+      height: 1,
+      hyperlinks: [],
+      cells: Array.from(text.padEnd(40), (symbol) => ({
+        symbol,
+        fg: 0,
+        bg: 0,
+        modifier: 0,
+        skip: false,
+        hyperlink: null,
+      })),
+      cursor: { x: text.length, y: 0, visible: true, shape: 1 },
+    };
+    frames.noteInput();
+    frames.offer(
+      frameToAnsiParts(frame),
+      {
+        width: 40,
+        height: 1,
+        full: true,
+        graphics: { assets: [], placements: [] },
+      },
+      frame,
+    );
+  }
+  try {
+    frames.configure({ deltaV2: true, adaptive: true });
+    update("$ ");
+    jest.advanceTimersByTime(600);
+    frames.ack(sent[0].frame_seq as number);
+    update("$ a");
+    update("$ ab");
+    update("$ abc");
+    update("$ abcd");
+    update("$ abcde");
+    expect(sent).toHaveLength(1 + FRAME_STREAM_MAX_INFLIGHT);
+    expect(Buffer.from(sent[2].bytes as string, "base64").toString()).toBe("b");
+    frames.ack(sent[1].frame_seq as number);
+    expect(sent).toHaveLength(6);
+    frames.ack(sent[2].frame_seq as number);
+    update("different content");
+    expect(sent).toHaveLength(6);
+    frames.ack(sent[5].frame_seq as number);
+    expect(sent).toHaveLength(7);
+  } finally {
+    frames.dispose();
+  }
+});

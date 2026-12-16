@@ -233,6 +233,7 @@ export function appendTerminalHistory(
   history: Uint8Array = EMPTY,
   raw: Uint8Array,
 ): Uint8Array {
+  if (!raw.length && history.length <= TERMINAL_HISTORY_BYTES) return history;
   const suffix =
     raw.length > TERMINAL_HISTORY_BYTES
       ? raw.subarray(raw.length - TERMINAL_HISTORY_BYTES)

@@ -152,6 +152,28 @@ test("a row bigger than a chunk splits only at grapheme boundaries and resumes f
   expect(text).toBe("界🙂".repeat(25));
 });
 
+test("multi-row bursts keep the old screen and preempt from the exact partial delta", () => {
+  const rows = Array.from({ length: 40 }, (_, i) => String(i).padEnd(75, "a"));
+  const before = snapshotGrid(screen(rows));
+  for (let i = 0; i < 6; i++) rows[i] = String(i).padEnd(75, "b");
+  const after = snapshotGrid(screen(rows), before);
+  const plan = planDelta(before, after, 220);
+  expect(plan.full).toBe(false);
+  expect(plan.chunks.length).toBeGreaterThan(1);
+  expect(plan.chunks.flatMap((c) => c.painted).sort()).toEqual([
+    0, 1, 2, 3, 4, 5,
+  ]);
+  const partial = appliedGrid(plan, 0);
+  expect(partial.rows[20]).toBe(before.rows[20]);
+  expect(partial.rows[5]).toBe(after.rows[5]);
+  rows[5] += "!";
+  const live = snapshotGrid(screen(rows), partial);
+  const resumed = planDelta(partial, live, 220, true);
+  expect(resumed.full).toBe(false);
+  expect(resumed.chunks[0].text).toContain("!");
+  expect(resumed.chunks.map((c) => c.text).join("")).not.toContain("\x1b[2J");
+});
+
 test("priority rows first, descending context, exact partial grid and live-input preemption", () => {
   const rows = Array.from(
     { length: 50 },
@@ -386,4 +408,43 @@ test("AI agent wire benchmark: 100×50 viewport, pinned agent UI and live transc
     fast.dispose();
     legacy.dispose();
   }
+});
+
+test("plain ASCII edits at a visible cursor need only the edit itself", () => {
+  const prompt = (text: string) => {
+    const frame = screen(["status", text], 20, 1);
+    frame.cursor!.x = text.length;
+    return frame;
+  };
+  const a = prompt("$ abc");
+  const b = prompt("$ abcd");
+  expect(delta(a, b)).toBe("d");
+  expect(delta(b, a)).toBe("\b \b");
+  expect(delta(a, prompt("$ abc  "))).toBe("  ");
+  expect(delta(a, prompt("$ abcxyz"))).toBe("xyz");
+  for (const change of [
+    (f: FrameData) => {
+      f.cells[0].symbol = "!";
+    },
+    (f: FrameData) => {
+      f.cells[20].symbol = "!";
+    },
+    (f: FrameData) => {
+      f.cells[25].modifier = 1;
+    },
+    (f: FrameData) => {
+      f.cells[26].symbol = ">";
+    },
+    (f: FrameData) => {
+      f.cursor!.visible = false;
+    },
+    (f: FrameData) => {
+      f.cursor!.shape = 3;
+    },
+  ]) {
+    const other = prompt("$ abcd");
+    change(other);
+    expect(delta(a, other)).toContain("\x1b[?7h");
+  }
+  expect(delta(a, prompt("$ abc界"))).toContain("\x1b[?7h");
 });

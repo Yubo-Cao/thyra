@@ -25,7 +25,10 @@ import type { createWebPushService } from "../notifications/web-push";
 import type { RemoteMic } from "../voice/remote-mic";
 import type { createVoiceHandlers } from "../voice/transcription";
 import { isVscodePath, type VscodeProxy } from "../vscode/proxy";
-import { DOWNLOAD_TIMEOUT_MS } from "../workspace/file-constants";
+import {
+  DOWNLOAD_TIMEOUT_MS,
+  UPLOAD_TIMEOUT_MS,
+} from "../workspace/file-constants";
 import type { createHerdrSetupHandlers } from "./herdr-setup";
 import type { RequestAccess } from "./request-access";
 import { serveStatic } from "./static-files";
@@ -355,6 +358,13 @@ export function createAuthenticatedRouter(
       req.method,
     );
     if (connectionRoute) {
+      if (
+        connectionRoute.kind === "connection" &&
+        connectionRoute.endpoint === "upload-image"
+      ) {
+        // Tolerate uplink stalls and the subsequent copy to a remote host.
+        server.timeout(req, UPLOAD_TIMEOUT_MS / 1000);
+      }
       if (
         connectionRoute.kind === "connection" &&
         connectionRoute.endpoint === "file-download" &&

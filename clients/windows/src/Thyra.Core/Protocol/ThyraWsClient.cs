@@ -167,6 +167,8 @@ public sealed class ThyraWsClient : IAsyncDisposable
         }
 
         public bool StreamAnsi { get; set; }
+        public bool StreamDeltaV2 { get; set; }
+        public bool StreamAdaptive { get; set; }
         public bool NotifyFrameAck { get; set; }
         public bool RequiresReplyGeneration { get; set; }
 
@@ -877,6 +879,8 @@ public sealed class ThyraWsClient : IAsyncDisposable
         {
             TerminalId = terminalId, PaneId = paneId, Cols = cols, Rows = rows,
             FrameDelta = true, Encoding = transport.StreamAnsi ? Wire.StreamEncoding.Ansi : null,
+            DeltaV2 = transport.StreamDeltaV2 ? true : null,
+            Adaptive = transport.StreamAdaptive ? true : null,
             Follow = follow, PreserveSize = preserveSize,
             HostTheme = new Wire.HostTheme
             {
@@ -1202,7 +1206,9 @@ public sealed class ThyraWsClient : IAsyncDisposable
         request.Content = new ReadOnlyMemoryContent(imageBytes);
         request.Content.Headers.ContentType = mediaType;
         request.Headers.TryAddWithoutValidation("x-image-ext", SanitizeImageExtension(extension));
-        var reply = await SendHttpAsync(request, origin, cookie, ImageUploadTimeout, "image upload", cancellationToken)
+        // Allow a slow uplink (16 KiB/s) without extending unrelated RPC deadlines.
+        var uploadTimeout = ImageUploadTimeout + TimeSpan.FromSeconds(imageBytes.Length / 16384.0);
+        var reply = await SendHttpAsync(request, origin, cookie, uploadTimeout, "image upload", cancellationToken)
             .ConfigureAwait(false);
         return ReadUploadedImagePath(reply.SuccessBody("Image upload"));
     }
@@ -1711,6 +1717,8 @@ public sealed class ThyraWsClient : IAsyncDisposable
         ParticipantId = hello.Text("participant_id");
         var capabilities = hello.Field("capabilities");
         transport.StreamAnsi = capabilities.Flag(Wire.Capability.TerminalStreamAnsi);
+        transport.StreamDeltaV2 = transport.StreamAnsi && capabilities.Flag(Wire.Capability.TerminalStreamDeltaV2);
+        transport.StreamAdaptive = capabilities.Flag(Wire.Capability.TerminalStreamAdaptive);
         transport.NotifyFrameAck = capabilities.Flag(Wire.Capability.TerminalFrameAckNotify);
         transport.RequiresReplyGeneration = capabilities.Flag(Wire.Capability.ConnectionRuntimeGeneration);
     }

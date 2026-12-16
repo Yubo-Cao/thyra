@@ -137,6 +137,14 @@ A missing base makes the browser send `terminal.frame_ack { resync: true }` and
 the bridge answers with a full frame. A 10 s acknowledgement timeout releases
 the window. Viewers that do not opt in keep base64 `bytes` repaints.
 
+The browser and Windows client negotiate adaptive ANSI deltas on bridges
+that advertise them. For a plain append or single backspace at a visible
+cursor, the bridge compares both screen grids and can send the literal edit
+alone. After input, these small edits can use the four-frame window even
+when latency has reduced the repaint rate. The byte limit still applies.
+Sparse updates spanning multiple chunks preserve untouched rows and the
+compression dictionary.
+
 When the default runtime is ready, hello includes `default_connection_generation`
 so clients can address it without a `connections.list` request. Clients that
 do not display collaboration state can connect with `/ws?events=compact` to
@@ -199,7 +207,11 @@ send, coalescing and slow-client rules above apply unchanged. Every message
 crosses the channel as chunks of at most 16 KiB behind a one-byte header
 (more, binary, close; `shared/rtcFrames.ts`); a close chunk carries the close
 code and reason, so a revoked session ends the channel with the same 4001.
-The page (`web/src/rtcPath.ts`, lazily `rtcTransport.ts`) adopts the channel
+Before switching, the page times a `bridge.ping` on the data channel while
+keeping the WebSocket active. It stays on the socket if the probe fails,
+takes over five seconds, or exceeds the median socket round trip by more
+than the larger of 30 ms and 20%. Otherwise the page (`web/src/rtcPath.ts`,
+lazily `rtcTransport.ts`) adopts the channel
 as its socket without leaving `connected` or advancing its generation,
 re-attaches terminals and shell subscriptions once on the channel's hello,
 and closes the WebSocket after the replies it still owed arrive. A channel
@@ -211,6 +223,13 @@ that closes takes the normal WebSocket reconnect path.
 `surface_cols`/`surface_rows` (both integers in 1..65535). Tab dimensions include
 pane borders, not app chrome; surface feedback corrects stale hints. Repaints clip wide characters and cursors to
 the viewer's viewport; browsers reject oversized frames after shrinking.
+
+When the median round trip rises above 60 ms, the browser can preview
+hardware keyboard input at an empty shell prompt. It first waits for two
+literal characters to appear on the remote screen. Up to 32 pending ASCII
+characters appear in a separate overlay outside the terminal buffer.
+The preview clears on a mismatch, control input, focus change, composition,
+scroll, or 1.6 seconds of inactivity. It turns off below 40 ms.
 
 Root CSS zoom scales the UI. Terminals cancel it and scale their fonts directly,
 keeping cell measurements, IME, selection, and mouse input in viewport CSS pixels.
@@ -658,7 +677,12 @@ operations, so an external process can still race a save.
 `pane.attach_image` requires pane input rights. It accepts base64 PNG or JPEG
 bytes up to the prompt image limit and returns a private path on the pane host.
 Uploads live under `~/.cache/thyra/uploads` and old files are pruned on upload.
-The client sends the quoted paths through ordinary pane paste.
+The browser uses this RPC for small PNG and JPEG pastes. Above 16 KiB it
+uses the same connection-scoped HTTP upload as the composer and Windows,
+keeping the raw file off the ordered keyboard stream. This route writes
+private files under `/tmp` on the target host. The client sends the quoted
+paths through ordinary pane paste. Deleting draft text leaves pending
+uploads in place until they finish or the draft is explicitly discarded.
 
 ## Agent activity
 

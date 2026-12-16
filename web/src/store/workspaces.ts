@@ -15,6 +15,7 @@ import {
   browserCreationSource,
   browserSelectionIsCurrent,
   endpointCreationReason,
+  retireTerminals,
 } from "./navigation";
 
 interface NumberedTabRename {
@@ -148,7 +149,16 @@ export const workspaceActions = {
   },
 
   closeTab(tabId: string) {
-    return action((lease) => lease.client.call("tab.close", { tab_id: tabId }));
+    return action(async (lease) => {
+      const ids = new Set(
+        state.panes
+          .filter((pane) => pane.tab_id === tabId)
+          .map((pane) => pane.terminal_id),
+      );
+      const result = await lease.client.call("tab.close", { tab_id: tabId });
+      retireTerminals(lease.client, ids);
+      return result;
+    });
   },
 
   renameTab(tabId: string, label: string) {
@@ -233,8 +243,13 @@ export const workspaceActions = {
   },
 
   closePane(paneId: string) {
-    return action((lease) =>
-      lease.client.call("pane.close", { pane_id: paneId }),
-    );
+    return action(async (lease) => {
+      const terminalId = state.panes.find(
+        (pane) => pane.pane_id === paneId,
+      )?.terminal_id;
+      const result = await lease.client.call("pane.close", { pane_id: paneId });
+      if (terminalId) retireTerminals(lease.client, new Set([terminalId]));
+      return result;
+    });
   },
 };
