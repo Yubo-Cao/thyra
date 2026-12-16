@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { TerminalEcho } from "./terminalEcho";
+import { agentEchoPrefix, TerminalEcho } from "./terminalEcho";
+import type { TerminalBufferLine } from "./terminalEngine";
+
 const line = (prefix: string) => ({
   prefix,
   row: 1,
@@ -45,4 +47,32 @@ test("never predicts unconfirmed input, secrets, wrapping, or non-text keys", ()
   echo.type(line("$ "), key("x"));
   echo.observe(null);
   expect(echo.active).toBe(false);
+});
+
+test("agent echo accepts a dim hint and relearns after an image, never over real text", () => {
+  function screen(text: string, dim = false) {
+    return {
+      length: text.length,
+      getCell: (i: number) => ({
+        getChars: () => text[i],
+        isDim: () => dim,
+        isInverse: () => false,
+      }),
+      translateToString: (_: boolean, start: number, end: number) =>
+        text.slice(start, end),
+    } as unknown as TerminalBufferLine;
+  }
+  expect(agentEchoPrefix(screen("› Suggestion", true), 2)).toBe("› ");
+  expect(agentEchoPrefix(screen("› real text"), 2)).toBeNull();
+  expect(agentEchoPrefix(screen("❯ 1. Yes"), 8)).toBeNull();
+  expect(agentEchoPrefix(screen("other"), 5)).toBeNull();
+  const echo = new TerminalEcho();
+  const prompt = "› [Image #1] ";
+  const agent = (suffix: string) => ({ ...line(prompt + suffix), agent: true });
+  for (const c of "xyz") echo.type(agent(""), key(c));
+  expect(echo.preview).toBe("");
+  echo.observe(agent("xy"));
+  expect(echo.preview).toBe("z");
+  echo.observe(agent("xyz"));
+  expect(echo.preview).toBe("");
 });

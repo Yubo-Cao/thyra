@@ -1,6 +1,5 @@
 import { createStore, useStore } from "zustand";
 import { thyraLocalStorage } from "./browserStorage";
-import { type LocalEditorMode, storedLocalEditorMode } from "./latencyAuto";
 
 // When agent panes show the desktop prompt editor (stored per browser), and
 // this page's per-pane choices (memory only, keyed like the composer
@@ -8,38 +7,28 @@ import { type LocalEditorMode, storedLocalEditorMode } from "./latencyAuto";
 const STORAGE_KEY = "promptEditorMode";
 
 type PromptEditorPreferences = {
-  mode: LocalEditorMode;
+  enabled: boolean;
   panes: Readonly<Record<string, boolean>>;
 };
 
 const preferences = createStore<PromptEditorPreferences>()(() => ({
-  mode: storedLocalEditorMode(thyraLocalStorage.getItem(STORAGE_KEY)),
+  // Older browsers stored "auto". A slow connection must never take
+  // keyboard focus away from a live terminal or an in-flight paste.
+  enabled: thyraLocalStorage.getItem(STORAGE_KEY) === "on",
   panes: {},
 }));
 
-/**
- * The editor exists only on agent panes. There a pane's own toggle wins;
- * otherwise On and Off decide, and Auto shows it while the link is slow
- * (`highLatency`) or while the pane still holds a draft (`hasDraft`), so a
- * faster link never takes away text being written.
- */
 export function promptEditorOpen(
   state: PromptEditorPreferences,
   paneKey: string,
   agentPane: boolean,
-  highLatency: boolean,
-  hasDraft = false,
 ): boolean {
-  if (!agentPane) return false;
-  const toggled = state.panes[paneKey];
-  if (toggled !== undefined) return toggled;
-  if (state.mode === "auto") return highLatency || hasDraft;
-  return state.mode === "on";
+  return agentPane && (state.panes[paneKey] ?? state.enabled);
 }
 
-export function setPromptEditorMode(mode: LocalEditorMode) {
-  thyraLocalStorage.setItem(STORAGE_KEY, mode);
-  preferences.setState({ mode });
+export function setPromptEditorEnabled(enabled: boolean) {
+  thyraLocalStorage.setItem(STORAGE_KEY, enabled ? "on" : "off");
+  preferences.setState({ enabled, panes: {} });
 }
 
 export function setPromptEditorPaneOpen(paneKey: string, open: boolean) {
@@ -48,17 +37,15 @@ export function setPromptEditorPaneOpen(paneKey: string, open: boolean) {
   }));
 }
 
-export function usePromptEditorMode(): LocalEditorMode {
-  return useStore(preferences, (state) => state.mode);
+export function usePromptEditorEnabled(): boolean {
+  return useStore(preferences, (state) => state.enabled);
 }
 
 export function usePromptEditorOpen(
   paneKey: string,
   agentPane: boolean,
-  highLatency: boolean,
-  hasDraft: boolean,
 ): boolean {
   return useStore(preferences, (state) =>
-    promptEditorOpen(state, paneKey, agentPane, highLatency, hasDraft),
+    promptEditorOpen(state, paneKey, agentPane),
   );
 }

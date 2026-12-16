@@ -45,6 +45,41 @@ function isSafePath(path: string, line?: number) {
   );
 }
 
+/** Endpoint repaints lose soft-wrap markers. Only reconstruct paths we
+ * already have locally. Never invent a file.read path across screen rows. */
+export function terminalImagePaths(
+  rows: readonly string[],
+  local: ReadonlyMap<string, string>,
+): string[] {
+  const hits = new Map<string, number>();
+  const ranges: TextRange[] = [];
+  if (local.size) {
+    const screen = rows.join("");
+    for (const path of local.keys()) {
+      const start = screen.lastIndexOf(path);
+      if (start < 0) continue;
+      hits.set(path, start);
+      ranges.push({ start, end: start + path.length });
+    }
+  }
+  let offset = 0;
+  for (const row of rows) {
+    for (const { path, start, end } of findTerminalFileLinkCandidates(row)) {
+      if (
+        /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(path) &&
+        !local.has(path) &&
+        !overlapsRange(offset + start, offset + end, ranges)
+      )
+        hits.set(path, offset + start);
+    }
+    offset += row.length;
+  }
+  return [...hits]
+    .sort((a, b) => a[1] - b[1])
+    .slice(-3)
+    .map(([path]) => path);
+}
+
 export function findTerminalFileLinkCandidates(
   text: string,
   excludedRanges: TextRange[] = [],

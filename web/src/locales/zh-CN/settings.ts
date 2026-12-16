@@ -274,8 +274,8 @@ export default {
     "显示或隐藏 Agent 窗格的提示词编辑器",
   "Move focus between the terminal and its prompt editor":
     "在终端与其提示词编辑器之间切换焦点",
-  "A local editor over the input box of agent panes, so typing never waits for the connection. Auto opens it on slow connections":
-    "在 Agent 窗格的输入框上覆盖本地编辑器，输入不必等待网络连接。自动模式在连接较慢时打开",
+  "Open a local draft editor over the agent prompt. Leave off to type directly in the terminal.":
+    "在 Agent 提示框上方打开本地草稿编辑器。关闭时直接在终端中输入。",
   "Voice typing: hold to talk, tap to start or insert":
     "语音输入：按住说话，轻按开始或插入",
   "Speak to the agent through the host microphone: press to start, again to send":

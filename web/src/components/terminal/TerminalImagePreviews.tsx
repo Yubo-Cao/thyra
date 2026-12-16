@@ -3,16 +3,21 @@ import { useEffect, useState } from "react";
 import type { TerminalEngine } from "../../terminalEngine";
 import type { ConnectionClient } from "../../api";
 import type { FilePreview } from "../../types";
-import { findTerminalFileLinkCandidates } from "../../terminalFileLinks";
+import { terminalImagePaths } from "../../terminalFileLinks";
 
 export function TerminalImagePreviews({
   term,
+  pastedImages,
   client,
   workspaceId,
   paneId,
   onOpen,
 }: {
   term: TerminalEngine;
+  pastedImages: ReadonlyMap<
+    string,
+    { paneId: string | undefined; src: string }
+  >;
   client: ConnectionClient;
   workspaceId: string;
   paneId?: string;
@@ -35,23 +40,25 @@ export function TerminalImagePreviews({
         if (line?.isWrapped && rows.length) rows[rows.length - 1] += text;
         else rows.push(text);
       }
-      const paths = [
-        ...new Set(
-          rows.flatMap((row) =>
-            findTerminalFileLinkCandidates(row)
-              .filter((c) => /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(c.path))
-              .map((c) => c.path),
-          ),
-        ),
-      ].slice(-3);
+      const local = new Map<string, string>();
+      for (const [path, image] of pastedImages)
+        if (image.paneId === paneId) local.set(path, image.src);
+      const paths = terminalImagePaths(rows, local);
       const key = JSON.stringify(paths);
       if (key === previous) return;
       previous = key;
       const current = ++epoch;
-      setImages([]);
+      setImages((shown) => shown.filter((image) => paths.includes(image.path)));
       const next: { path: string; src: string }[] = [];
       for (const path of paths) {
         if (disposed || current !== epoch || !client.isCurrent()) return;
+        // Reuse the local file instead of asking the bridge to download
+        // an image it just received, or trying to read outside a workspace.
+        const src = local.get(path);
+        if (src) {
+          next.push({ path, src });
+          continue;
+        }
         let image = cache.get(path);
         if (!image) {
           try {
@@ -92,7 +99,7 @@ export function TerminalImagePreviews({
       parsed.dispose();
       scroll.dispose();
     };
-  }, [term, client, workspaceId, paneId]);
+  }, [term, client, workspaceId, paneId, pastedImages]);
   if (!images.length) return null;
   return (
     <div className="terminal-image-previews">

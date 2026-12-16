@@ -74,6 +74,7 @@ export function terminalTouchScroll(session: TerminalSession): TouchScroll {
         store.terminalScrollReason(terminalId, presentation.mouseReporting)
       )
         return 0;
+      session.echo.reset();
       session.invalidateLinks(true);
       ui.setFileLinkMenu(null);
       const lines = smoothScroll.wheel(deltaY, 0, true);
@@ -272,6 +273,7 @@ export function installTerminalGestures(
   );
   const onWheel = (e: WheelEvent) => {
     if (session.replayingWheel) return;
+    session.echo.reset();
     session.invalidateLinks(true);
     ui.setFileLinkMenu(null);
     touch.cancelPending();

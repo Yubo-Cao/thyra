@@ -34,8 +34,8 @@ import {
   Type as TypeIcon,
 } from "lucide-react";
 import {
-  setPromptEditorMode,
-  usePromptEditorMode,
+  setPromptEditorEnabled,
+  usePromptEditorEnabled,
 } from "../promptEditorPreferences";
 import {
   ACCENT_OPTIONS,
@@ -199,7 +199,7 @@ export function ConfigurationDialog({
   const [view, setView] = useState(
     () => thyraLocalStorage.getItem(DEFAULT_VIEW_KEY) === "true",
   );
-  const promptEditorMode = usePromptEditorMode();
+  const promptEditorEnabled = usePromptEditorEnabled();
   const shellMode = useShellEditorMode();
   const [swipeFingers, setSwipeFingers] = useState(() =>
     String(paneSwipeFingers()),
@@ -440,18 +440,13 @@ export function ConfigurationDialog({
         icon={<TextCursorInput size={15} />}
         title={t("Prompt editor")}
         description={t(
-          "A local editor over the input box of agent panes, so typing never waits for the connection. Auto opens it on slow connections",
+          "Open a local draft editor over the agent prompt. Leave off to type directly in the terminal.",
         )}
       >
-        <Select
+        <Switch
           aria-label={t("Prompt editor")}
-          value={promptEditorMode}
-          options={[
-            { value: "auto", label: t("Auto") },
-            { value: "on", label: t("On") },
-            { value: "off", label: t("Off") },
-          ]}
-          onChange={(value) => setPromptEditorMode(value as ShellEditorMode)}
+          checked={promptEditorEnabled}
+          onChange={setPromptEditorEnabled}
         />
       </PreferenceRow>
       <PreferenceRow

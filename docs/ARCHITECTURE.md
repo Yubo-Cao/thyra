@@ -225,11 +225,18 @@ pane borders, not app chrome; surface feedback corrects stale hints. Repaints cl
 the viewer's viewport; browsers reject oversized frames after shrinking.
 
 When the median round trip rises above 60 ms, the browser can preview
-hardware keyboard input at an empty shell prompt. It first waits for two
+hardware keyboard input at a shell prompt or a recognized Codex or Claude
+input marker. Agent prompts can retain an image or a dim hint, but the
+preview never covers ordinary text after the cursor. It first waits for two
 literal characters to appear on the remote screen. Up to 32 pending ASCII
 characters appear in a separate overlay outside the terminal buffer.
 The preview clears on a mismatch, control input, focus change, composition,
 scroll, or 1.6 seconds of inactivity. It turns off below 40 ms.
+
+Scrollback waits for twice the largest of the last three round trips plus
+100 ms (bounded between 300 ms and two seconds) before releasing a pending
+scroll offset. Wheel and full-screen scroll animations combine high-frequency
+movement into samples at least 12 ms apart to measure the arrival rate.
 
 Root CSS zoom scales the UI. Terminals cancel it and scale their fonts directly,
 keeping cell measurements, IME, selection, and mouse input in viewport CSS pixels.
@@ -683,6 +690,11 @@ keeping the raw file off the ordered keyboard stream. This route writes
 private files under `/tmp` on the target host. The client sends the quoted
 paths through ordinary pane paste. Deleting draft text leaves pending
 uploads in place until they finish or the draft is explicitly discarded.
+
+Direct terminal pastes serialize image batches in gesture order. Ordinary
+typing and Backspace remain live while the upload runs. Plain Enter is
+suppressed while a batch is pending. The three most recent local previews
+reuse object URLs to avoid sending the same file back over the network.
 
 ## Agent activity
 

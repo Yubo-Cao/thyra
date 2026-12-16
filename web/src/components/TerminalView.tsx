@@ -65,8 +65,7 @@ import {
   usePromptEditorOpen,
 } from "../promptEditorPreferences";
 import { useStartupSettled } from "../startupGate";
-import { useHighLatency } from "../latencyAuto";
-import { useTerminalComposerHasDraft } from "../useTerminalComposerDraft";
+import { useLatencySampling } from "../latencyAuto";
 import {
   type TerminalConnectionIdentity,
   terminalConnectionKey,
@@ -574,13 +573,10 @@ export function TerminalView({
     promptAgent !== "unknown" &&
     localEditors &&
     !control.access.viewOnly;
-  const highLatency = useHighLatency();
-  const promptDraft = useTerminalComposerHasDraft(promptEditorKey);
+  useLatencySampling();
   const promptEditorOpen = usePromptEditorOpen(
     promptEditorKey,
     promptEditorAvailable,
-    highLatency,
-    promptDraft,
   );
   const startupSettled = useStartupSettled();
   const showPromptEditor =
@@ -672,12 +668,17 @@ export function TerminalView({
     refs.workspaceId.current = pane?.workspace_id;
     refs.paneTerminalId.current = pane?.terminal_id;
     refs.paneId.current = pane?.pane_id;
+    refs.agentPrompt.current =
+      (promptAgent === "codex" || promptAgent === "claude") &&
+      pane?.agent_status !== "blocked";
     refs.paneTabId.current = pane?.tab_id;
     refs.paneLayout.current = s.layout;
   }, [
     refs,
     onOpenWorkspaceFile,
     isActivePane,
+    promptAgent,
+    pane?.agent_status,
     pane?.workspace_id,
     pane?.terminal_id,
     pane?.pane_id,
@@ -1064,6 +1065,7 @@ export function TerminalView({
           {termInstance && pane?.workspace_id && !framesPaused ? (
             <TerminalImagePreviews
               key={promptEditorKey}
+              pastedImages={refs.pastedImages}
               term={termInstance}
               client={connectionClient}
               workspaceId={pane.workspace_id}
@@ -1222,10 +1224,13 @@ export function TerminalView({
             >
               <span>{terminalAttachError}</span>
             </div>
-          ) : terminalLoadingSpinner || pasteLoading ? (
-            <TerminalStatus>
-              {pasteLoading ? t("Pasting...") : t("Loading terminal")}
-            </TerminalStatus>
+          ) : terminalLoadingSpinner ? (
+            <TerminalStatus>{t("Loading terminal")}</TerminalStatus>
+          ) : pasteLoading ? (
+            <div className="terminal-paste-progress" role="status">
+              <span className="terminal-loading-dot" />
+              {t("Pasting...")}
+            </div>
           ) : null}
         </div>
         {!selecting &&

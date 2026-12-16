@@ -18,6 +18,17 @@ import type { TerminalHistoryViewport } from "./terminalHistorySelection";
 export const SNAP_TAU_MS = 36;
 export const DECAY_TAU_MS = 65;
 export const RECONCILE_TIMEOUT_MS = 300;
+
+/** Allow for the return trip and a coalesced screen update. A stalled link
+ * must eventually release the speculative offset even if no frame arrives. */
+export function scrollReconcileTimeout(samples: readonly number[]) {
+  let ms = RECONCILE_TIMEOUT_MS;
+  for (let i = Math.max(0, samples.length - 3); i < samples.length; i++) {
+    if (Number.isFinite(samples[i])) ms = Math.max(ms, samples[i] * 2 + 100);
+  }
+  return Math.min(ms, 2000);
+}
+
 export const SNAP_EPSILON_PX = 0.2;
 export const MIN_DT_MS = 1;
 export const MAX_DT_MS = 50;
@@ -85,6 +96,8 @@ export function wheelDeltaToLines(
   cellHeightPx: number,
   rows: number,
   recentPrecision = false,
+  recentNotch = false,
+  followScale = 1,
 ): WheelLines {
   if (!Number.isFinite(deltaY) || deltaY === 0)
     return { lines: 0, precision: false };
@@ -102,10 +115,16 @@ export function wheelDeltaToLines(
     };
   const cell =
     Number.isFinite(cellHeightPx) && cellHeightPx > 0 ? cellHeightPx : 18;
+  // Classify the original screen delta. CSS scaling must not turn a 50px
+  // finger movement into a 100px wheel notch. Accelerated wheel events
+  // within a burst need not be exact multiples of the first notch.
+  const stepped =
+    isWheelNotch(deltaY) ||
+    (recentNotch && Math.abs(deltaY) >= WHEEL_NOTCH_MIN_PX);
   const precision =
-    deltaMode === DOM_DELTA_PIXEL && (recentPrecision || !isWheelNotch(deltaY));
+    deltaMode === DOM_DELTA_PIXEL && (recentPrecision || !stepped);
   const pixelsPerLine = precision
-    ? cell
+    ? cell * followScale
     : Math.max(WHEEL_MIN_PIXELS_PER_LINE, cell * WHEEL_CELL_FACTOR);
   // One event never scrolls more than a screen, however fast the flick.
   const lines = Math.min(viewport, Math.abs(deltaY) / pixelsPerLine);
@@ -119,6 +138,28 @@ function isWheelNotch(deltaY: number) {
     Number.isInteger(size) &&
     (size % 100 === 0 || size % 120 === 0)
   );
+}
+
+// Combine high-frequency events into one rate sample. Resetting the clock
+// for every 8ms event would never reach the minimum sampling interval.
+class ScrollCadence {
+  private start = Number.NEGATIVE_INFINITY;
+  private distance = 0;
+
+  sample(now: number, pixels: number, restart: boolean) {
+    const elapsed = now - this.start;
+    if (restart || elapsed > CADENCE_MAX_MS || elapsed < 0) {
+      this.start = now;
+      this.distance = 0;
+      return null;
+    }
+    this.distance += pixels;
+    if (elapsed < CADENCE_MIN_MS) return undefined;
+    const rate = this.distance / elapsed;
+    this.start = now;
+    this.distance = 0;
+    return { elapsed, rate };
+  }
 }
 
 /** Folds one interval sample into an average, seeding it from the first. */
@@ -219,7 +260,13 @@ export class WebSmoothScrollEngine {
   private hasWheelStream = false;
   private sinceWheelNotchMs = 0;
 
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  private readonly cadence = new ScrollCadence();
+  private timeoutMs = RECONCILE_TIMEOUT_MS;
+
+  constructor(
+    private readonly now: () => number = () => performance.now(),
+    private readonly timeout: () => number = () => RECONCILE_TIMEOUT_MS,
+  ) {}
 
   get visualOffsetPx(): number {
     return this.visualOffset;
@@ -267,6 +314,7 @@ export class WebSmoothScrollEngine {
     linesAboveViewport = Number.MAX_SAFE_INTEGER,
     linesBelowViewport = Number.MAX_SAFE_INTEGER,
     touch = false,
+    followScale = 1,
   ): number {
     const at = this.now();
     const { lines, precision } = wheelDeltaToLines(
@@ -275,6 +323,9 @@ export class WebSmoothScrollEngine {
       cellHeightPx,
       rows,
       touch || at - this.lastPrecisionAt <= PRECISION_STICKY_MS,
+      at - this.lastWheelAtMs <= WHEEL_MAX_INTERVAL_MS &&
+        this.lastWheelSign === -Math.sign(deltaY),
+      followScale,
     );
     if (precision) this.lastPrecisionAt = at;
     return this.onWheelLines(
@@ -314,6 +365,7 @@ export class WebSmoothScrollEngine {
         : below * cellHeightPx;
 
     this.sinceLastWheelMs = 0;
+    this.timeoutMs = this.timeout();
 
     const clampedStart = clamp(this.targetOffset, -maxDownPx, maxUpPx);
     const clampedEnd = clamp(clampedStart + deltaPx, -maxDownPx, maxUpPx);
@@ -344,7 +396,7 @@ export class WebSmoothScrollEngine {
         Math.abs(pending) > Math.abs(this.beforeReversal)
       ) {
         this.beforeReversal = pending;
-        this.reversalDeadline = at + RECONCILE_TIMEOUT_MS;
+        this.reversalDeadline = at + this.timeoutMs;
       }
     }
 
@@ -394,7 +446,7 @@ export class WebSmoothScrollEngine {
 
   /**
    * Advances the interpolation by `dtMs` (clamped to 1-50 ms). Holds sub-line
-   * resting offsets; after `RECONCILE_TIMEOUT_MS` without a wheel or server
+   * resting offsets; after the link-adjusted timeout without a wheel or server
    * shift, drops whole lines the server never applied.
    */
   step(
@@ -424,7 +476,7 @@ export class WebSmoothScrollEngine {
       this.easeTo(DECAY_TAU_MS);
     } else if (
       Math.abs(this.targetOffset) >= cellHeightPx - LINE_STEP_EPSILON &&
-      this.sinceLastWheelMs >= RECONCILE_TIMEOUT_MS
+      this.sinceLastWheelMs >= this.timeoutMs
     ) {
       const lines = this.targetOffset / cellHeightPx;
       const wholeLines =
@@ -517,20 +569,24 @@ export class WebSmoothScrollEngine {
     }
     this.motion = "wheel";
     this.lastWheelSign = sign;
-    const sinceLast = at - this.lastWheelAtMs;
-    if (sinceLast >= CADENCE_MIN_MS && sinceLast <= CADENCE_MAX_MS) {
+    const sample = this.cadence.sample(
+      at,
+      appliedPx,
+      !Number.isFinite(this.lastWheelAtMs),
+    );
+    if (sample) {
       this.wheelAvgIntervalMs = clamp(
         this.wheelAvgIntervalMs +
-          (sinceLast - this.wheelAvgIntervalMs) * CADENCE_ALPHA,
+          (sample.elapsed - this.wheelAvgIntervalMs) * CADENCE_ALPHA,
         WHEEL_MIN_INTERVAL_MS,
         WHEEL_MAX_INTERVAL_MS,
       );
       this.wheelArrivalRatePxPerMs = blendCadence(
         this.wheelArrivalRatePxPerMs,
-        appliedPx / sinceLast,
+        sample.rate,
       );
       this.hasWheelStream = this.wheelArrivalRatePxPerMs > 0;
-    } else if (sinceLast > CADENCE_MAX_MS) {
+    } else if (sample === null) {
       this.hasWheelStream = false;
       this.wheelArrivalRatePxPerMs = 0;
     }
@@ -956,6 +1012,7 @@ export class TuiRegionSmoothScroll<Row = unknown> {
   private avgIntervalMs = TUI_DEFAULT_INTERVAL_MS;
   private hasStream = false;
   private lastShiftAtMs = Number.NEGATIVE_INFINITY;
+  private readonly cadence = new ScrollCadence();
 
   /**
    * The band `shift` glides: while a same-way glide goes on, its established
@@ -1008,19 +1065,20 @@ export class TuiRegionSmoothScroll<Row = unknown> {
       this.exitingRows = [];
       this.speedPxPerMs = 0;
     }
-    const sinceShift = nowMs - this.lastShiftAtMs;
-    if (!continues || !(sinceShift <= CADENCE_MAX_MS)) {
+    const sample = this.cadence.sample(nowMs, k * cellHeightPx, !continues);
+    if (sample === null) {
       this.hasStream = false;
       this.arrivalRatePxPerMs = 0;
       this.avgIntervalMs = TUI_DEFAULT_INTERVAL_MS;
-    } else if (sinceShift >= CADENCE_MIN_MS) {
+    } else if (sample) {
       this.avgIntervalMs = clamp(
-        this.avgIntervalMs + (sinceShift - this.avgIntervalMs) * CADENCE_ALPHA,
+        this.avgIntervalMs +
+          (sample.elapsed - this.avgIntervalMs) * CADENCE_ALPHA,
         TUI_MIN_INTERVAL_MS,
         TUI_MAX_INTERVAL_MS,
       );
       this.arrivalRatePxPerMs = clamp(
-        blendCadence(this.arrivalRatePxPerMs, (k * cellHeightPx) / sinceShift),
+        blendCadence(this.arrivalRatePxPerMs, sample.rate),
         TUI_MIN_RATE_PX_PER_MS,
         TUI_MAX_RATE_PX_PER_MS,
       );

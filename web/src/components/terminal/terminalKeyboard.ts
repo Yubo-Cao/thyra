@@ -10,6 +10,7 @@ import {
   uploadPaneImage,
   uploadTerminalImage,
 } from "../../terminalImageUpload";
+import { clipboardImageFiles } from "../../terminalComposer";
 import { terminalShortcutKey } from "../../terminalKeys";
 import { isMouseWheelReport } from "../../terminalSmoothScroll";
 import type { TerminalKey } from "../../../../shared/terminalKey";
@@ -21,6 +22,7 @@ import {
   queueTerminalInput,
 } from "../../terminalInputBatcher";
 import {
+  createImagePasteQueue,
   createTerminalPasteRunner,
   pasteChordReadsClipboard,
   type TerminalPasteTextareaSnapshot,
@@ -78,7 +80,22 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   let pasteTextareaBeforeInput: TerminalPasteTextareaSnapshot | null = null;
   let pastePaneIdBeforeInput: string | null = null;
 
+  const images = createImagePasteQueue();
+  const rememberImage = (path: string, file: File) => {
+    const urls = refs.pastedImages;
+    if (urls.has(path) || !path.startsWith("/")) return;
+    if (urls.size >= 3) {
+      const oldest = urls.keys().next().value!;
+      URL.revokeObjectURL(urls.get(oldest)!.src);
+      urls.delete(oldest);
+    }
+    urls.set(path, {
+      paneId: refs.paneId.current,
+      src: URL.createObjectURL(file),
+    });
+  };
   const data = term.onData((data) => {
+    if (images.pending && (data === "\r" || data === "\n")) return;
     session.echo.reset();
     if (!isMouseWheelReport(data)) session.invalidateLinks();
     if (session.replayingWheel && session.acceptsEndpointInput()) {
@@ -121,6 +138,8 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       presentation.cancelSelection();
     }
     const modified = applyKeyModifiers(key);
+    // Don't submit half a message or replay a delayed Enter into another prompt.
+    if (modified.key === "Enter" && !modified.mods && images.pending) return;
     queueTerminalInput(client, [modified], terminalId);
     session.echo.key(modified);
   };
@@ -139,10 +158,20 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     session.echo.reset();
     if (destinationPaneId) {
       const request = terminalPasteRequest(destinationPaneId, text);
-      const send = () => client.call(request.method, request.params);
+      const terminalId = desiredTerminal.current;
+      const send = async () => {
+        if (
+          signal.aborted ||
+          !acceptsInput() ||
+          destinationPaneId !== refs.paneId.current ||
+          inputSession !== refs.inputSession.current ||
+          terminalId !== desiredTerminal.current
+        )
+          return;
+        await client.call(request.method, request.params);
+      };
       // Behind the keys already typed: on a slow link they may still be
       // waiting their turn, and a direct call would overtake them.
-      const terminalId = desiredTerminal.current;
       await (terminalId ? queueTerminalCall(client, terminalId, send) : send());
       return;
     }
@@ -169,82 +198,99 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   };
   const { run: runPasteOperation, dispose: disposePasteOperations } =
     createTerminalPasteRunner(() => client.isCurrent(), ui.setPasteLoading);
-  const pasteImage = async (
-    blob: Blob | File[],
+  const pasteFilesOrClipboard = (
+    blobs: readonly Blob[] | Promise<readonly Blob[] | string>,
     destinationPaneId: string | null,
     inputSession = refs.inputSession.current,
   ) => {
-    session.assertInputAllowed();
-    const paths: string[] = [];
-    for (const image of Array.isArray(blob) ? blob : [blob]) {
-      const file =
-        image instanceof File
-          ? image
-          : new File([image], "clipboard-image.png", {
-              type: image.type || "image/png",
-            });
-      const path =
-        destinationPaneId && /^(image\/(png|jpeg))$/.test(file.type)
-          ? await uploadPaneImage(client, destinationPaneId, file)
-          : await uploadTerminalImage(client, file);
-      paths.push(path);
-    }
-    await pasteText(paths.join(" "), destinationPaneId, inputSession);
-  };
-  let clipboardPasteInFlight = false;
-  const pasteFromBrowserClipboard = async () => {
-    if (!acceptsInput() || clipboardPasteInFlight) return;
-    const inputSession = refs.inputSession.current;
-    clipboardPasteInFlight = true;
-    const destinationPaneId = refs.paneId.current ?? null;
-    try {
-      await runPasteOperation(async () => {
-        if (!navigator.clipboard) {
-          throw new Error(t("browser clipboard API is unavailable"));
-        }
-        if (navigator.clipboard.read) {
-          const items = await withClipboardTimeout(
-            navigator.clipboard.read(),
-            t("Clipboard read timed out"),
-          );
-          for (const item of items) {
-            const imageType = item.types.find((type) =>
-              type.startsWith("image/"),
-            );
-            if (imageType) {
-              const blob = await withClipboardTimeout(
-                item.getType(imageType),
-                t("Clipboard image read timed out"),
-              );
-              await pasteImage(blob, destinationPaneId, inputSession);
-              return;
-            }
-          }
-          for (const item of items) {
-            if (item.types.includes("text/plain")) {
-              const blob = await withClipboardTimeout(
-                item.getType("text/plain"),
-                t("Clipboard text read timed out"),
-              );
-              const text = await withClipboardTimeout(
-                blob.text(),
-                t("Clipboard text read timed out"),
-              );
-              await pasteText(text, destinationPaneId, inputSession);
-              return;
-            }
-          }
-          return;
-        }
-        const text = await withClipboardTimeout(
-          navigator.clipboard.readText(),
-          t("Clipboard text read timed out"),
+    const terminalId = desiredTerminal.current;
+    session.echo.reset();
+    // Start Clipboard API reads in the user gesture, but reserve their place
+    // immediately. A later screenshot may decode before this one.
+    const payload = Promise.resolve(blobs);
+    void payload.catch(() => {});
+    return images.push(async () => {
+      const current = () =>
+        !signal.aborted &&
+        client.isCurrent() &&
+        inputSession === refs.inputSession.current &&
+        destinationPaneId === (refs.paneId.current ?? null) &&
+        terminalId === desiredTerminal.current;
+      const contents = await payload;
+      if (!current()) return;
+      if (typeof contents === "string") {
+        await pasteText(contents, destinationPaneId, inputSession);
+        return;
+      }
+      const paths: string[] = [];
+      for (const image of contents) {
+        if (!current()) return;
+        session.assertInputAllowed();
+        const file =
+          image instanceof File
+            ? image
+            : new File([image], "clipboard-image.png", {
+                type: image.type || "image/png",
+              });
+        const path =
+          destinationPaneId && /^image\/(png|jpeg)$/.test(file.type)
+            ? await uploadPaneImage(client, destinationPaneId, file)
+            : await uploadTerminalImage(client, file);
+        if (!current()) return;
+        rememberImage(path, file);
+        paths.push(path);
+      }
+      // Separate consecutive images and text typed during either upload.
+      if (current() && paths.length)
+        await pasteText(
+          " " + paths.join(" ") + " ",
+          destinationPaneId,
+          inputSession,
         );
-        await pasteText(text, destinationPaneId, inputSession);
-      });
-    } finally {
-      clipboardPasteInFlight = false;
+    });
+  };
+  const readClipboard = async (): Promise<Blob[] | string> => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) throw new Error(t("browser clipboard API is unavailable"));
+    if (!clipboard.read)
+      return withClipboardTimeout(
+        clipboard.readText(),
+        t("Clipboard text read timed out"),
+      );
+    const items = await withClipboardTimeout(
+      clipboard.read(),
+      t("Clipboard read timed out"),
+    );
+    const pictures: Promise<Blob>[] = [];
+    for (const item of items) {
+      const type = item.types.find((type) => type.startsWith("image/"));
+      if (type)
+        pictures.push(
+          withClipboardTimeout(
+            item.getType(type),
+            t("Clipboard image read timed out"),
+          ),
+        );
     }
+    if (pictures.length) return Promise.all(pictures);
+    const item = items.find((item) => item.types.includes("text/plain"));
+    if (!item) return "";
+    return withClipboardTimeout(
+      item.getType("text/plain").then((blob) => blob.text()),
+      t("Clipboard text read timed out"),
+    );
+  };
+  let suppressChordPaste = false;
+  const pasteFromBrowserClipboard = async () => {
+    if (!acceptsInput()) return;
+    // Deduplicate only the same gesture. An upload may last for minutes.
+    suppressChordPaste = true;
+    window.setTimeout(() => {
+      suppressChordPaste = false;
+    }, 0);
+    await runPasteOperation(() =>
+      pasteFilesOrClipboard(readClipboard(), refs.paneId.current ?? null),
+    );
   };
   const appleTouchPlatform = applePlatform && navigator.maxTouchPoints > 0;
   const chordReadsClipboard = pasteChordReadsClipboard(
@@ -407,8 +453,8 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       }
       return;
     }
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const img = items.find((it) => it.type.startsWith("image/"))?.getAsFile();
+    const files = clipboardImageFiles(e.clipboardData);
+    const img = files.length > 0;
     const text = img ? "" : (e.clipboardData?.getData("text/plain") ?? "");
     const active = document.activeElement;
     const target = e.target;
@@ -418,7 +464,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       (active ? container.contains(active) : false);
     if (!isTerminalPaste && isEditableElement(target)) return;
     // The chord's own Clipboard API read already carries this paste.
-    if (chordReadsClipboard && clipboardPasteInFlight) {
+    if (chordReadsClipboard && suppressChordPaste) {
       cancelEvent(e);
       return;
     }
@@ -452,7 +498,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     try {
       await runPasteOperation(() =>
         img
-          ? pasteImage(img, destinationPaneId)
+          ? pasteFilesOrClipboard(files, destinationPaneId)
           : pasteText(text, destinationPaneId),
       );
     } catch (err) {
@@ -478,16 +524,16 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   container.addEventListener(
     "drop",
     (e) => {
-      const images = Array.from(e.dataTransfer?.files ?? []).filter((file) =>
+      const files = Array.from(e.dataTransfer?.files ?? []).filter((file) =>
         file.type.startsWith("image/"),
       );
-      if (!images.length) return;
+      if (!files.length) return;
       e.preventDefault();
       if (!acceptsInput()) return;
       const pane = refs.paneId.current ?? null;
       const input = refs.inputSession.current;
       void runPasteOperation(async () => {
-        await pasteImage(images, pane, input);
+        await pasteFilesOrClipboard(files, pane, input);
       }).catch((e) => ui.setUploadError(String(e)));
     },
     { signal },
@@ -497,6 +543,8 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
 
   return () => {
     data.dispose();
+    for (const { src } of refs.pastedImages.values()) URL.revokeObjectURL(src);
+    refs.pastedImages.clear();
     cancelNativePasteFallback();
     disposePasteOperations();
   };

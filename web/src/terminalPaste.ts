@@ -3,6 +3,27 @@ import { t } from "./i18n";
 // Quick pastes should finish before the loading overlay becomes visible.
 const PASTE_LOADING_DELAY_MS = 200;
 
+/** Serialize image pastes only. Editing stays live while the uplink is busy.
+ * A failed image reports its own error without losing the next paste. */
+export function createImagePasteQueue() {
+  let tail: Promise<void> | undefined;
+  return {
+    get pending() {
+      return !!tail;
+    },
+    async push(operation: () => Promise<void>) {
+      const next = (tail ?? Promise.resolve()).then(operation);
+      const done = next.catch(() => {});
+      tail = done;
+      try {
+        await next;
+      } finally {
+        if (tail === done) tail = undefined;
+      }
+    },
+  };
+}
+
 /** One runner per terminal effect; dispose it when that effect tears down. */
 export function createTerminalPasteRunner(
   isCurrent: () => boolean,

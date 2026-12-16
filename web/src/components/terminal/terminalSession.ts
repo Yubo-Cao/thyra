@@ -60,6 +60,7 @@ import {
 } from "../../terminalScrollOverscan";
 import {
   createSmoothScrollLoop,
+  scrollReconcileTimeout,
   detectTerminalScrollShift,
   detectTuiScrollRegionShift,
   isMouseWheelReport,
@@ -242,6 +243,13 @@ function createTerminalRefs(initial: {
     touchLinkIntent: box(0),
     inputActive: box(false),
     inputSession: box(0),
+    agentPrompt: box(false),
+    // The three thumbnails drawn by TerminalImagePreviews. URLs belong to
+    // the keyboard session which uploaded them, never to another pane.
+    pastedImages: new Map<
+      string,
+      { paneId: string | undefined; src: string }
+    >(),
     composerOpen: box(initial.composerOpen),
     // The desktop prompt editor over this pane, while it is mounted.
     promptEditor: box<PromptEditorControl | null>(null),
@@ -374,7 +382,8 @@ export function createTerminalSmoothScroll(options: {
 }) {
   const { term, client, refs } = options;
   const now = options.now ?? (() => performance.now());
-  const engine = new WebSmoothScrollEngine(now);
+  const linkTimeout = () => scrollReconcileTimeout(bridge.recentRoundTrips);
+  const engine = new WebSmoothScrollEngine(now, linkTimeout);
   const cache = new WebScrollbackCache();
   const layer = new WebScrollOverscanLayer(
     term.element,
@@ -386,6 +395,7 @@ export function createTerminalSmoothScroll(options: {
   let tuiRows: CachedRow[] = [];
   let lastTuiWheelAt = Number.NEGATIVE_INFINITY;
   let lastTuiWheelSign = 0;
+  let tuiWindow = TUI_WHEEL_WINDOW_MS;
   // Full-screen app draws copy the canvas once the app takes the wheel, so
   // the glide shows the engine's own pixels. `capturedDraw` is the draw the
   // copy holds.
@@ -544,7 +554,7 @@ export function createTerminalSmoothScroll(options: {
     }
     const draw = ++tuiDraws;
     const at = now();
-    const wheeling = at - lastTuiWheelAt <= TUI_WHEEL_WINDOW_MS;
+    const wheeling = at - lastTuiWheelAt <= tuiWindow;
     if (!wheeling && !tui.active) {
       // Keep an idle app's initial frame ready for the first wheel. Once
       // it starts repainting, copying every spinner or cursor blink back
@@ -783,13 +793,14 @@ export function createTerminalSmoothScroll(options: {
       }
       const history = committedHistory!;
       const lines = engine.onWheel(
-        deltaMode === 0 ? deltaY / followScale() : deltaY,
+        deltaY,
         deltaMode,
         cellHeight(),
         history.rows,
         Math.max(0, history.top),
         Math.max(0, history.total - history.rows - history.top),
         touch,
+        followScale(),
       );
       // Inertia already runs inside a display frame. Paint a precision
       // movement in that frame even while a server reply is outstanding.
@@ -824,10 +835,7 @@ export function createTerminalSmoothScroll(options: {
       const sign = Math.sign(deltaY);
       if (!sign) return;
       const at = now();
-      if (
-        !tuiPrevious ||
-        (!tui.active && at - lastTuiWheelAt > TUI_WHEEL_WINDOW_MS)
-      ) {
+      if (!tuiPrevious || (!tui.active && at - lastTuiWheelAt > tuiWindow)) {
         // The scroll moves the band from the screen drawn now.
         const state = term.drawing ? term.currentRenderState() : null;
         tuiPrevious = state ? snapshotRenderState(state) : null;
@@ -837,6 +845,7 @@ export function createTerminalSmoothScroll(options: {
         // Draw the screen shown now again, so its pixels are captured.
         if (layer.canCaptureScreen && term.drawing) term.requestRender();
       }
+      tuiWindow = Math.max(TUI_WHEEL_WINDOW_MS, linkTimeout());
       lastTuiWheelAt = at;
       lastTuiWheelSign = sign;
     },
@@ -1344,13 +1353,18 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     replayingWheel: false,
     echo: installTerminalEcho(
       term,
-      (): boolean =>
-        highLatencyNow() &&
-        session.acceptsInput() &&
-        !history.active &&
-        !presentation.mouseReporting &&
-        !!attachedTerminal.current &&
-        attachedTerminal.current === desiredTerminal.current,
+      (): "agent" | "shell" | null => {
+        if (
+          !highLatencyNow() ||
+          !session.acceptsInput() ||
+          history.active ||
+          !attachedTerminal.current ||
+          attachedTerminal.current !== desiredTerminal.current
+        )
+          return null;
+        if (refs.agentPrompt.current) return "agent";
+        return presentation.mouseReporting ? null : "shell";
+      },
       abort.signal,
     ),
     invalidateLinks,

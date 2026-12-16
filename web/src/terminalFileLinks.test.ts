@@ -1,11 +1,25 @@
 import { describe, expect, test } from "bun:test";
 import {
   findTerminalFileLinkCandidates,
+  terminalImagePaths,
   findTerminalSpacedFileLinkCandidates,
   TerminalFileResolutionCache,
 } from "./terminalFileLinks";
 
 describe("terminal file links", () => {
+  test("rejoins only known pasted images, in order, without reading partial paths", () => {
+    const local = new Map([
+      ["/tmp/photo-two.png", "blob:2"],
+      ["/tmp/photo-one.png", "blob:1"],
+    ]);
+    expect(
+      terminalImagePaths(
+        ["› /tmp/photo-", "one.png /tmp", "/photo-two.png docs/preview.png"],
+        local,
+      ),
+    ).toEqual(["/tmp/photo-one.png", "/tmp/photo-two.png", "docs/preview.png"]);
+    expect(terminalImagePaths(["/tmp/photo-", "three.png"], local)).toEqual([]);
+  });
   test("finds files after Unicode prose punctuation and directory paths", () => {
     expect(
       findTerminalFileLinkCandidates(

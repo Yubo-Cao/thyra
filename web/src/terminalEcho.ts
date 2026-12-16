@@ -1,14 +1,35 @@
 import { KEY_SHIFT, type TerminalKey } from "../../shared/terminalKey";
-import type { TerminalEngine } from "./terminalEngine";
+import type { TerminalBufferLine, TerminalEngine } from "./terminalEngine";
 
 export type EchoLine = {
   row: number;
   col: number;
   cols: number;
   prefix: string;
+  agent?: boolean;
 };
 
-// Only learn on an empty shell-style prompt. The first two characters must
+// Codex and Claude can show a dim suggestion at the insertion point.
+// Only a recognized prompt may ignore it. Never paint over real input.
+export function agentEchoPrefix(line: TerminalBufferLine, col: number) {
+  const prefix = line.translateToString(false, 0, col);
+  if (!/^\s*[›❯] /u.test(prefix) || /^\s*[›❯] \d+\.\s/u.test(prefix))
+    return null;
+  if (!line.translateToString(true, col)) return prefix;
+  if (prefix.trim().length !== 1) return null;
+  for (let i = col; i < line.length; i++) {
+    const cell = line.getCell(i);
+    if (
+      cell?.getChars().trim() &&
+      !cell.isDim() &&
+      !(i === col && cell.isInverse() && line.getCell(i + 1)?.isDim())
+    )
+      return null;
+  }
+  return prefix;
+}
+
+// Only learn on a recognized prompt. The first two characters must
 // come back literally from the server before anything speculative is shown.
 // No prediction survives a control key, line change, mismatch or idle period.
 export class TerminalEcho {
@@ -32,7 +53,12 @@ export class TerminalEcho {
   observe(line: EchoLine | null) {
     const base = this.base;
     if (!base) return;
-    if (!line || line.row !== base.row || line.cols !== base.cols)
+    if (
+      !line ||
+      line.row !== base.row ||
+      line.cols !== base.cols ||
+      line.agent !== base.agent
+    )
       return this.reset();
     const advanced = line.col - base.col;
     if (
@@ -59,7 +85,7 @@ export class TerminalEcho {
     this.observe(line);
     if (!this.base) {
       if (
-        !/[$#%>❯›] $/u.test(line.prefix) ||
+        (!line.agent && !/[$#%>❯›] $/u.test(line.prefix)) ||
         /password|passphrase|secret|token|\bpin\b/i.test(line.prefix)
       )
         return;
@@ -77,7 +103,7 @@ export class TerminalEcho {
 /** A visual overlay only. It never writes to the VT, clipboard or input queue. */
 export function installTerminalEcho(
   term: TerminalEngine,
-  enabled: () => boolean,
+  mode: () => "agent" | "shell" | null,
   signal: AbortSignal,
 ) {
   const echo = new TerminalEcho();
@@ -90,18 +116,26 @@ export function installTerminalEcho(
     preview = undefined;
   };
   const read = (): EchoLine | null => {
-    if (!enabled() || !term.drawing || term.hasSelection()) return null;
+    const source = mode();
+    if (!source || !term.drawing || term.hasSelection()) return null;
     const buffer = term.buffer.active;
     const cursor = term.currentRenderState()?.cursor;
     if (
       !cursor?.visible ||
-      buffer.type !== "normal" ||
+      (source === "shell" && buffer.type !== "normal") ||
       buffer.viewportY !== buffer.baseY
     )
       return null;
     const { row, col } = cursor;
     const line = buffer.getLine(buffer.viewportY + row);
-    if (!line || line.translateToString(true, col)) return null;
+    if (!line) return null;
+    if (source === "agent") {
+      const prefix = agentEchoPrefix(line, col);
+      return prefix === null
+        ? null
+        : { row, col, cols: term.cols, prefix, agent: true };
+    }
+    if (line.translateToString(true, col)) return null;
     return {
       row,
       col,
@@ -129,7 +163,13 @@ export function installTerminalEcho(
         fontFamily: term.cssFontFamily,
         lineHeight: cell.height + "px",
         color: theme.foreground,
-        background: theme.background || "var(--terminal-bg)",
+        background:
+          term.buffer.active
+            .getLine(term.buffer.active.viewportY + line.row)
+            ?.getCell(line.col)
+            ?.background() ||
+          theme.background ||
+          "var(--terminal-bg)",
       });
       term.element.append(preview);
     }

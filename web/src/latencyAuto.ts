@@ -33,8 +33,8 @@ export function highLatencyNow() {
   return latency.getState().high;
 }
 
-/** Auto mode's latency verdict, updated once a second. */
-export function useHighLatency(): boolean {
+/** Keep the shared measurement live without re-rendering the terminal. */
+export function useLatencySampling() {
   useEffect(() => {
     if (users++ === 0) {
       const update = () =>
@@ -48,5 +48,10 @@ export function useHighLatency(): boolean {
       if (--users === 0) clearInterval(timer);
     };
   }, []);
+}
+
+/** Auto mode's latency verdict, updated once a second. */
+export function useHighLatency(): boolean {
+  useLatencySampling();
   return useStore(latency, (state) => state.high);
 }

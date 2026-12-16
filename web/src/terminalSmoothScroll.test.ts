@@ -17,6 +17,7 @@ import {
   MIN_DT_MS,
   PRECISION_STICKY_MS,
   RECONCILE_TIMEOUT_MS,
+  scrollReconcileTimeout,
   SNAP_EPSILON_PX,
   SNAP_TAU_MS,
   snapScrollOffsetToDevicePixel,
@@ -137,6 +138,37 @@ describe("frame-rate independence", () => {
 });
 
 describe("server reconciliation", () => {
+  test("waits for a high latency reply without bouncing back, but still times out", () => {
+    const timeout = () => scrollReconcileTimeout([25, 360, 280]);
+    expect(timeout()).toBe(820);
+    expect(scrollReconcileTimeout([360, 25, 12, 22])).toBe(300);
+    expect(scrollReconcileTimeout([Infinity, 9000])).toBe(2000);
+    const engine = new WebSmoothScrollEngine(() => 0, timeout);
+    engine.onWheelLines(3, true, CELL);
+    run(engine, 520);
+    expect(engine.visualOffsetPx).toBe(3 * CELL);
+    expect(engine.tryReconcileServerShift(3, CELL)).toBe(true);
+    expect(engine.visualOffsetPx).toBe(0);
+    engine.onWheelLines(3, true, CELL);
+    run(engine, 1500);
+    expect(engine.visualOffsetPx).toBe(0);
+    expect(engine.unreconciledServerLines).toBe(0);
+  });
+
+  test("a delayed reversal still absorbs the two legs of a cancelled scroll", () => {
+    let now = 0;
+    const engine = new WebSmoothScrollEngine(
+      () => now,
+      () => 820,
+    );
+    engine.onWheelLines(3, true, CELL, 100, 0);
+    engine.onWheelLines(-3, true, CELL, 100, 0);
+    now = 440;
+    expect(engine.tryReconcileServerShift(3, CELL)).toBe(true);
+    expect(engine.tryReconcileServerShift(-3, CELL)).toBe(true);
+    expect(engine.visualOffsetPx).toBe(0);
+  });
+
   test("a reversal at the live bottom can overtake its upward drag", () => {
     let time = 0;
     const engine = new WebSmoothScrollEngine(() => time);
@@ -302,6 +334,46 @@ describe("boundaries", () => {
 });
 
 describe("wheelDeltaToLines", () => {
+  test("accelerated notches stay on the wheel curve and keep the same gain", () => {
+    let now = 0;
+    const engine = new WebSmoothScrollEngine(() => now);
+    for (const pixels of [100, 135, 175, 200, 120]) {
+      engine.onWheel(-pixels, 0, CELL, 50);
+      expect(engine.tracking).toBe(false);
+      now += 8;
+      engine.step(8, CELL);
+    }
+    expect(engine.targetOffsetPx).toBeCloseTo(730 / 1.5);
+    expect(engine.visualOffsetPx).toBeLessThan(engine.targetOffsetPx);
+    now += 600;
+    engine.onWheel(-135, 0, CELL, 50);
+    expect(engine.tracking).toBe(true);
+  });
+
+  test("scaling a view changes finger travel without reclassifying the device", () => {
+    expect(wheelDeltaToLines(-50, 0, CELL, 30, false, false, 0.5)).toEqual({
+      lines: 5,
+      precision: true,
+    });
+    expect(wheelDeltaToLines(-120, 0, CELL, 30, false, false, 0.75)).toEqual({
+      lines: 4,
+      precision: false,
+    });
+  });
+
+  test("8ms and 16ms wheel bursts at the same speed glide at comparable rates", () => {
+    const lag = (period: number) => {
+      let now = 0;
+      const engine = new WebSmoothScrollEngine(() => now);
+      for (; now < 320; now += 8) {
+        if (now % period === 0) engine.onWheelLines(period / 8, false, CELL);
+        engine.step(8, CELL);
+      }
+      return engine.targetOffsetPx - engine.visualOffsetPx;
+    };
+    expect(Math.abs(lag(8) - lag(16))).toBeLessThan(2 * CELL);
+  });
+
   test("a trackpad follows the finger and a notch scrolls about three lines", () => {
     expect(wheelDeltaToLines(-10, 0, 18, 30)).toEqual({
       lines: 10 / 18,

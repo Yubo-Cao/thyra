@@ -94,6 +94,7 @@ describe("touch scroll driver", () => {
   test("a drag above the composer reaches the app and arms its glide", () => {
     const calls: unknown[] = [];
     const wheels: number[] = [];
+    let resets = 0;
     const presentation = { mouseReporting: true, selectionDrag: false };
     const session = {
       refs: {
@@ -109,6 +110,11 @@ describe("touch scroll driver", () => {
       signal: new AbortController().signal,
       term: { rows: 30, hasSelection: () => false },
       invalidateLinks() {},
+      echo: {
+        reset() {
+          resets++;
+        },
+      },
       presentation,
       smoothScroll: {
         enabled: false,
@@ -130,6 +136,7 @@ describe("touch scroll driver", () => {
       ],
     ]);
     expect(wheels).toEqual([-3]);
+    expect(resets).toBe(1);
     presentation.selectionDrag = true;
     dragOne(scroll, 200, 300);
     expect(calls).toHaveLength(1);

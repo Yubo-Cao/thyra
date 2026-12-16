@@ -8,6 +8,7 @@ import {
   test,
 } from "bun:test";
 import {
+  createImagePasteQueue,
   createTerminalPasteRunner,
   pasteChordReadsClipboard,
   prepareTerminalPasteText,
@@ -25,6 +26,32 @@ function deferred() {
   });
   return { promise, resolve, reject };
 }
+
+test("successive image pastes preserve order across a stall and a failed upload", async () => {
+  const queue = createImagePasteQueue();
+  const first = deferred();
+  const order: string[] = [];
+  const one = queue.push(async () => {
+    order.push(await first.promise);
+  });
+  const two = queue.push(async () => {
+    order.push("second");
+    throw new Error("offline");
+  });
+  const three = queue.push(async () => {
+    order.push("third");
+  });
+  expect(queue.pending).toBe(true);
+  await Promise.resolve();
+  expect(order).toEqual([]);
+  first.resolve("first");
+  await one;
+  expect(queue.pending).toBe(true);
+  await expect(two).rejects.toThrow("offline");
+  await three;
+  expect(order).toEqual(["first", "second", "third"]);
+  expect(queue.pending).toBe(false);
+});
 
 describe("terminal paste loading", () => {
   let current: boolean;
