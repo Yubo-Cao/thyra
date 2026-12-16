@@ -402,6 +402,7 @@ export function createTerminalSmoothScroll(options: {
   let captureArmed = false;
   let tuiDraws = 0;
   let capturedDraw = -1;
+  let capturedHashes: Uint32Array | undefined;
   let committedHistory: TerminalHistoryViewport | undefined;
   let committedRows: CachedRow[] = [];
   let committedHashes: Uint32Array = new Uint32Array(0);
@@ -532,13 +533,17 @@ export function createTerminalSmoothScroll(options: {
   const releaseCapture = () => {
     captureArmed = false;
     capturedDraw = -1;
+    capturedHashes = undefined;
     layer.releaseScreen();
   };
   // The engine calls onSyncRender before it draws: the frame is on the
   // canvas once its draw returns, and stays there until it composites.
-  const captureDraw = (draw: number) => {
+  const captureDraw = (draw: number, hashes?: Uint32Array) => {
     if (options.disposed() || draw !== tuiDraws || !captureArmed) return;
-    if (layer.captureScreen()) capturedDraw = draw;
+    if (layer.captureScreen()) {
+      capturedDraw = draw;
+      capturedHashes = hashes;
+    } else releaseCapture();
     applyTui();
   };
   /** Inside the draw: a full-screen app's band that scrolled glides there. */
@@ -567,46 +572,65 @@ export function createTerminalSmoothScroll(options: {
       return;
     }
     const capture = captureArmed && layer.canCaptureScreen;
-    if (capture) queueMicrotask(() => captureDraw(draw));
     const previous = tuiPrevious;
     const snapshot = snapshotRenderState(state, previous?.rows);
-    tuiPrevious = snapshot;
-    if (
+    const sameGrid =
       previous &&
-      (previous.rows.length !== state.rows ||
-        previous.rows[0]?.cols !== state.cols)
-    )
-      tui.reset();
-    else if (previous && wheeling) {
-      const detected = detectTuiScrollRegionShift(
+      previous.rows.length === state.rows &&
+      previous.rows[0]?.cols === state.cols;
+    const detected =
+      sameGrid &&
+      wheeling &&
+      detectTuiScrollRegionShift(
         previous.hashes,
         snapshot.hashes,
         previous.nonBlank,
         snapshot.nonBlank,
         lastTuiWheelSign,
       );
-      if (detected) {
-        const { regionTop, regionBottom, shiftLines } = tui.bandFor(detected);
-        const k = Math.abs(shiftLines);
-        const first = shiftLines < 0 ? regionBottom - k + 1 : regionTop;
-        // The copy still holds the previous draw: the rows that left it.
-        const grid = term.deviceGrid();
-        const pixels =
-          capture && capturedDraw === draw - 1 && grid
-            ? layer.capturedRows(first, k, grid.cellH)
-            : [];
-        tui.onServerShift(
-          detected,
-          cellHeight(),
-          previous.rows
-            .slice(first, first + k)
-            .map((row, i) => ({ row, pixels: pixels[i] ?? null })),
-          at,
-        );
+    if (detected) {
+      const { regionTop, regionBottom, shiftLines } = tui.bandFor(detected);
+      const k = Math.abs(shiftLines);
+      const first = shiftLines < 0 ? regionBottom - k + 1 : regionTop;
+      const exiting = previous.rows.slice(first, first + k);
+      // An intervening status update may have reused the captured pixels.
+      // Only slice rows still known to match that capture.
+      const grid = term.deviceGrid();
+      const pixels =
+        capture &&
+        grid &&
+        (capturedDraw === draw - 1 ||
+          exiting.every((row, i) => row.hash === capturedHashes?.[first + i]))
+          ? layer.capturedRows(first, k, grid.cellH)
+          : [];
+      tui.onServerShift(
+        detected,
+        cellHeight(),
+        exiting.map((row, i) => ({ row, pixels: pixels[i] ?? null })),
+        at,
+      );
+    } else if (tui.active) {
+      if (
+        sameGrid &&
+        snapshot.hashes.every(
+          (hash, i) =>
+            i < tui.regionTop ||
+            i > tui.regionBottom ||
+            hash === previous.hashes[i],
+        )
+      ) {
+        // The engine paints the pinned rows itself. A cursor blink or a
+        // status tick there does not invalidate any pixels in the glide.
+        tuiPrevious = snapshot;
+        return;
       }
+      // A coalesced jump or a late frame after a reversal has no matching
+      // departing rows. Show this draw intact instead of splicing in old rows.
+      resetTui();
     }
-    // Rows that changed mid-glide show at once, still gliding.
+    tuiPrevious = snapshot;
     tuiRows = snapshot.rows;
+    if (capture) queueMicrotask(() => captureDraw(draw, snapshot.hashes));
     if (!capture) applyTui();
     if (tui.active) tuiLoop.start();
   };

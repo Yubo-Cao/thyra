@@ -526,6 +526,18 @@ describe("detectTuiScrollRegionShift", () => {
     });
   });
 
+  test("keeps a changing status and header outside both scroll directions", () => {
+    const prev = [8001, ...transcript(100, 44), 9001, ...PROMPT];
+    for (const shift of [-3, 3, 15, -15]) {
+      const curr = [8002, ...transcript(100 + shift, 44), 9002, ...PROMPT];
+      expect(detect(prev, curr, shift)).toEqual({
+        regionTop: 1,
+        regionBottom: 44,
+        shiftLines: shift,
+      });
+    }
+  });
+
   test("never reads a spinner or streaming output as a scroll", () => {
     const prev = [...transcript(100, 44), ...PROMPT];
     // The spinner above the prompt ticked.
@@ -1518,6 +1530,60 @@ describe("full-screen app region glide", () => {
     expect(pane.smooth.tuiActive).toBe(false);
     expect(region.hidden).toBe(true);
     expect(pane.painted.text).toBe(0);
+  });
+
+  test("a late scroll after reversing or jumping cannot mix with old edge rows", async () => {
+    for (const next of [4, 90]) {
+      const { pane, advance, settle } = claudePane({
+        width: 64,
+        height: ROWS * CELL,
+      });
+      await Promise.resolve();
+      pane.smooth.noteTuiWheel(-120);
+      advance(30);
+      pane.draw(screen(7));
+      await Promise.resolve();
+      expect(pane.smooth.tuiActive).toBe(true);
+      if (next === 4) pane.smooth.noteTuiWheel(120);
+      advance(10);
+      pane.draw(screen(next));
+      expect(pane.smooth.tuiActive).toBe(false);
+      expect(pane.region!.hidden).toBe(true);
+      await Promise.resolve();
+      expect(settle()).toEqual([]);
+      pane.smooth.dispose();
+    }
+  });
+
+  test("a blinking cursor or pinned status update needs no new full canvas copy", async () => {
+    const { pane, advance, settle } = claudePane({
+      width: 64,
+      height: ROWS * CELL,
+    });
+    await Promise.resolve();
+    pane.smooth.noteTuiWheel(120);
+    advance(30);
+    pane.draw(screen(13));
+    await Promise.resolve();
+    const { images } = pane.painted;
+    images.length = 0;
+    for (const tick of [0, 1, 2]) {
+      advance(10);
+      const frame = screen(13);
+      if (tick) frame.codepoints![(ROWS - 1) * 8] = 65 + tick;
+      pane.draw(frame);
+      await Promise.resolve();
+      expect(pane.smooth.tuiActive).toBe(true);
+    }
+    expect(images).toHaveLength(0);
+    // The next scroll can still take its departing rows from the copy.
+    pane.draw(screen(16));
+    await Promise.resolve();
+    expect(images.filter((i) => i.args[0] === pane.term.screen)).toHaveLength(
+      1,
+    );
+    expect(pane.painted.text).toBe(0);
+    settle();
   });
 
   test("idle app redraws skip GPU copies until another wheel", async () => {

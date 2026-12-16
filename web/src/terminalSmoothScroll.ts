@@ -917,23 +917,32 @@ export function detectTuiScrollRegionShift(
   }
   if (!best) return null;
 
-  // A pinned row that changed with the scroll (a footer spinner) widens the
-  // band on the side where moved lines must match: trim it back.
+  // Check both ends of the overlap. A spinner can change above or below
+  // the transcript in either direction. The incoming edge has no match in
+  // the new frame, so check its corresponding row in the old frame.
   const k = Math.abs(best.shift);
-  if (best.shift < 0)
-    while (
-      regionBottom - regionTop + 1 > TUI_MIN_REGION_ROWS &&
-      regionBottom - k >= regionTop &&
-      currHashes[regionBottom] !== prevHashes[regionBottom - k]
-    )
-      regionBottom--;
-  else
-    while (
-      regionBottom - regionTop + 1 > TUI_MIN_REGION_ROWS &&
-      regionTop + k <= regionBottom &&
-      currHashes[regionTop] !== prevHashes[regionTop + k]
-    )
-      regionTop++;
+  const up = best.shift < 0;
+  const moved = (r: number) =>
+    up
+      ? prevHashes[r] === currHashes[r + k]
+      : currHashes[r] === prevHashes[r + k];
+  while (
+    regionTop + k <= regionBottom &&
+    !moved(regionTop) &&
+    !(up && blank(regionTop))
+  )
+    regionTop++;
+  while (
+    regionBottom - k >= regionTop &&
+    !moved(regionBottom - k) &&
+    !(!up && blank(regionBottom))
+  )
+    regionBottom--;
+  if (
+    regionBottom - regionTop + 1 < TUI_MIN_REGION_ROWS ||
+    regionTop + k > regionBottom
+  )
+    return null;
   return { regionTop, regionBottom, shiftLines: best.shift };
 }
 
