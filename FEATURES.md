@@ -8,6 +8,9 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 
 - Create, rename, pin, switch, and close workspaces/tabs. Linked Git worktrees
   group under their repository; pins and collapsed groups stay in this browser.
+- Switching back to a terminal shows its last screen while live output catches
+  up. Hover over a tab, workspace, or agent with the mouse to prepare a
+  read-only preview. Hovering leaves focus, input, and pane size unchanged.
 - Double-click a tab or a pane header to rename it in place: the name turns
   into a text field, Enter or clicking away saves, Escape cancels. An empty
   pane name clears it.

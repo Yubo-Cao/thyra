@@ -447,3 +447,95 @@ describe("web/src/voice/adpcm server interop", () => {
     expect(new TextDecoder().decode(decodedWav.subarray(8, 12))).toBe("WAVE");
   });
 });
+
+describe("returning to a cached terminal", () => {
+  const encode = (text: string) => new TextEncoder().encode(text);
+  const first = {
+    full: true,
+    frame_seq: 1,
+    binary_payload: encode("original screen"),
+  };
+  const delta = {
+    full: false,
+    frame_seq: 2,
+    base_seq: 1,
+    binary_payload: encode(" patch"),
+  };
+
+  test("resume restores the rolling dictionary and replays exactly once on a matching delta", () => {
+    const decoder = new TerminalBinaryStreamDecoder();
+    decoder.decode(first);
+    decoder.decode(delta);
+    const base = decoder.checkpoint()!;
+    decoder.reset();
+    const reopened = new TerminalBinaryStreamDecoder();
+    reopened.resume(base);
+    const change = encode("original screen patch");
+    expect(
+      reopened.decode({
+        full: false,
+        frame_seq: 3,
+        base_seq: 2,
+        compression: 2,
+        binary_payload: thyraDictLzEncode(change, change),
+      }),
+    ).toMatchObject({
+      kind: "frame",
+      incremental: false,
+      text: "original screen patchoriginal screen patch",
+    });
+    expect(
+      reopened.decode({ ...delta, frame_seq: 4, base_seq: 3 }),
+    ).toMatchObject({
+      kind: "frame",
+      incremental: true,
+      text: " patch",
+    });
+    expect(reopened.checkpoint()?.seq).toBe(4);
+  });
+
+  test("an unchanged grid needs only its confirmation, and a cache miss supersedes replay", () => {
+    const decoder = new TerminalBinaryStreamDecoder();
+    decoder.decode(first);
+    const base = decoder.checkpoint()!;
+    decoder.resume(base);
+    expect(
+      decoder.decode({ ...delta, binary_payload: encode("") }),
+    ).toMatchObject({
+      incremental: false,
+      text: "original screen",
+    });
+    decoder.resume(base);
+    expect(
+      decoder.decode({
+        ...first,
+        frame_seq: 5,
+        binary_payload: encode("replacement"),
+      }),
+    ).toMatchObject({
+      incremental: false,
+      text: "replacement",
+    });
+    decoder.resume(base);
+    expect(decoder.decode({ ...delta, base_seq: 0 }).kind).toBe("resync");
+    expect(decoder.checkpoint()).toBeNull();
+  });
+
+  test("partial, lost and over-budget repaints have no reusable base", () => {
+    const decoder = new TerminalBinaryStreamDecoder();
+    decoder.decode({ ...first, chunk_index: 0, chunk_total: 2 });
+    expect(decoder.checkpoint()).toBeNull();
+    decoder.decode(first);
+    decoder.markLost();
+    expect(decoder.checkpoint()).toBeNull();
+    decoder.decode(first);
+    const big = decoder.decode({
+      ...delta,
+      binary_payload: encode("a".repeat(128 * 1024)),
+    });
+    expect(big.kind).toBe("frame");
+    expect(decoder.checkpoint()).toBeNull();
+    decoder.decode(first);
+    expect(decoder.checkpoint()?.seq).toBe(1);
+  });
+});

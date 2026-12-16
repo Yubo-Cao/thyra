@@ -1,3 +1,4 @@
+import { hoverTerminal } from "../terminalHover";
 import { BellRing } from "lucide-react";
 import { memo, useRef } from "react";
 import { useLongPress } from "./useLongPress";
@@ -132,6 +133,7 @@ export const AgentRow = memo(function AgentRow({
       aria-level={nested ? depth + 1 : undefined}
       aria-selected={nested ? selected : undefined}
       aria-pressed={nested ? undefined : selected}
+      onPointerEnter={(event) => hoverTerminal(event, { paneId: pane.pane_id })}
       onClick={(e) => {
         if (longPress.consumeClick(e)) return;
         void store.focusPane(pane.pane_id);

@@ -656,6 +656,11 @@ export class WebScrollOverscanLayer {
   private regionExtra = 0;
   private frame: RowCanvas | null = null;
   private frameVersion = 0;
+  private frameHashes?: Uint32Array;
+
+  get capturedHashes() {
+    return this.frameHashes;
+  }
 
   constructor(
     private readonly host: HTMLElement,
@@ -773,6 +778,68 @@ export class WebScrollOverscanLayer {
     this.trimBitmaps(used);
   }
 
+  /** A detached, opaque preview. Repaint only rows that changed since the
+   * previous visit. A WebGL drawing buffer cannot be read at unmount. */
+  paintScreen(
+    state: RenderState | CachedRow[],
+    view: RowStyle,
+    previous?: { canvas: HTMLCanvasElement; hashes: Uint32Array },
+  ) {
+    const cols = Array.isArray(state) ? state[0]?.cols : state.cols;
+    const rows = Array.isArray(state) ? state.length : state.rows;
+    if (!cols || !rows) return null;
+    const width = Math.round(cols * view.cellW);
+    const height = Math.round(rows * view.cellH);
+    if (width * height > 8 * 1024 * 1024) return null;
+    if (previous?.canvas.width !== width || previous.canvas.height !== height)
+      previous = undefined;
+    const canvas =
+      previous?.canvas ?? this.host.ownerDocument.createElement("canvas");
+    if (!previous) {
+      canvas.width = width;
+      canvas.height = height;
+      canvas.style.width = `${width / view.dpr}px`;
+      canvas.style.height = `${height / view.dpr}px`;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    this.updateStyle(view);
+    const hashes = new Uint32Array(rows);
+    // Reuse the last live scroll capture, including the engine's shaping
+    // of wide glyphs. Rows changed since the capture are painted below.
+    let source = previous?.hashes;
+    if (
+      !source &&
+      !Array.isArray(state) &&
+      this.frame &&
+      this.frameHashes &&
+      this.frame.width >= width &&
+      this.frame.height >= height
+    ) {
+      ctx.drawImage(this.frame, 0, 0);
+      source = this.frameHashes;
+    }
+    for (let i = 0; i < rows; i++) {
+      const hash = Array.isArray(state) ? 0 : renderStateRowHash(state, i);
+      hashes[i] = hash;
+      if (hash && source?.[i] === hash) continue;
+      const row = Array.isArray(state)
+        ? state[i]!
+        : captureRenderStateRow(state, i, hash);
+      const y = Math.round(i * view.cellH);
+      ctx.setTransform(1, 0, 0, 1, 0, y);
+      this.paintRow(
+        ctx,
+        row,
+        view,
+        width,
+        Math.round((i + 1) * view.cellH) - y,
+      );
+    }
+    ctx.resetTransform();
+    return { canvas, hashes };
+  }
+
   /** Restores the unshifted screen and hides the strip. */
   hide(): void {
     if (!this.applied) return;
@@ -803,9 +870,18 @@ export class WebScrollOverscanLayer {
    * draw and before the frame composites: the canvas drawing buffer is not
    * kept past that. The band then paints from the engine's own pixels.
    */
-  captureScreen(): boolean {
+  captureScreen(hashes?: Uint32Array, cellH?: number): boolean {
     if (!this.canCaptureScreen) return false;
     const screen = this.screen as HTMLCanvasElement;
+    const previous = this.frameHashes;
+    const patch =
+      this.frame?.width === screen.width &&
+      this.frame.height === screen.height &&
+      hashes &&
+      previous &&
+      hashes.length === previous.length &&
+      cellH &&
+      cellH > 0;
     const frame = (this.frame ??= this.createCanvas(
       screen.width,
       screen.height,
@@ -814,8 +890,30 @@ export class WebScrollOverscanLayer {
     if (frame.height !== screen.height) frame.height = screen.height;
     const ctx = frame.getContext("2d") as Context2D | null;
     if (!ctx) return false;
-    ctx.globalCompositeOperation = "copy";
-    ctx.drawImage(screen, 0, 0);
+    if (patch) {
+      // "copy" outside a clip clears even the rows outside the destination
+      // rectangle. Replace each dirty run while preserving its neighbours.
+      ctx.globalCompositeOperation = "source-over";
+      let changed = false;
+      for (let i = 0; i < hashes.length; ) {
+        if (hashes[i] === previous[i]) {
+          i++;
+          continue;
+        }
+        const y = Math.round(i * cellH);
+        while (i < hashes.length && hashes[i] !== previous[i]) i++;
+        const h = Math.min(frame.height, Math.round(i * cellH)) - y;
+        if (h <= 0) continue;
+        ctx.clearRect(0, y, frame.width, h);
+        ctx.drawImage(screen, 0, y, frame.width, h, 0, y, frame.width, h);
+        changed = true;
+      }
+      if (!changed) return true;
+    } else {
+      ctx.globalCompositeOperation = "copy";
+      ctx.drawImage(screen, 0, 0);
+    }
+    this.frameHashes = hashes;
     this.frameVersion++;
     return true;
   }
@@ -857,6 +955,7 @@ export class WebScrollOverscanLayer {
   releaseScreen(): void {
     if (!this.frame) return;
     this.frame = null;
+    this.frameHashes = undefined;
     this.frameVersion++;
   }
 

@@ -1586,6 +1586,30 @@ describe("full-screen app region glide", () => {
     settle();
   });
 
+  test("idle cursor draws reuse the full screen and a status tick copies just its row", async () => {
+    const { pane } = claudePane({ width: 64, height: ROWS * CELL });
+    await Promise.resolve();
+    const { images } = pane.painted;
+    images.length = 0;
+    pane.draw(screen(10));
+    await Promise.resolve();
+    const renders = pane.renders;
+    pane.smooth.noteTuiWheel(100);
+    expect(pane.renders).toBe(renders);
+    pane.draw(screen(10));
+    await Promise.resolve();
+    expect(images).toHaveLength(0);
+    const tick = screen(10);
+    tick.codepoints![(ROWS - 1) * 8] = 65;
+    pane.draw(tick);
+    await Promise.resolve();
+    const y = (ROWS - 1) * CELL;
+    expect(images.map((i) => i.args)).toEqual([
+      [pane.term.screen, 0, y, 64, CELL, 0, y, 64, CELL],
+    ]);
+    pane.smooth.dispose();
+  });
+
   test("idle app redraws skip GPU copies until another wheel", async () => {
     const { pane } = claudePane({ width: 64, height: ROWS * CELL });
     await Promise.resolve();

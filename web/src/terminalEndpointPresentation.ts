@@ -288,6 +288,13 @@ export class TerminalEndpointPresentation {
       this.appliedMouseReporting = this.mouseReporting;
     }
     // What to write; the full repaint is built only if nothing shorter does.
+    if (frame?.incremental && !frame.text && !prefix) {
+      // A metadata-only delta confirms the same grid. No parser, link
+      // refresh or GPU write is needed to advance the displayed frame.
+      this.displayedFrame = frame;
+      this.selectionHistory?.presented(frame);
+      return;
+    }
     let text: string | null = null;
     let linksChanged = true;
     const displayed = this.displayedFrame;

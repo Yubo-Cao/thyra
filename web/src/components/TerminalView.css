@@ -117,6 +117,7 @@
  * The latest screen as text until the GPU terminal can draw it. Opaque, so
  * the canvas's blank and partly drawn frames stay hidden until the swap.
  */
+.terminal-engine-cached-screen,
 .terminal-engine-preview {
   position: absolute;
   inset: 4px 0 4px 4px;
@@ -127,6 +128,23 @@
   background: var(--terminal-canvas-background, var(--terminal-bg));
   pointer-events: none;
 }
+
+.terminal-engine-cached-screen {
+  z-index: 1;
+}
+
+.terminal-engine-cached-screen canvas {
+  display: block;
+}
+
+/* Keep a slow attach visible without dimming the entire saved screen. */
+.terminal-view:has(.terminal-engine-cached-screen)
+~ .terminal-loading[role="status"] {
+  inset: 6px 8px auto auto;
+  padding: 4px 8px;
+  background: var(--terminal-bg);
+}
+
 .terminal-engine-preview-cursor {
   position: absolute;
 }

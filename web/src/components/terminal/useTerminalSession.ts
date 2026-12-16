@@ -388,6 +388,11 @@ export function useTerminalAttach(
       refs.presentation.current?.screenChanged();
       refs.resumeFrame.current = null;
       renderedTerminal.current = terminalId;
+      const seq =
+        refs.paneId.current &&
+        refs.restoreScreen.current?.(refs.paneId.current, terminalId);
+      if (typeof seq === "number")
+        refs.resumeFrame.current = { terminalId, seq };
     }
     if (!fitSize) refs.resizeSync.current?.reset();
     else refs.resizeSync.current?.markAttached({ cols, rows });
@@ -409,10 +414,9 @@ export function useTerminalAttach(
           ? {
               encoding: "ansi" as const,
               delta_v2: true,
+              // A chunk budget can turn a large band shift into a clear and
+              // several visible partial repaints. Keep each delta atomic.
               binary: true,
-              ...(client.supports?.("terminal_stream_chunked")
-                ? { chunk_bytes: 2048 }
-                : {}),
               ...(client.supports?.("terminal_stream_adaptive")
                 ? { adaptive: true }
                 : {}),

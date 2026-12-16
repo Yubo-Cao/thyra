@@ -1,3 +1,4 @@
+import { hoverTerminal } from "../terminalHover";
 import { workspaceCan } from "../capabilities";
 import { t } from "../i18n";
 import { agentStatusText, selectPanesWithoutActivity } from "../agentOrder";
@@ -256,6 +257,9 @@ export function TabBar({
               <div
                 key={tab.tab_id}
                 className={`tabbar-tab ${tab.focused ? "is-active" : ""}`}
+                onPointerEnter={(event) =>
+                  hoverTerminal(event, { tabId: tab.tab_id })
+                }
                 onClick={() => {
                   store.focusTab(tab.tab_id);
                 }}

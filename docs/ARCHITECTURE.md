@@ -158,6 +158,17 @@ four detached screens per terminal, each up to 64 Ki UTF-16 code units.
 The initial update includes fresh metadata and graphics even when no rows
 changed. Resizes, cache misses and ordinary attaches send a full frame.
 
+The browser requests atomic ANSI deltas so a large scroll can move a band
+without clearing the grid for a progressive repaint. It retains up to eight
+recent terminal previews (12 megapixels total) in page memory, scoped to a
+connection generation, pane, and terminal. A screen taken on departure is
+eligible for 60 seconds. After 90 ms of mouse hover, a cold pane can supply
+a five-second preview through a passive `terminal.history` read. These pixels
+are display-only. The first live draw replaces them. A separate bounded
+checkpoint holds the exact ANSI repaint and deltas plus the compression
+dictionary. Only a matching server base allows replay. A full response
+supersedes the checkpoint.
+
 The acknowledgement is one-way: the browser sends
 `{ method: "terminal.frame_ack", params, connection_id, connection_generation }`
 without an `id`, and the bridge routes and authorizes it like the request but

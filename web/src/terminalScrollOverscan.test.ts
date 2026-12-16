@@ -283,6 +283,8 @@ function fakeLayer(canvas?: { width: number; height: number }) {
           draws.text++;
         },
         clearRect() {},
+        setTransform() {},
+        resetTransform() {},
         drawImage(...args: unknown[]) {
           draws.rows++;
           images.push({ into: element, args });
@@ -594,5 +596,62 @@ describe("terminal.history ingestion", () => {
         history(0, 5),
       ),
     ).toBe(0);
+  });
+});
+
+describe("cached terminal screen pixels", () => {
+  const view = {
+    cellW: 10,
+    cellH: 20,
+    dpr: 1,
+    fontFamily: "monospace",
+    fontSize: 16,
+    theme: { background: "#ffffff", foreground: "#000000" },
+  };
+  test("the browser reuses the scroll copy, then paints only changed rows on later visits", () => {
+    const { layer, draws, images } = fakeLayer({ width: 80, height: 60 });
+    const state = renderState(["one", "two", "three"], 8);
+    layer.captureScreen(snapshotRenderState(state).hashes, 20);
+    const frame = images[0]!.into;
+    const a = layer.paintScreen(state, view)!;
+    expect(images[1]?.args).toEqual([frame, 0, 0]);
+    expect(draws.text).toBe(0);
+    const b = layer.paintScreen(
+      renderState(["one", "next", "three"], 8),
+      view,
+      a,
+    )!;
+    expect(b.canvas).toBe(a.canvas);
+    expect(draws.text).toBe(4);
+    const c = layer.paintScreen(
+      renderState(["one", "next", "three"], 8),
+      view,
+      b,
+    )!;
+    expect(c.canvas).toBe(a.canvas);
+    expect(draws.text).toBe(4);
+    layer.releaseScreen();
+    expect(layer.capturedHashes).toBeUndefined();
+    const d = layer.paintScreen(
+      renderState(["one", "next", "three"], 9),
+      view,
+      c,
+    )!;
+    expect(d.canvas).not.toBe(c.canvas);
+    expect(draws.text).toBe(16);
+  });
+  test("separate dirty spans stay separate and resizing forces a full copy", () => {
+    const { layer, images, screen } = fakeLayer({ width: 80, height: 100 });
+    layer.captureScreen(new Uint32Array([1, 2, 3, 4, 5]), 20);
+    images.length = 0;
+    const hashes = new Uint32Array([2, 3, 3, 4, 6]);
+    layer.captureScreen(hashes, 20);
+    expect(images.map((i) => i.args)).toEqual([
+      [screen, 0, 0, 80, 40, 0, 0, 80, 40],
+      [screen, 0, 80, 80, 20, 0, 80, 80, 20],
+    ]);
+    screen.width = 84;
+    layer.captureScreen(hashes, 20);
+    expect(images[images.length - 1]?.args).toEqual([screen, 0, 0]);
   });
 });

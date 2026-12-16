@@ -546,6 +546,16 @@ export interface BinaryStreamFrameInput {
   bytes?: string;
 }
 
+// An exact repaint and its subsequent deltas. Never derive a protocol base
+// from pixels or scraped pane text. A busy stream can outgrow this budget
+// and still use a visual preview while it waits for an ordinary full frame.
+const MAX_REPLAY_CHARS = 128 * 1024;
+export type TerminalCheckpoint = {
+  seq: number;
+  history: Uint8Array;
+  repaint: string;
+};
+
 /**
  * Stateful decoder for one terminal's compressed binary/ANSI delta-v2 stream.
  * Maintains the 16 KB rolling dictionary synchronized with `frame_seq`/`base_seq`
@@ -558,6 +568,24 @@ export class TerminalBinaryStreamDecoder {
   private requestedAt = 0;
   private resyncAttempts = 0;
   private codecFailed = false;
+
+  private repaint: string | null = null;
+  private restoring = false;
+
+  checkpoint(): TerminalCheckpoint | null {
+    return this.lastSeq === null || !this.repaint || this.awaitingFull
+      ? null
+      : { seq: this.lastSeq, history: this.history, repaint: this.repaint };
+  }
+
+  /** Only a matching first delta confirms that the bridge retained this base. */
+  resume(base: TerminalCheckpoint) {
+    this.reset();
+    this.lastSeq = base.seq;
+    this.history = base.history;
+    this.repaint = base.repaint;
+    this.restoring = true;
+  }
 
   get needsJsonResync(): boolean {
     return this.codecFailed;
@@ -618,11 +646,21 @@ export class TerminalBinaryStreamDecoder {
       frame.chunk_index === undefined ||
       (frame.chunk_total !== undefined &&
         frame.chunk_index + 1 >= frame.chunk_total);
+    const text = utf8Lossy.decode(raw);
+    const previous = isFullStart ? "" : this.repaint;
+    const restore = this.restoring && !isFullStart && previous !== null;
+    this.restoring = false;
+    this.repaint =
+      complete &&
+      previous !== null &&
+      previous.length + text.length <= MAX_REPLAY_CHARS
+        ? previous + text
+        : null;
     return {
       kind: "frame",
       seq,
-      text: utf8Lossy.decode(raw),
-      incremental: !isFullStart,
+      text: restore ? previous + text : text,
+      incremental: !isFullStart && !restore,
       complete,
     };
   }
@@ -641,6 +679,8 @@ export class TerminalBinaryStreamDecoder {
   /** Called when the local screen lost alignment (selection overflow, resize race). */
   markLost(now = performance.now()): void {
     this.lastSeq = null;
+    this.repaint = null;
+    this.restoring = false;
     this.history = EMPTY;
     this.awaitingFull = true;
     this.requestedAt = now;
@@ -648,6 +688,8 @@ export class TerminalBinaryStreamDecoder {
 
   reset(): void {
     this.lastSeq = null;
+    this.repaint = null;
+    this.restoring = false;
     this.history = EMPTY;
     this.awaitingFull = false;
     this.resyncAttempts = 0;
@@ -665,6 +707,8 @@ export class TerminalBinaryStreamDecoder {
     if (this.awaitingFull && now - this.requestedAt < this.retryDelayMs())
       return { kind: "none" };
     this.lastSeq = null;
+    this.repaint = null;
+    this.restoring = false;
     this.history = EMPTY;
     this.awaitingFull = true;
     this.requestedAt = now;

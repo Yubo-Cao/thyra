@@ -1,3 +1,4 @@
+import { hoverTerminal } from "../terminalHover";
 import { useHostCapable } from "../capabilities";
 import { thyraLocalStorage, thyraStorageEventKey } from "../browserStorage";
 import { store, useStoreSelector } from "../store";
@@ -1111,6 +1112,9 @@ const WorkspaceRow = memo(function WorkspaceRowView({
         aria-level={depth + 1}
         aria-selected={w.focused}
         aria-expanded={hasNestedItems ? !collapsed : undefined}
+        onPointerEnter={(event) =>
+          hoverTerminal(event, { workspaceId: w.workspace_id })
+        }
         onClick={(e) => {
           if (longPress.consumeClick(e)) return;
           selectWorkspace();
@@ -1265,6 +1269,9 @@ const WorkspaceRow = memo(function WorkspaceRowView({
                     ),
                   }}
                   title={`${group.label} · ${group.tabId}`}
+                  onPointerEnter={(event) =>
+                    hoverTerminal(event, { tabId: group.tabId })
+                  }
                   onClick={() => void store.focusTab(group.tabId)}
                 >
                   {group.paneCount > 1 ? (

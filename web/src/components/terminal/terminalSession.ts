@@ -1,3 +1,4 @@
+import { terminalScreenCache } from "../../terminalScreenCache";
 import { installTerminalEcho } from "../../terminalEcho";
 import { highLatencyNow } from "../../latencyAuto";
 import { attachTerminalGraphics } from "../../terminalGraphics";
@@ -274,6 +275,9 @@ function createTerminalRefs(initial: {
     attachingTerminal: box<string | null>(null),
     renderedTerminal: box<string | null>(null),
     attachEvictions: box<number[]>([]),
+    restoreScreen: box<
+      ((paneId: string, terminalId: string) => number | undefined) | null
+    >(null),
     resumeFrame: box<{ terminalId: string; seq: number } | null>(null),
     attachWatchdog: new TerminalAttachFrameWatchdog(),
     attachTimeouts: box(0),
@@ -402,7 +406,6 @@ export function createTerminalSmoothScroll(options: {
   let captureArmed = false;
   let tuiDraws = 0;
   let capturedDraw = -1;
-  let capturedHashes: Uint32Array | undefined;
   let committedHistory: TerminalHistoryViewport | undefined;
   let committedRows: CachedRow[] = [];
   let committedHashes: Uint32Array = new Uint32Array(0);
@@ -533,16 +536,14 @@ export function createTerminalSmoothScroll(options: {
   const releaseCapture = () => {
     captureArmed = false;
     capturedDraw = -1;
-    capturedHashes = undefined;
     layer.releaseScreen();
   };
   // The engine calls onSyncRender before it draws: the frame is on the
   // canvas once its draw returns, and stays there until it composites.
   const captureDraw = (draw: number, hashes?: Uint32Array) => {
     if (options.disposed() || draw !== tuiDraws || !captureArmed) return;
-    if (layer.captureScreen()) {
+    if (layer.captureScreen(hashes, term.deviceGrid()?.cellH)) {
       capturedDraw = draw;
-      capturedHashes = hashes;
     } else releaseCapture();
     applyTui();
   };
@@ -554,7 +555,7 @@ export function createTerminalSmoothScroll(options: {
       eligibleFor(committedHistory, options.mouseReporting() === true, state)
     ) {
       if (tui.active || tuiPrevious) resetTui();
-      if (captureArmed) releaseCapture();
+      if (captureArmed || layer.capturedHashes) releaseCapture();
       return;
     }
     const draw = ++tuiDraws;
@@ -566,8 +567,9 @@ export function createTerminalSmoothScroll(options: {
       // from the GPU would stall scrolling in the other split panes.
       if (draw === 1 && options.mouseReporting() && layer.canCaptureScreen) {
         captureArmed = true;
-        queueMicrotask(() => captureDraw(draw));
-      } else if (captureArmed) releaseCapture();
+        const { hashes } = snapshotRenderState(state);
+        queueMicrotask(() => captureDraw(draw, hashes));
+      } else captureArmed = false;
       tuiPrevious = null;
       return;
     }
@@ -600,7 +602,9 @@ export function createTerminalSmoothScroll(options: {
         capture &&
         grid &&
         (capturedDraw === draw - 1 ||
-          exiting.every((row, i) => row.hash === capturedHashes?.[first + i]))
+          exiting.every(
+            (row, i) => row.hash === layer.capturedHashes?.[first + i],
+          ))
           ? layer.capturedRows(first, k, grid.cellH)
           : [];
       tui.onServerShift(
@@ -792,6 +796,7 @@ export function createTerminalSmoothScroll(options: {
   };
 
   const smooth = {
+    layer,
     /** Whether the wheel drives the smooth scroll (else whole lines). */
     get enabled(): boolean {
       return eligible();
@@ -866,8 +871,16 @@ export function createTerminalSmoothScroll(options: {
       }
       if (!captureArmed) {
         captureArmed = true;
-        // Draw the screen shown now again, so its pixels are captured.
-        if (layer.canCaptureScreen && term.drawing) term.requestRender();
+        // The idle canvas survives cursor blinks. Revalidate on demand so
+        // background panes do no per-draw hashing or GPU copies.
+        const hashes = tuiPrevious?.hashes;
+        if (
+          hashes &&
+          layer.capturedHashes?.length === hashes.length &&
+          hashes.every((hash, i) => hash === layer.capturedHashes?.[i])
+        ) {
+          capturedDraw = tuiDraws;
+        } else if (layer.canCaptureScreen && term.drawing) term.requestRender();
       }
       tuiWindow = Math.max(TUI_WHEEL_WINDOW_MS, linkTimeout());
       lastTuiWheelAt = at;
@@ -891,6 +904,7 @@ export function createTerminalSmoothScroll(options: {
       layer.hide();
       lastTuiWheelAt = Number.NEGATIVE_INFINITY;
       resetTui();
+      tuiDraws = 0;
       releaseCapture();
     },
     dispose() {
@@ -1275,6 +1289,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       {
         accepts: (frame) => history.accepts(frame),
         presented: (frame) => {
+          screenCache.presented();
           history.presented(frame);
           graphics.update(frame.graphics);
           smoothScroll.presented(frame);
@@ -1312,6 +1327,11 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     mouseReporting: () => presentation.mouseReporting,
     disposed: () => session.disposed,
   });
+  const screenCache = terminalScreenCache(
+    bridge.connection(client.connectionId, client.serverRuntimeGeneration),
+  ).mount(term, smoothScroll.layer);
+  if (client.isCurrent() && refs.paneId.current && refs.paneTerminalId.current)
+    screenCache.show(refs.paneId.current, refs.paneTerminalId.current);
   const history: TerminalHistorySelection = new TerminalHistorySelection(term, {
     frame: () => presentation.displayedFrame,
     scroll: (direction, lines) =>
@@ -1403,6 +1423,19 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     dispose(disposeHandlers: () => void): void {
       touch.cancelPending();
       refs.touchSelection.current = null;
+      const resume = refs.resumeFrame.current;
+      const base =
+        resume &&
+        frameStreams.get(resume.terminalId)?.binaryDecoder.checkpoint();
+      if (leaseDisposed) screenCache.clear();
+      screenCache.dispose(
+        base &&
+          base.seq === resume?.seq &&
+          resume.terminalId === refs.renderedTerminal.current
+          ? base
+          : null,
+      );
+      refs.restoreScreen.current = null;
       session.disposed = true;
       abort.abort();
       off();
@@ -1493,6 +1526,18 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       frameStreams.set(terminalId, stream);
     }
     return stream;
+  };
+  refs.restoreScreen.current = (paneId, terminalId) => {
+    const base = screenCache.show(paneId, terminalId);
+    if (
+      !base ||
+      !client.supports?.("terminal_frame_resume") ||
+      !client.supports("terminal_stream_delta_v2") ||
+      !client.supports("terminal_binary_frames")
+    )
+      return;
+    frameStream(terminalId).binaryDecoder.resume(base);
+    return base.seq;
   };
   const graphicsStore = new TerminalGraphicsStore();
   const off = bridge.onTerminal((frame) => {
@@ -1604,6 +1649,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   });
   const offClosed = bridge.onTerminalClosed((closed) => {
     if (!current(closed)) return;
+    screenCache.clear();
     invalidateLinks();
     refs.linkReady.current = false;
     ui.setFileLinkMenu(null);
@@ -1657,6 +1703,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     bindings.identity,
     (sendRemoteDetach) => {
       leaseDisposed = true;
+      screenCache.clear();
       invalidateLinks();
       refs.linkReady.current = false;
       ui.setFileLinkMenu(null);

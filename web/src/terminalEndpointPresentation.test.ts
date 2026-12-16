@@ -725,3 +725,46 @@ describe("endpoint row updates", () => {
     });
   });
 });
+
+test("metadata-only deltas advance history without writing to the renderer", () => {
+  const writes: string[] = [];
+  const revisions: number[] = [];
+  const view = new TerminalEndpointPresentation(
+    () => false,
+    (data, done) => {
+      writes.push(data);
+      done();
+    },
+    undefined,
+    {
+      accepts: () => false,
+      reset: () => {},
+      presented: (frame) => revisions.push(frame.history!.revision),
+    },
+  );
+  const history = { revision: 1, top: 0, total: 2, rows: 2, cols: 10 };
+  view.update("first", false, undefined, history);
+  view.update(
+    "",
+    false,
+    undefined,
+    { ...history, revision: 2 },
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  expect(revisions).toEqual([1, 2]);
+  expect(writes).toHaveLength(1);
+  view.update(
+    "",
+    true,
+    undefined,
+    { ...history, revision: 3 },
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  expect(writes).toHaveLength(2);
+});
