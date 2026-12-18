@@ -2,7 +2,13 @@
 
 ## Project Structure & Module Organization
 
-This repo contains a Bun-powered bridge and a React/Vite frontend for Herdr.
+This repo contains a Bun-powered bridge and a React/Vite frontend for **herdr-core (`hc`)**.
+Thyra talks directly and exclusively to `herdr-core` over its framed single-socket
+or `ssh <dest> hc connect` stdio transport, sharing `doc("herdr-app")` with
+`herdr-app` and using native OSC 7501 status events — **legacy Herdr v0.x
+backend compatibility has been removed** (connection profiles use `version: 3`,
+env vars are `HC_SOCKET`, `HC_SESSION`, `THYRA_SSH_HOST`, `THYRA_HC_MACHINE`,
+and terminal identity uses `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET`).
 Frontend code lives in `web/src`, with reusable UI under `web/src/components`,
 assets under `web/src/assets`, and styling split between `web/src/styles`
 (theme tokens, base primitives, vendor overrides, app-shell layout) and
@@ -137,9 +143,7 @@ data-loss, and platform-compatibility guidance in permanent documentation linked
 from the release notes. Leave detailed records in PRs, external artifacts, or
 Git history.
 
-Each release pins the Herdr build that its installers and `thyra herdr setup` install, in `server/src/herdr/herdr-release.json`.
-When the Herdr fork changes, publish its release first (the fork's **Thyra distribution** workflow on a `vX.Y.Z-thyra.N` tag), then run `bun scripts/pin-herdr.ts pin Yubo-Cao/herdr vX.Y.Z-thyra.N` and commit the rewritten pin.
-The Release workflow refuses a pin that is not the fork or no longer matches the fork's assets.
+Thyra connects to `herdr-core` (`hc`) on `PATH` or `~/.local/bin/hc` (or over SSH `hc connect` for remote profiles) and no longer pins or bundles legacy Herdr v0.x binaries.
 Dispatch **Release** on `main` with `dry_run` to build every archive and run the installers on all six platforms without publishing.
 
 Stable releases use separate prepare and publish phases:
