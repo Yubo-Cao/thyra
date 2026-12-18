@@ -17,7 +17,7 @@ const SERVER_DISPATCHERS = [
   "server/src/rpc/logging.ts",
   "server/src/rpc/methods.ts",
   "server/src/bridge/settings-rpc.ts",
-  "server/src/bridge/terminal-bridge.ts",
+  "server/src/herdr-core/terminal-bridge.ts",
   "server/src/bridge/collaboration.ts",
   "server/src/launcher/service.ts",
 ];

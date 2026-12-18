@@ -1,16 +1,14 @@
-import { msg, t } from "./i18n";
 import type { ConnectionLifecycleState, ConnectionSummary } from "./api";
-import {
-  validateRemoteSocketPath,
-  validateSshDestination,
-} from "./sshProfileValidation";
+import { t } from "./i18n";
+import { validateSshDestination } from "./sshProfileValidation";
 
 export type LocalConnectionProfileInput = {
   id: string;
   label: string;
   type: "local";
-  control_socket_path: string;
-  client_socket_path: string;
+  socket_path: string;
+  session: string;
+  machine: string;
   auto_connect: boolean;
 };
 
@@ -19,8 +17,8 @@ export type SshConnectionProfileInput = {
   label: string;
   type: "ssh";
   ssh_destination: string;
-  remote_control_socket_path: string;
-  remote_client_socket_path: string;
+  session: string;
+  machine: string;
   auto_connect: boolean;
 };
 
@@ -38,6 +36,8 @@ export type ConnectionProfileCapabilities = {
 };
 
 const CONNECTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const SESSION_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
+const MACHINE_NAME_PATTERN = /^[A-Za-z0-9._:-]+$/;
 
 export function connectionLifecycleLabel(
   state: ConnectionLifecycleState,
@@ -97,17 +97,7 @@ export function suggestConnectionId(
   return suggested === "legacy-default" ? `${fallback}-default` : suggested;
 }
 
-export function localConnectionProfilePayload(value: {
-  id: string;
-  label: string;
-  controlSocketPath: string;
-  clientSocketPath: string;
-  autoConnect: boolean;
-}): LocalConnectionProfileInput {
-  const id = value.id.trim();
-  const label = value.label.trim();
-  const controlSocketPath = value.controlSocketPath.trim();
-  const clientSocketPath = value.clientSocketPath.trim();
+function validateIdAndLabel(id: string, label: string) {
   if (
     !CONNECTION_ID_PATTERN.test(id) ||
     id.length > 128 ||
@@ -126,24 +116,64 @@ export function localConnectionProfilePayload(value: {
   ) {
     throw new Error(t("Label must be 1-80 printable characters."));
   }
-  for (const [field, path] of [
-    [msg("Control socket"), controlSocketPath],
-    [msg("Render socket"), clientSocketPath],
-  ] as const) {
+}
+
+function validateOptionalName(
+  value: string,
+  pattern: RegExp,
+  field: string,
+): string {
+  if (!value) return "";
+  if (
+    value.length > 64 ||
+    value === "." ||
+    value === ".." ||
+    !pattern.test(value)
+  ) {
+    throw new Error(
+      t("{field} must contain only safe identifier characters.", { field }),
+    );
+  }
+  return value;
+}
+
+export function localConnectionProfilePayload(value: {
+  id: string;
+  label: string;
+  socketPath: string;
+  session?: string;
+  machine?: string;
+  autoConnect: boolean;
+}): LocalConnectionProfileInput {
+  const id = value.id.trim();
+  const label = value.label.trim();
+  const socketPath = value.socketPath.trim();
+  const session = validateOptionalName(
+    (value.session ?? "").trim(),
+    SESSION_NAME_PATTERN,
+    t("Session"),
+  );
+  const machine = validateOptionalName(
+    (value.machine ?? "").trim(),
+    MACHINE_NAME_PATTERN,
+    t("Machine"),
+  );
+  validateIdAndLabel(id, label);
+  if (socketPath) {
     const isAbsoluteSocketPath =
-      path.startsWith("/") ||
-      /^[A-Za-z]:[\\/]/.test(path) ||
-      /^\\\\[.?]\\pipe\\/i.test(path);
+      socketPath.startsWith("/") ||
+      /^[A-Za-z]:[\\/]/.test(socketPath) ||
+      /^\\\\[.?]\\pipe\\/i.test(socketPath);
     if (
       !isAbsoluteSocketPath ||
-      /[\u0000-\u001f\u007f-\u009f]/.test(path) ||
-      path.split(/[\\/]/).includes("..") ||
-      path.length > 4096
+      /[\u0000-\u001f\u007f-\u009f]/.test(socketPath) ||
+      socketPath.split(/[\\/]/).includes("..") ||
+      socketPath.length > 4096
     ) {
       throw new Error(
         t(
           "{field} path must be an absolute socket path without parent traversal.",
-          { field: t(field) },
+          { field: t("Socket") },
         ),
       );
     }
@@ -152,8 +182,9 @@ export function localConnectionProfilePayload(value: {
     id,
     label,
     type: "local",
-    control_socket_path: controlSocketPath,
-    client_socket_path: clientSocketPath,
+    socket_path: socketPath,
+    session,
+    machine,
     auto_connect: value.autoConnect,
   };
 }
@@ -162,53 +193,32 @@ export function sshConnectionProfilePayload(value: {
   id: string;
   label: string;
   sshDestination: string;
-  remoteControlSocketPath: string;
-  remoteClientSocketPath: string;
+  session?: string;
+  machine?: string;
   autoConnect: boolean;
 }): SshConnectionProfileInput {
   const id = value.id.trim();
   const label = value.label.trim();
   const sshDestination = value.sshDestination.trim();
-  const remoteControlSocketPath = value.remoteControlSocketPath.trim();
-  const remoteClientSocketPath = value.remoteClientSocketPath.trim();
-  if (
-    !CONNECTION_ID_PATTERN.test(id) ||
-    id.length > 128 ||
-    id === "legacy-default"
-  ) {
-    throw new Error(
-      t(
-        "ID must start with a letter or number and use only letters, numbers, dot, colon, underscore, or hyphen.",
-      ),
-    );
-  }
-  if (
-    !label ||
-    label.length > 80 ||
-    /[\u0000-\u001f\u007f-\u009f]/.test(label)
-  ) {
-    throw new Error(t("Label must be 1-80 printable characters."));
-  }
-  validateSshDestination(sshDestination);
-  validateRemoteSocketPath(
-    remoteControlSocketPath,
-    msg("Remote control socket"),
+  const session = validateOptionalName(
+    (value.session ?? "").trim(),
+    SESSION_NAME_PATTERN,
+    t("Session"),
   );
-  validateRemoteSocketPath(remoteClientSocketPath, msg("Remote render socket"));
-  if (
-    remoteControlSocketPath &&
-    remoteClientSocketPath &&
-    remoteControlSocketPath === remoteClientSocketPath
-  ) {
-    throw new Error(t("Remote control and render socket paths must differ."));
-  }
+  const machine = validateOptionalName(
+    (value.machine ?? "").trim(),
+    MACHINE_NAME_PATTERN,
+    t("Machine"),
+  );
+  validateIdAndLabel(id, label);
+  validateSshDestination(sshDestination);
   return {
     id,
     label,
     type: "ssh",
     ssh_destination: sshDestination,
-    remote_control_socket_path: remoteControlSocketPath,
-    remote_client_socket_path: remoteClientSocketPath,
+    session,
+    machine,
     auto_connect: value.autoConnect,
   };
 }

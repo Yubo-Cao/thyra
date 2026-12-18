@@ -23,8 +23,9 @@ function connection(patch: Partial<ConnectionSummary> = {}): ConnectionSummary {
     type: "local",
     read_only: false,
     auto_connect: true,
-    control_socket_path: "/tmp/alpha.sock",
-    client_socket_path: "/tmp/alpha-client.sock",
+    socket_path: "/tmp/alpha.sock",
+    session: "",
+    machine: "",
     ...patch,
   };
 }
@@ -55,24 +56,25 @@ describe("local connection profile presentation", () => {
       localConnectionProfilePayload({
         id: "local-dev",
         label: "Local Dev",
-        controlSocketPath: " /tmp/control.sock ",
-        clientSocketPath: " /tmp/client.sock ",
+        socketPath: " /tmp/herdr-core.sock ",
+        session: "dev",
+        machine: "",
         autoConnect: false,
       }),
     ).toEqual({
       id: "local-dev",
       label: "Local Dev",
       type: "local",
-      control_socket_path: "/tmp/control.sock",
-      client_socket_path: "/tmp/client.sock",
+      socket_path: "/tmp/herdr-core.sock",
+      session: "dev",
+      machine: "",
       auto_connect: false,
     });
     expect(() =>
       localConnectionProfilePayload({
         id: "legacy-default",
         label: "Bad",
-        controlSocketPath: "/tmp/control.sock",
-        clientSocketPath: "/tmp/client.sock",
+        socketPath: "/tmp/herdr-core.sock",
         autoConnect: true,
       }),
     ).toThrow("ID must");
@@ -80,8 +82,7 @@ describe("local connection profile presentation", () => {
       localConnectionProfilePayload({
         id: "bad",
         label: "Bad",
-        controlSocketPath: "/tmp/../secret",
-        clientSocketPath: "/tmp/client.sock",
+        socketPath: "/tmp/../secret",
         autoConnect: true,
       }),
     ).toThrow("parent traversal");
@@ -90,13 +91,28 @@ describe("local connection profile presentation", () => {
       localConnectionProfilePayload({
         id: "windows-local",
         label: "Windows Local",
-        controlSocketPath: String.raw`C:\Users\tester\herdr.sock`,
-        clientSocketPath: String.raw`\\.\PIPE\C:\Users\tester\herdr-client.sock`,
+        socketPath: String.raw`\\.\pipe\herdr-core-tester-default.sock`,
         autoConnect: true,
       }),
     ).toMatchObject({
-      control_socket_path: String.raw`C:\Users\tester\herdr.sock`,
-      client_socket_path: String.raw`\\.\PIPE\C:\Users\tester\herdr-client.sock`,
+      socket_path: String.raw`\\.\pipe\herdr-core-tester-default.sock`,
+    });
+
+    expect(
+      localConnectionProfilePayload({
+        id: "default-local",
+        label: "Default Local",
+        socketPath: "",
+        autoConnect: true,
+      }),
+    ).toEqual({
+      id: "default-local",
+      label: "Default Local",
+      type: "local",
+      socket_path: "",
+      session: "",
+      machine: "",
+      auto_connect: true,
     });
   });
 
@@ -105,8 +121,8 @@ describe("local connection profile presentation", () => {
       id: "remote-dev",
       label: "Remote Dev",
       sshDestination: " operator@dev-box ",
-      remoteControlSocketPath: "/remote/herdr.sock",
-      remoteClientSocketPath: "/remote/herdr-client.sock",
+      session: "work",
+      machine: "gpu1",
       autoConnect: false,
     };
     expect(sshConnectionProfilePayload(input)).toEqual({
@@ -114,8 +130,8 @@ describe("local connection profile presentation", () => {
       label: "Remote Dev",
       type: "ssh",
       ssh_destination: "operator@dev-box",
-      remote_control_socket_path: "/remote/herdr.sock",
-      remote_client_socket_path: "/remote/herdr-client.sock",
+      session: "work",
+      machine: "gpu1",
       auto_connect: false,
     });
     for (const sshDestination of [
@@ -130,47 +146,6 @@ describe("local connection profile presentation", () => {
         sshConnectionProfilePayload({ ...input, sshDestination }),
       ).toThrow("OpenSSH alias");
     }
-    expect(() =>
-      sshConnectionProfilePayload({
-        ...input,
-        remoteControlSocketPath: "/tmp/../herdr.sock",
-      }),
-    ).toThrow("short absolute POSIX");
-    expect(() =>
-      sshConnectionProfilePayload({
-        ...input,
-        remoteClientSocketPath: input.remoteControlSocketPath,
-      }),
-    ).toThrow("must differ");
-  });
-
-  test("allows empty SSH socket paths so the bridge infers them", () => {
-    const input = {
-      id: "remote-dev",
-      label: "Remote Dev",
-      sshDestination: "operator@dev-box",
-      remoteControlSocketPath: " ",
-      remoteClientSocketPath: "",
-      autoConnect: true,
-    };
-    expect(sshConnectionProfilePayload(input)).toEqual({
-      id: "remote-dev",
-      label: "Remote Dev",
-      type: "ssh",
-      ssh_destination: "operator@dev-box",
-      remote_control_socket_path: "",
-      remote_client_socket_path: "",
-      auto_connect: true,
-    });
-    expect(
-      sshConnectionProfilePayload({
-        ...input,
-        remoteControlSocketPath: "/remote/herdr.sock",
-      }),
-    ).toMatchObject({
-      remote_control_socket_path: "/remote/herdr.sock",
-      remote_client_socket_path: "",
-    });
   });
 
   test("protects read-only and default profiles from destructive controls", () => {

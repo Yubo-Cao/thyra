@@ -1,13 +1,12 @@
-import { homedir, networkInterfaces, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
+import { dirname, join } from "node:path";
 import { createSecureContext } from "node:tls";
 import { parseArgs } from "node:util";
-import { createHash } from "node:crypto";
 import { validateSshDestination } from "../bridge/ssh-command";
-import { assertSshTunnelPlatformSupported } from "../bridge/ssh-tunnel";
-import { thyraEnv } from "./environment";
+import { defaultHcSocketPath, validateHcSessionName } from "../herdr-core/wire";
 import { type LogLevel, parseLogLevel, serverLogger } from "../utils/logger";
+import { thyraEnv } from "./environment";
 
 type CliArgs = Partial<{
   host: string;
@@ -15,9 +14,9 @@ type CliArgs = Partial<{
   "tls-cert": string;
   "tls-key": string;
   "socket-path": string;
-  "client-socket-path": string;
   "ssh-host": string;
   session: string;
+  machine: string;
   "public-dir": string;
   "log-level": string;
   open: boolean;
@@ -32,15 +31,15 @@ export type ServerConfig = {
   /** Non-loopback listener: every request logs in, even from this host. */
   authRequired: boolean;
   tls?: { cert: Buffer; key: Buffer };
+  /** Local `herdr-core` socket/pipe path. */
   socketPath: string;
-  clientSocketPath: string;
   publicDir: string;
   sshHost?: string;
   session?: string;
+  machine?: string;
   openBrowserRequested: boolean;
   logLevel: LogLevel;
   hasExplicitSocketPath: boolean;
-  hasExplicitClientSocketPath: boolean;
 };
 
 const cliOptions = {
@@ -49,9 +48,9 @@ const cliOptions = {
   "tls-cert": { type: "string" },
   "tls-key": { type: "string" },
   "socket-path": { type: "string" },
-  "client-socket-path": { type: "string" },
   "ssh-host": { type: "string" },
   session: { type: "string" },
+  machine: { type: "string" },
   "public-dir": { type: "string" },
   "log-level": { type: "string" },
   open: { type: "boolean" },
@@ -106,12 +105,13 @@ export function loadServerConfig(
   }
 
   if (args.help) {
-    console.log(`Thyra — Web and PWA client for Herdr
+    console.log(`Thyra — Web and mobile client for herdr-core (hc)
 
 Usage: thyra [options]
        thyra service <action>
+       thyra herdr <status|setup>
        thyra shell-integration install|uninstall|status [--shell bash|zsh|fish|all]
-       thyra agent <claude|codex> [agent arguments...]   run an agent session in this Herdr pane
+       thyra agent <claude|codex> [agent arguments...]   run an agent session in this hc terminal
        thyra user|session|grant|share ... accounts, logins and sharing (see \`thyra user --help\`)
 
 Service actions:
@@ -123,17 +123,17 @@ Service actions:
   Run \`thyra service --help\` for service details.
 
 Options (flags override env vars):
-  --host <addr>              listen address        (env HOST,            default 127.0.0.1)
-  --port <n>                 listen port           (env PORT,            default 8787)
-  --tls-cert <path>          PEM certificate chain (env THYRA_TLS_CERT; requires --tls-key)
-  --tls-key <path>           PEM private key       (env THYRA_TLS_KEY; requires --tls-cert)
-  --socket-path <path>       control socket        (env HERDR_SOCKET_PATH)
-  --client-socket-path <p>   render socket         (env HERDR_CLIENT_SOCKET_PATH)
-  --ssh-host <user@host>     remote Herdr over SSH (env HERDR_SSH_HOST)
-  --session <name>           named herdr session   (env HERDR_SESSION)
-  --public-dir <path>        static assets dir     (env PUBLIC_DIR,      default: embedded)
-  --log-level <level>        error|warn|info|debug  (env THYRA_LOG_LEVEL, default: info)
-  --open                     open browser on start (env OPEN_BROWSER=1)
+  --host <addr>              listen address          (env HOST,             default 127.0.0.1)
+  --port <n>                 listen port             (env PORT,             default 8787)
+  --tls-cert <path>          PEM certificate chain   (env THYRA_TLS_CERT; requires --tls-key)
+  --tls-key <path>           PEM private key         (env THYRA_TLS_KEY;  requires --tls-cert)
+  --socket-path <path>       herdr-core socket path  (env HC_SOCKET)
+  --ssh-host <user@host>     remote hc over SSH      (env THYRA_SSH_HOST)
+  --session <name>           named hc session        (env HC_SESSION)
+  --machine <name>           remote hc machine name  (env THYRA_HC_MACHINE)
+  --public-dir <path>        static assets dir       (env PUBLIC_DIR,       default: embedded)
+  --log-level <level>        error|warn|info|debug   (env THYRA_LOG_LEVEL,  default: info)
+  --open                     open browser on start   (env OPEN_BROWSER=1)
   -V, --version              show version
   --help                     show this help
 `);
@@ -165,34 +165,45 @@ Options (flags override env vars):
     console.error(`[bridge] ${(error as Error).message}`);
     process.exit(2);
   }
-  // A loopback listener skips login only for direct local requests; requests
-  // through a reverse proxy always log in (passkey or tailnet login).
   const authRequired = !isLocalHost(host);
 
   const sshHostValue =
     (typeof args["ssh-host"] === "string" && args["ssh-host"]) ||
-    process.env.HERDR_SSH_HOST ||
+    thyraEnv("SSH_HOST") ||
     undefined;
   let sshHost: string | undefined;
   try {
     sshHost = sshHostValue ? validateSshDestination(sshHostValue) : undefined;
-    if (sshHost) assertSshTunnelPlatformSupported();
   } catch (error) {
     console.error(`[bridge] ${(error as Error).message}`);
     process.exit(2);
   }
-  const session =
-    (typeof args.session === "string" && args.session) ||
-    process.env.HERDR_SESSION ||
-    undefined;
-  const hasExplicitSocketPath =
-    typeof args["socket-path"] === "string" || !!process.env.HERDR_SOCKET_PATH;
-  const hasExplicitClientSocketPath =
-    typeof args["client-socket-path"] === "string" ||
-    !!process.env.HERDR_CLIENT_SOCKET_PATH;
 
-  const socketPath = resolveSocketPath(args, sshHost, session);
-  const clientSocketPath = resolveClientSocketPath(args, sshHost, session);
+  const rawSession =
+    (typeof args.session === "string" && args.session) ||
+    process.env.HC_SESSION ||
+    undefined;
+  let session: string | undefined;
+  try {
+    session = rawSession
+      ? validateHcSessionName(rawSession) || undefined
+      : undefined;
+  } catch (error) {
+    console.error(`[bridge] ${(error as Error).message}`);
+    process.exit(2);
+  }
+
+  const machine =
+    (typeof args.machine === "string" && args.machine.trim()) ||
+    thyraEnv("HC_MACHINE")?.trim() ||
+    undefined;
+
+  const hasExplicitSocketPath =
+    (typeof args["socket-path"] === "string" &&
+      args["socket-path"].length > 0) ||
+    Boolean(process.env.HC_SOCKET?.trim());
+
+  const socketPath = resolveSocketPath(args, session);
 
   return {
     appVersion,
@@ -201,44 +212,19 @@ Options (flags override env vars):
     authRequired,
     tls,
     socketPath,
-    clientSocketPath,
     publicDir: resolvePublicDir(args),
     sshHost,
     session,
+    machine,
     openBrowserRequested:
       args.open === true || process.env.OPEN_BROWSER === "1",
     logLevel,
     hasExplicitSocketPath,
-    hasExplicitClientSocketPath,
   };
 }
 
 function isLocalHost(host: string) {
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
-}
-
-function remoteTunnelLocalPath(
-  host: string | undefined,
-  session: string | undefined,
-  kind: "control" | "client",
-): string {
-  const hostKey = host ?? "remote";
-  const sessionKey = session ?? "default";
-  const key = createHash("sha1")
-    .update(`${hostKey}\0${sessionKey}\0${kind}`)
-    .digest("hex")
-    .slice(0, 12);
-  return join(tmpdir(), `thyra-${key}-${kind}.sock`);
-}
-
-export function herdrConfigDir(
-  platform: string = process.platform,
-  appData: string | null | undefined = process.env.APPDATA,
-): string {
-  if (platform === "win32") {
-    return join(appData ?? join(homedir(), "AppData", "Roaming"), "herdr");
-  }
-  return join(homedir(), ".config", "herdr");
 }
 
 export function nativeSocketPath(
@@ -256,40 +242,15 @@ export function nativeSocketPath(
   return `\\\\.\\pipe\\${socketPath}`;
 }
 
-function resolveSocketPath(
-  args: CliArgs,
-  sshHost: string | undefined,
-  session: string | undefined,
-): string {
+function resolveSocketPath(args: CliArgs, session: string | undefined): string {
   const fromFlag = args["socket-path"];
-  if (typeof fromFlag === "string") return nativeSocketPath(fromFlag);
-  if (process.env.HERDR_SOCKET_PATH) {
-    return nativeSocketPath(process.env.HERDR_SOCKET_PATH);
+  if (typeof fromFlag === "string" && fromFlag.trim().length > 0) {
+    return nativeSocketPath(fromFlag.trim());
   }
-  if (sshHost) return remoteTunnelLocalPath(sshHost, session, "control");
-  const base = herdrConfigDir();
-  const socketPath = session
-    ? resolve(base, "sessions", session, "herdr.sock")
-    : resolve(base, "herdr.sock");
-  return nativeSocketPath(socketPath);
-}
-
-function resolveClientSocketPath(
-  args: CliArgs,
-  sshHost: string | undefined,
-  session: string | undefined,
-): string {
-  const fromFlag = args["client-socket-path"];
-  if (typeof fromFlag === "string") return nativeSocketPath(fromFlag);
-  if (process.env.HERDR_CLIENT_SOCKET_PATH) {
-    return nativeSocketPath(process.env.HERDR_CLIENT_SOCKET_PATH);
+  if (process.env.HC_SOCKET?.trim()) {
+    return nativeSocketPath(process.env.HC_SOCKET.trim());
   }
-  if (sshHost) return remoteTunnelLocalPath(sshHost, session, "client");
-  const base = herdrConfigDir();
-  const socketPath = session
-    ? resolve(base, "sessions", session, "herdr-client.sock")
-    : resolve(base, "herdr-client.sock");
-  return nativeSocketPath(socketPath);
+  return defaultHcSocketPath({ session });
 }
 
 function resolvePublicDir(args: CliArgs): string {

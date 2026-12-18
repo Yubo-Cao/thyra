@@ -405,8 +405,8 @@ describe("connection-partitioned store state", () => {
         type: "local" as const,
         read_only: false,
         auto_connect: true,
-        control_socket_path: "/tmp/alpha.sock",
-        client_socket_path: "/tmp/alpha-client.sock",
+        socket_path: "/tmp/alpha.sock",
+        session: "dev",
       },
     ];
     const merged = mergeConnectionCatalog(previous, [
@@ -426,8 +426,8 @@ describe("connection-partitioned store state", () => {
       type: "local",
       read_only: false,
       auto_connect: true,
-      control_socket_path: "/tmp/alpha.sock",
-      client_socket_path: "/tmp/alpha-client.sock",
+      socket_path: "/tmp/alpha.sock",
+      session: "dev",
     });
   });
 
@@ -440,8 +440,8 @@ describe("connection-partitioned store state", () => {
         read_only: false,
         auto_connect: true,
         ssh_destination: "operator@dev-box",
-        remote_control_socket_path: "/remote/herdr.sock",
-        remote_client_socket_path: "/remote/herdr-client.sock",
+        session: "work",
+        machine: "gpu1",
       },
     ];
     const merged = mergeConnectionCatalog(previous, [
@@ -458,8 +458,8 @@ describe("connection-partitioned store state", () => {
       label: "Remote renamed",
       type: "ssh",
       ssh_destination: "operator@dev-box",
-      remote_control_socket_path: "/remote/herdr.sock",
-      remote_client_socket_path: "/remote/herdr-client.sock",
+      session: "work",
+      machine: "gpu1",
     });
   });
 
@@ -470,8 +470,7 @@ describe("connection-partitioned store state", () => {
         type: "local" as const,
         read_only: false,
         auto_connect: false,
-        control_socket_path: "/tmp/old-control.sock",
-        client_socket_path: "/tmp/old-render.sock",
+        socket_path: "/tmp/old.sock",
       },
     ];
     const [changed] = mergeConnectionCatalog(previous, [
@@ -486,13 +485,10 @@ describe("connection-partitioned store state", () => {
         read_only: false,
         auto_connect: false,
         ssh_destination: "operator@dev-box",
-        remote_control_socket_path: "/remote/herdr.sock",
-        remote_client_socket_path: "/remote/herdr-client.sock",
       },
     ]);
     expect(changed.type).toBe("ssh");
-    expect(changed.control_socket_path).toBeUndefined();
-    expect(changed.client_socket_path).toBeUndefined();
+    expect(changed.socket_path).toBeUndefined();
     expect(changed.ssh_destination).toBe("operator@dev-box");
   });
 

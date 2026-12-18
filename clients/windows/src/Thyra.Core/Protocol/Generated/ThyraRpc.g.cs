@@ -141,25 +141,21 @@ public sealed record ConnectionSummary
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? AutoConnect { get; init; }
 
-    [JsonPropertyName("control_socket_path")]
+    [JsonPropertyName("socket_path")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ControlSocketPath { get; init; }
+    public string? SocketPath { get; init; }
 
-    [JsonPropertyName("client_socket_path")]
+    [JsonPropertyName("session")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ClientSocketPath { get; init; }
+    public string? Session { get; init; }
+
+    [JsonPropertyName("machine")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Machine { get; init; }
 
     [JsonPropertyName("ssh_destination")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SshDestination { get; init; }
-
-    [JsonPropertyName("remote_control_socket_path")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? RemoteControlSocketPath { get; init; }
-
-    [JsonPropertyName("remote_client_socket_path")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? RemoteClientSocketPath { get; init; }
 }
 
 public sealed record BridgePrincipalUser

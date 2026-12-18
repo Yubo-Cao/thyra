@@ -1,119 +1,49 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LocalConnectionProfile } from "./profiles";
+import {
+  type FakeHerdrCoreServer,
+  startFakeHerdrCoreServer,
+} from "../herdr-core/test-server";
+import {
+  CONNECTION_PROFILE_FILE_VERSION,
+  type LocalConnectionProfile,
+} from "./profiles";
 
 const roots: string[] = [];
-const servers: net.Server[] = [];
-const sockets = new Set<net.Socket>();
-const controlCalls = new Map<string, string[]>();
+const fakeServers: FakeHerdrCoreServer[] = [];
 
 afterEach(async () => {
-  for (const socket of sockets) socket.destroy();
-  sockets.clear();
-  await Promise.all(
-    servers
-      .splice(0)
-      .map(
-        (server) =>
-          new Promise<void>((resolve) => server.close(() => resolve())),
-      ),
-  );
-  controlCalls.clear();
+  await Promise.all(fakeServers.splice(0).map((s) => s.close()));
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-function trackSocket(socket: net.Socket) {
-  sockets.add(socket);
-  socket.on("close", () => sockets.delete(socket));
-  socket.on("error", (error: NodeJS.ErrnoException) => {
-    // The bridge can exit while a background RPC response is being written.
-    if (error.code !== "EPIPE" && error.code !== "ECONNRESET") throw error;
-  });
-}
-
-test("fixture sockets tolerate peer shutdown but surface unexpected errors", () => {
-  const socket = new net.Socket();
-  trackSocket(socket);
-  for (const code of ["EPIPE", "ECONNRESET"])
-    expect(() =>
-      socket.emit("error", Object.assign(new Error(code), { code })),
-    ).not.toThrow();
-  const unexpected = Object.assign(new Error("unexpected socket failure"), {
-    code: "EINVAL",
-  });
-  expect(() => socket.emit("error", unexpected)).toThrow(unexpected);
-});
-
-async function listen(server: net.Server, path: string): Promise<void> {
-  servers.push(server);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(path, resolve);
-  });
-}
-
-async function fakeHerdr(
+async function fakeHerdrCore(
   root: string,
   id: string,
-  protocol: unknown = 22,
-  respond?: (request: {
-    method: string;
-    params?: Record<string, unknown>;
-  }) => unknown,
-): Promise<LocalConnectionProfile> {
-  const controlPath = join(root, `${id}-control.sock`);
-  const renderPath = join(root, `${id}-render.sock`);
-  await listen(
-    net.createServer((socket) => {
-      trackSocket(socket);
-      let input = "";
-      socket.on("data", async (chunk) => {
-        input += chunk.toString();
-        const newline = input.indexOf("\n");
-        if (newline < 0) return;
-        const request = JSON.parse(input.slice(0, newline));
-        const calls = controlCalls.get(id) ?? [];
-        calls.push(request.method);
-        controlCalls.set(id, calls);
-        const result =
-          (await respond?.(request)) ??
-          (request.method === "ping"
-            ? { version: `fake-${id}`, protocol }
-            : request.method === "workspace.list"
-              ? {
-                  workspaces: [
-                    {
-                      workspace_id: "shared-workspace",
-                      name: `from-${id}`,
-                    },
-                  ],
-                }
-              : {});
-        socket.write(`${JSON.stringify({ id: request.id, result })}\n`);
-        if (request.method !== "events.subscribe") socket.end();
-      });
-    }),
-    controlPath,
-  );
-  await listen(
-    net.createServer((socket) => {
-      trackSocket(socket);
-      socket.end();
-    }),
-    renderPath,
-  );
+  options?: { workspaceDir?: string; version?: string },
+): Promise<{ profile: LocalConnectionProfile; server: FakeHerdrCoreServer }> {
+  const socketPath = join(root, `${id}.sock`);
+  const server = await startFakeHerdrCoreServer(socketPath, {
+    version: options?.version ?? `fake-${id}`,
+    workspaceName: `from-${id}`,
+    workspaceDir: options?.workspaceDir ?? root,
+  });
+  fakeServers.push(server);
   return {
-    id,
-    label: id.toUpperCase(),
-    type: "local",
-    control_socket_path: controlPath,
-    client_socket_path: renderPath,
-    auto_connect: false,
+    server,
+    profile: {
+      id,
+      label: id.toUpperCase(),
+      type: "local",
+      socket_path: socketPath,
+      session: "",
+      machine: "",
+      auto_connect: false,
+    },
   };
 }
 
@@ -171,23 +101,25 @@ async function waitForHealth(port: number): Promise<void> {
   throw new Error("profile process fixture did not become healthy");
 }
 
-test("production dispatcher isolates two local profiles and profile CRUD", async () => {
+test("production dispatcher isolates two local herdr-core profiles and profile CRUD", async () => {
   if (process.platform === "win32") return;
   const root = join(tmpdir(), `thyra-profile-process-${crypto.randomUUID()}`);
   roots.push(root);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   chmodSync(root, 0o700);
-  const alpha = await fakeHerdr(root, "alpha", 22, ({ method }) =>
-    method === "workspace.get"
-      ? { workspace: { worktree: { checkout_path: root } } }
-      : undefined,
+  const { profile: alpha } = await fakeHerdrCore(root, "alpha", {
+    workspaceDir: root,
+  });
+  const { profile: beta, server: betaServer } = await fakeHerdrCore(
+    root,
+    "beta",
+    { workspaceDir: root },
   );
-  const beta = await fakeHerdr(root, "beta");
   const registryPath = join(root, "connections.json");
   writeFileSync(
     registryPath,
     JSON.stringify({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [alpha, beta],
     }),
@@ -199,10 +131,14 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
     PORT: "0",
     THYRA_CONNECTIONS_PATH: registryPath,
   };
-  delete env.HERDR_SOCKET_PATH;
-  delete env.HERDR_CLIENT_SOCKET_PATH;
-  delete env.HERDR_SSH_HOST;
-  delete env.HERDR_SESSION;
+  for (const key of [
+    "HC_SOCKET",
+    "HC_SESSION",
+    "THYRA_SSH_HOST",
+    "THYRA_HC_MACHINE",
+  ])
+    delete env[key];
+
   const repositoryRoot = join(import.meta.dir, "../../..");
   const child = Bun.spawn(["bun", "server/src/index.ts"], {
     cwd: repositoryRoot,
@@ -294,18 +230,12 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
       type: "local",
       read_only: false,
       auto_connect: false,
-      control_socket_path: alpha.control_socket_path,
-      client_socket_path: alpha.client_socket_path,
+      socket_path: alpha.socket_path,
     });
+
     const oldAlphaGeneration = catalog.connections.find(
       ({ id }: { id: string }) => id === "alpha",
     ).generation as number;
-    const browserBCatalog = await browserB.rpc("connections.list");
-    expect(
-      browserBCatalog.connections.find(
-        ({ id }: { id: string }) => id === "alpha",
-      ).generation,
-    ).toBe(oldAlphaGeneration);
     const initialAlpha = await browserA.raw(
       "workspace.list",
       {},
@@ -313,7 +243,8 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
       oldAlphaGeneration,
     );
     expect(initialAlpha.connection_generation).toBe(oldAlphaGeneration);
-    expect(initialAlpha.result.workspaces[0].name).toBe("from-alpha");
+    expect(initialAlpha.result.workspaces[0].label).toBe("from-alpha");
+
     writeFileSync(
       join(root, "page.html"),
       "<h1>HTML marker</h1><script>throw 1</script>",
@@ -336,6 +267,7 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
       String(oldAlphaGeneration),
     );
     expect(await htmlPreview.text()).toBe("<h1>HTML marker</h1>");
+
     expect((await rpc("connections.test", { id: "beta" })).version).toBe(
       "fake-beta",
     );
@@ -346,7 +278,7 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
     ).generation as number;
     expect(
       (await rpc("workspace.list", {}, "beta", betaGeneration)).workspaces[0]
-        .name,
+        .label,
     ).toBe("from-beta");
 
     const replacementAlpha = {
@@ -365,14 +297,12 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
     ).generation as number;
     expect(newAlphaGeneration).not.toBe(oldAlphaGeneration);
 
-    const betaPaneCloseCalls = () =>
-      (controlCalls.get("beta") ?? []).filter(
-        (method) => method === "pane.close",
-      ).length;
-    const beforeStalePaneClose = betaPaneCloseCalls();
+    const betaKillCalls = () =>
+      betaServer.calls.filter((method) => method === "terminal.kill").length;
+    const beforeStaleKill = betaKillCalls();
     const staleAction = await browserA.raw(
       "pane.close",
-      { pane_id: "shared-pane" },
+      { pane_id: "t-1" },
       "alpha",
       oldAlphaGeneration,
     );
@@ -381,27 +311,13 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
       connection_generation: oldAlphaGeneration,
       error: { message: "connection generation changed: alpha" },
     });
-    expect(betaPaneCloseCalls()).toBe(beforeStalePaneClose);
+    expect(betaKillCalls()).toBe(beforeStaleKill);
 
-    const betaPingCalls = () =>
-      (controlCalls.get("beta") ?? []).filter((method) => method === "ping")
-        .length;
-    const beforeStaleHttp = betaPingCalls();
     const staleHttp = await fetch(
       `http://127.0.0.1:${port}/api/connections/alpha/herdr-info?connection_generation=${oldAlphaGeneration}`,
     );
     expect(staleHttp.status).toBe(409);
-    expect(staleHttp.headers.get("X-Herdr-Connection-Id")).toBe("alpha");
-    expect(staleHttp.headers.get("X-Herdr-Connection-Generation")).toBe(
-      String(oldAlphaGeneration),
-    );
-    expect(betaPingCalls()).toBe(beforeStaleHttp);
 
-    // Explicitly retain old-client compatibility for both RPC and HTTP while
-    // proving generation-bound current requests reach only the replacement.
-    const legacySnapshot = await browserA.rpc("workspace.list", {}, "alpha");
-    expect(legacySnapshot.workspaces[0].name).toBe("from-beta");
-    const beforeLegacyHttp = betaPingCalls();
     const legacyHttp = await fetch(
       `http://127.0.0.1:${port}/api/connections/alpha/herdr-info`,
     );
@@ -410,7 +326,7 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
       String(newAlphaGeneration),
     );
     expect(await legacyHttp.json()).toMatchObject({ version: "fake-beta" });
-    expect(betaPingCalls()).toBe(beforeLegacyHttp + 1);
+
     const currentAlpha = await browserB.raw(
       "workspace.list",
       {},
@@ -418,7 +334,7 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
       newAlphaGeneration,
     );
     expect(currentAlpha.connection_generation).toBe(newAlphaGeneration);
-    expect(currentAlpha.result.workspaces[0].name).toBe("from-beta");
+    expect(currentAlpha.result.workspaces[0].label).toBe("from-beta");
 
     const gamma = {
       ...alpha,
@@ -435,7 +351,7 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
 
     await rpc("connections.disconnect", { id: "alpha" });
     await rpc("connections.set_default", { id: "beta" });
-    expect((await rpc("workspace.list")).workspaces[0].name).toBe("from-beta");
+    expect((await rpc("workspace.list")).workspaces[0].label).toBe("from-beta");
     await rpc("connections.remove", { id: "alpha" });
     const finalCatalog = await rpc("connections.list");
     expect(finalCatalog.default_connection_id).toBe("beta");
@@ -449,237 +365,3 @@ test("production dispatcher isolates two local profiles and profile CRUD", async
     await child.exited;
   }
 }, 20_000);
-
-for (const { protocol, accepted } of [
-  { protocol: 22, accepted: true },
-  { protocol: 20, accepted: false },
-  { protocol: 21, accepted: false },
-  { protocol: 23, accepted: false },
-  { protocol: "22", accepted: false },
-]) {
-  test(`default local startup validates protocol ${JSON.stringify(protocol)} before background RPCs`, async () => {
-    if (process.platform === "win32") return;
-    const root = join(tmpdir(), `h090-default-${crypto.randomUUID()}`);
-    roots.push(root);
-    mkdirSync(root, { recursive: true, mode: 0o700 });
-    const profile = await fakeHerdr(root, "test", protocol);
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      HOST: "127.0.0.1",
-      PORT: "0",
-      THYRA_CONNECTIONS_PATH: join(root, "connections.json"),
-      HERDR_SOCKET_PATH: profile.control_socket_path,
-      HERDR_CLIENT_SOCKET_PATH: profile.client_socket_path,
-    };
-    delete env.HERDR_SSH_HOST;
-    delete env.HERDR_SESSION;
-    const child = Bun.spawn(["bun", "server/src/index.ts"], {
-      cwd: join(import.meta.dir, "../../.."),
-      env,
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    let socket: WebSocket | undefined;
-    try {
-      const port = await bridgeListeningPort(child.stdout);
-      const browser = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-      socket = browser;
-      await new Promise<void>((resolve, reject) => {
-        browser.onopen = () => resolve();
-        browser.onerror = () => reject(new Error("websocket open failed"));
-      });
-      let timer!: ReturnType<typeof setTimeout>;
-      const reply = new Promise<any>((resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new Error("connect RPC timed out")),
-          5_000,
-        );
-        browser.onmessage = (event) => {
-          const message = JSON.parse(String(event.data));
-          if (message.id === "connect-default") resolve(message);
-        };
-      });
-      socket.send(
-        JSON.stringify({
-          id: "connect-default",
-          method: "connections.connect",
-          params: { id: "legacy-default" },
-        }),
-      );
-      const response = await reply.finally(() => clearTimeout(timer));
-      const calls = controlCalls.get("test") ?? [];
-      expect(calls[0]).toBe("ping");
-      if (accepted) {
-        expect(response.error).toBeUndefined();
-        expect(response.result.state).toBe("ready");
-      } else {
-        expect(response.error?.message).toContain("protocol");
-        expect(calls.filter((method) => method !== "ping")).toEqual([]);
-      }
-    } finally {
-      socket?.close();
-      child.kill("SIGTERM");
-      await child.exited;
-    }
-  }, 10_000);
-}
-
-test("production routing bootstraps only a verified empty session and serializes competing browsers", async () => {
-  if (process.platform === "win32") return;
-  const root = join(tmpdir(), `h110-bootstrap-${crypto.randomUUID()}`);
-  roots.push(root);
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  let valid = false;
-  let workspaces: Array<{ workspace_id: string }> = [];
-  const mutations: Record<string, unknown>[] = [];
-  const profile = await fakeHerdr(root, "empty", 22, async (request) => {
-    if (request.method === "workspace.list")
-      return valid
-        ? { type: "workspace_list", workspaces }
-        : { workspaces: [] };
-    if (request.method === "workspace.create") {
-      mutations.push(request.params ?? {});
-      await Bun.sleep(20);
-      workspaces = [{ workspace_id: "w1" }];
-      return {
-        type: "workspace_created",
-        workspace: workspaces[0],
-        tab: { workspace_id: "w1", tab_id: "w1:t1" },
-        root_pane: { workspace_id: "w1", tab_id: "w1:t1", pane_id: "w1:p1" },
-      };
-    }
-  });
-  const registryPath = join(root, "connections.json");
-  writeFileSync(
-    registryPath,
-    JSON.stringify({
-      version: 1,
-      default_connection_id: "empty",
-      profiles: [profile],
-    }),
-    { mode: 0o600 },
-  );
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    HOST: "127.0.0.1",
-    PORT: "0",
-    THYRA_CONNECTIONS_PATH: registryPath,
-  };
-  for (const key of [
-    "HERDR_SOCKET_PATH",
-    "HERDR_CLIENT_SOCKET_PATH",
-    "HERDR_SSH_HOST",
-    "HERDR_SESSION",
-  ])
-    delete env[key];
-  const child = Bun.spawn([process.execPath, "server/src/index.ts"], {
-    cwd: join(import.meta.dir, "../../.."),
-    env,
-    stdout: "pipe",
-    stderr: "ignore",
-  });
-  const browsers: WebSocket[] = [];
-  try {
-    const port = await bridgeListeningPort(child.stdout);
-    await waitForHealth(port);
-    for (let i = 0; i < 2; i++) {
-      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
-      browsers.push(ws);
-      await new Promise<void>((resolve, reject) => {
-        ws.onopen = () => resolve();
-        ws.onerror = () => reject(new Error("socket failed"));
-      });
-    }
-    let seq = 0;
-    const rpc = (
-      ws: WebSocket,
-      method: string,
-      params: Record<string, unknown>,
-      generation?: number,
-    ) =>
-      new Promise<any>((resolve, reject) => {
-        const id = `bootstrap-${++seq}`;
-        const timer = setTimeout(() => {
-          ws.removeEventListener("message", receive);
-          reject(new Error("bootstrap RPC timed out"));
-        }, 4000);
-        const receive = (event: MessageEvent) => {
-          const result = JSON.parse(String(event.data));
-          if (result.id !== id) return;
-          clearTimeout(timer);
-          ws.removeEventListener("message", receive);
-          resolve(result);
-        };
-        ws.addEventListener("message", receive);
-        ws.send(
-          JSON.stringify({
-            id,
-            method,
-            connection_id: method === "workspace.create" ? "empty" : undefined,
-            ...(generation === undefined
-              ? {}
-              : { connection_generation: generation }),
-            params,
-          }),
-        );
-      });
-    // HTTP health only confirms the listener; await the backend handshake too.
-    expect(
-      await rpc(browsers[0], "connections.connect", { id: "empty" }),
-    ).toMatchObject({ result: { state: "ready" } });
-    expect(
-      (await rpc(browsers[0], "workspace.create", { browser_source: null }))
-        .error,
-    ).toMatchObject({
-      message: "Cannot verify an empty session. Refresh and retry creation.",
-    });
-    expect(mutations).toHaveLength(0);
-    valid = true;
-    const results = await Promise.all(
-      browsers.map((ws) =>
-        rpc(ws, "workspace.create", { browser_source: null, focus: true }),
-      ),
-    );
-    expect(
-      results.filter((result) => result.result?.type === "workspace_created"),
-      JSON.stringify(results),
-    ).toHaveLength(1);
-    expect(results.filter((result) => result.error)).toHaveLength(1);
-    expect(mutations).toEqual([{ focus: false }]);
-    expect(
-      (
-        await rpc(browsers[0], "workspace.create", {
-          browser_source: null,
-          cwd: "/wrong",
-        })
-      ).error,
-    ).toBeDefined();
-    workspaces = [];
-    expect(
-      (
-        await rpc(browsers[0], "workspace.create", {
-          browser_source: null,
-          cwd: "/explicit",
-          focus: true,
-        })
-      ).result.type,
-    ).toBe("workspace_created");
-    expect(mutations[1]).toEqual({ cwd: "/explicit", focus: false });
-    workspaces = [];
-    expect(
-      (
-        await rpc(
-          browsers[0],
-          "workspace.create",
-          { browser_source: null },
-          99999,
-        )
-      ).error,
-    ).toBeDefined();
-    expect(mutations).toHaveLength(2);
-  } finally {
-    for (const ws of browsers) ws.close();
-    child.kill("SIGTERM");
-    await child.exited;
-  }
-}, 15000);

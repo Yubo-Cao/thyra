@@ -1,14 +1,13 @@
+import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
 import {
   assertManagedSetupAllowed,
   detectHerdrSetup,
   findHerdrBinary,
   setupHerdr,
 } from "./bootstrap";
-import { herdrManagedBinaryPath, VERIFIED_HERDR_VERSION } from "./release";
 
 const trash: string[] = [];
 function scratch(): string {
@@ -23,72 +22,61 @@ afterEach(() => {
   }
 });
 
-const reachablePing = () =>
-  Promise.resolve({ version: VERIFIED_HERDR_VERSION, protocol: 22 });
+const reachablePing = () => Promise.resolve({ version: "0.1.23", protocol: 1 });
 const failingPing = () => Promise.reject(new Error("ENOENT: no socket"));
 
 describe("assertManagedSetupAllowed", () => {
-  test("rejects non-local or customized Herdr targets", () => {
+  test("rejects SSH, remote machine, or custom socket targets", () => {
     expect(() => assertManagedSetupAllowed({ sshHost: "box" })).toThrow(
-      "only available for the local Herdr server",
+      "not SSH connections",
     );
-    expect(() => assertManagedSetupAllowed({ session: "work" })).toThrow(
-      "default Herdr session",
+    expect(() => assertManagedSetupAllowed({ machine: "gpu1" })).toThrow(
+      "remote machine profiles",
     );
     expect(() =>
       assertManagedSetupAllowed({ hasExplicitSocketPath: true }),
-    ).toThrow("default Herdr socket paths");
-    expect(() =>
-      assertManagedSetupAllowed({ hasExplicitClientSocketPath: true }),
-    ).toThrow("default Herdr socket paths");
+    ).toThrow("default socket path");
     expect(() => assertManagedSetupAllowed({})).not.toThrow();
+    expect(() => assertManagedSetupAllowed({ session: "work" })).not.toThrow();
   });
 });
 
 describe("findHerdrBinary", () => {
-  test("prefers whatever is on PATH", () => {
-    const homeDir = scratch();
-    const official = herdrManagedBinaryPath(homeDir, undefined, "linux");
-    mkdirSync(join(official, ".."), { recursive: true });
-    writeFileSync(official, "official");
-    const pathDir = scratch();
-    writeFileSync(join(pathDir, "herdr"), "path");
-    expect(
-      findHerdrBinary({ platform: "linux", homeDir, pathEnv: pathDir }),
-    ).toBe(join(pathDir, "herdr"));
-  });
-
-  test("falls back to the official installer location", () => {
+  test("prefers hc on PATH over ~/.local/bin", () => {
     const homeDir = scratch();
     const localBin = join(homeDir, ".local", "bin");
     mkdirSync(localBin, { recursive: true });
-    writeFileSync(join(localBin, "herdr"), "local");
+    writeFileSync(join(localBin, "hc"), "local");
+    const pathDir = scratch();
+    writeFileSync(join(pathDir, "hc"), "path");
+    expect(
+      findHerdrBinary({ platform: "linux", homeDir, pathEnv: pathDir }),
+    ).toBe(join(pathDir, "hc"));
+  });
+
+  test("falls back to ~/.local/bin/hc", () => {
+    const homeDir = scratch();
+    const localBin = join(homeDir, ".local", "bin");
+    mkdirSync(localBin, { recursive: true });
+    writeFileSync(join(localBin, "hc"), "local");
     expect(findHerdrBinary({ platform: "linux", homeDir, pathEnv: "" })).toBe(
-      join(localBin, "herdr"),
+      join(localBin, "hc"),
     );
   });
 
-  test("returns null when no herdr binary exists", () => {
+  test("returns null when no hc binary exists", () => {
     expect(
       findHerdrBinary({ platform: "linux", homeDir: scratch(), pathEnv: "" }),
     ).toBeNull();
   });
 
-  test("looks for herdr.exe on Windows, including the managed directory", () => {
+  test("looks for hc.exe on Windows", () => {
     const homeDir = scratch();
     const pathDir = scratch();
-    writeFileSync(join(pathDir, "herdr.exe"), "exe");
+    writeFileSync(join(pathDir, "hc.exe"), "exe");
     expect(
       findHerdrBinary({ platform: "win32", homeDir, pathEnv: pathDir }),
-    ).toBe(join(pathDir, "herdr.exe"));
-
-    const managedHome = scratch();
-    const managed = herdrManagedBinaryPath(managedHome, undefined, "win32");
-    mkdirSync(join(managed, ".."), { recursive: true });
-    writeFileSync(managed, "managed");
-    expect(
-      findHerdrBinary({ platform: "win32", homeDir: managedHome, pathEnv: "" }),
-    ).toBe(managed);
+    ).toBe(join(pathDir, "hc.exe"));
   });
 });
 
@@ -97,26 +85,15 @@ describe("detectHerdrSetup", () => {
     const state = await detectHerdrSetup({ ping: reachablePing });
     expect(state).toEqual({
       state: "running",
-      version: VERIFIED_HERDR_VERSION,
-      protocol: 22,
-      liveHandoff: false,
+      version: "0.1.23",
+      protocol: 1,
     });
-    expect(
-      await detectHerdrSetup({
-        ping: () =>
-          Promise.resolve({
-            version: VERIFIED_HERDR_VERSION,
-            protocol: 22,
-            capabilities: { live_handoff: true },
-          }),
-      }),
-    ).toMatchObject({ state: "running", liveHandoff: true });
   });
 
   test("distinguishes installed-but-down from missing", async () => {
     const homeDir = scratch();
     const pathDir = scratch();
-    writeFileSync(join(pathDir, "herdr"), "path");
+    writeFileSync(join(pathDir, "hc"), "path");
     const deps = {
       ping: failingPing,
       platform: "linux",
@@ -125,7 +102,7 @@ describe("detectHerdrSetup", () => {
     };
     expect(await detectHerdrSetup(deps)).toEqual({
       state: "installed",
-      binaryPath: join(pathDir, "herdr"),
+      binaryPath: join(pathDir, "hc"),
     });
     expect(
       await detectHerdrSetup({ ...deps, homeDir: scratch(), pathEnv: "" }),
@@ -134,29 +111,28 @@ describe("detectHerdrSetup", () => {
 });
 
 describe("setupHerdr", () => {
-  test("does nothing when Herdr is already running", async () => {
-    let installs = 0;
+  test("does nothing when herdr-core is already running", async () => {
+    let starts = 0;
     const result = await setupHerdr({
       ping: reachablePing,
-      installRelease: async () => {
-        installs += 1;
-        return { binaryPath: "/unused" };
-      },
-      installService: () => {
-        installs += 1;
+      startServer: () => {
+        starts += 1;
       },
     });
-    expect(result.outcome).toBe("already-running");
-    expect(installs).toBe(0);
+    expect(result).toEqual({
+      outcome: "already-running",
+      version: "0.1.23",
+      protocol: 1,
+    });
+    expect(starts).toBe(0);
   });
 
-  test("starts an installed binary as a service without downloading", async () => {
+  test("starts an installed hc binary and waits for ping", async () => {
     const homeDir = scratch();
     const pathDir = scratch();
-    const binaryPath = join(pathDir, "herdr");
+    const binaryPath = join(pathDir, "hc");
     writeFileSync(binaryPath, "path");
-    const serviced: string[] = [];
-    let releaseInstalls = 0;
+    const started: string[] = [];
     let pings = 0;
     const result = await setupHerdr({
       platform: "linux",
@@ -166,54 +142,41 @@ describe("setupHerdr", () => {
         pings += 1;
         return pings < 2 ? failingPing() : reachablePing();
       },
-      installRelease: async () => {
-        releaseInstalls += 1;
-        return { binaryPath: "/unused" };
-      },
-      installService: (path) => {
-        serviced.push(path);
+      startServer: (path) => {
+        started.push(path);
       },
       sleep: () => Promise.resolve(),
     });
     expect(result).toEqual({
       outcome: "started",
       binaryPath,
-      version: VERIFIED_HERDR_VERSION,
-      protocol: 22,
+      version: "0.1.23",
+      protocol: 1,
     });
-    expect(serviced).toEqual([binaryPath]);
-    expect(releaseInstalls).toBe(0);
+    expect(started).toEqual([binaryPath]);
   });
 
-  test("installs the verified release when no binary exists", async () => {
-    const homeDir = scratch();
-    const managed = herdrManagedBinaryPath(homeDir, undefined, "linux");
-    const serviced: string[] = [];
-    let pings = 0;
-    const result = await setupHerdr({
-      platform: "linux",
-      homeDir,
-      pathEnv: "",
-      ping: () => {
-        pings += 1;
-        return pings < 2 ? failingPing() : reachablePing();
-      },
-      installRelease: async () => ({ binaryPath: managed }),
-      installService: (path) => {
-        serviced.push(path);
-      },
-      sleep: () => Promise.resolve(),
-    });
-    expect(result.outcome).toBe("installed-and-started");
-    expect(serviced).toEqual([managed]);
-  });
-
-  test("fails when the server never becomes reachable", async () => {
+  test("fails when hc is missing", async () => {
     await expect(
       setupHerdr({
+        platform: "linux",
+        homeDir: scratch(),
+        pathEnv: "",
         ping: failingPing,
-        installRelease: async () => ({ binaryPath: "/managed/herdr" }),
-        installService: () => {},
+      }),
+    ).rejects.toThrow("is not installed");
+  });
+
+  test("fails when herdr-core never becomes reachable after start", async () => {
+    const pathDir = scratch();
+    writeFileSync(join(pathDir, "hc"), "path");
+    await expect(
+      setupHerdr({
+        platform: "linux",
+        homeDir: scratch(),
+        pathEnv: pathDir,
+        ping: failingPing,
+        startServer: () => {},
         startTimeoutMs: 1,
         sleep: () => Promise.resolve(),
       }),
@@ -223,153 +186,6 @@ describe("setupHerdr", () => {
   test("fails fast for SSH or customized setups", async () => {
     await expect(
       setupHerdr({ guard: { sshHost: "box" }, ping: failingPing }),
-    ).rejects.toThrow("only available for the local Herdr server");
-  });
-});
-
-describe("setupHerdr under launchd", () => {
-  const handoffPing = () =>
-    Promise.resolve({
-      version: VERIFIED_HERDR_VERSION,
-      protocol: 22,
-      capabilities: { live_handoff: true },
-    });
-  const supervised = {
-    adopt: true,
-    server: { pid: 200, state: "running" as const, alive: true },
-    supervisor_pid: 100,
-  };
-  const unsupervised = { adopt: true, server: null, supervisor_pid: null };
-
-  function herdrOnPath(): string {
-    const pathDir = scratch();
-    writeFileSync(join(pathDir, "herdr"), "");
-    return pathDir;
-  }
-
-  test("adopts a running server launchd does not supervise", async () => {
-    const pathDir = herdrOnPath();
-    const installs: Array<{ path: string; adopt?: boolean }> = [];
-    let probes = 0;
-    const result = await setupHerdr({
-      platform: "darwin",
-      adopt: true,
-      pathEnv: pathDir,
-      ping: handoffPing,
-      launchdServiceLoaded: () => false,
-      probeSupervision: () => {
-        probes += 1;
-        // Supported before install; supervising a successor two polls later.
-        return probes < 3 ? unsupervised : supervised;
-      },
-      installService: (path, options) => {
-        installs.push({ path, adopt: options?.adopt });
-      },
-      sleep: () => Promise.resolve(),
-    });
-    expect(result).toEqual({
-      outcome: "adopted",
-      binaryPath: join(pathDir, "herdr"),
-      version: VERIFIED_HERDR_VERSION,
-      protocol: 22,
-    });
-    expect(installs).toEqual([{ path: join(pathDir, "herdr"), adopt: true }]);
-  });
-
-  test("leaves a supervised or unadoptable server alone", async () => {
-    const pathDir = herdrOnPath();
-    let installs = 0;
-    const base = {
-      platform: "darwin",
-      pathEnv: pathDir,
-      installService: () => {
-        installs += 1;
-      },
-      probeSupervision: () => unsupervised,
-    };
-    const loaded = await setupHerdr({
-      ...base,
-      adopt: true,
-      ping: handoffPing,
-      launchdServiceLoaded: () => true,
-    });
-    expect(loaded).toEqual({
-      outcome: "already-running",
-      version: VERIFIED_HERDR_VERSION,
-      protocol: 22,
-    });
-
-    const notRequested = await setupHerdr({
-      ...base,
-      ping: handoffPing,
-      launchdServiceLoaded: () => false,
-    });
-    expect(notRequested).toMatchObject({ outcome: "already-running" });
-    expect(notRequested).toHaveProperty("unsupervised");
-
-    const stockServer = await setupHerdr({
-      ...base,
-      adopt: true,
-      ping: reachablePing,
-      launchdServiceLoaded: () => false,
-    });
-    expect(stockServer).toMatchObject({ outcome: "already-running" });
-    expect((stockServer as { unsupervised: string }).unsupervised).toContain(
-      "live handoff",
-    );
-
-    const oldBinary = await setupHerdr({
-      ...base,
-      adopt: true,
-      ping: handoffPing,
-      launchdServiceLoaded: () => false,
-      probeSupervision: () => null,
-    });
-    expect((oldBinary as { unsupervised: string }).unsupervised).toContain(
-      "--adopt",
-    );
-    expect(installs).toBe(0);
-  });
-
-  test("reports an adoption that never completes", async () => {
-    await expect(
-      setupHerdr({
-        platform: "darwin",
-        adopt: true,
-        pathEnv: herdrOnPath(),
-        ping: handoffPing,
-        launchdServiceLoaded: () => false,
-        probeSupervision: () => unsupervised,
-        installService: () => {},
-        adoptTimeoutMs: 1,
-        sleep: () => Promise.resolve(),
-      }),
-    ).rejects.toThrow("did not adopt the running Herdr server");
-  });
-
-  test("a cold start uses --adopt only when the binary supports it", async () => {
-    for (const [support, expected] of [
-      [unsupervised, true],
-      [null, false],
-    ] as const) {
-      const pathDir = herdrOnPath();
-      const adopts: Array<boolean | undefined> = [];
-      let pings = 0;
-      await setupHerdr({
-        platform: "darwin",
-        pathEnv: pathDir,
-        homeDir: scratch(),
-        ping: () => {
-          pings += 1;
-          return pings < 2 ? failingPing() : reachablePing();
-        },
-        probeSupervision: () => support,
-        installService: (_path, options) => {
-          adopts.push(options?.adopt);
-        },
-        sleep: () => Promise.resolve(),
-      });
-      expect(adopts).toEqual([expected]);
-    }
+    ).rejects.toThrow("not SSH connections");
   });
 });

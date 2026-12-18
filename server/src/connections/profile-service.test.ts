@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { SshTunnelError } from "../bridge/ssh-tunnel";
+import {
+  type FakeHerdrCoreServer,
+  startFakeHerdrCoreServer,
+} from "../herdr-core/test-server";
 import {
   ConnectionManager,
   type ConnectionRuntime,
@@ -16,9 +18,10 @@ import {
   loadConnectionProfileBootstrap,
   type ManagedConnectionProfile,
   type SyntheticLocalProfile,
-  testLocalConnectionProfile,
+  testConnectionProfile,
 } from "./profile-service";
 import {
+  CONNECTION_PROFILE_FILE_VERSION,
   ConnectionProfileStore,
   type LocalConnectionProfile,
   type PersistedConnectionRegistry,
@@ -26,7 +29,20 @@ import {
 } from "./profiles";
 
 const roots: string[] = [];
-const servers: net.Server[] = [];
+const servers: FakeHerdrCoreServer[] = [];
+
+class TestTransportError extends Error {
+  constructor(
+    message: string,
+    readonly retryable: boolean,
+    readonly reason?: string,
+    readonly exitCode?: number,
+  ) {
+    super(message);
+    this.name = "TestTransportError";
+  }
+}
+
 async function waitUntil(predicate: () => boolean) {
   const deadline = Date.now() + 1000;
   while (!predicate()) {
@@ -43,20 +59,13 @@ function tempPath() {
 }
 
 afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-    ),
-  );
+  await Promise.all(servers.splice(0).map((server) => server.close()));
   for (const root of roots.splice(0))
     rmSync(root, { recursive: true, force: true });
 });
 
-function localSocketPath(id: string, client = false): string {
-  const name = `${id}${client ? "-client" : ""}.sock`;
+function localSocketPath(id: string): string {
+  const name = `${id}.sock`;
   return process.platform === "win32"
     ? `\\\\.\\pipe\\thyra-test-${name}`
     : `/tmp/${name}`;
@@ -67,8 +76,9 @@ function local(id: string, autoConnect = true): LocalConnectionProfile {
     id,
     label: id.toUpperCase(),
     type: "local",
-    control_socket_path: localSocketPath(id),
-    client_socket_path: localSocketPath(id, true),
+    socket_path: localSocketPath(id),
+    session: "",
+    machine: "",
     auto_connect: autoConnect,
   };
 }
@@ -79,8 +89,8 @@ function ssh(id: string, autoConnect = false): SshConnectionProfile {
     label: id.toUpperCase(),
     type: "ssh",
     ssh_destination: `operator@${id}`,
-    remote_control_socket_path: `/remote/${id}.sock`,
-    remote_client_socket_path: `/remote/${id}-client.sock`,
+    session: "",
+    machine: "",
     auto_connect: autoConnect,
   };
 }
@@ -105,7 +115,7 @@ function runtimeFactory(created: Map<string, FakeRuntime[]>) {
           label: profile.label,
           source:
             profile.id === "legacy-default"
-              ? "legacy-config"
+              ? "default-config"
               : profile.type === "ssh"
                 ? "ssh-profile"
                 : "local-profile",
@@ -115,7 +125,7 @@ function runtimeFactory(created: Map<string, FakeRuntime[]>) {
         async startTransport() {
           if (
             profile.type === "local" &&
-            profile.control_socket_path.includes("bad-start")
+            profile.socket_path.includes("bad-start")
           ) {
             throw new Error("transport unavailable");
           }
@@ -132,67 +142,27 @@ function runtimeFactory(created: Map<string, FakeRuntime[]>) {
     };
 }
 
-async function startProbeServers(id: string, pingProtocol: unknown = 22) {
+async function startProbeServer(id: string) {
   const key = crypto.randomUUID();
   const root = join(tmpdir(), `thyra-profile-probe-${key}`);
   roots.push(root);
   mkdirSync(root, { recursive: true });
-  const controlPath =
+  const socketPath =
     process.platform === "win32"
-      ? `\\\\.\\pipe\\thyra-profile-probe-${key}-control`
-      : join(root, "control.sock");
-  const renderPath =
-    process.platform === "win32"
-      ? `\\\\.\\pipe\\thyra-profile-probe-${key}-render`
-      : join(root, "render.sock");
-  let controlConnections = 0;
-  let renderConnections = 0;
-  const control = net.createServer((socket) => {
-    controlConnections += 1;
-    let input = "";
-    socket.on("data", (chunk) => {
-      input += chunk.toString();
-      const newline = input.indexOf("\n");
-      if (newline < 0) return;
-      const request = JSON.parse(input.slice(0, newline));
-      socket.end(
-        `${JSON.stringify({
-          id: request.id,
-          result: {
-            version: `fake-${id}`,
-            protocol: pingProtocol,
-            workspace_id: "shared-workspace",
-            pane_id: "shared-pane",
-            terminal_id: "shared-terminal",
-          },
-        })}\n`,
-      );
-    });
+      ? `\\\\.\\pipe\\thyra-profile-probe-${key}`
+      : join(root, "hc.sock");
+  const server = await startFakeHerdrCoreServer(socketPath, {
+    version: `fake-${id}`,
+    workspaceName: id,
+    workspaceDir: root,
   });
-  const render = net.createServer((socket) => {
-    renderConnections += 1;
-    socket.end();
-  });
-  servers.push(control, render);
-  await Promise.all(
-    [
-      [control, controlPath],
-      [render, renderPath],
-    ].map(
-      ([server, path]) =>
-        new Promise<void>((resolve, reject) => {
-          (server as net.Server).once("error", reject);
-          (server as net.Server).listen(path as string, resolve);
-        }),
-    ),
-  );
+  servers.push(server);
   return {
     profile: {
       ...local(id),
-      control_socket_path: controlPath,
-      client_socket_path: renderPath,
+      socket_path: socketPath,
     },
-    counts: () => ({ controlConnections, renderConnections }),
+    connectionCount: server.connectionCount,
   };
 }
 
@@ -207,7 +177,7 @@ async function persistedStore(
 describe("connection profile bootstrap", () => {
   test("uses persisted default and profiles when no legacy override exists", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "beta",
       profiles: [local("alpha", false), local("beta")],
     });
@@ -225,7 +195,7 @@ describe("connection profile bootstrap", () => {
 
   test("explicit legacy config remains process default without overwriting persisted registry", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha")],
     });
@@ -297,72 +267,45 @@ describe("connection profile bootstrap", () => {
 });
 
 describe("connection profile service", () => {
-  test("probes protocol 22 and the render socket", async () => {
-    const server = await startProbeServers("tagged");
-    expect(await testLocalConnectionProfile(server.profile)).toMatchObject({
+  test("probes a local herdr-core server over its socket", async () => {
+    const server = await startProbeServer("tagged");
+    expect(await testConnectionProfile(server.profile)).toEqual({
       ok: true,
-      protocol: 22,
+      version: "fake-tagged",
+      protocol: 1,
     });
-    expect(server.counts()).toEqual({
-      controlConnections: 1,
-      renderConnections: 1,
-    });
+    expect(server.connectionCount()).toBe(1);
   });
 
-  for (const protocol of [13, 21, 23, 999, "22", null]) {
-    test(`rejects unsupported control probe ${JSON.stringify(protocol)} without opening render socket`, async () => {
-      const server = await startProbeServers("unsupported", protocol);
-      await expect(
-        testLocalConnectionProfile(server.profile),
-      ).rejects.toMatchObject({
-        retryable: false,
-        message: expect.stringContaining("supports protocol 22"),
-      });
-      expect(server.counts()).toEqual({
-        controlConnections: 1,
-        renderConnections: 0,
-      });
-    });
-  }
-
-  test("probes two colliding-ID local servers through their own control and render sockets", async () => {
-    const alpha = await startProbeServers("alpha");
-    const beta = await startProbeServers("beta");
+  test("probes two colliding-ID local servers through their own sockets", async () => {
+    const alpha = await startProbeServer("alpha");
+    const beta = await startProbeServer("beta");
 
     const [alphaResult, betaResult] = await Promise.all([
-      testLocalConnectionProfile(alpha.profile),
-      testLocalConnectionProfile(beta.profile),
+      testConnectionProfile(alpha.profile),
+      testConnectionProfile(beta.profile),
     ]);
 
     expect(alphaResult).toEqual({
       ok: true,
       version: "fake-alpha",
-      protocol: 22,
+      protocol: 1,
     });
     expect(betaResult).toEqual({
       ok: true,
       version: "fake-beta",
-      protocol: 22,
+      protocol: 1,
     });
-    expect(alpha.counts()).toEqual({
-      controlConnections: 1,
-      renderConnections: 1,
-    });
-    expect(beta.counts()).toEqual({
-      controlConnections: 1,
-      renderConnections: 1,
-    });
+    expect(alpha.connectionCount()).toBe(1);
+    expect(beta.connectionCount()).toBe(1);
   });
 
-  test("contains a missing render socket", async () => {
-    const healthyControl = await startProbeServers("missing-render");
+  test("contains a missing socket", async () => {
+    const healthy = await startProbeServer("missing-socket");
     await expect(
-      testLocalConnectionProfile({
-        ...healthyControl.profile,
-        client_socket_path: join(
-          dirname(healthyControl.profile.client_socket_path),
-          "absent.sock",
-        ),
+      testConnectionProfile({
+        ...healthy.profile,
+        socket_path: join(dirname(healthy.profile.socket_path), "absent.sock"),
       }),
     ).rejects.toMatchObject({ retryable: true });
   });
@@ -397,15 +340,16 @@ describe("connection profile service", () => {
     expect(manager.has("legacy-default")).toBeFalse();
     expect(retired?.stops).toBe(1);
     expect(store.load()).toEqual({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "local",
       profiles: [
         {
           id: "local",
           label: "Local",
           type: "local",
-          control_socket_path: legacy.control_socket_path,
-          client_socket_path: legacy.client_socket_path,
+          socket_path: legacy.socket_path,
+          session: legacy.session,
+          machine: legacy.machine,
           auto_connect: true,
         },
         local("alpha"),
@@ -443,7 +387,7 @@ describe("connection profile service", () => {
           const runtime = baseFactory(profile)(context);
           if (profile.type === "ssh") {
             runtime.startTransport = async () => {
-              throw new SshTunnelError(
+              throw new TestTransportError(
                 "SSH connection failed",
                 retryable,
                 retryable ? "unreachable" : "authentication",
@@ -518,15 +462,16 @@ describe("connection profile service", () => {
     });
     expect(manager.defaultId()).toBe("localhost");
     expect(store.load()).toEqual({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "localhost",
       profiles: [
         {
           id: "localhost",
           label: "Local",
           type: "local",
-          control_socket_path: legacy.control_socket_path,
-          client_socket_path: legacy.client_socket_path,
+          socket_path: legacy.socket_path,
+          session: legacy.session,
+          machine: legacy.machine,
           auto_connect: true,
         },
         local("local"),
@@ -539,7 +484,7 @@ describe("connection profile service", () => {
     const store = new ConnectionProfileStore({ path: tempPath() });
     const failingLegacy = {
       ...legacy,
-      control_socket_path: localSocketPath("bad-stop"),
+      socket_path: localSocketPath("bad-stop"),
     };
     const bootstrap = loadConnectionProfileBootstrap({
       store,
@@ -578,8 +523,8 @@ describe("connection profile service", () => {
   });
 
   test("starts default and auto-connect profiles independently and isolates failures", async () => {
-    const registry = {
-      version: 1 as const,
+    const registry: PersistedConnectionRegistry = {
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [
         local("alpha", false),
@@ -611,7 +556,7 @@ describe("connection profile service", () => {
 
   test("lists, tests, connects, disconnects, changes default, updates, and removes without crossing runtimes", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false), local("beta", false)],
     });
@@ -663,7 +608,7 @@ describe("connection profile service", () => {
 
   test("explicit legacy mode can remove the last persisted non-default profile", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false)],
     });
@@ -693,7 +638,7 @@ describe("connection profile service", () => {
 
   test("remove leaves persistence untouched when unregister rejects", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false), local("beta", false)],
     });
@@ -729,7 +674,7 @@ describe("connection profile service", () => {
 
   test("remove restores the old registration when persistence fails", async () => {
     const initial = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false), local("beta", false)],
     });
@@ -767,7 +712,7 @@ describe("connection profile service", () => {
 
   test("retries transient SSH failures with bounded exponential jitter and generation retirement", async () => {
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [ssh("remote", true)],
     });
@@ -804,7 +749,7 @@ describe("connection profile service", () => {
     await service.startConfigured();
     const first = created.get("remote")![0];
     const oldLease = manager.readyRuntimeLease("remote")!;
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH destination is temporarily unreachable",
       true,
       "unreachable",
@@ -838,7 +783,7 @@ describe("connection profile service", () => {
 
   test("queues one retry when an exit callback and startup rejection report the same failure", async () => {
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [ssh("remote", false)],
     });
@@ -853,7 +798,7 @@ describe("connection profile service", () => {
       delayMs: number;
       cancelled: boolean;
     }> = [];
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH destination is temporarily unreachable",
       true,
       "unreachable",
@@ -907,7 +852,7 @@ describe("connection profile service", () => {
 
   test("cancels a fired retry while failed-runtime cleanup is still pending", async () => {
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [ssh("remote", false)],
     });
@@ -953,7 +898,7 @@ describe("connection profile service", () => {
       },
     });
     await service.connect("remote");
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH tunnel exited",
       true,
       "exited",
@@ -976,7 +921,7 @@ describe("connection profile service", () => {
 
   test("does not double-count a startup exit after its retry timer has fired", async () => {
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [ssh("remote", false)],
     });
@@ -995,7 +940,7 @@ describe("connection profile service", () => {
       delayMs: number;
       cancelled: boolean;
     }> = [];
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH destination is temporarily unreachable",
       true,
       "unreachable",
@@ -1059,7 +1004,7 @@ describe("connection profile service", () => {
 
   test("bounds repeated SSH startup retries and caps exponential delays", async () => {
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [ssh("remote", true)],
     });
@@ -1072,7 +1017,7 @@ describe("connection profile service", () => {
     const created = new Map<string, FakeRuntime[]>();
     const baseFactory = runtimeFactory(created);
     const timers: Array<{ callback: () => void; delayMs: number }> = [];
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH destination is temporarily unreachable",
       true,
       "unreachable",
@@ -1118,7 +1063,7 @@ describe("connection profile service", () => {
 
   test("does not retry permanent SSH failures and disconnect cancels queued retry", async () => {
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [ssh("remote", true)],
     });
@@ -1150,7 +1095,7 @@ describe("connection profile service", () => {
       },
     });
     await service.startConfigured();
-    const permanent = new SshTunnelError(
+    const permanent = new TestTransportError(
       "SSH authentication failed",
       false,
       "authentication",
@@ -1165,7 +1110,7 @@ describe("connection profile service", () => {
     expect(
       service.willRetry(
         "remote",
-        new SshTunnelError(
+        new TestTransportError(
           "SSH is unsupported on this platform",
           false,
           "unsupported",
@@ -1182,7 +1127,7 @@ describe("connection profile service", () => {
 
     await service.connect("remote");
     const second = created.get("remote")![1];
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH tunnel exited",
       true,
       "exited",
@@ -1201,7 +1146,7 @@ describe("connection profile service", () => {
 
   test("migrates a v1 registry while creating, testing, and connecting an SSH profile", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false)],
     });
@@ -1231,12 +1176,12 @@ describe("connection profile service", () => {
       type: "ssh",
       state: "disconnected",
       ssh_destination: "operator@remote",
-      remote_control_socket_path: "/remote/remote.sock",
-      remote_client_socket_path: "/remote/remote-client.sock",
+      session: "",
+      machine: "",
       read_only: false,
     });
     expect(store.load()).toEqual({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false), ssh("remote")],
     });
@@ -1254,7 +1199,7 @@ describe("connection profile service", () => {
   test("failed SSH update rollback cancels replacement retry intent", async () => {
     const oldRemote = ssh("remote", false);
     const store = await persistedStore({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false), oldRemote],
     });
@@ -1267,7 +1212,7 @@ describe("connection profile service", () => {
     const created = new Map<string, FakeRuntime[]>();
     const baseFactory = runtimeFactory(created);
     const timers: Array<{ callback: () => void; cancelled: boolean }> = [];
-    const transient = new SshTunnelError(
+    const transient = new TestTransportError(
       "SSH destination is temporarily unreachable",
       true,
       "unreachable",
@@ -1299,7 +1244,7 @@ describe("connection profile service", () => {
       service.update("remote", { ...oldRemote, auto_connect: true }),
     ).rejects.toThrow("temporarily unreachable");
     expect(store.load()).toEqual({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha", false), oldRemote],
     });
@@ -1314,7 +1259,7 @@ describe("connection profile service", () => {
   test("disables mutations and preserves the durable replacement when rollback persistence fails", async () => {
     const original = local("alpha");
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [original],
     });
@@ -1342,7 +1287,7 @@ describe("connection profile service", () => {
     await manager.startDefault();
     const replacement = {
       ...original,
-      control_socket_path: localSocketPath("bad-start"),
+      socket_path: localSocketPath("bad-start"),
     };
 
     await expect(service.update("alpha", replacement)).rejects.toThrow(
@@ -1350,13 +1295,13 @@ describe("connection profile service", () => {
     );
 
     expect(store.load()).toEqual({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [replacement],
     });
     expect(service.list()[0]).toMatchObject({
       id: "alpha",
-      control_socket_path: localSocketPath("bad-start"),
+      socket_path: localSocketPath("bad-start"),
     });
     expect(manager.readyRuntime("alpha")).toBeNull();
     await expect(service.create(local("beta"))).rejects.toThrow(
@@ -1366,7 +1311,7 @@ describe("connection profile service", () => {
 
   test("failed replacement start rolls back the old file, factory, and ready runtime", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha")],
     });
@@ -1392,7 +1337,7 @@ describe("connection profile service", () => {
     await expect(
       service.update("alpha", {
         ...local("alpha"),
-        control_socket_path: localSocketPath("bad-start"),
+        socket_path: localSocketPath("bad-start"),
       }),
     ).rejects.toThrow("transport unavailable");
     expect(manager.status("alpha")).toMatchObject({
@@ -1405,7 +1350,7 @@ describe("connection profile service", () => {
 
   test("failed ready-profile validation preserves old runtime and exact persisted file", async () => {
     const store = await persistedStore({
-      version: 1,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "alpha",
       profiles: [local("alpha")],
     });

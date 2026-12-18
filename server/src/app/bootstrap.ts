@@ -41,16 +41,14 @@ export async function loadServerBootstrap(APP_VERSION: string) {
   });
   const webPush = createWebPushService({
     warn: (message) => logger.warn(message),
-    // Declared below; read at delivery time.
     launchOrigin: () => publicListener?.origin ?? null,
   });
   const downstreamConnectionConfig = {
     socketPath: config.socketPath,
-    clientSocketPath: config.clientSocketPath,
     sshHost: config.sshHost,
     session: config.session,
+    machine: config.machine,
     hasExplicitSocketPath: config.hasExplicitSocketPath,
-    hasExplicitClientSocketPath: config.hasExplicitClientSocketPath,
   };
   const publicBaseUrls = parsePublicBaseUrls(thyraEnv("PUBLIC_BASE_URL"));
   if (publicBaseUrls.invalid.length > 0) {
@@ -59,8 +57,6 @@ export async function loadServerBootstrap(APP_VERSION: string) {
     });
   }
 
-  // The internet-facing listener behind Cloudflare Tunnel. Misconfiguration
-  // stops startup rather than serving public traffic half-configured.
   let publicListener: ReturnType<typeof loadPublicListenerConfig> = null;
   try {
     publicListener = loadPublicListenerConfig({
@@ -75,8 +71,7 @@ export async function loadServerBootstrap(APP_VERSION: string) {
     process.exit(2);
   }
   for (const warning of publicListener?.warnings ?? []) logger.warn(warning);
-  // Tailnet sign-in for the public listener: its login page asks the tailnet
-  // listener at this origin for a single-use code.
+
   let tailnetSsoOrigin: string | null = null;
   try {
     tailnetSsoOrigin = parseTailnetSsoUrl(
@@ -87,6 +82,7 @@ export async function loadServerBootstrap(APP_VERSION: string) {
     console.error(`[bridge] ${(error as Error).message}`);
     process.exit(2);
   }
+
   const publicAccessPolicy = publicListener
     ? createRequestAccessPolicy({
         listenerKind: "public",
@@ -100,15 +96,13 @@ export async function loadServerBootstrap(APP_VERSION: string) {
   const publicRequests = createRequestRateLimiter();
   const publicLoginLimiter = createLoginRateLimiter();
   let publicHtmlPolicy: Promise<string> | null = null;
-  /** The public CSP, allowing the SPA entry's inline scripts by hash. */
+
   function publicPagePolicy(): Promise<string> {
     publicHtmlPolicy ??= readStaticText(config.publicDir, "/index.html")
       .catch(() => null)
       .then((html) =>
         publicContentSecurityPolicy(
           inlineScriptHashes(html ?? ""),
-          // The login page's silent tailnet sign-in fetches a code there, and
-          // the app asks it for the direct path (web/src/directPath.ts).
           tailnetSsoOrigin && publicListener
             ? [tailnetConnectSource(tailnetSsoOrigin, publicListener.origin)]
             : [],
@@ -116,16 +110,14 @@ export async function loadServerBootstrap(APP_VERSION: string) {
       );
     return publicHtmlPolicy;
   }
-  /**
-   * The entry script of the frontend this process serves, sent in the hello:
-   * a page running another build (an open tab after an update) offers a reload.
-   */
+
   let webEntry: string | null = null;
   void readStaticText(config.publicDir, "/index.html")
     .then((html) => {
       webEntry = html ? entryScriptPath(html) : null;
     })
     .catch(() => {});
+
   return {
     config,
     logger,
@@ -139,7 +131,6 @@ export async function loadServerBootstrap(APP_VERSION: string) {
     publicRequests,
     publicLoginLimiter,
     publicPagePolicy,
-    /** Read at hello time: the entry is resolved asynchronously. */
     webEntry: () => webEntry,
   };
 }

@@ -78,8 +78,8 @@ export async function shellIntegration(
         const source = quote(join(paths.scripts, `thyra.${shell}`));
         const line =
           shell === "fish"
-            ? `if set -q HERDR_PANE_ID; and test -r ${source}; source ${source}; end`
-            : `[ -n "$HERDR_PANE_ID" ] && [ -r ${source} ] && . ${source}`;
+            ? `if set -q HC_TERMINAL_ID; and test -r ${source}; source ${source}; end`
+            : `[ -n "$HC_TERMINAL_ID" ] && [ -r ${source} ] && . ${source}`;
         const integration = `${begin}\n${line}\n${end}\n`;
         // Append so the hooks load after the user's prompt setup (ble.sh,
         // starship, ...), which they must wrap rather than precede.

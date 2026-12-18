@@ -7,7 +7,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import * as net from "node:net";
 import { join } from "node:path";
 import { agentSocketPath } from "./paths";
 import { connectToHost, socketRoot, until } from "./test-support";
@@ -23,8 +22,8 @@ afterEach(() => {
 });
 
 /**
- * An environment built from nothing: the suite may itself run inside a Herdr
- * pane, and the host must never see that pane or its socket.
+ * An environment built from nothing: the suite may itself run inside an `hc`
+ * terminal, and the host must never see that terminal or its socket.
  */
 function baseEnv(extra: Record<string, string> = {}): Record<string, string> {
   return {
@@ -51,14 +50,14 @@ async function run(args: string[], env: Record<string, string>) {
   return { stdout, stderr, code };
 }
 
-test("outside a Herdr pane it says so and starts nothing", async () => {
+test("outside a herdr-core terminal it says so and starts nothing", async () => {
   const result = await run(["claude"], baseEnv());
   expect(result.code).toBe(1);
-  expect(result.stderr).toContain("must run inside a Herdr pane");
-  expect(result.stderr).toContain("HERDR_PANE_ID");
-  const half = await run(["codex"], baseEnv({ HERDR_PANE_ID: "w1:p1" }));
+  expect(result.stderr).toContain("must run inside a herdr-core terminal");
+  expect(result.stderr).toContain("HC_TERMINAL_ID");
+  const half = await run(["codex"], baseEnv({ HC_TERMINAL_ID: "t-1" }));
   expect(half.code).toBe(1);
-  expect(half.stderr).toContain("must run inside a Herdr pane");
+  expect(half.stderr).toContain("must run inside a herdr-core terminal");
 });
 
 test("usage for a missing or unknown agent", async () => {
@@ -71,7 +70,7 @@ test("usage for a missing or unknown agent", async () => {
   expect(help.stdout).toContain("Usage: thyra agent <claude|codex>");
 });
 
-test("a real host process serves its pane's socket, reports to Herdr and cleans up", async () => {
+test("a real host process serves its terminal socket, emits OSC 7501 and cleans up", async () => {
   const root = socketRoot();
   roots.push(root);
   const bin = join(root, "bin");
@@ -80,24 +79,12 @@ test("a real host process serves its pane's socket, reports to Herdr and cleans 
   const record = join(root, "started.json");
   mkdirSync(bin);
   mkdirSync(work);
-  // `claude` on PATH is the stand-in agent.
   writeFileSync(
     join(bin, "claude"),
     `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "fixtures", "fake-claude.ts")}" "$@"\n`,
   );
   chmodSync(join(bin, "claude"), 0o755);
-  // A stand-in Herdr records what the host reports.
-  const herdrSocket = join(root, "herdr.sock");
-  const reports: any[] = [];
-  const herdr = net.createServer((socket) => {
-    socket.on("error", () => undefined);
-    socket.on("data", (chunk) => {
-      reports.push(JSON.parse(chunk.toString()));
-      socket.end('{"id":"x","result":{"type":"ok"}}\n');
-    });
-  });
-  await new Promise<void>((resolve) => herdr.listen(herdrSocket, resolve));
-  cleanups.push(() => herdr.close());
+  const herdrSocket = join(root, "herdr-core.sock");
 
   const host = Bun.spawn(
     [process.execPath, ENTRY, "agent", "claude", "--model", "fake"],
@@ -106,8 +93,8 @@ test("a real host process serves its pane's socket, reports to Herdr and cleans 
       env: baseEnv({
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         HERDR_ENV: "1",
-        HERDR_PANE_ID: "w3:p2",
-        HERDR_SOCKET_PATH: herdrSocket,
+        HC_TERMINAL_ID: "t-42",
+        HC_TERMINAL_SOCKET: herdrSocket,
         THYRA_AGENT_SOCKET_DIR: sockets,
         FAKE_AGENT_RECORD: record,
       }),
@@ -118,7 +105,7 @@ test("a real host process serves its pane's socket, reports to Herdr and cleans 
   );
   cleanups.push(() => host.kill("SIGKILL"));
   const terminal = new Response(host.stdout).text();
-  const socketPath = agentSocketPath(sockets, herdrSocket, "w3:p2");
+  const socketPath = agentSocketPath(sockets, herdrSocket, "t-42");
   await until(() => existsSync(socketPath), "the host socket", 15_000);
   const link = await connectToHost(socketPath);
   const statusOf = () =>
@@ -158,8 +145,6 @@ test("a real host process serves its pane's socket, reports to Herdr and cleans 
   ).toBe(true);
   expect(await link.act({ action: "set_mode", mode: "plan" })).toBeNull();
 
-  // The agent ran in the pane's directory, with the caller's arguments last
-  // and without the variable Herdr's own hooks act on.
   const started = JSON.parse(readFileSync(record, "utf8"));
   expect(started.argv.slice(-2)).toEqual(["--model", "fake"]);
   expect(started.argv).toContain("--permission-prompt-tool");
@@ -167,7 +152,7 @@ test("a real host process serves its pane's socket, reports to Herdr and cleans 
     cwd: work,
     herdrEnv: null,
     herdrAgent: "claude",
-    herdrPane: "w3:p2",
+    herdrPane: "t-42",
   });
 
   host.kill("SIGTERM");
@@ -178,22 +163,15 @@ test("a real host process serves its pane's socket, reports to Herdr and cleans 
   expect(log).toContain("> hello there");
   expect(log).toContain("You said: hello there");
   expect(log).toContain("- agent exited");
-  // The first state may be repeated while Herdr settles; the order holds.
-  const states = reports
-    .map((report) => `${report.method} ${report.params.state ?? ""}`.trim())
-    .filter((state, index, all) => state !== all[index - 1]);
-  expect(states).toEqual([
-    "pane.report_agent idle",
-    "pane.report_agent working",
-    "pane.report_agent idle",
-    "pane.release_agent",
+  const oscMatches = [...log.matchAll(/\x1b\]7501;([^\x1b]+)\x1b\\/g)].map(
+    (m) => m[1],
+  );
+  expect(oscMatches).toEqual([
+    "state=idle:app=claude",
+    "state=working:app=claude",
+    "state=idle:app=claude",
+    "state=clear",
   ]);
-  for (const report of reports)
-    expect(report.params).toMatchObject({
-      pane_id: "w3:p2",
-      source: "thyra:agent",
-      agent: "claude",
-    });
 }, 60_000);
 
 test("a missing agent program fails with the reason", async () => {
@@ -205,15 +183,15 @@ test("a missing agent program fails with the reason", async () => {
     PATH: empty,
     HOME: process.env.HOME ?? "",
     THYRA_CONFIG_PATH: "/nonexistent/thyra.env",
-    HERDR_PANE_ID: "w1:p1",
-    HERDR_SOCKET_PATH: join(root, "no-herdr.sock"),
+    HC_TERMINAL_ID: "t-1",
+    HC_TERMINAL_SOCKET: join(root, "no-herdr.sock"),
     THYRA_AGENT_SOCKET_DIR: join(root, "s"),
   });
   expect(result.code).toBe(1);
   expect(result.stdout).toContain("! agent exited: could not start claude");
   expect(
     existsSync(
-      agentSocketPath(join(root, "s"), join(root, "no-herdr.sock"), "w1:p1"),
+      agentSocketPath(join(root, "s"), join(root, "no-herdr.sock"), "t-1"),
     ),
   ).toBe(false);
 }, 30_000);
@@ -222,12 +200,11 @@ test("a session given no arguments takes the deployment's, even typed by hand", 
   const root = socketRoot();
   roots.push(root);
   const config = join(root, "thyra.env");
-  // A pane's shell has not the service's environment: the file counts.
   writeFileSync(config, "THYRA_AGENT_CODEX_ARGS='--bogus-default'\n");
   const env = baseEnv({
     THYRA_CONFIG_PATH: config,
-    HERDR_PANE_ID: "w1:p1",
-    HERDR_SOCKET_PATH: join(root, "no-herdr.sock"),
+    HC_TERMINAL_ID: "t-1",
+    HC_TERMINAL_SOCKET: join(root, "no-herdr.sock"),
     THYRA_AGENT_SOCKET_DIR: join(root, "s"),
   });
   const bare = await run(["codex"], env);
@@ -235,10 +212,8 @@ test("a session given no arguments takes the deployment's, even typed by hand", 
   expect(bare.stdout + bare.stderr).toContain(
     "does not support the argument --bogus-default",
   );
-  // So does a resume; arguments that choose anything else replace them.
   const resumed = await run(["codex", "resume", "--last"], env);
   expect(resumed.stdout + resumed.stderr).toContain("--bogus-default");
-  // The environment wins over the file.
   const overridden = await run(["codex"], {
     ...env,
     THYRA_AGENT_CODEX_ARGS: "--other-default",

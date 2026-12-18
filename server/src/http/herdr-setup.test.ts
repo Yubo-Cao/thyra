@@ -1,10 +1,9 @@
-import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VERIFIED_HERDR_VERSION } from "../herdr/release";
-import { assertManagedSetupAllowed } from "../herdr/bootstrap";
 import type { LocalConnectionProfile } from "../connections/profiles";
+import { assertManagedSetupAllowed } from "../herdr/bootstrap";
 import {
   createHerdrSetupHandlers,
   herdrSetupGuardForProfile,
@@ -12,32 +11,31 @@ import {
 
 test("setup guard uses the configured profile even without a ready runtime", () => {
   const config = {
-    socketPath: "/tmp/herdr.sock",
-    clientSocketPath: "/tmp/herdr-client.sock",
+    socketPath: "/tmp/herdr-core.sock",
     hasExplicitSocketPath: false,
-    hasExplicitClientSocketPath: false,
   };
   const local: LocalConnectionProfile = {
     id: "local",
     label: "Local",
     type: "local",
-    control_socket_path: config.socketPath,
-    client_socket_path: config.clientSocketPath,
+    socket_path: "",
+    session: "",
+    machine: "",
     auto_connect: true,
   };
   expect(() =>
     assertManagedSetupAllowed(herdrSetupGuardForProfile(config, local)),
   ).not.toThrow();
   for (const profile of [
-    { ...local, control_socket_path: "/tmp/custom-herdr.sock" },
-    { ...local, client_socket_path: "/tmp/custom-client.sock" },
+    { ...local, socket_path: "/tmp/custom-hc.sock" },
+    { ...local, machine: "gpu1" },
     {
       id: "remote",
       label: "Remote",
       type: "ssh" as const,
       ssh_destination: "example.com",
-      remote_control_socket_path: config.socketPath,
-      remote_client_socket_path: config.clientSocketPath,
+      session: "",
+      machine: "",
       auto_connect: true,
     },
   ]) {
@@ -56,15 +54,10 @@ test("setup guard uses the configured profile even without a ready runtime", () 
   ).toThrow();
 });
 
-test("missing installations require a verified asset, existing binaries do not", async () => {
+test("status distinguishes missing from installed hc binaries", async () => {
   const homeDir = mkdtempSync(join(tmpdir(), "herdr-setup-target-"));
   try {
-    for (const [platform, arch, available] of [
-      ["win32", "ia32", false],
-      ["freebsd", "x64", false],
-      ["win32", "arm64", true],
-      ["linux", "x64", true],
-    ] as const) {
+    for (const platform of ["win32", "linux"] as const) {
       const handlers = createHerdrSetupHandlers({
         guard: () => ({}),
         ping: async () => {
@@ -72,20 +65,15 @@ test("missing installations require a verified asset, existing binaries do not",
         },
         bootstrap: {
           platform,
-          arch,
           homeDir,
-          appDataDir: homeDir,
           pathEnv: homeDir,
         },
       });
       expect(await (await handlers.handleHerdrStatus()).json()).toMatchObject({
         state: "missing",
-        can_setup: available,
+        can_setup: false,
       });
-      const binaryPath = join(
-        homeDir,
-        platform === "win32" ? "herdr.exe" : "herdr",
-      );
+      const binaryPath = join(homeDir, platform === "win32" ? "hc.exe" : "hc");
       writeFileSync(binaryPath, "existing installation");
       expect(await (await handlers.handleHerdrStatus()).json()).toMatchObject({
         state: "installed",
@@ -98,108 +86,32 @@ test("missing installations require a verified asset, existing binaries do not",
   }
 });
 
-test("download deadline aborts stalled headers and bodies and releases the setup lock", async () => {
-  for (const stage of ["headers", "body"]) {
-    const homeDir = mkdtempSync(join(tmpdir(), "herdr-setup-timeout-"));
-    const ready = Promise.withResolvers<void>();
-    const deadline = new AbortController();
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch() {
-        if (stage === "headers") {
-          ready.resolve();
-          return new Promise<Response>(() => {});
-        }
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.enqueue(new TextEncoder().encode("partial download"));
-            },
-          }),
-        );
-      },
-    });
-    const nativeFetch = globalThis.fetch;
-    const timeout = spyOn(AbortSignal, "timeout").mockReturnValue(
-      deadline.signal,
-    );
-    const download = spyOn(globalThis, "fetch").mockImplementation((async (
-      _input: RequestInfo | URL,
-      init?: RequestInit,
-    ) => {
-      const response = await nativeFetch(server.url, init);
-      if (stage === "body") ready.resolve();
-      return response;
-    }) as typeof fetch);
-    let running = false;
-    const handlers = createHerdrSetupHandlers({
-      guard: () => ({}),
-      ping: async () => {
-        if (!running) throw new Error("not running");
-        return { version: "0.9.0", protocol: 22 };
-      },
-      bootstrap: {
-        platform: "linux",
-        arch: "x64",
-        homeDir,
-        pathEnv: "",
-        installService: () => {
-          throw new Error("must not install a service");
-        },
-      },
-    });
-    const request = () =>
-      new Request("http://localhost/api/herdr/setup", {
-        method: "POST",
-        headers: { "x-thyra-herdr-setup": "1" },
-      });
-    try {
-      const pending = handlers.handleHerdrSetup(request());
-      await ready.promise;
-      expect(timeout).toHaveBeenCalledWith(120_000);
-      expect((await handlers.handleHerdrSetup(request())).status).toBe(409);
-      deadline.abort(new DOMException("Download timed out", "TimeoutError"));
-      const failed = await pending;
-      expect(failed.status).toBe(500);
-      expect((await failed.json()).error).toMatch(/abort|timed out|timeout/i);
-      expect(existsSync(join(homeDir, ".local", "bin", "herdr"))).toBe(false);
-      expect(
-        existsSync(join(homeDir, ".local", "bin", `.staging-${process.pid}`)),
-      ).toBe(false);
-      running = true;
-      expect((await handlers.handleHerdrSetup(request())).status).toBe(200);
-    } finally {
-      deadline.abort();
-      download.mockRestore();
-      timeout.mockRestore();
-      await server.stop(true);
-      rmSync(homeDir, { recursive: true, force: true });
-    }
-  }
-});
-
-test("setup UI metadata uses the pinned release and hides unsupported targets", async () => {
-  for (const guard of [
-    {},
-    { sshHost: "example.com" },
-    { session: "work" },
-    { hasExplicitSocketPath: true },
-  ]) {
-    const handlers = createHerdrSetupHandlers({
-      ping: async () => ({ version: "0.9.0", protocol: 22 }),
-      guard: () => guard,
-    });
-    expect(await (await handlers.handleHerdrStatus()).json()).toEqual({
-      state: "running",
-      version: "0.9.0",
-      protocol: 22,
-      can_setup: Object.keys(guard).length === 0,
-      verified_version: VERIFIED_HERDR_VERSION,
-    });
-    const response = await handlers.handleHerdrSetup(
-      new Request("http://localhost/api/herdr/setup", { method: "POST" }),
-    );
-    expect(response.status).toBe(403);
-  }
+test("setup confirmation header is required and rejects concurrent runs", async () => {
+  const handlers = createHerdrSetupHandlers({
+    ping: async () => ({ version: "0.1.23", protocol: 1 }),
+    guard: () => ({}),
+  });
+  expect(await (await handlers.handleHerdrStatus()).json()).toEqual({
+    state: "running",
+    version: "0.1.23",
+    protocol: 1,
+    can_setup: false,
+  });
+  const missingHeader = await handlers.handleHerdrSetup(
+    new Request("http://localhost/api/herdr/setup", { method: "POST" }),
+  );
+  expect(missingHeader.status).toBe(403);
+  const ok = await handlers.handleHerdrSetup(
+    new Request("http://localhost/api/herdr/setup", {
+      method: "POST",
+      headers: { "x-thyra-herdr-setup": "1" },
+    }),
+  );
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toEqual({
+    ok: true,
+    outcome: "already-running",
+    version: "0.1.23",
+    protocol: 1,
+  });
 });

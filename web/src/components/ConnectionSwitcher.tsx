@@ -57,14 +57,15 @@ type ProfileDraft = {
 };
 
 type LocalDraft = ProfileDraft & {
-  controlSocketPath: string;
-  clientSocketPath: string;
+  socketPath: string;
+  session: string;
+  machine: string;
 };
 
 type SshDraft = ProfileDraft & {
   sshDestination: string;
-  remoteControlSocketPath: string;
-  remoteClientSocketPath: string;
+  session: string;
+  machine: string;
 };
 
 type Feedback = { kind: "success" | "error"; message: string } | null;
@@ -75,8 +76,9 @@ function localDraftFor(connection?: ConnectionSummary): LocalDraft {
   return {
     id: connection?.id ?? "",
     label: connection?.label ?? "",
-    controlSocketPath: connection?.control_socket_path ?? "",
-    clientSocketPath: connection?.client_socket_path ?? "",
+    socketPath: connection?.socket_path ?? "",
+    session: connection?.session ?? "",
+    machine: connection?.machine ?? "",
     autoConnect: connection?.auto_connect ?? true,
   };
 }
@@ -86,8 +88,8 @@ function sshDraftFor(connection?: ConnectionSummary): SshDraft {
     id: connection?.id ?? "",
     label: connection?.label ?? "",
     sshDestination: connection?.ssh_destination ?? "",
-    remoteControlSocketPath: connection?.remote_control_socket_path ?? "",
-    remoteClientSocketPath: connection?.remote_client_socket_path ?? "",
+    session: connection?.session ?? "",
+    machine: connection?.machine ?? "",
     autoConnect: connection?.auto_connect ?? true,
   };
 }
@@ -183,18 +185,25 @@ function localFormSpec(connection?: ConnectionSummary) {
     idPlaceholder: "local-dev",
     fields: [
       {
-        key: "controlSocketPath",
-        label: t("Control socket path"),
-        placeholder: "/absolute/path/to/herdr.sock",
+        key: "socketPath",
+        label: t("herdr-core socket path (optional)"),
+        placeholder: t("Auto: default hc runtime socket"),
       },
       {
-        key: "clientSocketPath",
-        label: t("Render socket path"),
-        placeholder: "/absolute/path/to/herdr-client.sock",
+        key: "session",
+        label: t("Session (optional)"),
+        placeholder: t("default"),
+        maxLength: 64,
+      },
+      {
+        key: "machine",
+        label: t("Remote hc machine (optional)"),
+        placeholder: t("local"),
+        maxLength: 64,
       },
     ],
     securityNote: t(
-      "Local profiles store socket paths only. SSH commands, credentials, keys, and passphrases are never accepted here.",
+      "Leave socket path empty to connect to the default local herdr-core runtime socket. Credentials, keys, and commands are never stored here.",
     ),
   } satisfies ProfileFormSpec<LocalDraft>;
 }
@@ -213,18 +222,20 @@ function sshFormSpec(connection?: ConnectionSummary) {
         maxLength: 320,
       },
       {
-        key: "remoteControlSocketPath",
-        label: t("Remote control socket path (optional)"),
-        placeholder: t("Auto: ~/.config/herdr/herdr.sock"),
+        key: "session",
+        label: t("Remote hc session (optional)"),
+        placeholder: t("default"),
+        maxLength: 64,
       },
       {
-        key: "remoteClientSocketPath",
-        label: t("Remote render socket path (optional)"),
-        placeholder: t("Auto: ~/.config/herdr/herdr-client.sock"),
+        key: "machine",
+        label: t("Remote hc machine (optional)"),
+        placeholder: t("local"),
+        maxLength: 64,
       },
     ],
     securityNote: t(
-      "Leave the socket paths empty and Thyra infers the default Herdr sockets under the remote home directory at connect time. Authentication comes from the bridge service user's OpenSSH config, ssh-agent, or system Keychain. Establish host trust outside Thyra. Passwords, keys, passphrases, commands, ports, and SSH options are never stored here.",
+      "Thyra connects over OpenSSH stdio using `hc connect` on the remote host. Authentication comes from the bridge service user's OpenSSH config, ssh-agent, or system Keychain. Passwords, keys, passphrases, and SSH options are never stored here.",
     ),
   } satisfies ProfileFormSpec<SshDraft>;
 }
@@ -413,45 +424,34 @@ function ConnectionCard({
                 destination: connection.ssh_destination ?? "",
               })}
             </code>
-            <code
-              title={
-                connection.remote_control_socket_path ||
-                t("Inferred under the remote home directory")
-              }
-            >
-              {t("Remote control: {path}", {
-                path:
-                  connection.remote_control_socket_path ||
-                  t("auto (~/.config/herdr/herdr.sock)"),
-              })}
-            </code>
-            <code
-              title={
-                connection.remote_client_socket_path ||
-                t("Inferred under the remote home directory")
-              }
-            >
-              {t("Remote render: {path}", {
-                path:
-                  connection.remote_client_socket_path ||
-                  t("auto (~/.config/herdr/herdr-client.sock)"),
-              })}
-            </code>
+            {connection.session ? (
+              <code title={connection.session}>
+                {t("Session: {session}", { session: connection.session })}
+              </code>
+            ) : null}
+            {connection.machine ? (
+              <code title={connection.machine}>
+                {t("Machine: {machine}", { machine: connection.machine })}
+              </code>
+            ) : null}
           </>
         ) : (
           <>
-            <code title={connection.control_socket_path}>
-              {t("Control: {path}", {
-                path:
-                  connection.control_socket_path ?? t("Legacy configuration"),
+            <code title={connection.socket_path || t("Default hc socket")}>
+              {t("Socket: {path}", {
+                path: connection.socket_path || t("auto (default hc socket)"),
               })}
             </code>
-            <code title={connection.client_socket_path}>
-              {t("Render: {path}", {
-                path:
-                  connection.client_socket_path ?? t("Legacy configuration"),
-              })}
-            </code>
+            {connection.session ? (
+              <code title={connection.session}>
+                {t("Session: {session}", { session: connection.session })}
+              </code>
+            ) : null}
+            {connection.machine ? (
+              <code title={connection.machine}>
+                {t("Machine: {machine}", { machine: connection.machine })}
+              </code>
+            ) : null}
           </>
         )}
       </div>

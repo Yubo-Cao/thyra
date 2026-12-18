@@ -121,6 +121,9 @@ export default {
   "Render socket": "渲染套接字",
   "{field} path must be an absolute socket path without parent traversal.":
     "{field}路径必须是绝对套接字路径，且不能包含上级目录（..）。",
+  "{field} must contain only safe identifier characters.":
+    "{field}只能包含安全的标识符字符。",
+  Machine: "机器",
   "Remote control socket": "远程控制套接字",
   "Remote render socket": "远程渲染套接字",
   "Remote control and render socket paths must differ.":

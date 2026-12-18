@@ -1,34 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { runServiceCommand } from "./service-manager";
 import { join } from "node:path";
 import {
-  herdrConfigDir,
-  nativeSocketPath,
   browserUrlFor,
   loadServerConfig,
   loadServerTls,
+  nativeSocketPath,
   resolveServerLogLevel,
 } from "./server-config";
-
-describe("herdrConfigDir", () => {
-  test("uses APPDATA on win32", () => {
-    const appData = join("C:", "AppData", "Roaming");
-    expect(herdrConfigDir("win32", appData)).toBe(join(appData, "herdr"));
-  });
-
-  test("falls back under the home directory on win32 without APPDATA", () => {
-    expect(herdrConfigDir("win32", null)).toBe(
-      join(homedir(), "AppData", "Roaming", "herdr"),
-    );
-  });
-
-  test("uses the XDG-style config dir on other platforms", () => {
-    expect(herdrConfigDir("darwin")).toBe(join(homedir(), ".config", "herdr"));
-    expect(herdrConfigDir("linux")).toBe(join(homedir(), ".config", "herdr"));
-  });
-});
 
 describe("resolveServerLogLevel", () => {
   test("prefers the CLI value over the environment", () => {

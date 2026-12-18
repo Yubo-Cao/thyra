@@ -24,11 +24,13 @@ export interface ConnectionSummary {
   type?: "local" | "ssh";
   read_only?: boolean;
   auto_connect?: boolean;
-  control_socket_path?: string;
-  client_socket_path?: string;
+  /** Local `herdr-core` socket path (empty means the default socket for `session`). */
+  socket_path?: string;
+  /** Named `herdr-core` session (empty means `default`). */
+  session?: string;
+  /** Optional remote machine name registered inside the target `herdr-core`. */
+  machine?: string;
   ssh_destination?: string;
-  remote_control_socket_path?: string;
-  remote_client_socket_path?: string;
 }
 
 /** Who the bridge authenticated this page as. */

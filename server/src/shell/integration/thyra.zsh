@@ -1,11 +1,11 @@
 # Thyra shell integration. Original implementation, MIT license.
-[[ -o interactive && -n ${HERDR_PANE_ID-} && -z ${__thyra_loaded-} ]] || return 0
+[[ -o interactive && -n ${HC_TERMINAL_ID-} && -z ${__thyra_loaded-} ]] || return 0
 zmodload zsh/datetime 2>/dev/null
 # Seed from the clock so seq keeps rising across `exec $SHELL` (same pid).
 typeset -g __thyra_loaded=1 __thyra_seq=$(( ${EPOCHSECONDS:-0} * 1000 )) __thyra_recorded=0
 typeset -g __thyra_dir=${XDG_RUNTIME_DIR:-/tmp/thyra-$UID}/thyra/shell
 typeset -g __thyra_spool=${XDG_STATE_HOME:-$HOME/.local/state}/thyra/shell-history.jsonl
-typeset -g __thyra_file=$__thyra_dir/${HERDR_PANE_ID//[^a-zA-Z0-9_-]/_}.json
+typeset -g __thyra_file=$__thyra_dir/${HC_TERMINAL_ID//[^a-zA-Z0-9_-]/_}.json
 (umask 077; command mkdir -p -- "$__thyra_dir" "${__thyra_spool%/*}"; command chmod 700 "$__thyra_dir"; : >> "$__thyra_spool"; command chmod 600 "$__thyra_spool") 2>/dev/null
 zmodload zsh/datetime 2>/dev/null
 __thyra_json() {
@@ -26,7 +26,7 @@ __thyra_json() {
 __thyra_write() {
     emulate -L zsh
     local state=$1 code=$2 cmd=${3-} pane cwd hist ver shell_path now paste=false
-    __thyra_json "$HERDR_PANE_ID"; pane=$REPLY
+    __thyra_json "$HC_TERMINAL_ID"; pane=$REPLY
     __thyra_json "$PWD"; cwd=$REPLY
     __thyra_json "${HISTFILE-}"; hist=$REPLY
     __thyra_json "$ZSH_VERSION"; ver=$REPLY

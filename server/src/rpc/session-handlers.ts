@@ -11,7 +11,6 @@ import {
   filterPresenceResult,
   narrowLayoutResult,
 } from "../authz/filters";
-import { enrichIntegrationVersions } from "../herdr/integration-versions";
 import type { ConnectionRpcContext, RpcHandler } from "./context";
 import { PANE_INPUT_METHODS } from "./methods";
 
@@ -60,35 +59,6 @@ async function shell(ctx: ConnectionRpcContext) {
     sendReply({ id, result }, method);
   } catch (error) {
     sendError("shell-rpc-error", error);
-  }
-}
-
-/**
- * `tab.create` and `workspace.create`: a browser terminal as the source
- * creates through the terminal bridge; otherwise Herdr creates it.
- */
-async function createTabOrWorkspace(ctx: ConnectionRpcContext) {
-  const { ws, id, method, params, requestIsCurrent, sendReply, sendError } =
-    ctx;
-  const { terminalBridge } = ctx.connection;
-  if (
-    !(
-      (method === "tab.create" || method === "workspace.create") &&
-      params &&
-      Object.hasOwn(params, "browser_source")
-    )
-  )
-    return passThroughToHerdr(ctx);
-  try {
-    const result = await terminalBridge.createFromTerminal(
-      ws,
-      method,
-      params,
-      requestIsCurrent,
-    );
-    sendReply({ id, result }, method);
-  } catch (error) {
-    sendError(`${method}-error`, error);
   }
 }
 
@@ -236,14 +206,14 @@ async function launcher(ctx: ConnectionRpcContext) {
 }
 
 /**
- * Every other allowed method goes to Herdr as it is; list results are
- * filtered to what the caller may see.
+ * Every other allowed method goes to `herdr-core` via the adapter; list
+ * results are filtered to what the caller may see.
  */
 export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
   const { ws, id, method, params, authorization, roles, scope } = ctx;
   const { sendReply, sendError } = ctx;
   const { clients } = ctx.services;
-  const { sshHost, herdr, worktreeParents, terminalBridge } = ctx.connection;
+  const { herdr, worktreeParents, terminalBridge } = ctx.connection;
   const { enrichWorkspacesWithGitStatus } = ctx.connection.status;
   if (
     PANE_INPUT_METHODS.has(method) &&
@@ -256,12 +226,6 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
   try {
     const rawResult = await herdr.call(method, params ?? {});
     let result = rawResult;
-    if (method === "integration.list") {
-      result = await enrichIntegrationVersions(result, {
-        sshHost: sshHost(),
-        ping: () => herdr.ping(),
-      });
-    }
     if (method === "workspace.list") {
       result = await worktreeParents.enrichWorkspaceList(result);
       result = await enrichWorkspacesWithGitStatus(result);
@@ -349,8 +313,6 @@ export const sessionRpcMethods: Record<
   RpcHandler<ConnectionRpcContext>
 > = {
   "terminal.remote_mic": remoteMicChannel,
-  "tab.create": createTabOrWorkspace,
-  "workspace.create": createTabOrWorkspace,
 };
 
 export const sessionRpcPrefixes: readonly (readonly [

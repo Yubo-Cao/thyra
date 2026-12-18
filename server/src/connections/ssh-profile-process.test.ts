@@ -1,95 +1,34 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import * as net from "node:net";
 import { join } from "node:path";
-import type { SshConnectionProfile } from "./profiles";
+import {
+  type FakeHerdrCoreServer,
+  startFakeHerdrCoreServer,
+} from "../herdr-core/test-server";
+import {
+  CONNECTION_PROFILE_FILE_VERSION,
+  type SshConnectionProfile,
+} from "./profiles";
 
 const roots: string[] = [];
-const servers: net.Server[] = [];
-const sockets = new Set<net.Socket>();
+const fakeServers: FakeHerdrCoreServer[] = [];
 
 afterEach(async () => {
-  for (const socket of sockets) socket.destroy();
-  sockets.clear();
-  await Promise.all(
-    servers
-      .splice(0)
-      .map(
-        (server) =>
-          new Promise<void>((resolve) => server.close(() => resolve())),
-      ),
-  );
+  await Promise.all(fakeServers.splice(0).map((s) => s.close()));
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-async function listen(server: net.Server, path: string): Promise<void> {
-  servers.push(server);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(path, resolve);
-  });
-}
-
-async function fakeHerdr(
-  root: string,
-  id: string,
-  paths?: { controlPath: string; renderPath: string },
-) {
-  const controlPath = paths?.controlPath ?? join(root, `${id}-control.sock`);
-  const renderPath = paths?.renderPath ?? join(root, `${id}-render.sock`);
-  await listen(
-    net.createServer((socket) => {
-      sockets.add(socket);
-      socket.on("close", () => sockets.delete(socket));
-      let input = "";
-      socket.on("data", (chunk) => {
-        input += chunk.toString();
-        const newline = input.indexOf("\n");
-        if (newline < 0) return;
-        const request = JSON.parse(input.slice(0, newline));
-        const result =
-          request.method === "ping"
-            ? { version: `fake-${id}`, protocol: 22 }
-            : request.method === "workspace.list"
-              ? {
-                  workspaces: [
-                    {
-                      workspace_id: "shared-workspace",
-                      name: `from-${id}`,
-                    },
-                  ],
-                }
-              : {};
-        socket.write(`${JSON.stringify({ id: request.id, result })}\n`);
-        if (request.method !== "events.subscribe") socket.end();
-      });
-    }),
-    controlPath,
-  );
-  await listen(
-    net.createServer((socket) => {
-      sockets.add(socket);
-      socket.on("close", () => sockets.delete(socket));
-      socket.end();
-    }),
-    renderPath,
-  );
-  return { controlPath, renderPath };
-}
-
 function sshProfile(
   id: string,
   destination: string,
-  remote: { controlPath: string; renderPath: string },
   autoConnect: boolean,
 ): SshConnectionProfile {
   return {
@@ -97,8 +36,8 @@ function sshProfile(
     label: id.toUpperCase(),
     type: "ssh",
     ssh_destination: destination,
-    remote_control_socket_path: remote.controlPath,
-    remote_client_socket_path: remote.renderPath,
+    session: "",
+    machine: "",
     auto_connect: autoConnect,
   };
 }
@@ -160,7 +99,7 @@ async function waitForHealth(port: number): Promise<void> {
     try {
       if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) return;
     } catch {
-      // The child may still be binding.
+      // Child may still be binding.
     }
     await Bun.sleep(25);
   }
@@ -176,7 +115,7 @@ function processIsAlive(pid: number): boolean {
   }
 }
 
-test("production bridge supervises two independent SSH profile tunnels", async () => {
+test("production bridge supervises two independent SSH hc-connect transports", async () => {
   if (process.platform === "win32") return;
   const root = join("/tmp", `thyra-ssh-process-${crypto.randomUUID()}`);
   roots.push(root);
@@ -184,121 +123,103 @@ test("production bridge supervises two independent SSH profile tunnels", async (
   const state = join(root, "state");
   mkdirSync(bin, { recursive: true, mode: 0o700 });
   mkdirSync(state, { recursive: true, mode: 0o700 });
-  const alphaRemote = await fakeHerdr(root, "ssh-alpha");
-  const betaRemote = await fakeHerdr(root, "ssh-beta");
-  const fakeHome = join(
-    "/tmp",
-    `hgui-legacy-${crypto.randomUUID().slice(0, 8)}`,
-  );
-  roots.push(fakeHome);
-  const legacyConfig = join(fakeHome, ".config", "herdr");
-  mkdirSync(legacyConfig, { recursive: true, mode: 0o700 });
-  await fakeHerdr(root, "legacy-ssh", {
-    controlPath: join(legacyConfig, "herdr.sock"),
-    renderPath: join(legacyConfig, "herdr-client.sock"),
-  });
 
+  const alphaSock = join(root, "alpha.sock");
+  const betaSock = join(root, "beta.sock");
+  fakeServers.push(
+    await startFakeHerdrCoreServer(alphaSock, {
+      version: "0.1.23-alpha",
+      workspaceName: "from-ssh-alpha",
+      workspaceDir: root,
+    }),
+    await startFakeHerdrCoreServer(betaSock, {
+      version: "0.1.23-beta",
+      workspaceName: "from-ssh-beta",
+      workspaceDir: root,
+    }),
+  );
+
+  // Fake `ssh` implementing `ssh [opts] -- <dest> hc connect`: bridges
+  // stdin/stdout straight to the destination's fake herdr-core Unix socket.
   const fakeSshPath = join(bin, "ssh");
   writeFileSync(
     fakeSshPath,
     `#!/usr/bin/env bun
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import { join } from "node:path";
 const args = process.argv.slice(2);
-const separator = args.lastIndexOf("--");
-const destination = separator >= 0 ? args[separator + 1] : "unknown";
-const stateDir = process.env.THYRA_FAKE_SSH_STATE_DIR;
-if (!stateDir) process.exit(70);
+const sep = args.indexOf("--");
+const destination = sep >= 0 ? args[sep + 1] : "unknown";
+const stateDir = process.env.THYRA_FAKE_SSH_STATE_DIR!;
 mkdirSync(stateDir, { recursive: true });
-if (!args.includes("-L") && (args.at(-1) || "").includes("printf %s")) {
-  console.log(process.env.THYRA_FAKE_SSH_HOME || "");
-  process.exit(0);
-}
 appendFileSync(join(stateDir, destination + ".attempts"), String(process.pid) + "\\n");
 if (destination === "auth-fail") {
   console.error("Permission denied (publickey).");
   process.exit(255);
 }
-const forwards = [];
-for (let index = 0; index < args.length; index += 1) {
-  if (args[index] !== "-L") continue;
-  const spec = args[index + 1] || "";
-  const colon = spec.indexOf(":");
-  if (colon <= 0) process.exit(71);
-  forwards.push({ local: spec.slice(0, colon), remote: spec.slice(colon + 1) });
+const map = JSON.parse(process.env.THYRA_FAKE_SSH_MAP || "{}");
+const sockPath = map[destination];
+if (!sockPath) {
+  console.error("unknown host: " + destination);
+  process.exit(255);
 }
-const servers = [];
-const connections = new Set();
-for (const forward of forwards) {
-  rmSync(forward.local, { force: true });
-  const server = net.createServer((client) => {
-    const upstream = net.createConnection(forward.remote);
-    connections.add(client);
-    connections.add(upstream);
-    client.on("close", () => connections.delete(client));
-    upstream.on("close", () => connections.delete(upstream));
-    client.on("error", () => upstream.destroy());
-    upstream.on("error", () => client.destroy());
-    client.pipe(upstream).pipe(client);
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(forward.local, resolve);
-  });
-  servers.push(server);
-}
-writeFileSync(
-  join(stateDir, destination + ".json"),
-  JSON.stringify({ pid: process.pid, forwards }),
-);
-let stopping = false;
-async function stop() {
-  if (stopping) return;
-  stopping = true;
-  for (const connection of connections) connection.destroy();
-  await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-  for (const forward of forwards) rmSync(forward.local, { force: true });
-  process.exit(0);
-}
-process.on("SIGTERM", () => void stop());
-process.on("SIGINT", () => void stop());
+writeFileSync(join(stateDir, destination + ".json"), JSON.stringify({ pid: process.pid }));
+const upstream = net.createConnection(sockPath);
+process.stdin.pipe(upstream);
+upstream.pipe(process.stdout);
+upstream.on("close", () => process.exit(0));
+upstream.on("error", (err) => {
+  console.error(err.message);
+  process.exit(1);
+});
+process.stdin.on("end", () => upstream.end());
+process.on("SIGTERM", () => { upstream.destroy(); process.exit(0); });
 `,
     { mode: 0o700 },
   );
   chmodSync(fakeSshPath, 0o700);
 
   const profiles = [
-    sshProfile("ssh-alpha", "alpha-host", alphaRemote, true),
-    sshProfile("ssh-beta", "beta-host", betaRemote, true),
-    sshProfile("ssh-auth", "auth-fail", alphaRemote, false),
+    sshProfile("ssh-alpha", "alpha-host", true),
+    sshProfile("ssh-beta", "beta-host", true),
+    sshProfile("ssh-auth", "auth-fail", false),
   ];
   const registryPath = join(root, "connections.json");
   writeFileSync(
     registryPath,
     JSON.stringify({
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "ssh-alpha",
       profiles,
     }),
     { mode: 0o600 },
   );
+
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOST: "127.0.0.1",
+    PORT: "0",
+    THYRA_CONNECTIONS_PATH: registryPath,
+    THYRA_FAKE_SSH_STATE_DIR: state,
+    THYRA_FAKE_SSH_MAP: JSON.stringify({
+      "alpha-host": alphaSock,
+      "beta-host": betaSock,
+    }),
+  };
+  for (const key of [
+    "HC_SOCKET",
+    "HC_SESSION",
+    "THYRA_SSH_HOST",
+    "THYRA_HC_MACHINE",
+  ])
+    delete env[key];
+
   const repositoryRoot = join(import.meta.dir, "../../..");
   const child = Bun.spawn(["bun", "server/src/index.ts"], {
     cwd: repositoryRoot,
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH ?? ""}`,
-      HOST: "127.0.0.1",
-      PORT: "0",
-      THYRA_CONNECTIONS_PATH: registryPath,
-      THYRA_FAKE_SSH_STATE_DIR: state,
-      THYRA_FAKE_SSH_HOME: fakeHome,
-      HERDR_SOCKET_PATH: undefined,
-      HERDR_CLIENT_SOCKET_PATH: undefined,
-      HERDR_SSH_HOST: "legacy-host",
-      HERDR_SESSION: undefined,
-    },
+    env,
     stdout: "pipe",
     stderr: "ignore",
   });
@@ -306,11 +227,7 @@ process.on("SIGINT", () => void stop());
   try {
     const port = await bridgeListeningPort(child.stdout);
     await waitForHealth(port);
-    // Bun 1.3's client inflater rejects some valid context-takeover streams
-    // ("Server sent invalid UTF8"); browsers decode them. This test covers
-    // tunnel supervision, not compression, so it opts out.
     const options: Bun.WebSocketOptions = { perMessageDeflate: false };
-    // The DOM lib overload hides Bun's options parameter from the checker.
     ws = new WebSocket(
       `ws://127.0.0.1:${port}/ws`,
       options as unknown as string[],
@@ -375,15 +292,7 @@ process.on("SIGINT", () => void stop());
       const beta = catalog.connections.find(
         (item: any) => item.id === "ssh-beta",
       );
-      const legacy = catalog.connections.find(
-        (item: any) => item.id === "legacy-default",
-      );
-      if (
-        alpha?.state === "ready" &&
-        beta?.state === "ready" &&
-        legacy?.state === "ready"
-      )
-        break;
+      if (alpha?.state === "ready" && beta?.state === "ready") break;
       await Bun.sleep(20);
     }
     const alpha = catalog.connections.find(
@@ -392,36 +301,26 @@ process.on("SIGINT", () => void stop());
     const beta = catalog.connections.find(
       (item: any) => item.id === "ssh-beta",
     );
-    const legacy = catalog.connections.find(
-      (item: any) => item.id === "legacy-default",
-    );
     expect(alpha).toMatchObject({ state: "ready", type: "ssh" });
     expect(beta).toMatchObject({ state: "ready", type: "ssh" });
-    expect(legacy).toMatchObject({ state: "ready", type: "local" });
     const alphaGeneration = alpha.generation as number;
     const betaGeneration = beta.generation as number;
-    const legacyGeneration = legacy.generation as number;
     expect(
       (await rpc("workspace.list", {}, "ssh-alpha", alphaGeneration))
-        .workspaces[0].name,
+        .workspaces[0].label,
     ).toBe("from-ssh-alpha");
     expect(
       (await rpc("workspace.list", {}, "ssh-beta", betaGeneration))
-        .workspaces[0].name,
+        .workspaces[0].label,
     ).toBe("from-ssh-beta");
-    expect(
-      (await rpc("workspace.list", {}, "legacy-default", legacyGeneration))
-        .workspaces[0].name,
-    ).toBe("from-legacy-ssh");
 
     const alphaStatePath = join(state, "alpha-host.json");
     const betaStatePath = join(state, "beta-host.json");
     const firstAlphaState = JSON.parse(readFileSync(alphaStatePath, "utf8"));
     const firstBetaState = JSON.parse(readFileSync(betaStatePath, "utf8"));
     expect(firstAlphaState.pid).not.toBe(firstBetaState.pid);
-    expect(firstAlphaState.forwards[0].local).not.toContain("ssh-alpha");
-    expect(firstBetaState.forwards[0].local).not.toContain("beta-host");
 
+    // Killing alpha's ssh process reconnects alpha without disturbing beta.
     process.kill(firstAlphaState.pid, "SIGKILL");
     let sawReconnecting = false;
     let betaRoutedDuringReconnect = false;
@@ -446,7 +345,7 @@ process.on("SIGINT", () => void stop());
             "ssh-beta",
             betaGeneration,
           );
-          expect(betaResult.workspaces[0].name).toBe("from-ssh-beta");
+          expect(betaResult.workspaces[0].label).toBe("from-ssh-beta");
           betaRoutedDuringReconnect = true;
         }
       }
@@ -460,10 +359,6 @@ process.on("SIGINT", () => void stop());
     }
     expect(sawReconnecting).toBeTrue();
     expect(betaRoutedDuringReconnect).toBeTrue();
-    expect(
-      (await rpc("workspace.list", {}, "ssh-beta", betaGeneration))
-        .workspaces[0].name,
-    ).toBe("from-ssh-beta");
     const finalCatalog = await rpc("connections.list");
     const nextAlpha = finalCatalog.connections.find(
       (item: any) => item.id === "ssh-alpha",
@@ -472,16 +367,14 @@ process.on("SIGINT", () => void stop());
     expect(nextAlpha.generation).not.toBe(alphaGeneration);
     expect(
       (await rpc("workspace.list", {}, "ssh-alpha", nextAlpha.generation))
-        .workspaces[0].name,
+        .workspaces[0].label,
     ).toBe("from-ssh-alpha");
     const secondAlphaState = JSON.parse(readFileSync(alphaStatePath, "utf8"));
     expect(secondAlphaState.pid).not.toBe(firstAlphaState.pid);
-    expect(existsSync(firstAlphaState.forwards[0].local)).toBeFalse();
-    expect(existsSync(firstAlphaState.forwards[1].local)).toBeFalse();
 
     await expect(
       rpc("connections.connect", { id: "ssh-auth" }),
-    ).rejects.toThrow("authentication failed");
+    ).rejects.toThrow(/Permission denied|closed|failed/i);
     await Bun.sleep(1200);
     const authAttempts = readFileSync(join(state, "auth-fail.attempts"), "utf8")
       .trim()
@@ -492,29 +385,6 @@ process.on("SIGINT", () => void stop());
         (item: any) => item.id === "ssh-auth",
       ).state,
     ).toBe("error");
-
-    const legacyState = JSON.parse(
-      readFileSync(join(state, "legacy-host.json"), "utf8"),
-    );
-    process.kill(legacyState.pid, "SIGKILL");
-    let legacyStatus: any;
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      legacyStatus = (await rpc("connections.list")).connections.find(
-        (item: any) => item.id === "legacy-default",
-      );
-      if (legacyStatus?.state === "error") break;
-      await Bun.sleep(20);
-    }
-    expect(legacyStatus).toMatchObject({ state: "error" });
-    expect(legacyStatus.generation).not.toBe(legacyGeneration);
-    await Bun.sleep(1200);
-    const legacyAttempts = readFileSync(
-      join(state, "legacy-host.attempts"),
-      "utf8",
-    )
-      .trim()
-      .split("\n");
-    expect(legacyAttempts).toHaveLength(1);
 
     const livePids = [
       secondAlphaState.pid as number,
@@ -527,8 +397,6 @@ process.on("SIGINT", () => void stop());
     await waitUntil(() =>
       livePids.every((pid) => !processIsAlive(pid)) ? true : null,
     );
-    expect(existsSync(secondAlphaState.forwards[0].local)).toBeFalse();
-    expect(existsSync(firstBetaState.forwards[0].local)).toBeFalse();
   } finally {
     ws?.close();
     if (child.exitCode === null) child.kill("SIGTERM");

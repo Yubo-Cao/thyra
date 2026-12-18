@@ -226,6 +226,22 @@ export default {
   "Connection ID": "连接 ID",
   "Control socket path": "控制套接字路径",
   "Render socket path": "渲染套接字路径",
+  "herdr-core socket path (optional)": "herdr-core 套接字路径（可选）",
+  "Auto: default hc runtime socket": "自动：默认 hc 运行时套接字",
+  "Session (optional)": "会话（可选）",
+  default: "默认",
+  "Remote hc machine (optional)": "远程 hc 机器（可选）",
+  local: "本地",
+  "Leave socket path empty to connect to the default local herdr-core runtime socket. Credentials, keys, and commands are never stored here.":
+    "将套接字路径留空即可连接到默认的本地 herdr-core 运行时套接字。此处绝不存储凭据、密钥和命令。",
+  "Remote hc session (optional)": "远程 hc 会话（可选）",
+  "Thyra connects over OpenSSH stdio using `hc connect` on the remote host. Authentication comes from the bridge service user's OpenSSH config, ssh-agent, or system Keychain. Passwords, keys, passphrases, and SSH options are never stored here.":
+    "Thyra 通过 OpenSSH 标准输入输出在远程主机上调用 `hc connect` 建立连接。身份验证来自桥接服务用户的 OpenSSH 配置、ssh-agent 或系统钥匙串。此处绝不存储密码、密钥、密码短语和 SSH 选项。",
+  "Session: {session}": "会话：{session}",
+  "Machine: {machine}": "机器：{machine}",
+  "Default hc socket": "默认 hc 套接字",
+  "Socket: {path}": "套接字：{path}",
+  "auto (default hc socket)": "自动（默认 hc 套接字）",
   "Connect automatically when Thyra starts": "Thyra 启动时自动连接",
   "Local profiles store socket paths only. SSH commands, credentials, keys, and passphrases are never accepted here.":
     "本地配置仅存储套接字路径。此处绝不接受 SSH 命令、凭据、密钥和密码短语。",

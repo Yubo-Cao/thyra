@@ -1,11 +1,11 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { HerdrClient } from "../bridge/herdr-client";
+import type { ShellName } from "../../../shared/shell";
 import { loadServerConfig } from "../config/server-config";
+import { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
 import { shellIntegration } from "./installer";
 import { shellPaths } from "./paths";
 import { isProcessAlive, readShellRecord } from "./state";
-import type { ShellName } from "../../../shared/shell";
 
 export async function runShellIntegrationCommand(
   argv: string[],
@@ -40,20 +40,33 @@ export async function runShellIntegrationCommand(
     if (action === "status") {
       const dir = shellPaths().runtime;
       const config = loadServerConfig(version, []);
-      const herdr = new HerdrClient(config.socketPath);
+      const herdr = new HerdrCoreAdapter({
+        target: config.sshHost
+          ? {
+              kind: "ssh",
+              sshDestination: config.sshHost,
+              ...(config.session ? { session: config.session } : {}),
+            }
+          : { kind: "socket", socketPath: config.socketPath },
+        machine: config.machine,
+      });
       let live = false;
-      for (const name of await readdir(dir).catch(() => [] as string[])) {
-        if (!name.endsWith(".json")) continue;
-        const record = await readShellRecord(join(dir, name));
-        if (!record || !isProcessAlive(record.pid)) continue;
-        const info = await herdr
-          .call("pane.process_info", { pane_id: record.pane }, 1000)
-          .then((result) => result?.process_info)
-          .catch(() => null);
-        if (info?.shell_pid === record.pid) {
-          live = true;
-          break;
+      try {
+        for (const name of await readdir(dir).catch(() => [] as string[])) {
+          if (!name.endsWith(".json")) continue;
+          const record = await readShellRecord(join(dir, name));
+          if (!record || !isProcessAlive(record.pid)) continue;
+          const info = await herdr
+            .call("pane.process_info", { pane_id: record.pane }, 1000)
+            .then((result) => result?.process_info)
+            .catch(() => null);
+          if (info?.shell_pid === record.pid) {
+            live = true;
+            break;
+          }
         }
+      } finally {
+        herdr.close();
       }
       console.log(`Live pane state: ${live ? "reported" : "none verified"}`);
     }

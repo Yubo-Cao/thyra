@@ -30,10 +30,7 @@ import {
   bridgeErrorFrom,
 } from "./bridgeError";
 import { msg, t } from "./i18n";
-import {
-  validateRemoteSocketPath,
-  validateSshDestination,
-} from "./sshProfileValidation";
+import { validateSshDestination } from "./sshProfileValidation";
 import { COMPRESSED_ENVELOPE_MAGIC } from "../../shared/wireCodec";
 import {
   decodeBinaryTerminalFrame,
@@ -77,13 +74,11 @@ export function parseConnectionSummary(
     if (
       typeof item.read_only !== "boolean" ||
       typeof item.auto_connect !== "boolean" ||
-      typeof item.control_socket_path !== "string" ||
-      !item.control_socket_path ||
-      typeof item.client_socket_path !== "string" ||
-      !item.client_socket_path ||
-      item.ssh_destination !== undefined ||
-      item.remote_control_socket_path !== undefined ||
-      item.remote_client_socket_path !== undefined
+      (item.socket_path !== undefined &&
+        typeof item.socket_path !== "string") ||
+      (item.session !== undefined && typeof item.session !== "string") ||
+      (item.machine !== undefined && typeof item.machine !== "string") ||
+      item.ssh_destination !== undefined
     ) {
       return null;
     }
@@ -92,26 +87,15 @@ export function parseConnectionSummary(
     if (
       typeof item.read_only !== "boolean" ||
       typeof item.auto_connect !== "boolean" ||
-      item.control_socket_path !== undefined ||
-      item.client_socket_path !== undefined
+      item.socket_path !== undefined ||
+      (item.session !== undefined && typeof item.session !== "string") ||
+      (item.machine !== undefined && typeof item.machine !== "string")
     ) {
       return null;
     }
     try {
       const destination = validateSshDestination(item.ssh_destination);
-      const controlPath = validateRemoteSocketPath(
-        item.remote_control_socket_path,
-        msg("Remote control socket"),
-      );
-      const clientPath = validateRemoteSocketPath(
-        item.remote_client_socket_path,
-        msg("Remote render socket"),
-      );
-      if (
-        (controlPath && clientPath && controlPath === clientPath) ||
-        !destination
-      )
-        return null;
+      if (!destination) return null;
     } catch {
       return null;
     }
@@ -140,20 +124,13 @@ export function parseConnectionSummary(
     ...(typeof item.auto_connect === "boolean"
       ? { auto_connect: item.auto_connect }
       : {}),
-    ...(typeof item.control_socket_path === "string"
-      ? { control_socket_path: item.control_socket_path }
+    ...(typeof item.socket_path === "string"
+      ? { socket_path: item.socket_path }
       : {}),
-    ...(typeof item.client_socket_path === "string"
-      ? { client_socket_path: item.client_socket_path }
-      : {}),
+    ...(typeof item.session === "string" ? { session: item.session } : {}),
+    ...(typeof item.machine === "string" ? { machine: item.machine } : {}),
     ...(typeof item.ssh_destination === "string"
       ? { ssh_destination: item.ssh_destination }
-      : {}),
-    ...(typeof item.remote_control_socket_path === "string"
-      ? { remote_control_socket_path: item.remote_control_socket_path }
-      : {}),
-    ...(typeof item.remote_client_socket_path === "string"
-      ? { remote_client_socket_path: item.remote_client_socket_path }
       : {}),
   };
 }

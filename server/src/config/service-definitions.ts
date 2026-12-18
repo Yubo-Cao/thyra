@@ -37,10 +37,11 @@ PORT=8787
 # Operational logs default to info. Use debug only while diagnosing an issue.
 # THYRA_LOG_LEVEL=info
 
-# Optional Herdr connection settings.
-# HERDR_SOCKET_PATH=/path/to/herdr.sock
-# HERDR_CLIENT_SOCKET_PATH=/path/to/herdr-client.sock
-# HERDR_SSH_HOST=user@example.com
+# Optional herdr-core connection settings.
+# HC_SOCKET=/path/to/herdr-core.sock
+# HC_SESSION=default
+# THYRA_SSH_HOST=user@example.com
+# THYRA_HC_MACHINE=remote-machine
 `;
 
 export function resolveServicePlatform(platform: string): ServicePlatform {

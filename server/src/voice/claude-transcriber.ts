@@ -204,7 +204,7 @@ export function createClaudeTranscriber(deps: ClaudeTranscriberDeps) {
       // Not a Herdr pane: keep its hooks and Thyra's own settings out.
       // Nor a child of whichever Claude Code started Thyra.
       if (
-        /^(HERDR_|THYRA_|TMUX|ZELLIJ|CLAUDECODE$|CLAUDE_CODE_(ENTRYPOINT|CHILD_SESSION|SSE_PORT)$)/.test(
+        /^(HC_|HERDR_|THYRA_|TMUX|ZELLIJ|CLAUDECODE$|CLAUDE_CODE_(ENTRYPOINT|CHILD_SESSION|SSE_PORT)$)/.test(
           key,
         )
       )

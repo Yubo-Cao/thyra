@@ -15,7 +15,7 @@ if (process.env.FAKE_AGENT_RECORD)
       cwd: process.cwd(),
       herdrEnv: process.env.HERDR_ENV ?? null,
       herdrAgent: process.env.HERDR_AGENT ?? null,
-      herdrPane: process.env.HERDR_PANE_ID ?? null,
+      herdrPane: process.env.HC_TERMINAL_ID ?? null,
     }),
   );
 

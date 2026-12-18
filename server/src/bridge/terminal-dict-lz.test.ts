@@ -9,8 +9,6 @@ import {
   thyraDictLzDecode,
   thyraDictLzEncode,
 } from "./terminal-dict-lz";
-import { decodeBinaryFrame } from "./terminal-binary";
-import { TerminalFrameStream } from "./terminal-frame-stream";
 
 test("preset matches the exact Swift dictionary, including trailing spaces", () => {
   expect(PRESET_DICT.length).toBe(1462);
@@ -98,61 +96,5 @@ test("deterministic round-trip fuzzing, including 64K ring wrap and adaptive siz
       Buffer.from(decompressPayload(payload, mode, history)).equals(data),
     ).toBe(true);
     history = appendHistory(history, data);
-  }
-});
-
-test("binary resume uses the acknowledged base's immutable history, resync resets it", () => {
-  const messages: Uint8Array[] = [];
-  const stream = new TerminalFrameStream(
-    () => {
-      throw Error("unexpected JSON");
-    },
-    {
-      connectionId: "a",
-      terminalId: "t",
-      sendBinary: (b) => {
-        messages.push(b);
-      },
-    },
-  );
-  const offer = (value: string) =>
-    stream.offer(
-      { rows: [value], tail: "\x1b[?7h" },
-      { width: 100, height: 1, full: true },
-    );
-  try {
-    stream.configure({ binary: true, encoding: "ansi" });
-    offer("initial screen /Users/test/connection/session.json");
-    const initial = decodeBinaryFrame(messages[0]);
-    expect(initial.dict_reset).toBe(true);
-    stream.ack(initial.frame_seq!);
-    offer("missed by suspended socket");
-    const base = stream.bases().find((b) => b.seq === initial.frame_seq)!;
-    stream.discardViewport();
-    stream.resume(base);
-    offer("changed screen /Users/test/connection/session.json");
-    const delta = decodeBinaryFrame(messages[2]);
-    expect(delta.base_seq).toBe(initial.frame_seq);
-    expect(delta.dict_reset).toBe(false);
-    const decoded = decompressPayload(
-      delta.payload,
-      delta.compression,
-      base.history,
-    );
-    expect(Buffer.from(decoded).toString()).toContain(
-      "changed screen /Users/test/connection/session.json",
-    );
-    expect(stream.bases().at(-1)!.history).toEqual(
-      appendHistory(base.history, decoded),
-    );
-    stream.resync();
-    const full = decodeBinaryFrame(messages[3]);
-    expect(full.dict_reset).toBe(true);
-    expect(full.base_seq).toBeUndefined();
-    expect(
-      Buffer.from(decompressPayload(full.payload, full.compression)).toString(),
-    ).toContain("changed screen");
-  } finally {
-    stream.dispose();
   }
 });

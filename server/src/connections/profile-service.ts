@@ -1,24 +1,20 @@
-import { HerdrClient } from "../bridge/herdr-client";
-import * as net from "node:net";
-import { assertSupportedHerdrProtocol } from "../bridge/protocol-compat";
-import { createSshTunnelManager, SshTunnelError } from "../bridge/ssh-tunnel";
-import { runProcess } from "../utils/process-utils";
+import { probeHerdrCore } from "../herdr-core/client";
 import {
-  ConnectionManager,
+  type ConnectionManager,
   type ConnectionRuntime,
   type ConnectionRuntimeFactory,
 } from "./manager";
 import {
-  type ConnectionProfile,
-  ConnectionProfileStore,
   CONNECTION_PROFILE_FILE_VERSION,
+  type ConnectionProfile,
+  type ConnectionProfileStore,
   type LocalConnectionProfile,
   type PersistedConnectionRegistry,
   type PublicConnectionProfile,
   publicConnectionProfile,
+  targetForProfile,
   validateConnectionProfile,
 } from "./profiles";
-import { createSshProfileRuntimeConfig } from "./ssh-profile-runtime";
 import { type ConnectionIdentity, LEGACY_DEFAULT_CONNECTION_ID } from "./types";
 
 export type SyntheticLocalProfile = LocalConnectionProfile & {
@@ -33,7 +29,7 @@ export type ConnectionProfileBootstrap = {
   defaultConnectionId: string;
   explicitLegacyOverride: boolean;
   persistedRegistry: PersistedConnectionRegistry | null;
-  /** Set when startup preserved an invalid registry and fell back to legacy. */
+  /** Set when startup preserved an invalid registry and fell back to default. */
   registryLoadError?: string;
   registrations: Array<{
     profile: ManagedConnectionProfile;
@@ -87,7 +83,7 @@ export function connectionIdentityForProfile(
     label: profile.label,
     source:
       profile.id === LEGACY_DEFAULT_CONNECTION_ID
-        ? "legacy-config"
+        ? "default-config"
         : profile.type === "ssh"
           ? "ssh-profile"
           : "local-profile",
@@ -103,6 +99,22 @@ export type ConnectionProfileListItem = ReturnType<
   PublicConnectionProfile;
 
 type RetryTimer = { cancel(): void };
+
+const PERMANENT_SSH_ERROR_RE =
+  /\b(permission denied|host key verification failed|authentication failed|too many authentication failures|no supported authentication methods|bad configuration option)\b/i;
+
+function isRetryableConnectionError(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    "retryable" in error &&
+    typeof (error as { retryable?: unknown }).retryable === "boolean"
+  ) {
+    return (error as { retryable: boolean }).retryable;
+  }
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return !PERMANENT_SSH_ERROR_RE.test(message);
+}
 
 export class ConnectionProbeError extends Error {
   constructor(
@@ -132,74 +144,21 @@ type RetryState = {
   stableTimer: RetryTimer | null;
 };
 
-/** Resolves once the client socket accepts a connection. */
-function probeClientSocket(path: string, timeoutMs = 8_000): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ path });
-    const timer = setTimeout(() => {
-      socket.destroy();
-      reject(new Error("timed out connecting to the Herdr client socket"));
-    }, timeoutMs);
-    socket.once("connect", () => {
-      clearTimeout(timer);
-      socket.destroy();
-      resolve();
-    });
-    socket.once("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-  });
-}
-
-export async function testConnectionSockets(
-  controlSocketPath: string,
-  clientSocketPath: string,
+export async function testConnectionProfile(
+  profile: ManagedConnectionProfile,
 ): Promise<{ ok: true; version: string | null; protocol: number }> {
-  const herdr = new HerdrClient(controlSocketPath);
-  const ping = await herdr.call("ping", {}, 8_000);
-  const protocol: unknown = ping?.protocol;
   try {
-    assertSupportedHerdrProtocol(protocol);
-  } catch (error) {
-    throw new ConnectionProbeError((error as Error).message, false, {
-      cause: error,
-    });
-  }
-  try {
-    await probeClientSocket(clientSocketPath);
+    const res = await probeHerdrCore(targetForProfile(profile), 8_000);
+    return {
+      ok: true,
+      version: res.version || null,
+      protocol: res.protocol,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new ConnectionProbeError(message, true, { cause: error });
-  }
-  return {
-    ok: true,
-    version: typeof ping?.version === "string" ? ping.version : null,
-    protocol,
-  };
-}
-
-export function testLocalConnectionProfile(
-  profile: LocalConnectionProfile | SyntheticLocalProfile,
-) {
-  return testConnectionSockets(
-    profile.control_socket_path,
-    profile.client_socket_path,
-  );
-}
-
-export async function testConnectionProfile(profile: ManagedConnectionProfile) {
-  if (profile.type === "local") return testLocalConnectionProfile(profile);
-  const config = createSshProfileRuntimeConfig(profile);
-  const tunnel = createSshTunnelManager({ config, runProcess });
-  try {
-    await tunnel.startAutoSshTunnel();
-    return await testConnectionSockets(
-      config.socketPath,
-      config.clientSocketPath,
-    );
-  } finally {
-    await tunnel.cleanupAutoSshTunnel();
+    throw new ConnectionProbeError(message, isRetryableConnectionError(error), {
+      cause: error,
+    });
   }
 }
 
@@ -283,8 +242,7 @@ export class ConnectionProfileService<
         entry?.profile.type === "ssh" &&
         state?.enabled &&
         state.attempt < this.retryMaxAttempts &&
-        (!(error instanceof SshTunnelError) || error.retryable) &&
-        (!(error instanceof ConnectionProbeError) || error.retryable),
+        isRetryableConnectionError(error),
     );
   }
 
@@ -322,9 +280,6 @@ export class ConnectionProfileService<
       const previousRegistry = this.registry;
       const migration =
         !previousRegistry && !this.args.bootstrap.explicitLegacyOverride;
-      // The first persisted profile retires the synthetic legacy default.
-      // Keep the local server in the list by persisting it as a writable
-      // Local profile with the same socket paths instead of dropping it.
       const migrationSeed = migration
         ? this.localMigrationSeed(profile.id)
         : null;
@@ -378,8 +333,11 @@ export class ConnectionProfileService<
       this.registry = nextRegistry;
       if (migration) {
         this.args.manager.setDefault(nextRegistry.default_connection_id);
-        await this.args.manager.unregister(LEGACY_DEFAULT_CONNECTION_ID);
+        this.disableRetry(LEGACY_DEFAULT_CONNECTION_ID);
         this.profiles.delete(LEGACY_DEFAULT_CONNECTION_ID);
+        await this.args.manager
+          .unregister(LEGACY_DEFAULT_CONNECTION_ID)
+          .catch(() => undefined);
       }
       if (migrationSeed) {
         await this.startManaged(migrationSeed.id, true).catch(() => undefined);
@@ -397,17 +355,18 @@ export class ConnectionProfileService<
   private localMigrationSeed(
     newProfileId: string,
   ): LocalConnectionProfile | null {
-    const legacyProfile = this.args.bootstrap.registrations.find(
+    const defaultProfile = this.args.bootstrap.registrations.find(
       (registration) =>
         registration.profile.id === LEGACY_DEFAULT_CONNECTION_ID,
     )?.profile;
-    if (!legacyProfile || legacyProfile.type !== "local") return null;
+    if (!defaultProfile || defaultProfile.type !== "local") return null;
     return {
       id: newProfileId === "local" ? "localhost" : "local",
       label: "Local",
       type: "local",
-      control_socket_path: legacyProfile.control_socket_path,
-      client_socket_path: legacyProfile.client_socket_path,
+      socket_path: defaultProfile.socket_path,
+      session: defaultProfile.session,
+      machine: defaultProfile.machine,
       auto_connect: true,
     };
   }
@@ -418,8 +377,9 @@ export class ConnectionProfileService<
   ): Promise<ConnectionProfileListItem> {
     return this.mutate(async () => {
       this.requireWritableRegistryState();
-      if (typeof connectionId !== "string")
+      if (typeof connectionId !== "string") {
         throw new Error("connection id is required");
+      }
       const current = this.requireWritableProfile(connectionId);
       const replacement = validateConnectionProfile(value);
       if (replacement.id !== connectionId) {
@@ -489,9 +449,6 @@ export class ConnectionProfileService<
             rollbackFailures.push(rollbackError);
           }
         } else {
-          // The replacement was durably written before runtime replacement
-          // began. If writing the old registry back fails, keep memory aligned
-          // with that last known durable value and retire all affected routing.
           this.profiles.set(connectionId, {
             profile: replacement,
             readOnly: false,
@@ -519,8 +476,9 @@ export class ConnectionProfileService<
   remove(connectionId: unknown): Promise<{ ok: true }> {
     return this.mutate(async () => {
       this.requireWritableRegistryState();
-      if (typeof connectionId !== "string")
+      if (typeof connectionId !== "string") {
         throw new Error("connection id is required");
+      }
       const current = this.requireWritableProfile(connectionId);
       if (this.args.manager.defaultId() === connectionId) {
         throw new Error("cannot remove the default connection");
@@ -546,10 +504,6 @@ export class ConnectionProfileService<
         previousState === "connecting" ||
         previousState === "reconnecting" ||
         this.retryStates.get(connectionId)?.enabled === true;
-
-      // Retire routing first. If persistence then fails, the existing durable
-      // registry still describes the old profile and we can safely restore its
-      // factory without ever exposing a profile that disk says was removed.
       this.disableRetry(connectionId);
       await this.args.manager.unregister(connectionId);
       try {
@@ -588,8 +542,9 @@ export class ConnectionProfileService<
   ): Promise<{ ok: true; default_connection_id: string }> {
     return this.mutate(async () => {
       this.requireWritableRegistryState();
-      if (typeof connectionId !== "string")
+      if (typeof connectionId !== "string") {
         throw new Error("connection id is required");
+      }
       if (this.args.bootstrap.explicitLegacyOverride) {
         throw new Error(
           "explicit CLI/environment connection remains the process default",
@@ -625,8 +580,9 @@ export class ConnectionProfileService<
 
   connect(connectionId: unknown): Promise<ConnectionProfileListItem> {
     return this.mutate(async () => {
-      if (typeof connectionId !== "string")
+      if (typeof connectionId !== "string") {
         throw new Error("connection id is required");
+      }
       this.requireProfile(connectionId);
       await this.startManaged(connectionId, true);
       return this.item(connectionId);
@@ -635,8 +591,9 @@ export class ConnectionProfileService<
 
   disconnect(connectionId: unknown): Promise<ConnectionProfileListItem> {
     return this.mutate(async () => {
-      if (typeof connectionId !== "string")
+      if (typeof connectionId !== "string") {
         throw new Error("connection id is required");
+      }
       this.requireProfile(connectionId);
       this.disableRetry(connectionId);
       await this.args.manager.stop(connectionId);
@@ -729,10 +686,6 @@ export class ConnectionProfileService<
         this.markStable(connectionId);
       }
     } catch (error) {
-      // A transport can report its own exit while startup is still awaiting a
-      // functional socket probe. That callback advances the generation and
-      // marks reconnecting before it queues a retry. Use that durable manager
-      // state rather than timer timing to avoid consuming a second attempt.
       const status = this.args.manager.status(connectionId);
       const transportAlreadyReported =
         status.state === "reconnecting" &&
@@ -773,9 +726,6 @@ export class ConnectionProfileService<
     token: number,
   ): Promise<void> {
     try {
-      // A timer may fire before the failed runtime has finished cleanup. Wait
-      // here, then re-check the retry token, instead of queueing an
-      // uncancellable manager.start() behind stopTask.
       await this.args.manager.retireFailedRuntime(connectionId);
     } catch (cleanupError) {
       if (state.enabled && state.token === token) {
@@ -784,8 +734,6 @@ export class ConnectionProfileService<
       return;
     }
     if (!state.enabled || state.token !== token) return;
-    // startManaged owns failure classification and generation-based duplicate
-    // suppression for both initial and timer-triggered startups.
     await this.startManaged(connectionId, false).catch(() => undefined);
   }
 

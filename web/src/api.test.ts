@@ -1269,15 +1269,15 @@ describe("bridge connection lifecycle", () => {
         type: "local",
         read_only: false,
         auto_connect: true,
-        control_socket_path: "/tmp/control.sock",
-        client_socket_path: "/tmp/client.sock",
+        socket_path: "/tmp/herdr-core.sock",
+        session: "dev",
       }),
     ).toMatchObject({
       type: "local",
       read_only: false,
       auto_connect: true,
-      control_socket_path: "/tmp/control.sock",
-      client_socket_path: "/tmp/client.sock",
+      socket_path: "/tmp/herdr-core.sock",
+      session: "dev",
     });
     expect(
       parseConnectionSummary({
@@ -1287,14 +1287,14 @@ describe("bridge connection lifecycle", () => {
         read_only: false,
         auto_connect: false,
         ssh_destination: "operator@dev-box",
-        remote_control_socket_path: "/remote/herdr.sock",
-        remote_client_socket_path: "/remote/herdr-client.sock",
+        session: "work",
+        machine: "gpu1",
       }),
     ).toMatchObject({
       type: "ssh",
       ssh_destination: "operator@dev-box",
-      remote_control_socket_path: "/remote/herdr.sock",
-      remote_client_socket_path: "/remote/herdr-client.sock",
+      session: "work",
+      machine: "gpu1",
     });
     expect(
       parseConnectionSummary({
@@ -1304,13 +1304,10 @@ describe("bridge connection lifecycle", () => {
         read_only: false,
         auto_connect: false,
         ssh_destination: "operator@dev-box",
-        remote_control_socket_path: "",
-        remote_client_socket_path: "",
       }),
     ).toMatchObject({
       type: "ssh",
-      remote_control_socket_path: "",
-      remote_client_socket_path: "",
+      ssh_destination: "operator@dev-box",
     });
     for (const invalidSsh of [
       {
@@ -1322,25 +1319,13 @@ describe("bridge connection lifecycle", () => {
         read_only: false,
         auto_connect: false,
         ssh_destination: "@dev-box",
-        remote_control_socket_path: "/remote/herdr.sock",
-        remote_client_socket_path: "/remote/herdr-client.sock",
       },
       {
         type: "ssh",
         read_only: false,
         auto_connect: false,
         ssh_destination: "operator@dev-box",
-        remote_control_socket_path: "/remote/herdr.sock",
-        remote_client_socket_path: "/remote/herdr.sock",
-      },
-      {
-        type: "ssh",
-        read_only: false,
-        auto_connect: false,
-        ssh_destination: "operator@dev-box",
-        remote_control_socket_path: "/remote/herdr.sock",
-        remote_client_socket_path: "/remote/herdr-client.sock",
-        control_socket_path: "/tmp/forged.sock",
+        socket_path: "/tmp/forged.sock",
       },
     ]) {
       expect(parseConnectionSummary({ ...base, ...invalidSsh })).toBeNull();

@@ -83,7 +83,13 @@ test("holds the voice key, then takes the prompt out through the editor", async 
     stateDir,
     logger: silent,
     which: () => "/bin/claude",
-    env: { HOME: stateDir, HERDR_PANE_ID: "p1", PATH: "/bin" },
+    env: {
+      HOME: stateDir,
+      HERDR_PANE_ID: "p1",
+      HC_TERMINAL_ID: "t1",
+      HC_SOCKET: "/tmp/hc.sock",
+      PATH: "/bin",
+    },
     spawn: (_argv, options) => {
       env = options.env;
       emit = options.onData;
@@ -102,6 +108,8 @@ test("holds the voice key, then takes the prompt out through the editor", async 
   });
   const take = await transcriber.begin();
   expect(env.HERDR_PANE_ID).toBeUndefined();
+  expect(env.HC_TERMINAL_ID).toBeUndefined();
+  expect(env.HC_SOCKET).toBeUndefined();
   expect(env.EDITOR).toBe(join(stateDir, "transcriber-editor.sh"));
   await new Promise((resolve) => setTimeout(resolve, 200));
   const presses = writes.filter((data) => data === "\x1b[24~").length;

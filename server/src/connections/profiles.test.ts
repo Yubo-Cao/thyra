@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CONNECTION_PROFILE_FILE_VERSION,
   ConnectionProfileStore,
   type PersistedConnectionRegistry,
   publicConnectionProfile,
@@ -25,7 +26,6 @@ function tempRoot() {
   const root = join(tmpdir(), `thyra-profiles-${crypto.randomUUID()}`);
   roots.push(root);
   mkdirSync(root, { recursive: true });
-  // A shared (group/world-readable) parent, whatever the process umask is.
   chmodSync(root, 0o755);
   return root;
 }
@@ -36,8 +36,8 @@ afterEach(() => {
   }
 });
 
-function localSocketPath(id: string, client = false): string {
-  const name = `${id}${client ? "-client" : ""}.sock`;
+function localSocketPath(id: string): string {
+  const name = `${id}.sock`;
   return process.platform === "win32"
     ? `\\\\.\\pipe\\thyra-test-${name}`
     : `/tmp/${name}`;
@@ -48,8 +48,9 @@ function local(id = "alpha") {
     id,
     label: id === "alpha" ? "Alpha" : "Beta",
     type: "local" as const,
-    control_socket_path: localSocketPath(id),
-    client_socket_path: localSocketPath(id, true),
+    socket_path: localSocketPath(id),
+    session: "",
+    machine: "",
     auto_connect: true,
   };
 }
@@ -60,15 +61,15 @@ function ssh(id = "remote") {
     label: "Remote",
     type: "ssh" as const,
     ssh_destination: "operator@dev-box",
-    remote_control_socket_path: "/remote/herdr.sock",
-    remote_client_socket_path: "/remote/herdr-client.sock",
+    session: "work",
+    machine: "",
     auto_connect: false,
   };
 }
 
 function registry(): PersistedConnectionRegistry {
   return {
-    version: 1,
+    version: CONNECTION_PROFILE_FILE_VERSION,
     default_connection_id: "alpha",
     profiles: [local("alpha")],
   };
@@ -82,20 +83,26 @@ describe("connection profile validation", () => {
   test("normalizes Windows local profiles to native named pipes", () => {
     const windowsProfile = {
       ...local(),
-      control_socket_path: String.raw`C:\Users\tester\AppData\Roaming\herdr\herdr.sock`,
-      client_socket_path: String.raw`C:\Users\tester\AppData\Roaming\herdr\herdr-client.sock`,
+      socket_path: String.raw`C:\Users\tester\AppData\Roaming\herdr-core\herdr-core.sock`,
     };
 
     expect(validateLocalConnectionProfile(windowsProfile, "win32")).toEqual({
       ...windowsProfile,
-      control_socket_path: String.raw`\\.\pipe\C:\Users\tester\AppData\Roaming\herdr\herdr.sock`,
-      client_socket_path: String.raw`\\.\pipe\C:\Users\tester\AppData\Roaming\herdr\herdr-client.sock`,
+      socket_path: String.raw`\\.\pipe\C:\Users\tester\AppData\Roaming\herdr-core\herdr-core.sock`,
     });
+  });
+
+  test("accepts empty socket_path for default local hc socket", () => {
+    const def = { ...local(), socket_path: "" };
+    expect(validateLocalConnectionProfile(def)).toEqual(def);
   });
 
   test("rejects unsupported versions, duplicates, and missing defaults", () => {
     expect(() =>
-      validateConnectionRegistry({ ...registry(), version: 3 }),
+      validateConnectionRegistry({ ...registry(), version: 2 }),
+    ).toThrow("unsupported connection registry version");
+    expect(() =>
+      validateConnectionRegistry({ ...registry(), version: 1 }),
     ).toThrow("unsupported connection registry version");
     expect(() =>
       validateConnectionRegistry({
@@ -111,26 +118,20 @@ describe("connection profile validation", () => {
     ).toThrow("default connection profile does not exist");
   });
 
-  test("accepts mixed version-2 profiles and keeps version 1 local-only", () => {
+  test("accepts mixed local + SSH profiles in version 3", () => {
     const mixed: PersistedConnectionRegistry = {
-      version: 2,
+      version: CONNECTION_PROFILE_FILE_VERSION,
       default_connection_id: "remote",
       profiles: [local("alpha"), ssh()],
     };
     expect(validateConnectionRegistry(mixed)).toEqual(mixed);
-    expect(() =>
-      validateConnectionRegistry({
-        ...mixed,
-        version: 1,
-      }),
-    ).toThrow();
     expect(publicConnectionProfile(ssh(), false)).toEqual({
       ...ssh(),
       read_only: false,
     });
   });
 
-  test("validates strict SSH destinations, paths, and exact fields", () => {
+  test("validates strict SSH destinations, session/machine names, and exact fields", () => {
     expect(validateSshConnectionProfile(ssh())).toEqual(ssh());
     for (const ssh_destination of [
       "-oProxyCommand=touch",
@@ -148,26 +149,11 @@ describe("connection profile validation", () => {
         validateSshConnectionProfile({ ...ssh(), ssh_destination }),
       ).toThrow("OpenSSH alias");
     }
-    for (const remote_control_socket_path of [
-      "relative.sock",
-      "/tmp/../secret.sock",
-      "/tmp/socket:bad",
-      "/tmp/socket path",
-      `/tmp/${"x".repeat(100)}`,
-    ]) {
-      expect(() =>
-        validateSshConnectionProfile({
-          ...ssh(),
-          remote_control_socket_path,
-        }),
-      ).toThrow("short absolute POSIX socket path");
+    for (const session of ["../bad", "a/b", "has space", "a".repeat(65)]) {
+      expect(() => validateSshConnectionProfile({ ...ssh(), session })).toThrow(
+        "session name is invalid",
+      );
     }
-    expect(() =>
-      validateSshConnectionProfile({
-        ...ssh(),
-        remote_client_socket_path: ssh().remote_control_socket_path,
-      }),
-    ).toThrow("must differ");
     for (const forbidden of [
       "password",
       "passphrase",
@@ -176,23 +162,13 @@ describe("connection profile validation", () => {
       "command",
       "options",
       "port",
+      "socket_path",
       "control_socket_path",
     ]) {
       expect(() =>
         validateSshConnectionProfile({ ...ssh(), [forbidden]: "secret" }),
       ).toThrow(`unknown field: ${forbidden}`);
     }
-  });
-
-  test("accepts empty SSH socket paths for remote home inference", () => {
-    const inferred = {
-      ...ssh(),
-      remote_control_socket_path: "",
-      remote_client_socket_path: "",
-    };
-    expect(validateSshConnectionProfile(inferred)).toEqual(inferred);
-    const mixed = { ...ssh(), remote_client_socket_path: "" };
-    expect(validateSshConnectionProfile(mixed)).toEqual(mixed);
   });
 
   test("rejects reserved IDs, control characters, relative/traversal paths, and unknown fields", () => {
@@ -208,13 +184,13 @@ describe("connection profile validation", () => {
     expect(() =>
       validateLocalConnectionProfile({
         ...local(),
-        control_socket_path: "relative.sock",
+        socket_path: "relative.sock",
       }),
     ).toThrow("absolute socket path");
     expect(() =>
       validateLocalConnectionProfile({
         ...local(),
-        control_socket_path:
+        socket_path:
           process.platform === "win32"
             ? "C:\\tmp\\..\\secret.sock"
             : "/tmp/../secret.sock",
@@ -251,7 +227,7 @@ describe("connection profile persistence", () => {
     });
     await expect(
       failing.save({
-        version: 1,
+        version: CONNECTION_PROFILE_FILE_VERSION,
         default_connection_id: "beta",
         profiles: [local("beta")],
       }),
@@ -275,7 +251,6 @@ describe("connection profile persistence", () => {
     const root = tempRoot();
     const path = join(root, "connections.json");
     writeFileSync(path, JSON.stringify(registry()));
-    // Set the mode explicitly: a restrictive umask would mask it to 0600.
     chmodSync(path, 0o644);
     expect(() => new ConnectionProfileStore({ path }).load()).toThrow(
       "permissions must be 0700/0600",

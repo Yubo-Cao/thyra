@@ -3015,19 +3015,19 @@
           "auto_connect": {
             "type": "boolean"
           },
-          "control_socket_path": {
-            "type": "string"
+          "socket_path": {
+            "type": "string",
+            "description": "Local `herdr-core` socket path (empty means the default socket for `session`)."
           },
-          "client_socket_path": {
-            "type": "string"
+          "session": {
+            "type": "string",
+            "description": "Named `herdr-core` session (empty means `default`)."
+          },
+          "machine": {
+            "type": "string",
+            "description": "Optional remote machine name registered inside the target `herdr-core`."
           },
           "ssh_destination": {
-            "type": "string"
-          },
-          "remote_control_socket_path": {
-            "type": "string"
-          },
-          "remote_client_socket_path": {
             "type": "string"
           }
         },

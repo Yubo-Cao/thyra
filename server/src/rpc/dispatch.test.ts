@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PRINCIPALS } from "../../test-support/authz/principals";
-import type { HerdrClient } from "../bridge/herdr-client";
+import type { HerdrCoreAdapter as HerdrClient } from "../herdr-core/rpc-adapter";
 import { createFileHandlers } from "../workspace/files";
 import { shQuote } from "../utils/process-utils";
 import { MIC_OP, micPacket } from "../../../shared/remoteMic";

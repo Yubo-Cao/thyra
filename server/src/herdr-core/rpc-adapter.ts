@@ -1,0 +1,1984 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { basename, dirname, resolve } from "node:path";
+import type {
+  AgentInfo,
+  Pane,
+  PaneLayout,
+  Tab,
+  Workspace,
+} from "../../../shared/protocol/generated";
+import {
+  HcRpcError,
+  HerdrCoreClient,
+  type HcEventSubscription,
+} from "./client";
+import {
+  collectTerminalBlocks,
+  computePaneLayout,
+  createTerminalBlock,
+  findDirectionalNeighbor,
+  localAddress,
+  normalizeHerdrAppDocument,
+  projectTopology,
+  qualifyAddress,
+  removeNodeFromTree,
+  resizePaneInTree,
+  splitNodeInTree,
+  STANDALONE_SPACE_ID,
+  swapPanesInTree,
+  type ProjectedTopology,
+  type TopologyFocusState,
+} from "./topology";
+import {
+  HERDR_APP_DOC_NAME,
+  type HcDocGetResult,
+  type HcEvent,
+  type HcExecResult,
+  type HcReadResult,
+  type HcTerminal,
+  type HerdrAppDocument,
+  type HerdrAppSpace,
+  type HerdrAppTab,
+  type HerdrCoreTarget,
+} from "./types";
+
+const MAX_DOC_CAS_RETRIES = 6;
+const DOC_CACHE_TTL_MS = 1_500;
+
+function shortId(prefix: string): string {
+  return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function asNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
+function isConflictError(error: unknown): boolean {
+  return error instanceof HcRpcError && error.kind === "conflict";
+}
+
+function decodeBase64(b64: string): string {
+  return Buffer.from(b64, "base64").toString("utf8");
+}
+
+/**
+ * Translates Thyra's workspace/tab/pane/worktree/agent RPCs and live event
+ * stream onto a single persistent `HerdrCoreClient`.
+ *
+ * Workspace, tab, and split topology lives in `herdr-core`'s `doc("herdr-app")`
+ * document using the exact `herdr-app` schema, so desktop `herdr-app` and Thyra
+ * Web/iOS share spaces, tabs, splits, and terminals live.
+ */
+export class HerdrCoreAdapter extends EventEmitter {
+  readonly client: HerdrCoreClient;
+  readonly machine: string | null;
+
+  private docCache: { doc: HerdrAppDocument; version: number; at: number } = {
+    doc: { spaces: [] },
+    version: 0,
+    at: 0,
+  };
+  private readonly terminals = new Map<string, HcTerminal>();
+  private terminalsLoadedAt = 0;
+  private revision = 1;
+  private stateChangeSeq = 1;
+  private readonly paneStateChangeSeq = new Map<string, number>();
+  private readonly focus: TopologyFocusState = {
+    workspaceId: null,
+    tabByWorkspace: new Map(),
+    paneByTab: new Map(),
+    zoomedByTab: new Map(),
+  };
+  private eventSub: HcEventSubscription | null = null;
+  private disposed = false;
+
+  constructor(options: {
+    target?: HerdrCoreTarget;
+    client?: HerdrCoreClient;
+    machine?: string | null;
+  }) {
+    super();
+    if (options.client) {
+      this.client = options.client;
+    } else if (options.target) {
+      this.client = new HerdrCoreClient(options.target);
+    } else {
+      throw new Error("HerdrCoreAdapter requires target or client");
+    }
+    this.machine = options.machine?.trim() || null;
+  }
+
+  private get onParam(): Record<string, unknown> {
+    return this.machine ? { on: this.machine } : {};
+  }
+
+  async ping(timeoutMs = 5_000): Promise<{
+    ok: true;
+    version: string;
+    protocol: number;
+    backend: "herdr-core";
+    core_id: string;
+    core_name: string;
+    live_terminals: number;
+  }> {
+    const hello = await this.client.connect(timeoutMs);
+    const status = await this.client.serverStatus(timeoutMs);
+    return {
+      ok: true,
+      version: status.version || hello.version,
+      protocol: typeof hello.protocol === "number" ? hello.protocol : 1,
+      backend: "herdr-core",
+      core_id: status.core?.id ?? hello.core?.id ?? "",
+      core_name: status.core?.name ?? hello.core?.name ?? "",
+      live_terminals: status.live ?? 0,
+    };
+  }
+
+  /**
+   * Start a persistent framed `events.subscribe({})` stream that updates local
+   * caches and emits Thyra events (`workspace.*`, `tab.*`, `pane.*`,
+   * `layout.updated`, `pane.agent_status_changed`, `pane.agent_detected`).
+   */
+  async subscribe(): Promise<{ close: () => void }> {
+    if (this.eventSub) {
+      this.eventSub.close();
+      this.eventSub = null;
+    }
+    await this.refreshDoc(true).catch(() => undefined);
+
+    const sub = await this.client.subscribeEvents(
+      {},
+      {
+        onEvent: (event) => this.handleHcEvent(event),
+        onMissed: (snapshot) => {
+          this.seedTerminals(snapshot.terminals);
+          void this.refreshDoc(true).finally(() => {
+            this.revision++;
+            this.emit("event", {
+              event: "session.resync_required",
+              data: {},
+            });
+          });
+        },
+        onClose: (reason) => {
+          if (this.eventSub === sub) this.eventSub = null;
+          if (!this.disposed) {
+            this.emit("subscription-closed", reason);
+          }
+        },
+      },
+    );
+    this.eventSub = sub;
+    this.seedTerminals(sub.terminals);
+    return {
+      close: () => {
+        if (this.eventSub === sub) this.eventSub = null;
+        sub.close();
+      },
+    };
+  }
+
+  close(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.eventSub?.close();
+    this.eventSub = null;
+    this.client.close();
+  }
+
+  private seedTerminals(list: HcTerminal[]): void {
+    this.terminals.clear();
+    for (const term of list) {
+      this.terminals.set(term.address, term);
+    }
+    this.terminalsLoadedAt = Date.now();
+  }
+
+  private async ensureTerminals(force = false): Promise<HcTerminal[]> {
+    if (!force && this.eventSub !== null && this.terminalsLoadedAt > 0) {
+      return [...this.terminals.values()];
+    }
+    const result = (await this.client.call("terminal.list", {
+      all: false,
+      ...this.onParam,
+    })) as { terminals?: HcTerminal[] } | HcTerminal[];
+    const list = Array.isArray(result)
+      ? result
+      : Array.isArray(result?.terminals)
+        ? result.terminals
+        : [];
+    this.seedTerminals(list);
+    return list;
+  }
+
+  private async refreshDoc(force = false): Promise<HerdrAppDocument> {
+    if (
+      !force &&
+      this.eventSub !== null &&
+      Date.now() - this.docCache.at < DOC_CACHE_TTL_MS
+    ) {
+      return this.docCache.doc;
+    }
+    const res = (await this.client.call("doc.get", {
+      name: HERDR_APP_DOC_NAME,
+      ...this.onParam,
+    })) as HcDocGetResult;
+    const doc = normalizeHerdrAppDocument(res?.value);
+    this.docCache = {
+      doc,
+      version: typeof res?.version === "number" ? res.version : 0,
+      at: Date.now(),
+    };
+    return doc;
+  }
+
+  /**
+   * Optimistically update `doc("herdr-app")` with CAS conflict retry.
+   */
+  private async mutateDoc<T>(
+    mutator: (doc: HerdrAppDocument) => {
+      doc: HerdrAppDocument;
+      result: T;
+      changed?: boolean;
+    },
+  ): Promise<T> {
+    for (let attempt = 0; attempt < MAX_DOC_CAS_RETRIES; attempt++) {
+      const res = (await this.client.call("doc.get", {
+        name: HERDR_APP_DOC_NAME,
+        ...this.onParam,
+      })) as HcDocGetResult;
+      const version = typeof res?.version === "number" ? res.version : 0;
+      const current = normalizeHerdrAppDocument(res?.value);
+      const cloned = structuredClone(current);
+      const { doc: next, result, changed } = mutator(cloned);
+      if (changed === false) {
+        this.docCache = { doc: current, version, at: Date.now() };
+        return result;
+      }
+      try {
+        const saved = (await this.client.call("doc.set", {
+          name: HERDR_APP_DOC_NAME,
+          version,
+          value: next,
+          ...this.onParam,
+        })) as { version: number };
+        this.docCache = {
+          doc: next,
+          version: saved.version,
+          at: Date.now(),
+        };
+        this.revision++;
+        return result;
+      } catch (error) {
+        if (isConflictError(error) && attempt < MAX_DOC_CAS_RETRIES - 1) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw new Error("doc.set conflict retry budget exhausted");
+  }
+
+  private async snapshot(force = false): Promise<ProjectedTopology> {
+    const [doc, terminals] = await Promise.all([
+      this.refreshDoc(force),
+      this.ensureTerminals(force),
+    ]);
+    return projectTopology({
+      doc,
+      terminals,
+      focus: this.focus,
+      machine: this.machine,
+      revision: this.revision,
+    });
+  }
+
+  private cachedSnapshot(): ProjectedTopology {
+    return projectTopology({
+      doc: this.docCache.doc,
+      terminals: [...this.terminals.values()],
+      focus: this.focus,
+      machine: this.machine,
+      revision: this.revision,
+    });
+  }
+
+  private handleHcEvent(event: HcEvent): void {
+    const kind = event.type;
+    const addr = event.terminal;
+
+    if (kind === "doc") {
+      const name = asString(event.data?.name);
+      if (!name || name === HERDR_APP_DOC_NAME) {
+        const prev = this.cachedSnapshot();
+        void this.refreshDoc(true)
+          .then(() => {
+            this.revision++;
+            const next = this.cachedSnapshot();
+            this.emitTopologyDiff(prev, next);
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    if (!addr) return;
+    if (this.machine) {
+      if (!addr.startsWith(`${this.machine}/`)) return;
+    } else if (addr.includes("/")) {
+      return;
+    }
+
+    const existing = this.terminals.get(addr);
+
+    if (kind === "created" || kind === "restarted") {
+      const rec =
+        (event.data?.record as HcTerminal | undefined) ??
+        (event.data as unknown as HcTerminal);
+      if (rec && typeof rec === "object" && typeof rec.address === "string") {
+        this.terminals.set(rec.address, rec);
+      } else {
+        void this.refreshSingleTerminal(addr);
+      }
+      this.revision++;
+      const proj = this.cachedSnapshot();
+      const pane = proj.panes.find((p) => p.terminal_id === addr);
+      if (pane) {
+        this.emit("event", {
+          event: "pane.created",
+          data: {
+            type: "pane_created",
+            workspace_id: pane.workspace_id,
+            tab_id: pane.tab_id,
+            pane_id: pane.pane_id,
+            pane,
+          },
+        });
+      }
+      return;
+    }
+
+    if (kind === "finished" || kind === "removed") {
+      const prevProj = this.cachedSnapshot();
+      const prevPane = prevProj.panes.find((p) => p.terminal_id === addr);
+      if (kind === "removed") {
+        this.terminals.delete(addr);
+      } else if (existing) {
+        this.terminals.set(addr, {
+          ...existing,
+          state: "finished",
+          exit_code:
+            typeof event.data?.exit_code === "number"
+              ? event.data.exit_code
+              : existing.exit_code,
+          reason: asString(event.data?.reason) ?? existing.reason,
+        });
+      }
+      this.revision++;
+      if (prevPane) {
+        this.emit("event", {
+          event: kind === "removed" ? "pane.closed" : "pane.exited",
+          data: {
+            type: kind === "removed" ? "pane_closed" : "pane_exited",
+            workspace_id: prevPane.workspace_id,
+            tab_id: prevPane.tab_id,
+            pane_id: prevPane.pane_id,
+            terminal_id: addr,
+            exit_code: event.data?.exit_code ?? null,
+          },
+        });
+        void this.pruneExitedPane(prevPane).catch(() => undefined);
+      }
+      return;
+    }
+
+    if (kind === "status") {
+      const nextStatus = (event.data?.status ??
+        event.data) as HcTerminal["status"];
+      const prevAgent = existing?.status?.app;
+      const updated: HcTerminal = existing
+        ? {
+            ...existing,
+            status:
+              nextStatus && typeof nextStatus === "object" ? nextStatus : null,
+            status_ms: Date.now(),
+            reported: true,
+          }
+        : ({
+            address: addr,
+            argv: [],
+            cols: 80,
+            rows: 24,
+            created_ms: Date.now(),
+            cwd: "",
+            labels: {},
+            state: "live",
+            status:
+              nextStatus && typeof nextStatus === "object" ? nextStatus : null,
+            status_ms: Date.now(),
+            reported: true,
+            title: "",
+          } as HcTerminal);
+      this.terminals.set(addr, updated);
+      this.revision++;
+
+      const proj = this.cachedSnapshot();
+      const pane = proj.panes.find((p) => p.terminal_id === addr);
+      if (pane) {
+        const seq = this.stateChangeSeq++;
+        this.paneStateChangeSeq.set(pane.pane_id, seq);
+        if (pane.agent && pane.agent !== prevAgent) {
+          this.emit("event", {
+            event: "pane.agent_detected",
+            data: {
+              type: "pane_agent_detected",
+              workspace_id: pane.workspace_id,
+              tab_id: pane.tab_id,
+              pane_id: pane.pane_id,
+              agent: pane.agent,
+              agent_status: pane.agent_status,
+            },
+          });
+        }
+        this.emit("event", {
+          event: "pane.agent_status_changed",
+          data: {
+            type: "pane_agent_status_changed",
+            workspace_id: pane.workspace_id,
+            tab_id: pane.tab_id,
+            pane_id: pane.pane_id,
+            agent: pane.agent,
+            agent_status: pane.agent_status,
+            title: pane.title,
+            state_change_seq: seq,
+          },
+        });
+      }
+      return;
+    }
+
+    if (kind === "title" && existing) {
+      const title =
+        typeof event.data?.title === "string" ? event.data.title : "";
+      this.terminals.set(addr, { ...existing, title });
+      this.revision++;
+      const proj = this.cachedSnapshot();
+      const pane = proj.panes.find((p) => p.terminal_id === addr);
+      if (pane) {
+        this.emit("event", {
+          event: "pane.title_changed",
+          data: {
+            type: "pane_title_changed",
+            workspace_id: pane.workspace_id,
+            tab_id: pane.tab_id,
+            pane_id: pane.pane_id,
+            title,
+          },
+        });
+      }
+      return;
+    }
+
+    if (kind === "labels" && existing) {
+      const labels =
+        event.data?.labels && typeof event.data.labels === "object"
+          ? (event.data.labels as Record<string, string>)
+          : existing.labels;
+      this.terminals.set(addr, { ...existing, labels });
+      this.revision++;
+      return;
+    }
+
+    if (kind === "size" && existing) {
+      const cols = asNumber(event.data?.cols) ?? existing.cols;
+      const rows = asNumber(event.data?.rows) ?? existing.rows;
+      this.terminals.set(addr, { ...existing, cols, rows });
+    }
+  }
+
+  private async refreshSingleTerminal(address: string): Promise<void> {
+    try {
+      const term = (await this.client.call("terminal.get", {
+        terminal: address,
+      })) as HcTerminal;
+      if (term?.address) {
+        this.terminals.set(term.address, term);
+      }
+    } catch {
+      // Terminal may already have exited.
+    }
+  }
+
+  private emitTopologyDiff(
+    prev: ProjectedTopology,
+    next: ProjectedTopology,
+  ): void {
+    const prevWs = new Set(prev.workspaces.map((w) => w.workspace_id));
+    const nextWs = new Set(next.workspaces.map((w) => w.workspace_id));
+    for (const id of nextWs) {
+      if (!prevWs.has(id)) {
+        this.emit("event", {
+          event: "workspace.created",
+          data: { type: "workspace_created", workspace_id: id },
+        });
+      }
+    }
+    for (const id of prevWs) {
+      if (!nextWs.has(id)) {
+        this.emit("event", {
+          event: "workspace.closed",
+          data: { type: "workspace_closed", workspace_id: id },
+        });
+      }
+    }
+    const prevTabs = new Set(prev.tabs.map((t) => t.tab_id));
+    const nextTabs = new Set(next.tabs.map((t) => t.tab_id));
+    for (const t of next.tabs) {
+      if (!prevTabs.has(t.tab_id)) {
+        this.emit("event", {
+          event: "tab.created",
+          data: {
+            type: "tab_created",
+            workspace_id: t.workspace_id,
+            tab_id: t.tab_id,
+          },
+        });
+      }
+    }
+    for (const t of prev.tabs) {
+      if (!nextTabs.has(t.tab_id)) {
+        this.emit("event", {
+          event: "tab.closed",
+          data: {
+            type: "tab_closed",
+            workspace_id: t.workspace_id,
+            tab_id: t.tab_id,
+          },
+        });
+      }
+    }
+    this.emit("event", {
+      event: "layout.updated",
+      data: { type: "layout_updated" },
+    });
+  }
+
+  /**
+   * Dispatch a Thyra RPC method onto `herdr-core`.
+   */
+  async call(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = 10_000,
+  ): Promise<any> {
+    if (
+      [
+        "pane.send_input",
+        "pane.send_text",
+        "pane.send_key",
+        "pane.send_keys",
+        "pane.paste",
+      ].includes(method) &&
+      typeof params.pane_id === "string"
+    ) {
+      this.emit("pane-input", params.pane_id);
+    }
+
+    switch (method) {
+      case "ping":
+        return await this.ping(timeoutMs);
+
+      case "workspace.list": {
+        const proj = await this.snapshot();
+        return { type: "workspace_list", workspaces: proj.workspaces };
+      }
+
+      case "workspace.get": {
+        const workspaceId = asString(params.workspace_id);
+        const proj = await this.snapshot();
+        const workspace = workspaceId
+          ? proj.workspaces.find((w) => w.workspace_id === workspaceId)
+          : (proj.workspaces.find((w) => w.focused) ?? proj.workspaces[0]);
+        if (!workspace) {
+          throw new Error(`workspace not found: ${workspaceId ?? ""}`);
+        }
+        return { type: "workspace_info", workspace };
+      }
+
+      case "workspace.create":
+        return await this.createWorkspace(params, timeoutMs);
+
+      case "workspace.focus": {
+        const workspaceId = asString(params.workspace_id);
+        const tabId = asString(params.tab_id);
+        if (!workspaceId) throw new Error("workspace_id required");
+        const proj = await this.snapshot();
+        if (!proj.workspaces.some((w) => w.workspace_id === workspaceId)) {
+          throw new Error(`workspace not found: ${workspaceId}`);
+        }
+        this.focus.workspaceId = workspaceId;
+        if (tabId) this.focus.tabByWorkspace.set(workspaceId, tabId);
+        this.emit("event", {
+          event: "workspace.focused",
+          data: {
+            type: "workspace_focused",
+            workspace_id: workspaceId,
+            ...(tabId ? { tab_id: tabId } : {}),
+          },
+        });
+        return { ok: true };
+      }
+
+      case "workspace.rename": {
+        const workspaceId = asString(params.workspace_id);
+        const label = asString(params.label);
+        if (!workspaceId || !label) {
+          throw new Error("workspace_id and label required");
+        }
+        await this.mutateDoc((doc) => {
+          const space = doc.spaces.find((s) => s.id === workspaceId);
+          if (!space) throw new Error(`workspace not found: ${workspaceId}`);
+          space.name = label;
+          return { doc, result: undefined };
+        });
+        const proj = await this.snapshot(true);
+        const workspace = proj.workspaces.find(
+          (w) => w.workspace_id === workspaceId,
+        );
+        return { type: "workspace_info", workspace };
+      }
+
+      case "workspace.move": {
+        const workspaceId = asString(params.workspace_id);
+        const targetIndex = asNumber(params.index) ?? asNumber(params.position);
+        if (!workspaceId || targetIndex === undefined) {
+          throw new Error("workspace_id and index required");
+        }
+        await this.mutateDoc((doc) => {
+          const from = doc.spaces.findIndex((s) => s.id === workspaceId);
+          if (from === -1) {
+            throw new Error(`workspace not found: ${workspaceId}`);
+          }
+          const [moved] = doc.spaces.splice(from, 1);
+          const to = Math.max(
+            0,
+            Math.min(doc.spaces.length, Math.floor(targetIndex)),
+          );
+          doc.spaces.splice(to, 0, moved!);
+          return { doc, result: undefined };
+        });
+        this.emit("event", {
+          event: "layout.updated",
+          data: { type: "layout_updated" },
+        });
+        return { ok: true };
+      }
+
+      case "workspace.close":
+        return await this.closeWorkspace(params, timeoutMs);
+
+      case "tab.list": {
+        const workspaceId = asString(params.workspace_id);
+        const proj = await this.snapshot();
+        const tabs = workspaceId
+          ? proj.tabs.filter((t) => t.workspace_id === workspaceId)
+          : proj.tabs;
+        return { type: "tab_list", tabs };
+      }
+
+      case "tab.create":
+        return await this.createTab(params, timeoutMs);
+
+      case "tab.focus": {
+        const tabId = asString(params.tab_id);
+        if (!tabId) throw new Error("tab_id required");
+        const proj = await this.snapshot();
+        const tab = proj.tabs.find((t) => t.tab_id === tabId);
+        if (!tab) throw new Error(`tab not found: ${tabId}`);
+        this.focus.workspaceId = tab.workspace_id;
+        this.focus.tabByWorkspace.set(tab.workspace_id, tabId);
+        this.emit("event", {
+          event: "tab.focused",
+          data: {
+            type: "tab_focused",
+            workspace_id: tab.workspace_id,
+            tab_id: tabId,
+          },
+        });
+        return { ok: true };
+      }
+
+      case "tab.rename": {
+        const tabId = asString(params.tab_id);
+        const label = asString(params.label);
+        if (!tabId || !label) throw new Error("tab_id and label required");
+        await this.mutateDoc((doc) => {
+          for (const space of doc.spaces) {
+            const tab = space.tabs.find((t) => t.id === tabId);
+            if (tab) {
+              tab.name = label;
+              return { doc, result: undefined };
+            }
+          }
+          throw new Error(`tab not found: ${tabId}`);
+        });
+        const proj = await this.snapshot(true);
+        const tab = proj.tabs.find((t) => t.tab_id === tabId);
+        return { type: "tab_info", tab };
+      }
+
+      case "tab.close":
+        return await this.closeTab(params, timeoutMs);
+
+      case "pane.list": {
+        const workspaceId = asString(params.workspace_id);
+        const proj = await this.snapshot();
+        const panes = workspaceId
+          ? proj.panes.filter((p) => p.workspace_id === workspaceId)
+          : proj.panes;
+        return {
+          type: "pane_list",
+          panes: panes.map((pane) => {
+            const seq = this.paneStateChangeSeq.get(pane.pane_id);
+            return seq !== undefined
+              ? { ...pane, state_change_seq: seq }
+              : pane;
+          }),
+        };
+      }
+
+      case "pane.get": {
+        const paneId = asString(params.pane_id);
+        const proj = await this.snapshot();
+        const pane = paneId
+          ? proj.panes.find(
+              (p) => p.pane_id === paneId || p.terminal_id === paneId,
+            )
+          : (proj.panes.find((p) => p.focused) ?? proj.panes[0]);
+        if (!pane)
+          throw new Error(`pane_not_found: pane not found: ${paneId ?? ""}`);
+        return { type: "pane_info", pane };
+      }
+
+      case "pane.layout":
+        return await this.getPaneLayout(params);
+
+      case "pane.focus": {
+        const paneId = asString(params.pane_id);
+        if (!paneId) throw new Error("pane_id required");
+        const proj = await this.snapshot();
+        const pane = proj.panes.find(
+          (p) => p.pane_id === paneId || p.terminal_id === paneId,
+        );
+        if (!pane) throw new Error(`pane_not_found: pane not found: ${paneId}`);
+        this.focus.workspaceId = pane.workspace_id;
+        this.focus.tabByWorkspace.set(pane.workspace_id, pane.tab_id);
+        this.focus.paneByTab.set(pane.tab_id, pane.pane_id);
+        this.emit("event", {
+          event: "pane.focused",
+          data: {
+            type: "pane_focused",
+            workspace_id: pane.workspace_id,
+            tab_id: pane.tab_id,
+            pane_id: pane.pane_id,
+          },
+        });
+        return { ok: true };
+      }
+
+      case "pane.focus_direction": {
+        const direction = asString(params.direction);
+        if (!direction) throw new Error("direction required");
+        const { layout } = await this.getPaneLayout(params);
+        const sourceId = asString(params.pane_id) ?? layout.focused_pane_id;
+        const neighbor = findDirectionalNeighbor(layout, sourceId, direction);
+        if (!neighbor) return { ok: false };
+        this.focus.paneByTab.set(layout.tab_id, neighbor);
+        this.emit("event", {
+          event: "pane.focused",
+          data: {
+            type: "pane_focused",
+            workspace_id: layout.workspace_id,
+            tab_id: layout.tab_id,
+            pane_id: neighbor,
+          },
+        });
+        return { ok: true, pane_id: neighbor };
+      }
+
+      case "pane.split":
+        return await this.splitPane(params, timeoutMs);
+
+      case "pane.close":
+        return await this.closePane(params, timeoutMs);
+
+      case "pane.rename": {
+        const paneId = asString(params.pane_id);
+        if (!paneId) throw new Error("pane_id required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        const label =
+          typeof params.label === "string" ? params.label.trim() : "";
+        await this.client.call(
+          "terminal.label",
+          { terminal: terminalId, labels: { "herdr.label": label } },
+          timeoutMs,
+        );
+        const proj = await this.snapshot(true);
+        const pane = proj.panes.find((p) => p.pane_id === paneId);
+        return { type: "pane_info", pane };
+      }
+
+      case "pane.resize":
+        return await this.resizePane(params);
+
+      case "pane.zoom": {
+        const paneId = asString(params.pane_id);
+        const { layout } = await this.getPaneLayout(params);
+        const target = paneId ?? layout.focused_pane_id;
+        const current = this.focus.zoomedByTab.get(layout.tab_id);
+        const zoomed = current === target ? null : target;
+        if (zoomed) this.focus.zoomedByTab.set(layout.tab_id, zoomed);
+        else this.focus.zoomedByTab.delete(layout.tab_id);
+        const updated = await this.getPaneLayout({ pane_id: target });
+        this.emit("event", {
+          event: "layout.updated",
+          data: {
+            type: "layout_updated",
+            workspace_id: layout.workspace_id,
+            tab_id: layout.tab_id,
+          },
+        });
+        return { ok: true, zoomed: Boolean(zoomed), layout: updated.layout };
+      }
+
+      case "pane.swap": {
+        const paneId = asString(params.pane_id);
+        const targetPaneId =
+          asString(params.target_pane_id) ?? asString(params.other_pane_id);
+        if (!paneId || !targetPaneId) {
+          throw new Error("pane_id and target_pane_id required");
+        }
+        await this.mutateDoc((doc) => {
+          for (const space of doc.spaces) {
+            for (const tab of space.tabs) {
+              const res = swapPanesInTree(tab.root, paneId, targetPaneId);
+              if (res.swapped) {
+                tab.root = res.root;
+                return { doc, result: undefined };
+              }
+            }
+          }
+          return { doc, result: undefined, changed: false };
+        });
+        this.emit("event", {
+          event: "layout.updated",
+          data: { type: "layout_updated" },
+        });
+        return { ok: true };
+      }
+
+      case "pane.move":
+        return await this.movePane(params);
+
+      case "pane.send_input":
+        return await this.sendPaneInput(params, timeoutMs);
+
+      case "pane.send_text":
+      case "pane.paste": {
+        const paneId = asString(params.pane_id);
+        const text = typeof params.text === "string" ? params.text : "";
+        if (!paneId) throw new Error("pane_id required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        await this.client.call(
+          "terminal.send",
+          {
+            terminal: terminalId,
+            text,
+            submit: params.submit === true || params.enter === true,
+            force: true,
+          },
+          timeoutMs,
+        );
+        return { ok: true };
+      }
+
+      case "pane.send_key": {
+        const paneId = asString(params.pane_id);
+        const key = asString(params.key);
+        if (!paneId || !key) throw new Error("pane_id and key required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        await this.client.call(
+          "terminal.keys",
+          { terminal: terminalId, keys: [normalizeHcKey(key)] },
+          timeoutMs,
+        );
+        return { ok: true };
+      }
+
+      case "pane.send_keys": {
+        const paneId = asString(params.pane_id);
+        const keys = Array.isArray(params.keys)
+          ? params.keys.filter((k): k is string => typeof k === "string")
+          : [];
+        if (!paneId || keys.length === 0) {
+          throw new Error("pane_id and keys required");
+        }
+        const terminalId = await this.resolveTerminalId(paneId);
+        await this.client.call(
+          "terminal.keys",
+          { terminal: terminalId, keys: keys.map(normalizeHcKey) },
+          timeoutMs,
+        );
+        return { ok: true };
+      }
+
+      case "pane.read": {
+        const paneId = asString(params.pane_id);
+        if (!paneId) throw new Error("pane_id required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        const lines = asNumber(params.lines) ?? 0;
+        const read = (await this.client.call(
+          "terminal.read",
+          { terminal: terminalId, lines: Math.max(0, Math.floor(lines)) },
+          timeoutMs,
+        )) as HcReadResult;
+        return {
+          type: "pane_read",
+          read: {
+            text: read?.text ?? "",
+            truncated: read?.complete === false,
+          },
+          text: read?.text ?? "",
+          truncated: read?.complete === false,
+        };
+      }
+
+      case "pane.wait_for_output": {
+        const paneId = asString(params.pane_id);
+        if (!paneId) throw new Error("pane_id required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        const timeoutSec = Math.max(
+          0.1,
+          (asNumber(params.timeout_ms) ?? 5_000) / 1000,
+        );
+        const result = await this.client.call(
+          "terminal.wait",
+          { terminal: terminalId, timeout: timeoutSec },
+          Math.max(timeoutMs, Math.ceil(timeoutSec * 1000) + 2_000),
+        );
+        return { ok: true, ...result };
+      }
+
+      case "pane.process_info": {
+        const paneId = asString(params.pane_id);
+        if (!paneId) throw new Error("pane_id required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        const term = (await this.client.call(
+          "terminal.get",
+          { terminal: terminalId },
+          timeoutMs,
+        )) as HcTerminal;
+        this.terminals.set(term.address, term);
+        const fg = term.foreground;
+        return {
+          type: "pane_process_info",
+          process_info: {
+            pane_id: paneId,
+            shell_pid: term.pid ?? undefined,
+            foreground_process_group_id: fg?.pid ?? term.pid ?? undefined,
+            foreground_processes: fg
+              ? [{ pid: fg.pid, name: fg.name, argv: fg.argv, cwd: fg.cwd }]
+              : [],
+          },
+        };
+      }
+
+      case "pane.scroll":
+        return { ok: true };
+
+      case "pane.notification_action": {
+        const paneId = asString(params.pane_id);
+        const key = asString(params.key);
+        if (!paneId || !key) throw new Error("pane_id and key required");
+        const terminalId = await this.resolveTerminalId(paneId);
+        await this.client.call(
+          "terminal.keys",
+          { terminal: terminalId, keys: [normalizeHcKey(key)] },
+          timeoutMs,
+        );
+        return { ok: true };
+      }
+
+      case "agent.list": {
+        const proj = await this.snapshot();
+        const agents: AgentInfo[] = proj.panes
+          .filter((p) => Boolean(p.agent))
+          .map((p) => ({
+            ...p,
+            name: p.agent,
+            ...(this.paneStateChangeSeq.has(p.pane_id)
+              ? { state_change_seq: this.paneStateChangeSeq.get(p.pane_id) }
+              : {}),
+          }));
+        return { type: "agent_list", agents };
+      }
+
+      case "worktree.list":
+        return await this.listWorktrees(params, timeoutMs);
+
+      case "worktree.create":
+        return await this.createWorktree(params, timeoutMs);
+
+      case "worktree.open":
+        return await this.openWorktree(params, timeoutMs);
+
+      case "worktree.remove":
+        return await this.removeWorktree(params, timeoutMs);
+
+      case "session.appearance":
+        return { appearance: "dark", backend: "herdr-core" };
+
+      case "integration.list":
+        return { integrations: [] };
+
+      case "plugin.action.invoke":
+        throw new Error("plugins are not used by herdr-core");
+
+      default:
+        // Forward raw `hc` methods directly when explicitly invoked.
+        return await this.client.call(
+          method,
+          { ...this.onParam, ...params },
+          timeoutMs,
+        );
+    }
+  }
+
+  async resolveTerminalId(paneId: string): Promise<string> {
+    if (this.terminals.has(paneId)) return paneId;
+    const proj = await this.snapshot();
+    const mapped = proj.paneTerminalMap.get(paneId);
+    if (mapped) return mapped;
+    const byTerminal = proj.panes.find((p) => p.terminal_id === paneId);
+    if (byTerminal) return byTerminal.terminal_id;
+    // Allow direct `tN` / `machine/tN` terminal addresses.
+    const qualified = qualifyAddress(paneId, this.machine);
+    if (this.terminals.has(qualified)) return qualified;
+    throw new Error(`pane_not_found: pane not found: ${paneId}`);
+  }
+
+  private async spawnTerminal(
+    params: Record<string, unknown>,
+    labels: Record<string, string>,
+    timeoutMs: number,
+  ): Promise<HcTerminal> {
+    const cwd = asString(params.cwd);
+    const command = asString(params.command);
+    const argv = Array.isArray(params.argv)
+      ? params.argv.filter((a): a is string => typeof a === "string")
+      : undefined;
+    const runParams: Record<string, unknown> = {
+      ...this.onParam,
+      keep: true,
+      labels,
+    };
+    if (cwd) runParams.cwd = cwd;
+    if (argv && argv.length > 0) runParams.argv = argv;
+    else if (command) runParams.line = command;
+    const created = (await this.client.call(
+      "terminal.run",
+      runParams,
+      timeoutMs,
+    )) as HcTerminal;
+    if (created?.address) {
+      this.terminals.set(created.address, created);
+    }
+    return created;
+  }
+
+  private async createWorkspace(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{
+    type: "workspace_created";
+    workspace: Workspace;
+    tab: Tab;
+    root_pane: Pane;
+  }> {
+    const spaceId = shortId("s");
+    const tabId = shortId("tab");
+    const paneId = shortId("p");
+    const cwd = asString(params.cwd) ?? "";
+    const label =
+      asString(params.label) ?? (cwd ? basename(cwd) || cwd : "Workspace");
+    const tabLabel = asString(params.tab_label) ?? "main";
+
+    const created = await this.spawnTerminal(
+      params,
+      { "herdr.space": spaceId, "herdr.tab": tabId },
+      timeoutMs,
+    );
+    const localTid = localAddress(created.address, this.machine);
+
+    const space: HerdrAppSpace = {
+      id: spaceId,
+      name: label,
+      folder: cwd || created.cwd || "",
+      tabs: [
+        {
+          id: tabId,
+          name: tabLabel,
+          root: createTerminalBlock(paneId, localTid),
+        },
+      ],
+    };
+
+    await this.mutateDoc((doc) => {
+      doc.spaces.push(space);
+      return { doc, result: undefined };
+    });
+
+    this.focus.workspaceId = spaceId;
+    this.focus.tabByWorkspace.set(spaceId, tabId);
+    this.focus.paneByTab.set(tabId, paneId);
+
+    const proj = await this.snapshot(true);
+    const workspace = proj.workspaces.find((w) => w.workspace_id === spaceId)!;
+    const tab = proj.tabs.find((t) => t.tab_id === tabId)!;
+    const root_pane = proj.panes.find((p) => p.pane_id === paneId)!;
+
+    this.emit("event", {
+      event: "workspace.created",
+      data: { type: "workspace_created", workspace_id: spaceId, workspace },
+    });
+    return { type: "workspace_created", workspace, tab, root_pane };
+  }
+
+  private async closeWorkspace(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ ok: true }> {
+    const workspaceId = asString(params.workspace_id);
+    if (!workspaceId) throw new Error("workspace_id required");
+
+    if (workspaceId === STANDALONE_SPACE_ID) {
+      const proj = await this.snapshot();
+      const panes = proj.panes.filter(
+        (p) => p.workspace_id === STANDALONE_SPACE_ID,
+      );
+      await Promise.all(
+        panes.map((p) => this.killAndRemoveTerminal(p.terminal_id, timeoutMs)),
+      );
+      this.emit("event", {
+        event: "workspace.closed",
+        data: { type: "workspace_closed", workspace_id: workspaceId },
+      });
+      return { ok: true };
+    }
+
+    const terminalIds = await this.mutateDoc<string[]>((doc) => {
+      const idx = doc.spaces.findIndex((s) => s.id === workspaceId);
+      if (idx === -1) throw new Error(`workspace not found: ${workspaceId}`);
+      const [removed] = doc.spaces.splice(idx, 1);
+      const tids: string[] = [];
+      for (const tab of removed!.tabs) {
+        for (const block of collectTerminalBlocks(tab.root)) {
+          tids.push(qualifyAddress(block.terminalId, this.machine));
+        }
+      }
+      return { doc, result: tids };
+    });
+
+    await Promise.all(
+      terminalIds.map((tid) => this.killAndRemoveTerminal(tid, timeoutMs)),
+    );
+
+    if (this.focus.workspaceId === workspaceId) {
+      this.focus.workspaceId = null;
+    }
+    this.focus.tabByWorkspace.delete(workspaceId);
+    this.emit("event", {
+      event: "workspace.closed",
+      data: { type: "workspace_closed", workspace_id: workspaceId },
+    });
+    return { ok: true };
+  }
+
+  private async createTab(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ type: "tab_created"; tab: Tab; root_pane: Pane }> {
+    const projBefore = await this.snapshot();
+    const workspaceId =
+      asString(params.workspace_id) ??
+      projBefore.workspaces.find((w) => w.focused)?.workspace_id ??
+      projBefore.workspaces[0]?.workspace_id;
+    if (!workspaceId || workspaceId === STANDALONE_SPACE_ID) {
+      const created = await this.createWorkspace(params, timeoutMs);
+      return {
+        type: "tab_created",
+        tab: created.tab,
+        root_pane: created.root_pane,
+      };
+    }
+
+    const spaceBefore = this.docCache.doc.spaces.find(
+      (s) => s.id === workspaceId,
+    );
+    const tabId = shortId("tab");
+    const paneId = shortId("p");
+    const cwd = asString(params.cwd) ?? (spaceBefore?.folder || undefined);
+    const label =
+      asString(params.label) ?? `Tab ${(spaceBefore?.tabs.length ?? 0) + 1}`;
+
+    const created = await this.spawnTerminal(
+      { ...params, ...(cwd ? { cwd } : {}) },
+      { "herdr.space": workspaceId, "herdr.tab": tabId },
+      timeoutMs,
+    );
+    const localTid = localAddress(created.address, this.machine);
+
+    const newTab: HerdrAppTab = {
+      id: tabId,
+      name: label,
+      root: createTerminalBlock(paneId, localTid),
+    };
+
+    await this.mutateDoc((doc) => {
+      const space = doc.spaces.find((s) => s.id === workspaceId);
+      if (!space) throw new Error(`workspace not found: ${workspaceId}`);
+      space.tabs.push(newTab);
+      return { doc, result: undefined };
+    });
+
+    this.focus.workspaceId = workspaceId;
+    this.focus.tabByWorkspace.set(workspaceId, tabId);
+    this.focus.paneByTab.set(tabId, paneId);
+
+    const proj = await this.snapshot(true);
+    const tab = proj.tabs.find((t) => t.tab_id === tabId)!;
+    const root_pane = proj.panes.find((p) => p.pane_id === paneId)!;
+
+    this.emit("event", {
+      event: "tab.created",
+      data: {
+        type: "tab_created",
+        workspace_id: workspaceId,
+        tab_id: tabId,
+        tab,
+      },
+    });
+    return { type: "tab_created", tab, root_pane };
+  }
+
+  private async closeTab(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ ok: true }> {
+    const tabId = asString(params.tab_id);
+    if (!tabId) throw new Error("tab_id required");
+
+    const { workspaceId, terminalIds, workspaceClosed } = await this.mutateDoc<{
+      workspaceId: string;
+      terminalIds: string[];
+      workspaceClosed: boolean;
+    }>((doc) => {
+      for (let sIdx = 0; sIdx < doc.spaces.length; sIdx++) {
+        const space = doc.spaces[sIdx]!;
+        const tIdx = space.tabs.findIndex((t) => t.id === tabId);
+        if (tIdx === -1) continue;
+        const [removedTab] = space.tabs.splice(tIdx, 1);
+        const tids = collectTerminalBlocks(removedTab!.root).map((block) =>
+          qualifyAddress(block.terminalId, this.machine),
+        );
+        let workspaceClosed = false;
+        if (space.tabs.length === 0) {
+          doc.spaces.splice(sIdx, 1);
+          workspaceClosed = true;
+        }
+        return {
+          doc,
+          result: {
+            workspaceId: space.id,
+            terminalIds: tids,
+            workspaceClosed,
+          },
+        };
+      }
+      throw new Error(`tab not found: ${tabId}`);
+    });
+
+    await Promise.all(
+      terminalIds.map((tid) => this.killAndRemoveTerminal(tid, timeoutMs)),
+    );
+
+    this.focus.paneByTab.delete(tabId);
+    this.focus.zoomedByTab.delete(tabId);
+    this.emit("event", {
+      event: "tab.closed",
+      data: { type: "tab_closed", workspace_id: workspaceId, tab_id: tabId },
+    });
+    if (workspaceClosed) {
+      this.emit("event", {
+        event: "workspace.closed",
+        data: { type: "workspace_closed", workspace_id: workspaceId },
+      });
+    }
+    return { ok: true };
+  }
+
+  private async getPaneLayout(
+    params: Record<string, unknown>,
+  ): Promise<{ type: "pane_layout"; layout: PaneLayout }> {
+    const proj = await this.snapshot();
+    const requestedPaneId = asString(params.pane_id);
+    const pane = requestedPaneId
+      ? proj.panes.find(
+          (p) =>
+            p.pane_id === requestedPaneId || p.terminal_id === requestedPaneId,
+        )
+      : (proj.panes.find((p) => p.focused) ?? proj.panes[0]);
+    if (!pane) {
+      throw new Error(
+        `pane_not_found: pane not found: ${requestedPaneId ?? ""}`,
+      );
+    }
+    const root = proj.tabRoots.get(pane.tab_id);
+    if (!root) {
+      throw new Error(`layout unavailable for tab: ${pane.tab_id}`);
+    }
+    const focusedPaneId = this.focus.paneByTab.get(pane.tab_id) ?? pane.pane_id;
+    const zoomedPaneId = this.focus.zoomedByTab.get(pane.tab_id) ?? null;
+    const layout = computePaneLayout({
+      workspaceId: pane.workspace_id,
+      tabId: pane.tab_id,
+      root,
+      focusedPaneId,
+      zoomedPaneId,
+    });
+    return { type: "pane_layout", layout };
+  }
+
+  private async splitPane(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ type: "pane_info"; pane: Pane }> {
+    const projBefore = await this.snapshot();
+    const targetId =
+      asString(params.target_pane_id) ??
+      asString(params.pane_id) ??
+      projBefore.panes.find((p) => p.focused)?.pane_id;
+    const target = projBefore.panes.find(
+      (p) => p.pane_id === targetId || p.terminal_id === targetId,
+    );
+    if (!target) {
+      throw new Error(`pane_not_found: pane not found: ${targetId ?? ""}`);
+    }
+
+    const direction = asString(params.direction) ?? "right";
+    const ratio = asNumber(params.ratio);
+    const newPaneId = shortId("p");
+    const containerId = shortId("c");
+    const cwd = asString(params.cwd) ?? target.foreground_cwd ?? target.cwd;
+
+    const created = await this.spawnTerminal(
+      { ...params, ...(cwd ? { cwd } : {}) },
+      { "herdr.space": target.workspace_id, "herdr.tab": target.tab_id },
+      timeoutMs,
+    );
+    const localTid = localAddress(created.address, this.machine);
+
+    await this.mutateDoc((doc) => {
+      if (target.workspace_id === STANDALONE_SPACE_ID) {
+        const spaceId = shortId("s");
+        const tabId = shortId("tab");
+        const baseNode = createTerminalBlock(
+          target.pane_id,
+          localAddress(target.terminal_id, this.machine),
+        );
+        const split = splitNodeInTree({
+          root: baseNode,
+          targetPaneId: target.pane_id,
+          direction,
+          newPaneId,
+          newTerminalId: localTid,
+          containerId,
+          ratio,
+        });
+        doc.spaces.push({
+          id: spaceId,
+          name: basename(cwd ?? "") || "Workspace",
+          folder: cwd ?? "",
+          tabs: [{ id: tabId, name: "main", root: split.root }],
+        });
+        return { doc, result: undefined };
+      }
+
+      for (const space of doc.spaces) {
+        for (const tab of space.tabs) {
+          if (tab.id !== target.tab_id) continue;
+          const res = splitNodeInTree({
+            root: tab.root,
+            targetPaneId: target.pane_id,
+            direction,
+            newPaneId,
+            newTerminalId: localTid,
+            containerId,
+            ratio,
+          });
+          if (!res.inserted) {
+            throw new Error(
+              `pane_not_found: pane not found: ${target.pane_id}`,
+            );
+          }
+          tab.root = res.root;
+          return { doc, result: undefined };
+        }
+      }
+      throw new Error(`tab not found: ${target.tab_id}`);
+    });
+
+    const proj = await this.snapshot(true);
+    const pane = proj.panes.find((p) => p.pane_id === newPaneId)!;
+    this.focus.paneByTab.set(pane.tab_id, pane.pane_id);
+    this.focus.zoomedByTab.delete(pane.tab_id);
+
+    this.emit("event", {
+      event: "pane.created",
+      data: {
+        type: "pane_created",
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+        pane_id: pane.pane_id,
+        pane,
+      },
+    });
+    this.emit("event", {
+      event: "layout.updated",
+      data: {
+        type: "layout_updated",
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+      },
+    });
+    return { type: "pane_info", pane };
+  }
+
+  private async closePane(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ ok: true }> {
+    const paneId = asString(params.pane_id);
+    if (!paneId) throw new Error("pane_id required");
+    const proj = await this.snapshot();
+    const pane = proj.panes.find(
+      (p) => p.pane_id === paneId || p.terminal_id === paneId,
+    );
+    if (!pane) throw new Error(`pane_not_found: pane not found: ${paneId}`);
+
+    let tabClosed = false;
+    let workspaceClosed = false;
+
+    if (pane.workspace_id !== STANDALONE_SPACE_ID) {
+      await this.mutateDoc((doc) => {
+        for (let sIdx = 0; sIdx < doc.spaces.length; sIdx++) {
+          const space = doc.spaces[sIdx]!;
+          for (let tIdx = 0; tIdx < space.tabs.length; tIdx++) {
+            const tab = space.tabs[tIdx]!;
+            const res = removeNodeFromTree(tab.root, pane.pane_id);
+            if (!res.removed) continue;
+            if (res.root) {
+              tab.root = res.root;
+            } else {
+              space.tabs.splice(tIdx, 1);
+              tabClosed = true;
+              if (space.tabs.length === 0) {
+                doc.spaces.splice(sIdx, 1);
+                workspaceClosed = true;
+              }
+            }
+            return { doc, result: undefined };
+          }
+        }
+        return { doc, result: undefined, changed: false };
+      });
+    }
+
+    await this.killAndRemoveTerminal(pane.terminal_id, timeoutMs);
+
+    this.emit("event", {
+      event: "pane.closed",
+      data: {
+        type: "pane_closed",
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+        pane_id: pane.pane_id,
+        terminal_id: pane.terminal_id,
+      },
+    });
+    if (tabClosed) {
+      this.emit("event", {
+        event: "tab.closed",
+        data: {
+          type: "tab_closed",
+          workspace_id: pane.workspace_id,
+          tab_id: pane.tab_id,
+        },
+      });
+    }
+    if (workspaceClosed) {
+      this.emit("event", {
+        event: "workspace.closed",
+        data: { type: "workspace_closed", workspace_id: pane.workspace_id },
+      });
+    } else {
+      this.emit("event", {
+        event: "layout.updated",
+        data: {
+          type: "layout_updated",
+          workspace_id: pane.workspace_id,
+          tab_id: pane.tab_id,
+        },
+      });
+    }
+    return { ok: true };
+  }
+
+  private async pruneExitedPane(pane: {
+    pane_id: string;
+    workspace_id: string;
+    tab_id: string;
+  }): Promise<void> {
+    if (pane.workspace_id === STANDALONE_SPACE_ID) return;
+    let removed = false;
+    let tabClosed = false;
+    let workspaceClosed = false;
+    await this.mutateDoc((doc) => {
+      for (let sIdx = 0; sIdx < doc.spaces.length; sIdx++) {
+        const space = doc.spaces[sIdx]!;
+        for (let tIdx = 0; tIdx < space.tabs.length; tIdx++) {
+          const tab = space.tabs[tIdx]!;
+          const res = removeNodeFromTree(tab.root, pane.pane_id);
+          if (!res.removed) continue;
+          removed = true;
+          if (res.root) {
+            tab.root = res.root;
+          } else {
+            space.tabs.splice(tIdx, 1);
+            tabClosed = true;
+            if (space.tabs.length === 0) {
+              doc.spaces.splice(sIdx, 1);
+              workspaceClosed = true;
+            }
+          }
+          return { doc, result: undefined };
+        }
+      }
+      return { doc, result: undefined, changed: false };
+    });
+    if (!removed) return;
+    if (tabClosed) {
+      this.emit("event", {
+        event: "tab.closed",
+        data: {
+          type: "tab_closed",
+          workspace_id: pane.workspace_id,
+          tab_id: pane.tab_id,
+        },
+      });
+    }
+    if (workspaceClosed) {
+      this.emit("event", {
+        event: "workspace.closed",
+        data: { type: "workspace_closed", workspace_id: pane.workspace_id },
+      });
+    } else {
+      this.emit("event", {
+        event: "layout.updated",
+        data: {
+          type: "layout_updated",
+          workspace_id: pane.workspace_id,
+          tab_id: pane.tab_id,
+        },
+      });
+    }
+  }
+
+  private async resizePane(
+    params: Record<string, unknown>,
+  ): Promise<{ type: "pane_layout"; layout: PaneLayout }> {
+    const direction = asString(params.direction) ?? "right";
+    const amount = asNumber(params.amount) ?? 5;
+    const { layout: before } = await this.getPaneLayout(params);
+    const paneId = asString(params.pane_id) ?? before.focused_pane_id;
+
+    await this.mutateDoc((doc) => {
+      for (const space of doc.spaces) {
+        for (const tab of space.tabs) {
+          if (tab.id !== before.tab_id) continue;
+          const res = resizePaneInTree(tab.root, paneId, direction, amount);
+          if (res.resized) {
+            tab.root = res.root;
+            return { doc, result: undefined };
+          }
+          return { doc, result: undefined, changed: false };
+        }
+      }
+      return { doc, result: undefined, changed: false };
+    });
+
+    const after = await this.getPaneLayout({ pane_id: paneId });
+    this.emit("event", {
+      event: "layout.updated",
+      data: {
+        type: "layout_updated",
+        workspace_id: after.layout.workspace_id,
+        tab_id: after.layout.tab_id,
+      },
+    });
+    return after;
+  }
+
+  private async movePane(
+    params: Record<string, unknown>,
+  ): Promise<{ ok: true }> {
+    const paneId = asString(params.pane_id);
+    const targetTabId = asString(params.target_tab_id);
+    const targetWorkspaceId = asString(params.target_workspace_id);
+    if (!paneId) throw new Error("pane_id required");
+    const proj = await this.snapshot();
+    const pane = proj.panes.find((p) => p.pane_id === paneId);
+    if (!pane) throw new Error(`pane_not_found: pane not found: ${paneId}`);
+    const localTid = localAddress(pane.terminal_id, this.machine);
+
+    await this.mutateDoc((doc) => {
+      // Remove from current tab
+      for (let sIdx = 0; sIdx < doc.spaces.length; sIdx++) {
+        const space = doc.spaces[sIdx]!;
+        for (let tIdx = 0; tIdx < space.tabs.length; tIdx++) {
+          const tab = space.tabs[tIdx]!;
+          const res = removeNodeFromTree(tab.root, paneId);
+          if (!res.removed) continue;
+          if (res.root) tab.root = res.root;
+          else space.tabs.splice(tIdx, 1);
+          break;
+        }
+      }
+      // Insert into destination workspace / tab
+      const destSpace =
+        doc.spaces.find((s) => s.id === targetWorkspaceId) ??
+        doc.spaces.find((s) => s.tabs.some((t) => t.id === targetTabId)) ??
+        doc.spaces[0];
+      if (!destSpace) throw new Error("destination workspace not found");
+      const destTab = targetTabId
+        ? destSpace.tabs.find((t) => t.id === targetTabId)
+        : undefined;
+      if (destTab) {
+        destTab.root = {
+          id: shortId("c"),
+          type: "row",
+          children: [destTab.root, createTerminalBlock(paneId, localTid)],
+        };
+      } else {
+        destSpace.tabs.push({
+          id: shortId("tab"),
+          name: pane.label || "Tab",
+          root: createTerminalBlock(paneId, localTid),
+        });
+      }
+      // Clean out any empty spaces created by the move.
+      doc.spaces = doc.spaces.filter((s) => s.tabs.length > 0);
+      return { doc, result: undefined };
+    });
+
+    this.emit("event", {
+      event: "layout.updated",
+      data: { type: "layout_updated" },
+    });
+    return { ok: true };
+  }
+
+  private async sendPaneInput(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ ok: true }> {
+    const paneId = asString(params.pane_id);
+    if (!paneId) throw new Error("pane_id required");
+    const terminalId = await this.resolveTerminalId(paneId);
+    const text = typeof params.text === "string" ? params.text : "";
+    const keys = Array.isArray(params.keys)
+      ? params.keys.filter((k): k is string => typeof k === "string")
+      : [];
+
+    if (text.length > 0) {
+      await this.client.call(
+        "terminal.send",
+        {
+          terminal: terminalId,
+          text,
+          submit: keys.length === 1 && keys[0]?.toLowerCase() === "enter",
+          force: true,
+        },
+        timeoutMs,
+      );
+      if (keys.length === 1 && keys[0]?.toLowerCase() === "enter") {
+        return { ok: true };
+      }
+    }
+    if (keys.length > 0) {
+      await this.client.call(
+        "terminal.keys",
+        { terminal: terminalId, keys: keys.map(normalizeHcKey) },
+        timeoutMs,
+      );
+    }
+    return { ok: true };
+  }
+
+  private async killAndRemoveTerminal(
+    terminalId: string,
+    timeoutMs: number,
+  ): Promise<void> {
+    await this.client
+      .call("terminal.kill", { terminal: terminalId }, timeoutMs)
+      .catch(() => undefined);
+    await this.client
+      .call("terminal.rm", { terminal: terminalId }, timeoutMs)
+      .catch(() => undefined);
+    this.terminals.delete(terminalId);
+  }
+
+  /** Run a git command via `hc`'s `machine.exec` (works locally & remotely). */
+  private async execGit(
+    cwd: string,
+    args: string[],
+    timeoutMs = 15_000,
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
+    const res = (await this.client.call(
+      "machine.exec",
+      {
+        ...this.onParam,
+        argv: ["git", ...args],
+        cwd,
+      },
+      timeoutMs,
+    )) as HcExecResult;
+    return {
+      code: res.code ?? (res.timed_out ? 124 : 1),
+      stdout: decodeBase64(res.stdout ?? ""),
+      stderr: decodeBase64(res.stderr ?? ""),
+    };
+  }
+
+  private async resolveWorkspaceCwd(
+    params: Record<string, unknown>,
+  ): Promise<string> {
+    const direct = asString(params.cwd) ?? asString(params.repo_root);
+    if (direct) return direct;
+    const workspaceId = asString(params.workspace_id);
+    const proj = await this.snapshot();
+    const ws = workspaceId
+      ? proj.workspaces.find((w) => w.workspace_id === workspaceId)
+      : (proj.workspaces.find((w) => w.focused) ?? proj.workspaces[0]);
+    if (!ws?.cwd) {
+      throw new Error(`workspace cwd unavailable: ${workspaceId ?? ""}`);
+    }
+    return ws.cwd;
+  }
+
+  private async listWorktrees(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{
+    type: "worktree_list";
+    worktrees: Array<Record<string, unknown>>;
+  }> {
+    let cwd: string;
+    try {
+      cwd = await this.resolveWorkspaceCwd(params);
+    } catch {
+      return { type: "worktree_list", worktrees: [] };
+    }
+    const res = await this.execGit(
+      cwd,
+      ["worktree", "list", "--porcelain"],
+      timeoutMs,
+    );
+    if (res.code !== 0) {
+      return { type: "worktree_list", worktrees: [] };
+    }
+    const worktrees: Array<Record<string, unknown>> = [];
+    let current: Record<string, unknown> | null = null;
+    for (const rawLine of res.stdout.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) {
+        if (current) worktrees.push(current);
+        current = null;
+        continue;
+      }
+      if (line.startsWith("worktree ")) {
+        if (current) worktrees.push(current);
+        const checkoutPath = line.slice("worktree ".length).trim();
+        current = {
+          checkout_path: checkoutPath,
+          path: checkoutPath,
+          is_linked_worktree: worktrees.length > 0,
+        };
+      } else if (current && line.startsWith("branch ")) {
+        current.branch = line
+          .slice("branch ".length)
+          .replace(/^refs\/heads\//, "");
+      } else if (current && line.startsWith("HEAD ")) {
+        current.head = line.slice("HEAD ".length).trim();
+      } else if (current && line === "detached") {
+        current.detached = true;
+      }
+    }
+    if (current) worktrees.push(current);
+    return { type: "worktree_list", worktrees };
+  }
+
+  private async createWorktree(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown>> {
+    const cwd = await this.resolveWorkspaceCwd(params);
+    const topRes = await this.execGit(
+      cwd,
+      ["rev-parse", "--show-toplevel"],
+      timeoutMs,
+    );
+    if (topRes.code !== 0) {
+      throw new Error(topRes.stderr.trim() || "not a git repository");
+    }
+    const repoRoot = topRes.stdout.trim();
+    const branch = asString(params.branch) ?? asString(params.name);
+    if (!branch) throw new Error("branch required");
+    const safeName = branch.replace(/[^A-Za-z0-9._-]+/g, "-");
+    const targetPath =
+      asString(params.path) ??
+      resolve(dirname(repoRoot), `${basename(repoRoot)}-${safeName}`);
+    const baseRef = asString(params.base_ref) ?? asString(params.start_point);
+    const gitArgs = ["worktree", "add", "-b", branch, targetPath];
+    if (baseRef) gitArgs.push(baseRef);
+    const addRes = await this.execGit(repoRoot, gitArgs, timeoutMs);
+    if (addRes.code !== 0) {
+      throw new Error(addRes.stderr.trim() || "git worktree add failed");
+    }
+    const created = await this.createWorkspace(
+      { cwd: targetPath, label: asString(params.label) ?? branch },
+      timeoutMs,
+    );
+    this.emit("event", {
+      event: "worktree.created",
+      data: {
+        type: "worktree_created",
+        workspace_id: created.workspace.workspace_id,
+        checkout_path: targetPath,
+        branch,
+      },
+    });
+    return {
+      ok: true,
+      checkout_path: targetPath,
+      branch,
+      ...created,
+    };
+  }
+
+  private async openWorktree(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<Record<string, unknown>> {
+    const path = asString(params.path) ?? asString(params.checkout_path);
+    if (!path) throw new Error("path required");
+    const created = await this.createWorkspace(
+      { cwd: path, label: asString(params.label) ?? basename(path) },
+      timeoutMs,
+    );
+    this.emit("event", {
+      event: "worktree.opened",
+      data: {
+        type: "worktree_opened",
+        workspace_id: created.workspace.workspace_id,
+        checkout_path: path,
+      },
+    });
+    return { ok: true, checkout_path: path, ...created };
+  }
+
+  private async removeWorktree(
+    params: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<{ ok: true }> {
+    const workspaceId = asString(params.workspace_id);
+    const checkoutPath =
+      asString(params.path) ??
+      asString(params.checkout_path) ??
+      (workspaceId
+        ? await this.resolveWorkspaceCwd({ workspace_id: workspaceId })
+        : undefined);
+    if (!checkoutPath) throw new Error("path or workspace_id required");
+
+    const commonRes = await this.execGit(
+      checkoutPath,
+      ["rev-parse", "--git-common-dir"],
+      timeoutMs,
+    );
+    const repoDir =
+      commonRes.code === 0
+        ? resolve(checkoutPath, commonRes.stdout.trim(), "..")
+        : dirname(checkoutPath);
+
+    if (workspaceId) {
+      await this.closeWorkspace({ workspace_id: workspaceId }, timeoutMs).catch(
+        () => undefined,
+      );
+    }
+
+    const args = ["worktree", "remove"];
+    if (params.force === true) args.push("--force");
+    args.push(checkoutPath);
+    const removeRes = await this.execGit(repoDir, args, timeoutMs);
+    if (removeRes.code !== 0) {
+      throw new Error(removeRes.stderr.trim() || "git worktree remove failed");
+    }
+    this.emit("event", {
+      event: "worktree.removed",
+      data: {
+        type: "worktree_removed",
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
+        checkout_path: checkoutPath,
+      },
+    });
+    return { ok: true };
+  }
+}
+
+/**
+ * Translate Thyra/browser key names into `herdr-core`'s `terminal.keys` syntax
+ * (`enter`, `esc`, `tab`, `up`, `ctrl+c`, `alt+x`, `shift+tab`, `f5`, ...).
+ */
+export function normalizeHcKey(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  const aliases: Record<string, string> = {
+    return: "enter",
+    escape: "esc",
+    arrowup: "up",
+    arrowdown: "down",
+    arrowleft: "left",
+    arrowright: "right",
+    pageup: "page_up",
+    pagedown: "page_down",
+    " ": "space",
+    backtab: "shift+tab",
+  };
+  return aliases[lower] ?? lower;
+}

@@ -102,12 +102,11 @@ public enum ThyraRPC {
         public let `type`: ConnectionSummaryType?
         public let `read_only`: Bool?
         public let `auto_connect`: Bool?
-        public let `control_socket_path`: String?
-        public let `client_socket_path`: String?
+        public let `socket_path`: String?
+        public let `session`: String?
+        public let `machine`: String?
         public let `ssh_destination`: String?
-        public let `remote_control_socket_path`: String?
-        public let `remote_client_socket_path`: String?
-        public init(`id`: String, `label`: String, `source`: String, `is_default`: Bool, `state`: ConnectionLifecycleState, `generation`: Int, `error`: ConnectionSummaryError? = nil, `type`: ConnectionSummaryType? = nil, `read_only`: Bool? = nil, `auto_connect`: Bool? = nil, `control_socket_path`: String? = nil, `client_socket_path`: String? = nil, `ssh_destination`: String? = nil, `remote_control_socket_path`: String? = nil, `remote_client_socket_path`: String? = nil) {
+        public init(`id`: String, `label`: String, `source`: String, `is_default`: Bool, `state`: ConnectionLifecycleState, `generation`: Int, `error`: ConnectionSummaryError? = nil, `type`: ConnectionSummaryType? = nil, `read_only`: Bool? = nil, `auto_connect`: Bool? = nil, `socket_path`: String? = nil, `session`: String? = nil, `machine`: String? = nil, `ssh_destination`: String? = nil) {
             self.`id` = `id`
             self.`label` = `label`
             self.`source` = `source`
@@ -118,11 +117,10 @@ public enum ThyraRPC {
             self.`type` = `type`
             self.`read_only` = `read_only`
             self.`auto_connect` = `auto_connect`
-            self.`control_socket_path` = `control_socket_path`
-            self.`client_socket_path` = `client_socket_path`
+            self.`socket_path` = `socket_path`
+            self.`session` = `session`
+            self.`machine` = `machine`
             self.`ssh_destination` = `ssh_destination`
-            self.`remote_control_socket_path` = `remote_control_socket_path`
-            self.`remote_client_socket_path` = `remote_client_socket_path`
         }
     }
 

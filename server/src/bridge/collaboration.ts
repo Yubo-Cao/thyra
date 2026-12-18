@@ -54,9 +54,12 @@ export function filterCollaborationEvent(
 }
 
 export function createCollaborationService(args: {
-  herdrCall: (method: string, params?: Record<string, unknown>) => Promise<any>;
+  herdrCall?: (
+    method: string,
+    params?: Record<string, unknown>,
+  ) => Promise<any>;
   onSnapshot?: (snapshot: CollaborationSnapshot) => void;
-  /** Applied to snapshots returned by the Herdr collaboration API. */
+  /** Applied to snapshots returned by an external collaboration API. */
   filterSnapshot?: <T>(snapshot: T) => T;
   /** Bridge-side focus and activity of browser participants. */
   presence?: PresenceFocusTracker;
@@ -66,7 +69,7 @@ export function createCollaborationService(args: {
 }) {
   const participants = new Map<string, Participant>();
   const claims = new Map<string, Claim>();
-  let useFallback = false;
+  let useFallback = !args.herdrCall;
 
   const prune = () => {
     const now = args.now?.() ?? Date.now();
@@ -258,7 +261,7 @@ export function createCollaborationService(args: {
   }
 
   async function forward(method: string, params: Record<string, unknown>) {
-    if (useFallback) return fallbackCall(method, params);
+    if (useFallback || !args.herdrCall) return fallbackCall(method, params);
     try {
       const result = await args.herdrCall(method, params);
       return args.filterSnapshot

@@ -206,11 +206,10 @@ export function mergeConnectionCatalog(
         return {
           ...prior,
           ...connection,
-          control_socket_path: connection.control_socket_path,
-          client_socket_path: connection.client_socket_path,
+          socket_path: connection.socket_path,
+          session: connection.session,
+          machine: connection.machine,
           ssh_destination: connection.ssh_destination,
-          remote_control_socket_path: connection.remote_control_socket_path,
-          remote_client_socket_path: connection.remote_client_socket_path,
         };
       }
       return {
@@ -219,17 +218,10 @@ export function mergeConnectionCatalog(
         type: connection.type ?? prior.type,
         read_only: connection.read_only ?? prior.read_only,
         auto_connect: connection.auto_connect ?? prior.auto_connect,
-        control_socket_path:
-          connection.control_socket_path ?? prior.control_socket_path,
-        client_socket_path:
-          connection.client_socket_path ?? prior.client_socket_path,
+        socket_path: connection.socket_path ?? prior.socket_path,
+        session: connection.session ?? prior.session,
+        machine: connection.machine ?? prior.machine,
         ssh_destination: connection.ssh_destination ?? prior.ssh_destination,
-        remote_control_socket_path:
-          connection.remote_control_socket_path ??
-          prior.remote_control_socket_path,
-        remote_client_socket_path:
-          connection.remote_client_socket_path ??
-          prior.remote_client_socket_path,
       };
     });
 }

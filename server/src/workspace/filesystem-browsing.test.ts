@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
-import type { HerdrClient } from "../bridge/herdr-client";
+import type { HerdrCoreAdapter as HerdrClient } from "../herdr-core/rpc-adapter";
 import { runProcessWithCode, shQuote } from "../utils/process-utils";
 import { createFileHandlers } from "./files";
 import {

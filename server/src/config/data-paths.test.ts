@@ -101,15 +101,16 @@ test("settings caller saves privately; clearing profiles stays cleared on next l
     JSON.stringify({ version: 1, custom: { saved: "kept" } }),
   );
   const registry = JSON.stringify({
-    version: 1,
+    version: 3,
     default_connection_id: "one",
     profiles: [
       {
         id: "one",
         label: "Local",
         type: "local",
-        control_socket_path: "/tmp/control.sock",
-        client_socket_path: "/tmp/client.sock",
+        socket_path: "/tmp/hc.sock",
+        session: "",
+        machine: "",
         auto_connect: false,
       },
     ],

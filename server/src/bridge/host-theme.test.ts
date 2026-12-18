@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseHostTheme } from "./terminal-bridge";
+import { parseHostTheme } from "../herdr-core/terminal-bridge";
 
 test("host themes need an appearance and hex default colors", () => {
   expect(

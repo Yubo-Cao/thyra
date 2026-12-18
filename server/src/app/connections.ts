@@ -1,11 +1,8 @@
-import { rmSync } from "node:fs";
 import { thyraHostCommand } from "../agent-session/host-command";
 import { filterEvent } from "../authz/filters";
+import type { ClientRegistry } from "../bridge/client-registry";
 import { createCompactEvents } from "../bridge/compact-events";
 import type { SocketData } from "../bridge/socket-data";
-import type { ClientRegistry } from "../bridge/client-registry";
-import { HerdrClient } from "../bridge/herdr-client";
-import type { SshTunnelConfig } from "../bridge/ssh-tunnel";
 import { summarizeHerdrEvent } from "../connections/log-detail";
 import {
   ConnectionManager,
@@ -17,22 +14,23 @@ import {
   connectionIdentityForProfile,
   loadConnectionProfileBootstrap,
   type SyntheticLocalProfile,
-  testConnectionSockets,
 } from "../connections/profile-service";
 import {
   type ConnectionProfile,
   ConnectionProfileStore,
+  targetForProfile,
 } from "../connections/profiles";
 import {
   createLegacyRoutingLogger,
   serializeHerdrEventEnvelope,
 } from "../connections/protocol";
 import {
+  type ConnectionRuntimeConfig,
   createLegacyConnectionRuntime,
   type LegacyConnectionRuntime,
 } from "../connections/runtime";
-import { createSshProfileRuntimeConfig } from "../connections/ssh-profile-runtime";
 import { LEGACY_DEFAULT_CONNECTION_ID } from "../connections/types";
+import { probeHerdrCore } from "../herdr-core/client";
 import {
   createHerdrSetupHandlers,
   herdrSetupGuardForProfile,
@@ -57,8 +55,9 @@ export function revokeClosedWorkspace(
   if (
     envelope?.event !== "workspace.closed" &&
     envelope?.event !== "workspace_closed"
-  )
+  ) {
     return;
+  }
   const id = envelope.data?.workspace_id;
   if (typeof id !== "string" || !id) return;
   const removed = accounts.removeWorkspaceGrants(connectionId, id);
@@ -70,8 +69,8 @@ export type ConnectionWiring = ReturnType<typeof createConnectionWiring>;
 
 /**
  * The connection registry: the profiles loaded from disk, the manager that
- * runs them and the runtime each profile starts, wired to the browser
- * sockets its events go to.
+ * runs them and the `herdr-core` runtime each profile starts, wired to the
+ * browser sockets its events go to.
  */
 export function createConnectionWiring(deps: {
   bootstrap: ServerBootstrap;
@@ -79,7 +78,7 @@ export function createConnectionWiring(deps: {
   accounts: AccountServices;
   sessions: LiveSessions;
 }) {
-  const { config, logger, downstreamConnectionConfig } = deps.bootstrap;
+  const { config, logger } = deps.bootstrap;
   const {
     clients,
     socketPrincipals,
@@ -97,25 +96,26 @@ export function createConnectionWiring(deps: {
   });
 
   const connectionProfileStore = new ConnectionProfileStore();
-  const syntheticLegacyProfile: SyntheticLocalProfile = {
+  const syntheticDefaultProfile: SyntheticLocalProfile = {
     id: LEGACY_DEFAULT_CONNECTION_ID,
     label: "Default",
     type: "local",
-    control_socket_path: config.socketPath,
-    client_socket_path: config.clientSocketPath,
+    socket_path: config.hasExplicitSocketPath ? config.socketPath : "",
+    session: config.session ?? "",
+    machine: config.machine ?? "",
     auto_connect: true,
   };
   const explicitLegacyOverride = Boolean(
     config.hasExplicitSocketPath ||
-      config.hasExplicitClientSocketPath ||
       config.sshHost ||
-      config.session,
+      config.session ||
+      config.machine,
   );
   let connectionBootstrap;
   try {
     connectionBootstrap = loadConnectionProfileBootstrap({
       store: connectionProfileStore,
-      legacyProfile: syntheticLegacyProfile,
+      legacyProfile: syntheticDefaultProfile,
       explicitLegacyOverride,
     });
   } catch (error) {
@@ -130,7 +130,7 @@ export function createConnectionWiring(deps: {
       persistedRegistry: null,
       registryLoadError,
       registrations: [
-        { profile: syntheticLegacyProfile, readOnly: true as const },
+        { profile: syntheticDefaultProfile, readOnly: true as const },
       ],
     };
   }
@@ -185,11 +185,18 @@ export function createConnectionWiring(deps: {
   );
 
   const { handleHerdrStatus, handleHerdrSetup } = createHerdrSetupHandlers({
-    ping: () => {
+    ping: async () => {
       const runtime = connectionManager.defaultReadyRuntime();
-      return runtime
-        ? runtime.herdr.ping()
-        : new HerdrClient(config.socketPath).ping();
+      if (runtime) return await runtime.herdr.ping();
+      const target = config.sshHost
+        ? {
+            kind: "ssh" as const,
+            sshDestination: config.sshHost,
+            ...(config.session ? { session: config.session } : {}),
+          }
+        : { kind: "socket" as const, socketPath: config.socketPath };
+      const probe = await probeHerdrCore(target);
+      return { version: probe.version, protocol: probe.protocol };
     },
     guard: () =>
       herdrSetupGuardForProfile(
@@ -200,195 +207,185 @@ export function createConnectionWiring(deps: {
       ),
   });
 
-  /** Connections whose Herdr runs on this host (no SSH), by id. */
+  /** Connections whose `herdr-core` runs on this host (no SSH / remote machine). */
   const localConnections = new Set<string>();
+
+  function runtimeConfigForProfile(
+    profile: ConnectionProfile | SyntheticLocalProfile,
+  ): ConnectionRuntimeConfig {
+    if (profile.id === LEGACY_DEFAULT_CONNECTION_ID && config.sshHost) {
+      return {
+        target: {
+          kind: "ssh",
+          sshDestination: config.sshHost,
+          ...(config.session ? { session: config.session } : {}),
+        },
+        sshHost: config.sshHost,
+        machine: config.machine,
+      };
+    }
+    return {
+      target: targetForProfile(profile),
+      sshHost: profile.type === "ssh" ? profile.ssh_destination : undefined,
+      machine: profile.machine || undefined,
+    };
+  }
 
   function runtimeFactoryForProfile(
     profile: ConnectionProfile | SyntheticLocalProfile,
   ) {
     const identity = connectionIdentityForProfile(profile);
     return (context: ConnectionRuntimeContext) => {
-      const profileConfig: SshTunnelConfig =
-        profile.id === LEGACY_DEFAULT_CONNECTION_ID
-          ? downstreamConnectionConfig
-          : profile.type === "ssh"
-            ? createSshProfileRuntimeConfig(profile)
-            : {
-                socketPath: profile.control_socket_path,
-                clientSocketPath: profile.client_socket_path,
-                sshHost: undefined,
-                session: undefined,
-                hasExplicitSocketPath: true,
-                hasExplicitClientSocketPath: true,
-                ownedRuntimeDirectory: undefined,
-              };
-      if (profileConfig.sshHost) localConnections.delete(identity.id);
-      else localConnections.add(identity.id);
+      const runtimeConfig = runtimeConfigForProfile(profile);
+      if (runtimeConfig.sshHost || runtimeConfig.machine) {
+        localConnections.delete(identity.id);
+      } else {
+        localConnections.add(identity.id);
+      }
       const compact = new WeakMap<
         object,
         ReturnType<typeof createCompactEvents>
       >();
-      let runtime: LegacyConnectionRuntime;
-      try {
-        runtime = createLegacyConnectionRuntime({
-          identity,
-          connectionGeneration: context.generation,
-          config: profileConfig,
-          logger: logger.child("connection"),
-          safeSend,
-          clientLabel,
-          markRpcError,
-          presentSnapshot: clientIdentity.annotateSnapshot,
-          // Agent sessions are served for the default connection's panes
-          // when its Herdr runs on this host (see app/agent-sessions.ts).
-          agentHostCommand: () =>
-            !profileConfig.sshHost &&
-            connectionManager.defaultId() === identity.id
-              ? thyraHostCommand()
-              : null,
-          socketIdentity: (ws) => {
-            const participantId = participantIds.get(ws);
-            return participantId
-              ? {
-                  participantId,
-                  deviceKey: clientIdentity.deviceKeyOf(ws) ?? clientLabel(ws),
-                }
-              : null;
-          },
-          onTaskInvalidated: (paneId) =>
-            deps.accounts.notifications.invalidate(identity.id, paneId),
-          onTaskEvent: (event) => {
-            const connections = connectionProfiles.list();
-            void deps.accounts.notifications
-              .task(
-                {
-                  ...event,
-                  connectionId: identity.id,
-                  connectionLabel:
-                    connections.length > 1
-                      ? (connections.find(
-                          (connection) => connection.id === identity.id,
-                        )?.label ?? identity.label)
-                      : undefined,
-                  runtimeGeneration: context.generation,
-                },
-                runtime.herdr,
-                context.isCurrent,
-              )
-              .catch(() => logger.warn("Unable to dispatch task notification"));
-          },
-          onEvent: (event, eventIdentity) => {
-            if (!context.isCurrent()) return;
-            if (logger.enabled("debug"))
-              logger.debug("Herdr event", {
-                connection: eventIdentity.id,
-                detail: summarizeHerdrEvent(event),
-              });
-            revokeClosedWorkspace(
-              event,
-              eventIdentity.id,
-              accountStore,
-              shareLinks,
-              () => {
-                accessControl.invalidate();
-                checkLiveSessions();
-              },
-            );
-            try {
-              const line = serializeHerdrEventEnvelope(
-                eventIdentity.id,
-                event,
-                context.generation,
-              );
-              // Each viewer sees only its workspaces' events.
-              const views = new Map<string, string | null>();
-              for (const ws of clients) {
-                const deliver = (cache: Map<string, string | null>) => {
-                  if (!context.isCurrent() || !clients.has(ws)) return;
-                  const roles = viewerRoles(ws, eventIdentity.id);
-                  if (!roles) {
-                    safeSend(ws, line, "event");
-                    return;
-                  }
-                  const key = socketPrincipals.get(ws)?.key ?? "";
-                  let view = cache.get(key);
-                  if (view === undefined) {
-                    const filtered = filterEvent(
-                      event,
-                      roles,
-                      peekScope(ws, eventIdentity.id),
-                    );
-                    view = !filtered
-                      ? null
-                      : serializeHerdrEventEnvelope(
-                          eventIdentity.id,
-                          "resync" in filtered
-                            ? { event: "session.resync_required", data: {} }
-                            : filtered.event,
-                          context.generation,
-                        );
-                    cache.set(key, view);
-                  }
-                  if (view) safeSend(ws, view, "event");
-                };
-                if ((ws.data as SocketData).compactEvents) {
-                  let push = compact.get(ws);
-                  if (!push) {
-                    push = createCompactEvents();
-                    compact.set(ws, push);
-                  }
-                  // Membership may change during the delay. Filter again at
-                  // delivery time without reusing another socket's view.
-                  push(event, () => {
-                    try {
-                      deliver(new Map());
-                    } catch (error) {
-                      logger.warn("dropped invalid Herdr event", {
-                        connection: eventIdentity.id,
-                        error: sanitizeConnectionError(error),
-                      });
-                    }
-                  });
-                } else deliver(views);
+      const runtime = createLegacyConnectionRuntime({
+        identity,
+        connectionGeneration: context.generation,
+        config: runtimeConfig,
+        logger: logger.child("connection"),
+        safeSend,
+        clientLabel,
+        markRpcError,
+        presentSnapshot: clientIdentity.annotateSnapshot,
+        agentHostCommand: () =>
+          !runtimeConfig.sshHost &&
+          !runtimeConfig.machine &&
+          connectionManager.defaultId() === identity.id
+            ? thyraHostCommand()
+            : null,
+        socketIdentity: (ws) => {
+          const participantId = participantIds.get(ws);
+          return participantId
+            ? {
+                participantId,
+                deviceKey: clientIdentity.deviceKeyOf(ws) ?? clientLabel(ws),
               }
-            } catch (error) {
-              logger.warn("dropped invalid Herdr event", {
-                connection: eventIdentity.id,
-                error: sanitizeConnectionError(error),
-              });
-            }
-          },
-          onTransportExit: profileConfig.sshHost
-            ? (error) => {
-                if (!context.isCurrent()) return;
-                const reconnecting = connectionProfiles.willRetry(
-                  profile.id,
-                  error,
-                );
-                context.reportError(error, { reconnecting });
-                connectionProfiles.runtimeFailed(profile.id, error);
-              }
-            : undefined,
-        });
-      } catch (error) {
-        if (profileConfig.ownedRuntimeDirectory) {
-          rmSync(profileConfig.ownedRuntimeDirectory, {
-            recursive: true,
-            force: true,
-          });
-        }
-        throw error;
-      }
-      return {
-        ...runtime,
-        async startTransport() {
-          await runtime.startTransport();
-          await testConnectionSockets(
-            profileConfig.socketPath,
-            profileConfig.clientSocketPath,
-          );
+            : null;
         },
-      };
+        onTaskInvalidated: (paneId) =>
+          deps.accounts.notifications.invalidate(identity.id, paneId),
+        onTaskEvent: (event) => {
+          const connections = connectionProfiles.list();
+          void deps.accounts.notifications
+            .task(
+              {
+                ...event,
+                connectionId: identity.id,
+                connectionLabel:
+                  connections.length > 1
+                    ? (connections.find(
+                        (connection) => connection.id === identity.id,
+                      )?.label ?? identity.label)
+                    : undefined,
+                runtimeGeneration: context.generation,
+              },
+              runtime.herdr,
+              context.isCurrent,
+            )
+            .catch(() => logger.warn("Unable to dispatch task notification"));
+        },
+        onEvent: (event, eventIdentity) => {
+          if (!context.isCurrent()) return;
+          if (logger.enabled("debug")) {
+            logger.debug("herdr-core event", {
+              connection: eventIdentity.id,
+              detail: summarizeHerdrEvent(event),
+            });
+          }
+          revokeClosedWorkspace(
+            event,
+            eventIdentity.id,
+            accountStore,
+            shareLinks,
+            () => {
+              accessControl.invalidate();
+              checkLiveSessions();
+            },
+          );
+          try {
+            const line = serializeHerdrEventEnvelope(
+              eventIdentity.id,
+              event,
+              context.generation,
+            );
+            const views = new Map<string, string | null>();
+            for (const ws of clients) {
+              const deliver = (cache: Map<string, string | null>) => {
+                if (!context.isCurrent() || !clients.has(ws)) return;
+                const roles = viewerRoles(ws, eventIdentity.id);
+                if (!roles) {
+                  safeSend(ws, line, "event");
+                  return;
+                }
+                const key = socketPrincipals.get(ws)?.key ?? "";
+                let view = cache.get(key);
+                if (view === undefined) {
+                  const filtered = filterEvent(
+                    event,
+                    roles,
+                    peekScope(ws, eventIdentity.id),
+                  );
+                  view = !filtered
+                    ? null
+                    : serializeHerdrEventEnvelope(
+                        eventIdentity.id,
+                        "resync" in filtered
+                          ? { event: "session.resync_required", data: {} }
+                          : filtered.event,
+                        context.generation,
+                      );
+                  cache.set(key, view);
+                }
+                if (view) safeSend(ws, view, "event");
+              };
+              if ((ws.data as SocketData).compactEvents) {
+                let push = compact.get(ws);
+                if (!push) {
+                  push = createCompactEvents();
+                  compact.set(ws, push);
+                }
+                push(event, () => {
+                  try {
+                    deliver(new Map());
+                  } catch (error) {
+                    logger.warn("dropped invalid herdr-core event", {
+                      connection: eventIdentity.id,
+                      error: sanitizeConnectionError(error),
+                    });
+                  }
+                });
+              } else {
+                deliver(views);
+              }
+            }
+          } catch (error) {
+            logger.warn("dropped invalid herdr-core event", {
+              connection: eventIdentity.id,
+              error: sanitizeConnectionError(error),
+            });
+          }
+        },
+        onTransportExit: runtimeConfig.sshHost
+          ? (error) => {
+              if (!context.isCurrent()) return;
+              const reconnecting = connectionProfiles.willRetry(
+                profile.id,
+                error,
+              );
+              context.reportError(error, { reconnecting });
+              connectionProfiles.runtimeFailed(profile.id, error);
+            }
+          : undefined,
+      });
+      return runtime;
     };
   }
 

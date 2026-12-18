@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { posix } from "node:path";
 import type { RawFileRoute } from "../connections/http-routing";
 import { rawWorkspaceResponse } from "./raw-file";
-import type { HerdrClient } from "../bridge/herdr-client";
+import type { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
 import { sshCommandArgv } from "../bridge/ssh-command";
 import { checkoutPath as getCheckoutPath } from "./utils";
 import {
@@ -117,7 +117,7 @@ export function createFileHandlers({
   shQuote,
   thumbnails = sharedThumbnailService(),
 }: {
-  herdr: HerdrClient;
+  herdr: Pick<HerdrCoreAdapter, "call">;
   sshHost: () => string | undefined;
   runProcessWithCodeTimeout: RunProcessWithCodeTimeout;
   shQuote: (value: string) => string;

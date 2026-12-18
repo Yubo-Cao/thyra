@@ -15,27 +15,35 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { defaultDataFile } from "../config/data-paths";
 import { dirname, isAbsolute, join, win32 } from "node:path";
 import { validateSshDestination } from "../bridge/ssh-command";
-import { nativeSocketPath } from "../config/server-config";
+import { defaultDataFile } from "../config/data-paths";
 import { thyraEnv } from "../config/environment";
+import { nativeSocketPath } from "../config/server-config";
+import type { HerdrCoreTarget } from "../herdr-core/types";
+import { defaultHcSocketPath, validateHcSessionName } from "../herdr-core/wire";
 import { validateConnectionId } from "./protocol";
 import { LEGACY_DEFAULT_CONNECTION_ID } from "./types";
 
-export const CONNECTION_PROFILE_FILE_VERSION = 2;
+export const CONNECTION_PROFILE_FILE_VERSION = 3;
 export const MAX_CONNECTION_PROFILES = 64;
 const MAX_PROFILE_FILE_BYTES = 1024 * 1024;
 const MAX_LABEL_LENGTH = 80;
 const MAX_SOCKET_PATH_LENGTH = 4096;
+const MAX_MACHINE_LENGTH = 64;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
+const MACHINE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export type LocalConnectionProfile = {
   id: string;
   label: string;
   type: "local";
-  control_socket_path: string;
-  client_socket_path: string;
+  /** Absolute `herdr-core` socket/pipe path, or `""` to resolve default for `session`. */
+  socket_path: string;
+  /** Named `herdr-core` session, or `""` for `"default"`. */
+  session: string;
+  /** Optional remote machine name registered inside the target `herdr-core`. */
+  machine: string;
   auto_connect: boolean;
 };
 
@@ -43,16 +51,19 @@ export type SshConnectionProfile = {
   id: string;
   label: string;
   type: "ssh";
+  /** SSH destination (`user@host` or SSH config alias), connects via `ssh <dest> hc connect`. */
   ssh_destination: string;
-  remote_control_socket_path: string;
-  remote_client_socket_path: string;
+  /** Named `herdr-core` session on the remote host, or `""` for `"default"`. */
+  session: string;
+  /** Optional remote machine name registered inside the target `herdr-core`. */
+  machine: string;
   auto_connect: boolean;
 };
 
 export type ConnectionProfile = LocalConnectionProfile | SshConnectionProfile;
 
 export type PersistedConnectionRegistry = {
-  version: 1 | typeof CONNECTION_PROFILE_FILE_VERSION;
+  version: typeof CONNECTION_PROFILE_FILE_VERSION;
   default_connection_id: string;
   profiles: ConnectionProfile[];
 };
@@ -74,19 +85,22 @@ function assertPlainObject(
   }
 }
 
-function assertExactKeys(
+function assertAllowedKeys(
   value: Record<string, unknown>,
-  keys: readonly string[],
+  required: readonly string[],
+  optional: readonly string[],
   description: string,
 ): void {
-  const expected = new Set(keys);
+  const allowed = new Set([...required, ...optional]);
   for (const key of Object.keys(value)) {
-    if (!expected.has(key))
+    if (!allowed.has(key)) {
       throw new Error(`${description} has unknown field: ${key}`);
+    }
   }
-  for (const key of keys) {
-    if (!Object.hasOwn(value, key))
+  for (const key of required) {
+    if (!Object.hasOwn(value, key)) {
       throw new Error(`${description} is missing field: ${key}`);
+    }
   }
 }
 
@@ -103,22 +117,22 @@ function validateLabel(value: unknown): string {
   return value;
 }
 
-function validateSocketPath(
+function validateOptionalSocketPath(
   value: unknown,
   field: string,
   platform: string,
 ): string {
+  if (value === undefined || value === "") return "";
   const isWindowsPath =
     typeof value === "string" &&
     (/^[A-Za-z]:[\\/]/.test(value) || /^\\\\[.?]\\pipe\\/i.test(value));
   if (
     typeof value !== "string" ||
-    value.length === 0 ||
     value.length > MAX_SOCKET_PATH_LENGTH ||
     CONTROL_CHARACTERS.test(value) ||
     (platform === "win32" ? !isWindowsPath : !isAbsolute(value))
   ) {
-    throw new Error(`${field} must be an absolute socket path`);
+    throw new Error(`${field} must be an absolute socket path or empty`);
   }
   const segments = value.split(/[\\/]/);
   if (segments.includes("..")) {
@@ -127,9 +141,29 @@ function validateSocketPath(
   const normalized = platform === "win32" ? win32.normalize(value) : value;
   const nativePath = nativeSocketPath(normalized, platform);
   if (nativePath.length > MAX_SOCKET_PATH_LENGTH) {
-    throw new Error(`${field} must be an absolute socket path`);
+    throw new Error(`${field} must be an absolute socket path or empty`);
   }
   return nativePath;
+}
+
+function validateOptionalSession(value: unknown): string {
+  if (value === undefined || value === "") return "";
+  if (typeof value !== "string") {
+    throw new Error("session must be a string");
+  }
+  return validateHcSessionName(value);
+}
+
+function validateOptionalMachine(value: unknown): string {
+  if (value === undefined || value === "") return "";
+  if (
+    typeof value !== "string" ||
+    value.length > MAX_MACHINE_LENGTH ||
+    !MACHINE_NAME_PATTERN.test(value)
+  ) {
+    throw new Error("machine name is invalid");
+  }
+  return value;
 }
 
 export function validateLocalConnectionProfile(
@@ -137,16 +171,10 @@ export function validateLocalConnectionProfile(
   platform: string = process.platform,
 ): LocalConnectionProfile {
   assertPlainObject(value, "connection profile");
-  assertExactKeys(
+  assertAllowedKeys(
     value,
-    [
-      "id",
-      "label",
-      "type",
-      "control_socket_path",
-      "client_socket_path",
-      "auto_connect",
-    ],
+    ["id", "label", "type", "auto_connect"],
+    ["socket_path", "session", "machine"],
     "connection profile",
   );
   const id = validateConnectionId(value.id);
@@ -154,7 +182,7 @@ export function validateLocalConnectionProfile(
     throw new Error(`${LEGACY_DEFAULT_CONNECTION_ID} is reserved`);
   }
   if (value.type !== "local") {
-    throw new Error("only local connection profiles are supported");
+    throw new Error("invalid connection profile type");
   }
   if (typeof value.auto_connect !== "boolean") {
     throw new Error("auto_connect must be a boolean");
@@ -163,97 +191,44 @@ export function validateLocalConnectionProfile(
     id,
     label: validateLabel(value.label),
     type: "local",
-    control_socket_path: validateSocketPath(
-      value.control_socket_path,
-      "control_socket_path",
+    socket_path: validateOptionalSocketPath(
+      value.socket_path,
+      "socket_path",
       platform,
     ),
-    client_socket_path: validateSocketPath(
-      value.client_socket_path,
-      "client_socket_path",
-      platform,
-    ),
+    session: validateOptionalSession(value.session),
+    machine: validateOptionalMachine(value.machine),
     auto_connect: value.auto_connect,
   };
-}
-
-function validateRemoteSocketPath(value: unknown, field: string): string {
-  // An empty path asks the bridge to infer the default Herdr socket location
-  // under the remote home directory at connect time.
-  if (value === "") return "";
-  if (
-    typeof value !== "string" ||
-    value.length < 2 ||
-    Buffer.byteLength(value, "utf8") > 100 ||
-    !value.startsWith("/") ||
-    !/^[\x21-\x7e]+$/.test(value) ||
-    /[:\\\s]/.test(value)
-  ) {
-    throw new Error(`${field} must be a short absolute POSIX socket path`);
-  }
-  const segments = value.split("/").slice(1);
-  if (
-    segments.length === 0 ||
-    segments.some(
-      (segment) =>
-        !segment ||
-        segment === "." ||
-        segment === ".." ||
-        !/^[A-Za-z0-9._~+@%=-]+$/.test(segment),
-    )
-  ) {
-    throw new Error(`${field} must be a short absolute POSIX socket path`);
-  }
-  return value;
 }
 
 export function validateSshConnectionProfile(
   value: unknown,
 ): SshConnectionProfile {
   assertPlainObject(value, "connection profile");
-  assertExactKeys(
+  assertAllowedKeys(
     value,
-    [
-      "id",
-      "label",
-      "type",
-      "ssh_destination",
-      "remote_control_socket_path",
-      "remote_client_socket_path",
-      "auto_connect",
-    ],
+    ["id", "label", "type", "ssh_destination", "auto_connect"],
+    ["session", "machine"],
     "connection profile",
   );
   const id = validateConnectionId(value.id);
   if (id === LEGACY_DEFAULT_CONNECTION_ID) {
     throw new Error(`${LEGACY_DEFAULT_CONNECTION_ID} is reserved`);
   }
-  if (value.type !== "ssh") throw new Error("invalid connection profile type");
+  if (value.type !== "ssh") {
+    throw new Error("invalid connection profile type");
+  }
   if (typeof value.auto_connect !== "boolean") {
     throw new Error("auto_connect must be a boolean");
-  }
-  const remoteControlSocketPath = validateRemoteSocketPath(
-    value.remote_control_socket_path,
-    "remote_control_socket_path",
-  );
-  const remoteClientSocketPath = validateRemoteSocketPath(
-    value.remote_client_socket_path,
-    "remote_client_socket_path",
-  );
-  if (
-    remoteControlSocketPath &&
-    remoteClientSocketPath &&
-    remoteControlSocketPath === remoteClientSocketPath
-  ) {
-    throw new Error("remote control and render socket paths must differ");
   }
   return {
     id,
     label: validateLabel(value.label),
     type: "ssh",
     ssh_destination: validateSshDestination(value.ssh_destination),
-    remote_control_socket_path: remoteControlSocketPath,
-    remote_client_socket_path: remoteClientSocketPath,
+    session: validateOptionalSession(value.session),
+    machine: validateOptionalMachine(value.machine),
     auto_connect: value.auto_connect,
   };
 }
@@ -266,7 +241,9 @@ export function validateConnectionProfile(
   if (value.type === "local") {
     return validateLocalConnectionProfile(value, platform);
   }
-  if (value.type === "ssh") return validateSshConnectionProfile(value);
+  if (value.type === "ssh") {
+    return validateSshConnectionProfile(value);
+  }
   throw new Error("invalid connection profile type");
 }
 
@@ -274,15 +251,13 @@ export function validateConnectionRegistry(
   value: unknown,
 ): PersistedConnectionRegistry {
   assertPlainObject(value, "connection registry");
-  assertExactKeys(
+  assertAllowedKeys(
     value,
     ["version", "default_connection_id", "profiles"],
+    [],
     "connection registry",
   );
-  if (
-    value.version !== 1 &&
-    value.version !== CONNECTION_PROFILE_FILE_VERSION
-  ) {
+  if (value.version !== CONNECTION_PROFILE_FILE_VERSION) {
     throw new Error("unsupported connection registry version");
   }
   if (!Array.isArray(value.profiles) || value.profiles.length === 0) {
@@ -292,14 +267,13 @@ export function validateConnectionRegistry(
     throw new Error("connection registry contains too many profiles");
   }
   const profiles = value.profiles.map((profile) =>
-    value.version === 1
-      ? validateLocalConnectionProfile(profile)
-      : validateConnectionProfile(profile),
+    validateConnectionProfile(profile),
   );
   const ids = new Set<string>();
   for (const profile of profiles) {
-    if (ids.has(profile.id))
+    if (ids.has(profile.id)) {
       throw new Error(`duplicate connection profile: ${profile.id}`);
+    }
     ids.add(profile.id);
   }
   const defaultConnectionId = validateConnectionId(value.default_connection_id);
@@ -307,10 +281,29 @@ export function validateConnectionRegistry(
     throw new Error("default connection profile does not exist");
   }
   return {
-    version: value.version,
+    version: CONNECTION_PROFILE_FILE_VERSION,
     default_connection_id: defaultConnectionId,
     profiles,
   };
+}
+
+/** Resolve the `herdr-core` wire transport target for any connection profile. */
+export function targetForProfile(
+  profile:
+    | Pick<LocalConnectionProfile, "type" | "socket_path" | "session">
+    | Pick<SshConnectionProfile, "type" | "ssh_destination" | "session">,
+): HerdrCoreTarget {
+  if (profile.type === "ssh") {
+    return {
+      kind: "ssh",
+      sshDestination: profile.ssh_destination,
+      ...(profile.session ? { session: profile.session } : {}),
+    };
+  }
+  const socketPath =
+    profile.socket_path ||
+    defaultHcSocketPath({ session: profile.session || undefined });
+  return { kind: "socket", socketPath };
 }
 
 function assertNotSymlink(path: string): void {
@@ -331,8 +324,9 @@ export class ConnectionProfileStore {
 
   constructor(private readonly options: ConnectionProfileStoreOptions = {}) {
     this.path = options.path ?? defaultConnectionProfilesPath();
-    if (!isAbsolute(this.path))
+    if (!isAbsolute(this.path)) {
       throw new Error("connection registry path must be absolute");
+    }
   }
 
   load(): PersistedConnectionRegistry | null {
@@ -463,8 +457,9 @@ export class ConnectionProfileStore {
     mkdirSync(parent, { recursive: true, mode: 0o700 });
     assertNotSymlink(parent);
     const parentStat = lstatSync(parent);
-    if (!parentStat.isDirectory())
+    if (!parentStat.isDirectory()) {
       throw new Error("connection registry parent is not a directory");
+    }
     if (process.platform !== "win32") {
       if (
         parentExisted &&
@@ -530,8 +525,8 @@ export function publicConnectionProfile(
       label: profile.label,
       type: "ssh",
       ssh_destination: profile.ssh_destination,
-      remote_control_socket_path: profile.remote_control_socket_path,
-      remote_client_socket_path: profile.remote_client_socket_path,
+      session: profile.session,
+      machine: profile.machine,
       auto_connect: profile.auto_connect,
       read_only: readOnly,
     };
@@ -540,8 +535,9 @@ export function publicConnectionProfile(
     id: profile.id,
     label: profile.label,
     type: "local",
-    control_socket_path: profile.control_socket_path,
-    client_socket_path: profile.client_socket_path,
+    socket_path: profile.socket_path,
+    session: profile.session,
+    machine: profile.machine,
     auto_connect: profile.auto_connect,
     read_only: readOnly,
   };

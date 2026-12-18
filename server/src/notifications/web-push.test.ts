@@ -441,10 +441,10 @@ test.each(["older first", "newer first"])(
     let lookupIndex = 0;
     const runtime = createLegacyConnectionRuntime({
       config: {
-        socketPath: join(dirname(f.path), "control.sock"),
-        clientSocketPath: join(dirname(f.path), "client.sock"),
-        hasExplicitSocketPath: true,
-        hasExplicitClientSocketPath: true,
+        target: {
+          kind: "socket",
+          socketPath: join(dirname(f.path), "herdr-core.sock"),
+        },
       },
       safeSend: () => {
         throw new Error("No browser clients expected");
@@ -541,10 +541,10 @@ test.each([
   const subscribed = Promise.withResolvers<void>();
   const runtime = createLegacyConnectionRuntime({
     config: {
-      socketPath: join(dirname(f.path), "control.sock"),
-      clientSocketPath: join(dirname(f.path), "client.sock"),
-      hasExplicitSocketPath: true,
-      hasExplicitClientSocketPath: true,
+      target: {
+        kind: "socket",
+        socketPath: join(dirname(f.path), "herdr-core.sock"),
+      },
     },
     safeSend: () => {
       throw new Error("No browser clients expected");
@@ -559,7 +559,10 @@ test.each([
       ),
   });
   runtime.herdr.call = async (method, params, timeout) => {
-    if (method === "pane.list") return { panes: [pane] };
+    if (method === "pane.list") {
+      queueMicrotask(() => subscribed.resolve());
+      return { panes: [pane] };
+    }
     expect(params).toEqual({ workspace_id: "w1" });
     expect(timeout).toBe(5000);
     if (method === "workspace.get") {
@@ -593,20 +596,11 @@ test.each([
             ],
     };
   };
-  runtime.herdr.subscribe = (types) => {
-    const closed = Promise.withResolvers<void>();
-    if (
-      types.some(
-        (value) =>
-          typeof value === "object" &&
-          value.type === "pane.agent_status_changed",
-      )
-    )
-      subscribed.resolve();
+  runtime.herdr.subscribe = async () => {
     return {
-      ready: Promise.resolve(),
-      closed: closed.promise,
-      close: () => closed.resolve(),
+      close: () => {
+        runtime.herdr.emit("subscription-closed");
+      },
     };
   };
   try {

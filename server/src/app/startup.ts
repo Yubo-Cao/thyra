@@ -188,9 +188,11 @@ export function startServer(deps: {
       "no accounts yet: run `thyra user add <name> --admin` on this host for a passkey enrollment link",
     );
   }
-  logger.debug("Herdr sockets configured", {
-    control_socket: config.socketPath,
-    client_socket: config.clientSocketPath,
+  logger.debug("herdr-core connection configured", {
+    socket: config.socketPath,
+    ...(config.session ? { session: config.session } : {}),
+    ...(config.sshHost ? { ssh_host: config.sshHost } : {}),
+    ...(config.machine ? { machine: config.machine } : {}),
     public_dir: config.publicDir,
   });
   logger.info("browser URL", { url: publicBrowserUrl });

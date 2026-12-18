@@ -1,5 +1,5 @@
-import { HerdrClient } from "../bridge/herdr-client";
 import { loadServerConfig } from "../config/server-config";
+import { probeHerdrCore } from "../herdr-core/client";
 import {
   detectHerdrSetup,
   type HerdrSetupGuard,
@@ -7,31 +7,16 @@ import {
   type HerdrSetupState,
   setupHerdr,
 } from "./bootstrap";
-import {
-  HERDR_SERVICE_LABEL,
-  herdrServiceStatus,
-  uninstallHerdrService,
-} from "./service";
-import { VERIFIED_HERDR_VERSION } from "./release";
 
 function herdrHelp(): string {
-  return `Install and start the local Herdr server.
+  return `Inspect or start the local herdr-core server (\`hc\`).
 
 Usage:
   thyra herdr setup
   thyra herdr status
-  thyra herdr uninstall
 
-Setup installs the Thyra-verified Herdr ${VERIFIED_HERDR_VERSION} release
-when no herdr binary is found, then installs and starts a user service running
-\`herdr server\` (systemd user service on Linux, launchd LaunchAgent on macOS,
-per-user Task Scheduler task on Windows). An existing herdr binary is used as
-is and never replaced. On macOS, a Herdr build that supports
-\`herdr server --adopt\` stays supervised across live handoffs, and setup moves
-a running server that launchd does not supervise under the LaunchAgent through
-a live handoff, keeping its panes. Status prints the detected state. Uninstall stops and
-removes only the service that setup created, which ends that server's panes;
-it keeps the Herdr binary and Herdr's own data.
+Status checks whether herdr-core is reachable or \`hc\` is installed.
+Setup starts herdr-core via \`hc server start\` when \`hc\` is installed.
 `;
 }
 
@@ -39,8 +24,6 @@ export interface HerdrCommandDeps {
   loadConfig?: typeof loadServerConfig;
   detect?: () => Promise<HerdrSetupState>;
   setup?: () => Promise<HerdrSetupResult>;
-  serviceStatus?: () => { installed: boolean; active: boolean };
-  uninstallService?: () => { removed: boolean; definition: string };
   log?: (message: string) => void;
   error?: (message: string) => void;
 }
@@ -75,20 +58,6 @@ export async function runHerdrCommand(
     log(herdrHelp());
     return 0;
   }
-  if (action === "uninstall") {
-    try {
-      const result = (dependencies.uninstallService ?? uninstallHerdrService)();
-      log(
-        result.removed
-          ? `Removed the Thyra-managed Herdr service: ${result.definition}`
-          : `No Thyra-managed Herdr service found: ${result.definition}`,
-      );
-      return 0;
-    } catch (cause) {
-      error(`thyra herdr: ${(cause as Error).message}`);
-      return 1;
-    }
-  }
   if (action !== "setup" && action !== "status") {
     error(`unknown herdr action: ${action}`);
     error("Run `thyra herdr --help` for usage.");
@@ -102,60 +71,50 @@ export async function runHerdrCommand(
     const guard: HerdrSetupGuard = {
       sshHost: config.sshHost,
       session: config.session,
+      machine: config.machine,
       hasExplicitSocketPath: config.hasExplicitSocketPath,
-      hasExplicitClientSocketPath: config.hasExplicitClientSocketPath,
     };
-    const ping = () => new HerdrClient(config.socketPath).ping();
+    const target = config.sshHost
+      ? {
+          kind: "ssh" as const,
+          sshDestination: config.sshHost,
+          ...(config.session ? { session: config.session } : {}),
+        }
+      : { kind: "socket" as const, socketPath: config.socketPath };
+    const ping = async () => {
+      const info = await probeHerdrCore(target);
+      return { version: info.version, protocol: info.protocol };
+    };
     const detect =
-      dependencies.detect ?? (() => detectHerdrSetup({ guard, ping }));
-    const serviceStatus = dependencies.serviceStatus ?? herdrServiceStatus;
+      dependencies.detect ??
+      (() => detectHerdrSetup({ guard, socketPath: config.socketPath, ping }));
 
     if (action === "status") {
       const state = await detect();
       if (state.state === "running") {
         log(
-          `Herdr is running (version ${state.version}, protocol ${state.protocol}).`,
+          `herdr-core is running (version ${state.version}, protocol ${state.protocol}).`,
         );
       } else if (state.state === "installed") {
-        log(`Herdr is installed but not running: ${state.binaryPath}`);
-        log("Run `thyra herdr setup` to start it as a user service.");
+        log(`herdr-core is installed but not running: ${state.binaryPath}`);
+        log("Run `thyra herdr setup` or `hc server start` to start it.");
       } else {
-        log("Herdr is not installed.");
-        log(
-          `Run \`thyra herdr setup\` to install the verified Herdr ${VERIFIED_HERDR_VERSION} and start it.`,
-        );
+        log("herdr-core (`hc`) is not installed.");
+        log("Install herdr-core and ensure `hc` is on PATH or ~/.local/bin.");
       }
-      const service = serviceStatus();
-      log(
-        `Managed service: ${
-          service.installed
-            ? service.active
-              ? "installed, active"
-              : "installed, inactive"
-            : "not installed"
-        }`,
-      );
       return 0;
     }
 
     const setup =
-      dependencies.setup ?? (() => setupHerdr({ guard, ping, adopt: true }));
+      dependencies.setup ??
+      (() => setupHerdr({ guard, socketPath: config.socketPath, ping }));
     const result = await setup();
     if (result.outcome === "already-running") {
       log(
-        `Herdr is already running (version ${result.version}, protocol ${result.protocol}).`,
+        `herdr-core is already running (version ${result.version}, protocol ${result.protocol}).`,
       );
-      if (result.unsupervised) {
-        log(`It is not supervised by launchd: ${result.unsupervised}.`);
-      }
     } else {
-      log(
-        result.outcome === "adopted"
-          ? `Moved the running Herdr ${result.version} under launchd (${HERDR_SERVICE_LABEL}) through a live handoff; its panes kept running.`
-          : result.outcome === "started"
-            ? `Started Herdr ${result.version} as a user service.`
-            : `Installed Herdr ${result.version} and started it as a user service.`,
-      );
+      log(`Started herdr-core ${result.version}.`);
       log(`Binary: ${result.binaryPath}`);
     }
     return 0;

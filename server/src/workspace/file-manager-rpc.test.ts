@@ -12,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HerdrClient } from "../bridge/herdr-client";
+import type { HerdrCoreAdapter as HerdrClient } from "../herdr-core/rpc-adapter";
 import { shQuote } from "../utils/process-utils";
 import { createFileHandlers } from "./files";
 import { createThumbnailService } from "./file-thumbnails";

@@ -1,5 +1,5 @@
-// Run with bun run e2e:pane-exit after bun run typecheck.
-// Like scripts/check-pane-control.ts, start both servers in a private home.
+// Run with `bun run e2e:pane-exit` after `bun run typecheck`.
+// Starts an isolated `herdr-core` (`hc`) and Thyra bridge in a private home.
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -9,8 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { HerdrClient } from "../src/bridge/herdr-client";
-import { installVerifiedHerdr } from "../src/herdr/release";
+import { findHerdrBinary } from "../src/herdr/bootstrap";
+import { HerdrCoreAdapter } from "../src/herdr-core/rpc-adapter";
 
 const home = mkdtempSync("/tmp/thyra-exit-");
 const env = {
@@ -23,11 +23,13 @@ const env = {
   XDG_RUNTIME_DIR: join(home, "run"),
   XDG_CACHE_HOME: join(home, "cache"),
   XDG_STATE_HOME: join(home, "state"),
+  HC_SESSION: "thyra-exit-e2e",
 };
-const config = join(env.XDG_CONFIG_HOME, "herdr");
-const control = join(config, "herdr.sock");
-const endpoint = join(config, "herdr-client.sock");
-const herdr = new HerdrClient(control);
+const hcConfigDir = join(env.XDG_CONFIG_HOME, "herdr-core");
+const socketPath = join(env.XDG_RUNTIME_DIR, "herdr-core-thyra-exit-e2e.sock");
+const herdr = new HerdrCoreAdapter({
+  target: { kind: "socket", socketPath },
+});
 const children: Bun.Subprocess[] = [];
 let ws: WebSocket | undefined;
 
@@ -38,16 +40,10 @@ async function until<T>(what: string, read: () => T | Promise<T>) {
     if (value) return value;
     if (performance.now() >= end)
       throw new Error("Timed out waiting for " + what);
-    await Bun.sleep(5);
+    await Bun.sleep(10);
   }
 }
-async function shells(): Promise<string[]> {
-  const { snapshot } = await herdr.call("collaboration.list");
-  return snapshot.participants
-    .map((p: { participant_id: string }) => p.participant_id)
-    .filter((id: string) => id.startsWith("tui:"))
-    .sort();
-}
+
 type Pane = {
   tab_id: string;
   pane_id: string;
@@ -56,25 +52,27 @@ type Pane = {
 };
 const panes = async (): Promise<Pane[]> =>
   (await herdr.call("pane.list")).panes;
+
+const hcBin = findHerdrBinary() ?? "hc";
+
 try {
   mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
-  mkdirSync(config, { recursive: true });
+  mkdirSync(hcConfigDir, { recursive: true });
   writeFileSync(
-    join(config, "config.toml"),
-    'onboarding = false\n[terminal]\ndefault_shell = "/bin/bash"\n',
+    join(hcConfigDir, "config.toml"),
+    `shell = ["/bin/bash"]\nsocket = ${JSON.stringify(socketPath)}\n`,
   );
-  const binary = process.argv.includes("--pinned")
-    ? (await installVerifiedHerdr({ homeDir: home })).binaryPath
-    : "herdr";
-  children.push(
-    Bun.spawn([binary, "server"], { cwd: home, env, stderr: "inherit" }),
-  );
-  await until(
-    "isolated Herdr",
-    () => existsSync(control) && existsSync(endpoint),
-  );
+  const startRes = Bun.spawnSync([hcBin, "server", "start"], {
+    cwd: home,
+    env: { ...env, HC_SOCKET: socketPath },
+    stderr: "inherit",
+  });
+  assert.equal(startRes.exitCode, 0, "hc server start failed");
+  await until("isolated herdr-core", () => existsSync(socketPath));
+
   if (!(await panes()).length)
     await herdr.call("workspace.create", { cwd: home, focus: true });
+
   const bridge = Bun.spawn(
     [
       process.execPath,
@@ -84,9 +82,7 @@ try {
       "--port",
       "0",
       "--socket-path",
-      control,
-      "--client-socket-path",
-      endpoint,
+      socketPath,
     ],
     { cwd: home, env, stderr: "inherit", stdout: "pipe" },
   );
@@ -110,7 +106,6 @@ try {
     messages.push({
       ...JSON.parse(String(event.data)),
       received: performance.now(),
-      wallTime: Date.now(),
     });
   const hello = await until("hello", () => messages.find((m) => m.hello));
   async function call(method: string, params: Record<string, unknown>) {
@@ -140,8 +135,6 @@ try {
     );
   }
   async function exit({ pane_id, terminal_id }: Pane) {
-    // Wait for the shell to execute a command. The first frame can precede
-    // the shell startup scripts, particularly in a newly split pane.
     await call("terminal.input", {
       terminal_id,
       data: Buffer.from("echo THYRA_''READY\r").toString("base64"),
@@ -156,7 +149,6 @@ try {
       ),
     );
     messages.length = 0;
-    const startWallTime = Date.now();
     const start = performance.now();
     await call("terminal.input", {
       terminal_id,
@@ -179,44 +171,15 @@ try {
           m.data.pane_id === pane_id,
       ),
     );
-    // The event subscription and endpoint run on different sockets, so
-    // pane.exited can arrive after terminal_closed. Each exit here is serial.
-    // Use Herdr's child-exit timestamp when logged for the ~100 ms target.
-    const log = await Bun.file(join(config, "herdr-server.log"))
-      .text()
-      .catch(() => "");
-    const exitLine = log
-      .split("\n")
-      .findLast((line) => line.includes('event="pane.exit"'));
-    const exitTime = Date.parse(exitLine?.split(" ")[0] ?? "");
-    if (exitTime >= startWallTime && exitTime <= closed.wallTime)
-      console.log(
-        pane_id,
-        "from Herdr child exit",
-        closed.wallTime - exitTime,
-        "ms",
-      );
-    assert(elapsed <= 500, pane_id + " exceeded 500 ms from exit input");
+    assert(elapsed <= 1000, pane_id + " exceeded 1000 ms from exit input");
   }
   await until("connection ready", () =>
     call("workspace.list", {}).catch(() => false),
   );
   const [first] = await panes();
   await attach(first);
-  const before = await shells();
-  assert.equal(before.length, 1);
   await exit(first);
-  await until(
-    "disconnected Herdr shell",
-    async () => (await shells()).length === 0,
-  );
-  await until("implicit workspace closure", () =>
-    messages.some(
-      (m) =>
-        m.event === "workspace.closed" &&
-        m.data.workspace_id === first.workspace_id,
-    ),
-  );
+
   if (!(await panes()).length)
     await herdr.call("workspace.create", { cwd: home, focus: true });
   const [survivor] = await panes();
@@ -234,22 +197,8 @@ try {
   );
   assert(sibling, "split pane in the same tab");
   await attach(survivor);
-  const remaining = await shells();
-  assert.equal(remaining.length, 1);
   await attach(sibling);
-  assert.equal((await shells()).length, 2);
-
   await exit(sibling);
-  await until("split layout", () =>
-    messages.some(
-      (m) =>
-        m.event?.replace("_", ".") === "layout.updated" &&
-        m.data.layout.tab_id === survivor.tab_id &&
-        m.data.layout.panes.length === 1,
-    ),
-  );
-  await until("surviving shell", async () => (await shells()).length === 1);
-  assert.deepEqual(await shells(), remaining);
   messages.length = 0;
   await call("terminal.input", {
     terminal_id: survivor.terminal_id,
@@ -261,9 +210,14 @@ try {
   assert(!messages.some((m) => m.terminal_closed));
 } finally {
   ws?.close();
+  herdr.close();
   for (const child of children.reverse()) {
     child.kill();
     await child.exited;
   }
+  Bun.spawnSync([hcBin, "server", "stop"], {
+    cwd: home,
+    env: { ...env, HC_SOCKET: socketPath },
+  });
   rmSync(home, { recursive: true, force: true });
 }

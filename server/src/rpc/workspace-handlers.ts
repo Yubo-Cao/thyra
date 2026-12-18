@@ -241,7 +241,7 @@ async function createWorktree(ctx: ConnectionRpcContext) {
     // for that repository initiated creation. Keep that GUI relationship.
     await worktreeParents
       .rememberWorktreeParent(result, workspaceId, requestIsCurrent)
-      .catch((error) => {
+      .catch((error: unknown) => {
         if (!requestIsCurrent()) return;
         logger.warn("unable to persist worktree parent", {
           connection: connectionId,
@@ -267,7 +267,7 @@ async function openWorktree(ctx: ConnectionRpcContext) {
     const result = await herdr.call(method, params ?? {});
     await worktreeParents
       .rememberWorktreeParent(result, workspaceId, requestIsCurrent)
-      .catch((error) => {
+      .catch((error: unknown) => {
         if (!requestIsCurrent()) return;
         logger.warn("unable to persist opened worktree parent", {
           connection: connectionId,
@@ -315,7 +315,7 @@ async function removeWorktree(ctx: ConnectionRpcContext) {
         if (checkoutPath) {
           await worktreeParents
             .forgetWorktree(checkoutPath, requestIsCurrent)
-            .catch((error) => {
+            .catch((error: unknown) => {
               if (!requestIsCurrent()) return;
               logger.warn("unable to remove worktree parent", {
                 connection: connectionId,

@@ -11,7 +11,7 @@ import type {
 } from "../../../shared/protocol/generated";
 import type { BoardMessage } from "../../../shared/messageBoard";
 import type { ClientRegistry } from "../bridge/client-registry";
-import type { HerdrClient } from "../bridge/herdr-client";
+import type { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
 import { validateRelaySubscription } from "./web-push";
 import { parseScreen, screen, waiting } from "./prompt";
 import type { createWebPushService, PushTask } from "./web-push";
@@ -308,7 +308,7 @@ export function createNotifications(deps: {
   }
   async function task(
     task: PushTask,
-    herdr: Pick<HerdrClient, "call">,
+    herdr: Pick<HerdrCoreAdapter, "call">,
     current: () => boolean,
   ) {
     const key = paneKey(task.connectionId, task.paneId);
@@ -420,7 +420,7 @@ export function createNotifications(deps: {
   }
   async function respond(
     connection: string,
-    herdr: Pick<HerdrClient, "call">,
+    herdr: Pick<HerdrCoreAdapter, "call">,
     p: Params,
     valid: () => boolean,
   ) {

@@ -1,7 +1,7 @@
 # Thyra shell integration. Original implementation, MIT license.
 status is-interactive; or return
-set -q HERDR_PANE_ID; or return
-test -n "$HERDR_PANE_ID"; or return
+set -q HC_TERMINAL_ID; or return
+test -n "$HC_TERMINAL_ID"; or return
 set -q __thyra_loaded; and return
 set -g __thyra_loaded 1
 # Seed from the clock so seq keeps rising across `exec fish` (same pid).
@@ -13,7 +13,7 @@ set -l state $HOME/.local/state
 set -q XDG_STATE_HOME; and set state $XDG_STATE_HOME
 set -g __thyra_dir $runtime/thyra/shell
 set -g __thyra_spool $state/thyra/shell-history.jsonl
-set -g __thyra_file $__thyra_dir/(string replace -ar '[^a-zA-Z0-9_-]' _ -- $HERDR_PANE_ID).json
+set -g __thyra_file $__thyra_dir/(string replace -ar '[^a-zA-Z0-9_-]' _ -- $HC_TERMINAL_ID).json
 begin
     set -l old_umask (umask)
     umask 077
@@ -47,11 +47,11 @@ function __thyra_write
     umask 077
     # Spool first, so a reader that sees the new state also sees its history.
     if test $phase = running; and test $__thyra_recorded = 1
-        printf '{"pane":%s,"pid":%s,"seq":%s,"shell":"fish","cwd":%s,"command":%s,"start_ts":%s}\n' (__thyra_json "$HERDR_PANE_ID") $fish_pid $__thyra_seq (__thyra_json "$PWD") (__thyra_json "$cmd") $now >> $__thyra_spool
+        printf '{"pane":%s,"pid":%s,"seq":%s,"shell":"fish","cwd":%s,"command":%s,"start_ts":%s}\n' (__thyra_json "$HC_TERMINAL_ID") $fish_pid $__thyra_seq (__thyra_json "$PWD") (__thyra_json "$cmd") $now >> $__thyra_spool
     else if test $phase = prompt; and test $__thyra_recorded = 1
         printf '{"pid":%s,"seq":%s,"exit":%s,"end_ts":%s}\n' $fish_pid (math --scale=0 $__thyra_seq - 1) $code $now >> $__thyra_spool
     end
-    printf '{"v":1,"pane":%s,"pid":%s,"shell":"fish","shell_version":%s,"seq":%s,"state":"%s","cwd":%s,"exit":%s,"histfile":%s,"path":%s,"bracketed_paste":true,"ts":%s,"command":%s}\n' (__thyra_json "$HERDR_PANE_ID") $fish_pid (__thyra_json "$version") $__thyra_seq $phase (__thyra_json "$PWD") $code (__thyra_json "$hist") (__thyra_json (string join : $PATH)) $now (__thyra_json "$cmd") > $__thyra_file.tmp-$fish_pid
+    printf '{"v":1,"pane":%s,"pid":%s,"shell":"fish","shell_version":%s,"seq":%s,"state":"%s","cwd":%s,"exit":%s,"histfile":%s,"path":%s,"bracketed_paste":true,"ts":%s,"command":%s}\n' (__thyra_json "$HC_TERMINAL_ID") $fish_pid (__thyra_json "$version") $__thyra_seq $phase (__thyra_json "$PWD") $code (__thyra_json "$hist") (__thyra_json (string join : $PATH)) $now (__thyra_json "$cmd") > $__thyra_file.tmp-$fish_pid
     and command mv -f -- $__thyra_file.tmp-$fish_pid $__thyra_file
     umask $old_umask
 end

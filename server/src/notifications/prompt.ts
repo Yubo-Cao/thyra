@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HerdrClient } from "../bridge/herdr-client";
+import type { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
 
 export function waiting(status: string) {
   return [
@@ -12,7 +12,10 @@ export function waiting(status: string) {
   ].includes(status);
 }
 
-export async function screen(herdr: Pick<HerdrClient, "call">, paneId: string) {
+export async function screen(
+  herdr: Pick<HerdrCoreAdapter, "call">,
+  paneId: string,
+) {
   // ANSI is the passive read path. Never scroll an alternate-screen app.
   const result = await herdr.call(
     "pane.read",

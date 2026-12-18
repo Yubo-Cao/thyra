@@ -1,10 +1,6 @@
 import type { ServerConfig } from "../config/server-config";
 import type { ConnectionProfile } from "../connections/profiles";
 import {
-  resolveHerdrReleaseTarget,
-  VERIFIED_HERDR_VERSION,
-} from "../herdr/release";
-import {
   assertManagedSetupAllowed,
   detectHerdrSetup,
   type HerdrBootstrapDeps,
@@ -19,27 +15,20 @@ const HERDR_SETUP_CONFIRMATION_HEADER = "x-thyra-herdr-setup";
 export function herdrSetupGuardForProfile(
   config: Pick<
     ServerConfig,
-    | "sshHost"
-    | "session"
-    | "socketPath"
-    | "clientSocketPath"
-    | "hasExplicitSocketPath"
-    | "hasExplicitClientSocketPath"
+    "sshHost" | "session" | "machine" | "socketPath" | "hasExplicitSocketPath"
   >,
   profile: ConnectionProfile | undefined,
 ): HerdrSetupGuard {
   if (!profile) throw new Error("Default connection profile is unavailable.");
   return {
     sshHost: profile.type === "ssh" ? profile.ssh_destination : config.sshHost,
-    session: config.session,
+    session: profile.session || config.session,
+    machine: profile.machine || config.machine,
     hasExplicitSocketPath:
       config.hasExplicitSocketPath ||
       (profile.type === "local" &&
-        profile.control_socket_path !== config.socketPath),
-    hasExplicitClientSocketPath:
-      config.hasExplicitClientSocketPath ||
-      (profile.type === "local" &&
-        profile.client_socket_path !== config.clientSocketPath),
+        Boolean(profile.socket_path) &&
+        profile.socket_path !== config.socketPath),
   };
 }
 
@@ -100,15 +89,9 @@ export function createHerdrSetupHandlers({
         guard: target,
         ping,
       });
-      const hasRelease =
-        resolveHerdrReleaseTarget(
-          bootstrap.platform ?? process.platform,
-          bootstrap.arch ?? process.arch,
-        ) !== null;
       return herdrJson({
         ...statePayload(state),
-        can_setup: canSetup && (state.state !== "missing" || hasRelease),
-        verified_version: VERIFIED_HERDR_VERSION,
+        can_setup: canSetup && state.state === "installed",
       });
     } catch (error) {
       return herdrJson({ error: (error as Error).message }, { status: 500 });

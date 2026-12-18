@@ -41,7 +41,7 @@ async function hostFor(
   if (!overrides.socketDir) roots.push(root);
   const agent = fakeAgent();
   const terminal: string[] = [];
-  const reports: [string, Record<string, unknown>][] = [];
+  const reports: string[] = [];
   const host = await startAgentHost({
     kind,
     args: [],
@@ -49,15 +49,12 @@ async function hostFor(
     herdrSocketPath: HERDR,
     cwd: "/work",
     socketDir: root,
-    env: { HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", PATH: "/bin" },
+    env: { HERDR_ENV: "1", HC_TERMINAL_ID: "w1:p1", PATH: "/bin" },
     write: (text) => terminal.push(text),
     spawn: agent.spawn,
     reporter: createHerdrReporter({
-      paneId: "w1:p1",
       kind,
-      request: async (method, params) => {
-        reports.push([method, params]);
-      },
+      write: (text) => reports.push(text),
     }),
     ...overrides,
   });
@@ -87,7 +84,7 @@ test("a host listens on the pane's private socket and greets with a snapshot", a
   expect(statSync(host.socketPath).mode & 0o777).toBe(0o600);
   // The agent runs without the variable Herdr's own hooks key on.
   expect(agent.env).toEqual({
-    HERDR_PANE_ID: "w1:p1",
+    HC_TERMINAL_ID: "w1:p1",
     PATH: "/bin",
     HERDR_AGENT: "claude",
   });
@@ -460,7 +457,7 @@ test("shutdown stops the agent, releases the pane and removes the socket", async
     event: { type: "info", info: { status: "exited" } },
   });
   expect(host.store.info.error).toBeUndefined();
-  expect(reports.at(-1)![0]).toBe("pane.release_agent");
+  expect(reports.at(-1)).toBe("\x1b]7501;state=clear\x1b\\");
   expect(terminal.join("")).toContain("- agent exited");
   // Shutting down twice is harmless.
   await host.shutdown();
@@ -491,7 +488,7 @@ test("a crashed agent leaves the transcript readable until the host is closed", 
     "! agent exited: claude exited with code 2: segfault",
   );
   expect(terminal.join("")).toContain("Press Ctrl+C to close");
-  expect(reports.at(-1)![0]).toBe("pane.release_agent");
+  expect(reports.at(-1)).toBe("\x1b]7501;state=clear\x1b\\");
   link.close();
   later.close();
 });
@@ -566,25 +563,14 @@ test("Herdr hears idle, working, blocked with its reason, and the release", asyn
   });
   await settle();
   await host.shutdown();
-  expect(
-    reports.map(([method, params]) => [method, params.state, params.message]),
-  ).toEqual([
-    ["pane.report_agent", "idle", undefined],
-    ["pane.report_agent", "working", undefined],
-    ["pane.report_agent", "blocked", "Bash: rm x"],
-    ["pane.report_agent", "working", undefined],
-    ["pane.report_agent", "idle", undefined],
-    ["pane.release_agent", undefined, undefined],
+  expect(reports).toEqual([
+    "\x1b]7501;state=idle:app=claude\x1b\\",
+    "\x1b]7501;state=working:app=claude\x1b\\",
+    `\x1b]7501;state=blocked:app=claude:msg=${Buffer.from("Bash: rm x").toString("base64")}\x1b\\`,
+    "\x1b]7501;state=working:app=claude\x1b\\",
+    "\x1b]7501;state=idle:app=claude\x1b\\",
+    "\x1b]7501;state=clear\x1b\\",
   ]);
-  for (const [, params] of reports)
-    expect(params).toMatchObject({
-      pane_id: "w1:p1",
-      source: "thyra:agent",
-      agent: "claude",
-    });
-  const seqs = reports.map(([, params]) => params.seq as number);
-  expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
-  expect(new Set(seqs).size).toBe(seqs.length);
   link.close();
 });
 
