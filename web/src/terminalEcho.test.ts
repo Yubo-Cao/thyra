@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { agentEchoPrefix, TerminalEcho } from "./terminalEcho";
+import { agentEchoPrefix, shellEchoPrefix, TerminalEcho } from "./terminalEcho";
 import type { TerminalBufferLine } from "./terminalEngine";
 
 const line = (prefix: string) => ({
@@ -135,5 +135,96 @@ test("agent echo accepts a dim hint, predicts immediately, and protects image ch
   // Backspace right against an image chip resets rather than splitting "[Image #1]".
   echo.reset();
   echo.type({ ...line("› [Image #1]"), agent: true }, bs);
+  expect(echo.active).toBe(false);
+});
+
+test("shell echo handles fish/Starship space-prefixed prompts, RPROMPT, and brblack autosuggestions while protecting mid-line edits", () => {
+  const BRBLACK = "rgb(87 96 106)";
+  const DEFAULT_FG = "rgb(230 237 243)";
+
+  function styledLine(
+    text: string,
+    opts?: { mutedRange?: [number, number]; dimRange?: [number, number] },
+  ) {
+    return {
+      length: text.length,
+      getCell: (i: number) => ({
+        getChars: () => text[i] ?? "",
+        isDim: () =>
+          Boolean(
+            opts?.dimRange && i >= opts.dimRange[0] && i < opts.dimRange[1],
+          ),
+        isInverse: () => false,
+        foreground: () =>
+          opts?.mutedRange && i >= opts.mutedRange[0] && i < opts.mutedRange[1]
+            ? BRBLACK
+            : DEFAULT_FG,
+      }),
+      translateToString: (trimRight = false, start = 0, end = text.length) => {
+        const slice = text.slice(start, end);
+        return trimRight ? slice.trimEnd() : slice;
+      },
+    } as unknown as TerminalBufferLine;
+  }
+
+  // Single-line Starship/fish prompt with space before ❯ and right-aligned clock.
+  const rpromptLine = "~/d/p/config ❯                  04:33";
+  expect(
+    shellEchoPrefix(styledLine(rpromptLine), 15, BRBLACK, DEFAULT_FG),
+  ).toBe("~/d/p/config ❯ ");
+
+  // Fish brblack autosuggestion right at the cursor + right-aligned clock.
+  const suggestLine = "❯ git status              04:33";
+  // Cursor after "❯ git st" (col 8), "atus" (cols 8..12) rendered in brblack.
+  expect(
+    shellEchoPrefix(
+      styledLine(suggestLine, { mutedRange: [8, 12] }),
+      8,
+      BRBLACK,
+      DEFAULT_FG,
+    ),
+  ).toBe("❯ git st");
+
+  // Multi-token bash/zsh prompt with path/host and space before $.
+  expect(
+    shellEchoPrefix(
+      styledLine("yubo@kitu ~/config $ "),
+      21,
+      BRBLACK,
+      DEFAULT_FG,
+    ),
+  ).toBe("yubo@kitu ~/config $ ");
+
+  // Mid-line edits (non-muted real text at or within 2 cells of cursor) must NOT predict.
+  expect(
+    shellEchoPrefix(styledLine("❯ git status"), 6, BRBLACK, DEFAULT_FG),
+  ).toBeNull();
+  expect(
+    shellEchoPrefix(styledLine("❯ echo hello"), 6, BRBLACK, DEFAULT_FG),
+  ).toBeNull();
+  expect(
+    shellEchoPrefix(styledLine("❯ echo  hello"), 6, BRBLACK, DEFAULT_FG),
+  ).toBeNull();
+  // Plain prose with "$ " and no prompt host/path sigil must NOT predict.
+  expect(
+    shellEchoPrefix(styledLine("cost is $ "), 10, BRBLACK, DEFAULT_FG),
+  ).toBeNull();
+
+  // Agent prompt with right-aligned status hint still predicts while typing.
+  const agentHint = "› fix bug          shift+tab";
+  expect(agentEchoPrefix(styledLine(agentHint), 9, BRBLACK, DEFAULT_FG)).toBe(
+    "› fix bug",
+  );
+
+  // Full TerminalEcho cycle on a Starship single-line prompt.
+  const echo = new TerminalEcho();
+  echo.type(line("~/d/p/config ❯ "), key("l"));
+  echo.type(line("~/d/p/config ❯ "), key("s"));
+  expect(echo.diff).toEqual({ col: 15, text: "ls", eraseCols: 0 });
+  echo.type(line("~/d/p/config ❯ "), bs);
+  expect(echo.diff).toEqual({ col: 15, text: "l", eraseCols: 0 });
+  echo.type(line("~/d/p/config ❯ "), bs);
+  // Cannot erase into "~/d/p/config ❯ ".
+  echo.type(line("~/d/p/config ❯ "), bs);
   expect(echo.active).toBe(false);
 });

@@ -414,6 +414,49 @@ describe.skipIf(!hcBin)("live herdr-core (hc) integration", () => {
     }
     expect(sawMarker).toBe(true);
 
+    // Send semantic desktop keystrokes over `terminal.key` (`keys: TerminalKey[]`)
+    // and verify immediate delivery over the attached stream (no 3s quiet wait).
+    const keyMarker = "THYRA_KEY_FAST_7319";
+    const keyStart = Date.now();
+    await bridge.handleTerminalRpc(
+      fakeWs,
+      "req-key-batch",
+      "terminal.key",
+      {
+        terminal_id: createdWs.root_pane.terminal_id,
+        keys: [
+          ...Array.from(`echo ${keyMarker}`).map((ch) => ({
+            key: "Char",
+            char: ch.toLowerCase(),
+            text: ch,
+          })),
+          { key: "Enter" },
+        ],
+      },
+      () => true,
+    );
+    const keyReply = wsMessages
+      .map((m) => JSON.parse(m))
+      .find((m) => m.id === "req-key-batch");
+    expect(keyReply?.result?.ok).toBe(true);
+
+    const keyDeadline = Date.now() + 2_000;
+    let sawKeyMarker = false;
+    while (Date.now() < keyDeadline) {
+      const combined = wsMessages
+        .map((m) => JSON.parse(m))
+        .filter((m) => m.terminal?.bytes)
+        .map((m) => Buffer.from(m.terminal.bytes, "base64").toString("utf8"))
+        .join("");
+      if (combined.includes(keyMarker)) {
+        sawKeyMarker = true;
+        break;
+      }
+      await Bun.sleep(25);
+    }
+    expect(sawKeyMarker).toBe(true);
+    expect(Date.now() - keyStart).toBeLessThan(2_000);
+
     // Verify terminal.resize & terminal.history & pane.process_info.
     await bridge.handleTerminalRpc(
       fakeWs,

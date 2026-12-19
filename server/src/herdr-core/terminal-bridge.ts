@@ -1,11 +1,17 @@
 import type { ServerWebSocket } from "bun";
 import type { TerminalHistoryData } from "../../../shared/protocol/generated";
+import { parseTerminalKeys } from "../../../shared/terminalKey";
 import type { SafeSend } from "../bridge/client-registry";
 import { encodeBinaryFrame } from "../bridge/terminal-binary";
 import { optionalNumber, optionalString } from "../utils/rpc-params";
 import type { Logger } from "../utils/logger";
 import type { HerdrCoreClient, HcTerminalStream } from "./client";
 import { normalizeHcKey } from "./rpc-adapter";
+import {
+  encodeTerminalKeys,
+  KeyboardModeTracker,
+  legacySingleKeyToTerminalKey,
+} from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
 
 const MAX_TERMINAL_COLS = 1000;
@@ -167,6 +173,7 @@ interface ViewerAttachment {
   paused: boolean;
   mouseReporting: boolean;
   alternateScreen: boolean;
+  keyboardMode: KeyboardModeTracker;
   frameSeq: number;
   hasSentFirstPaint: boolean;
   uncreditedBytes: number;
@@ -424,6 +431,7 @@ export function createHerdrCoreTerminalBridge(args: {
       paused: false,
       mouseReporting: false,
       alternateScreen: false,
+      keyboardMode: new KeyboardModeTracker(),
       frameSeq: 0,
       hasSentFirstPaint: false,
       uncreditedBytes: 0,
@@ -449,6 +457,7 @@ export function createHerdrCoreTerminalBridge(args: {
         },
         onData: (bytes) => {
           if (bytes.byteLength === 0) return;
+          entry.keyboardMode.feed(bytes);
           // `herdr-core` begins every initial paint and 4 MiB stall repaint
           // with CAN (`0x18`) + reset (`\x1bc` / `\x1b[!p`).
           const isRepaint =
@@ -587,10 +596,40 @@ export function createHerdrCoreTerminalBridge(args: {
         case "terminal.key": {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
+          if (params.keys !== undefined) {
+            if (!entry) throw new Error("terminal is not attached");
+            const keys = parseTerminalKeys(params.keys);
+            if (!keys) throw new Error("invalid keys");
+            const encoded = encodeTerminalKeys(
+              keys,
+              entry.keyboardMode.snapshot(),
+            );
+            if (encoded.byteLength > 0) {
+              entry.stream.sendData(encoded);
+            }
+            if (entry.paneId) args.onPaneInput?.(entry.paneId);
+            reply(ws, id, { ok: true }, "terminal-key");
+            return;
+          }
           const terminalId = entry?.terminalId ?? target;
           if (!terminalId) throw new Error("terminal is not attached");
           const key = optionalString(params, "key");
           if (!key) throw new Error("key is required");
+          if (entry) {
+            const parsed = legacySingleKeyToTerminalKey(params);
+            if (parsed) {
+              const encoded = encodeTerminalKeys(
+                [parsed],
+                entry.keyboardMode.snapshot(),
+              );
+              if (encoded.byteLength > 0) {
+                entry.stream.sendData(encoded);
+              }
+              if (entry.paneId) args.onPaneInput?.(entry.paneId);
+              reply(ws, id, { ok: true }, "terminal-key");
+              return;
+            }
+          }
           const mods: string[] = [];
           if (params.ctrl === true) mods.push("ctrl");
           if (params.alt === true) mods.push("alt");
@@ -715,11 +754,19 @@ export function createHerdrCoreTerminalBridge(args: {
           if (!entry) throw new Error("terminal is not attached");
           const delta = optionalNumber(params, "delta") ?? 0;
           if (delta !== 0) {
-            const key = delta < 0 ? "page_up" : "page_down";
-            await args.client.call("terminal.keys", {
-              terminal: entry.terminalId,
-              keys: [key],
-            });
+            const encoded = encodeTerminalKeys(
+              [
+                {
+                  key: delta < 0 ? "PageUp" : "PageDown",
+                  mods: 0,
+                  kind: "press",
+                },
+              ],
+              entry.keyboardMode.snapshot(),
+            );
+            if (encoded.byteLength > 0) {
+              entry.stream.sendData(encoded);
+            }
           }
           reply(ws, id, { ok: true }, "terminal-scroll");
           return;

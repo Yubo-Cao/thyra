@@ -1,0 +1,214 @@
+import { describe, expect, test } from "bun:test";
+import {
+  KEY_ALT,
+  KEY_CTRL,
+  KEY_SHIFT,
+  KEY_SUPER,
+  type TerminalKey,
+} from "../../../shared/terminalKey";
+import {
+  encodeTerminalKey,
+  encodeTerminalKeys,
+  KeyboardModeTracker,
+  type KeyboardModeSnapshot,
+  legacySingleKeyToTerminalKey,
+} from "./terminal-key-encoder";
+
+const LEGACY: KeyboardModeSnapshot = {
+  applicationCursor: false,
+  modifyOtherKeys: 0,
+  kittyFlags: 0,
+};
+
+describe("KeyboardModeTracker", () => {
+  test("tracks DECCKM, modifyOtherKeys, per-screen Kitty stacks, and resets across split chunks", () => {
+    const tracker = new KeyboardModeTracker();
+    expect(tracker.snapshot()).toEqual(LEGACY);
+
+    // Split DECCKM enable across chunk boundary.
+    tracker.feed(Buffer.from("hello \x1b[?"));
+    tracker.feed(Buffer.from("1h world"));
+    expect(tracker.snapshot().applicationCursor).toBe(true);
+
+    // Push Kitty flags on normal screen, enter alt screen, push different flags, leave alt screen.
+    tracker.feed(Buffer.from("\x1b[>1u"));
+    expect(tracker.snapshot().kittyFlags).toBe(1);
+    tracker.feed(Buffer.from("\x1b[?1049h"));
+    expect(tracker.snapshot().kittyFlags).toBe(0);
+    tracker.feed(Buffer.from("\x1b[>5u"));
+    expect(tracker.snapshot().kittyFlags).toBe(5);
+    tracker.feed(Buffer.from("\x1b[=2;2u"));
+    expect(tracker.snapshot().kittyFlags).toBe(7);
+    tracker.feed(Buffer.from("\x1b[=4;3u"));
+    expect(tracker.snapshot().kittyFlags).toBe(3);
+    tracker.feed(Buffer.from("\x1b[<1u"));
+    expect(tracker.snapshot().kittyFlags).toBe(0);
+    tracker.feed(Buffer.from("\x1b[?1049l"));
+    expect(tracker.snapshot().kittyFlags).toBe(1);
+
+    // xterm modifyOtherKeys level 2 then 0.
+    tracker.feed(Buffer.from("\x1b[>4;2m"));
+    expect(tracker.snapshot().modifyOtherKeys).toBe(2);
+    tracker.feed(Buffer.from("\x1b[>4m"));
+    expect(tracker.snapshot().modifyOtherKeys).toBe(0);
+
+    // Full reset clears all state.
+    tracker.feed(Buffer.from("\x1bc"));
+    expect(tracker.snapshot()).toEqual(LEGACY);
+  });
+});
+
+describe("encodeTerminalKey", () => {
+  test("encodes legacy shell keys, control chords, cursor modes, and drops Super chords", () => {
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "a", text: "a", mods: 0, kind: "press" },
+        LEGACY,
+      ),
+    ).toBe("a");
+    expect(
+      encodeTerminalKey(
+        {
+          key: "Char",
+          char: "a",
+          shifted: "A",
+          text: "A",
+          mods: KEY_SHIFT,
+          kind: "press",
+        },
+        LEGACY,
+      ),
+    ).toBe("A");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "c", mods: KEY_CTRL, kind: "press" },
+        LEGACY,
+      ),
+    ).toBe("\x03");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "/", mods: KEY_CTRL, kind: "press" },
+        LEGACY,
+      ),
+    ).toBe("\x1f");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "f", mods: KEY_ALT, kind: "press" },
+        LEGACY,
+      ),
+    ).toBe("\x1bf");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "c", mods: KEY_SUPER, kind: "press" },
+        LEGACY,
+      ),
+    ).toBe("");
+    expect(
+      encodeTerminalKey({ key: "Backspace", mods: 0, kind: "press" }, LEGACY),
+    ).toBe("\x7f");
+    expect(
+      encodeTerminalKey({ key: "Enter", mods: 0, kind: "press" }, LEGACY),
+    ).toBe("\r");
+    expect(
+      encodeTerminalKey({ key: "Tab", mods: KEY_SHIFT, kind: "press" }, LEGACY),
+    ).toBe("\x1b[Z");
+    expect(
+      encodeTerminalKey({ key: "Up", mods: 0, kind: "press" }, LEGACY),
+    ).toBe("\x1b[A");
+    expect(
+      encodeTerminalKey(
+        { key: "Up", mods: 0, kind: "press" },
+        { ...LEGACY, applicationCursor: true },
+      ),
+    ).toBe("\x1bOA");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "a", text: "a", mods: 0, kind: "release" },
+        LEGACY,
+      ),
+    ).toBe("");
+  });
+
+  test("encodes Kitty keyboard protocol disambiguation, Shift+Enter, events, and alternates", () => {
+    const kittyDisambig: KeyboardModeSnapshot = {
+      applicationCursor: false,
+      modifyOtherKeys: 0,
+      kittyFlags: 1,
+    };
+    // Plain printable text stays literal UTF-8 without REPORT_ALL_KEYS.
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "x", text: "x", mods: 0, kind: "press" },
+        kittyDisambig,
+      ),
+    ).toBe("x");
+    // Shift+Enter & Ctrl+Enter & Esc disambiguate cleanly for agents & fish 4.
+    expect(
+      encodeTerminalKey(
+        { key: "Enter", mods: KEY_SHIFT, kind: "press" },
+        kittyDisambig,
+      ),
+    ).toBe("\x1b[13;2u");
+    expect(
+      encodeTerminalKey(
+        { key: "Enter", mods: KEY_CTRL, kind: "press" },
+        kittyDisambig,
+      ),
+    ).toBe("\x1b[13;5u");
+    expect(
+      encodeTerminalKey({ key: "Esc", mods: 0, kind: "press" }, kittyDisambig),
+    ).toBe("\x1b[27u");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "c", mods: KEY_CTRL, kind: "press" },
+        kittyDisambig,
+      ),
+    ).toBe("\x1b[99;5u");
+    // Releases are omitted unless REPORT_EVENTS (bit 2) is set.
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "c", mods: KEY_CTRL, kind: "release" },
+        kittyDisambig,
+      ),
+    ).toBe("");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "c", mods: KEY_CTRL, kind: "release" },
+        { ...kittyDisambig, kittyFlags: 3 },
+      ),
+    ).toBe("\x1b[99;5:3u");
+  });
+
+  test("encodes modifyOtherKeys=2 for Shift+Enter and Ctrl+Shift chords", () => {
+    const mok2: KeyboardModeSnapshot = {
+      applicationCursor: false,
+      modifyOtherKeys: 2,
+      kittyFlags: 0,
+    };
+    expect(
+      encodeTerminalKey({ key: "Enter", mods: KEY_SHIFT, kind: "press" }, mok2),
+    ).toBe("\x1b[27;2;13~");
+    expect(
+      encodeTerminalKey({ key: "Enter", mods: KEY_CTRL, kind: "press" }, mok2),
+    ).toBe("\x1b[27;5;13~");
+    expect(
+      encodeTerminalKey(
+        { key: "Char", char: "c", mods: KEY_CTRL, kind: "press" },
+        mok2,
+      ),
+    ).toBe("\x03");
+  });
+
+  test("encodes batched TerminalKey arrays and legacy single-key params", () => {
+    const batch: TerminalKey[] = [
+      { key: "Char", char: "l", text: "l", mods: 0, kind: "press" },
+      { key: "Char", char: "s", text: "s", mods: 0, kind: "press" },
+      { key: "Enter", mods: 0, kind: "press" },
+    ];
+    expect(encodeTerminalKeys(batch, LEGACY).toString("utf8")).toBe("ls\r");
+
+    const legacyCtrlC = legacySingleKeyToTerminalKey({ key: "c", ctrl: true });
+    expect(legacyCtrlC).not.toBeNull();
+    expect(encodeTerminalKey(legacyCtrlC!, LEGACY)).toBe("\x03");
+  });
+});

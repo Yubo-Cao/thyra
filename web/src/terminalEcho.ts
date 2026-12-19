@@ -1,5 +1,9 @@
 import { KEY_SHIFT, type TerminalKey } from "../../shared/terminalKey";
-import type { TerminalBufferLine, TerminalEngine } from "./terminalEngine";
+import type {
+  TerminalBufferCell,
+  TerminalBufferLine,
+  TerminalEngine,
+} from "./terminalEngine";
 
 export type EchoLine = {
   row: number;
@@ -20,8 +24,73 @@ type EchoOp = { type: "char"; ch: string } | { type: "bs" };
 const SECRET_PROMPT_RE = /password|passphrase|secret|token|\bpin\b/i;
 const CHOICE_PROMPT_RE = /^\s*[›❯] \d+\.\s/u;
 const AGENT_PROMPT_RE = /^\s*[›❯] /u;
-const SHELL_PROMPT_RE = /(?:^|\S)[$#%>❯›] /u;
+const SHELL_PROMPT_RE =
+  /(?:^|\S)[$#%>❯›] |(?:^|\s)[❯›] |^(?=[^\n]*[~/@:])(?:[\w.~/@:()[\]*+-]+\s+){1,5}[$#%] /u;
 const MAX_PENDING_OPS = 64;
+const RIGHT_PROMPT_GAP = 3;
+const FALLBACK_AUTOSUGGEST_FGS = new Set([
+  "rgb(85 85 85)",
+  "rgb(102 102 102)",
+  "rgb(128 128 128)",
+]);
+
+function normalizeHexRgb(hex: string | undefined): string {
+  if (!hex) return "";
+  const trimmed = hex.trim();
+  const match = /^#([0-9a-fA-F]{6})$/.exec(trimmed);
+  if (!match) return trimmed;
+  const value = match[1]!;
+  return `rgb(${Number.parseInt(value.slice(0, 2), 16)} ${Number.parseInt(value.slice(2, 4), 16)} ${Number.parseInt(value.slice(4, 6), 16)})`;
+}
+
+function isMutedCell(
+  cell: TerminalBufferCell,
+  mutedForeground?: string,
+  defaultForeground?: string,
+): boolean {
+  if (cell.isDim()) return true;
+  const fg = cell.foreground?.();
+  if (!fg || fg === defaultForeground) return false;
+  if (mutedForeground && fg === mutedForeground) return true;
+  return FALLBACK_AUTOSUGGEST_FGS.has(fg);
+}
+
+/**
+ * Returns true when everything to the right of `col` is blank, a muted
+ * autosuggestion/placeholder (e.g. `fish` `brblack` or SGR dim), or a
+ * right-aligned prompt (`RPROMPT` separated by >= 3 blank cells).
+ * Returns false whenever real non-muted user text sits at or right after `col`
+ * so mid-line editing is never painted over.
+ */
+function tailAllowsEcho(
+  line: TerminalBufferLine,
+  col: number,
+  mutedForeground?: string,
+  defaultForeground?: string,
+): boolean {
+  if (!line.translateToString(true, col)) return true;
+  let blankRun = 0;
+  for (let i = col; i < line.length; i++) {
+    const cell = line.getCell(i);
+    const ch = cell?.getChars() ?? "";
+    if (!ch.trim()) {
+      blankRun++;
+      if (blankRun >= RIGHT_PROMPT_GAP) return true;
+      continue;
+    }
+    blankRun = 0;
+    if (!cell) return false;
+    if (isMutedCell(cell, mutedForeground, defaultForeground)) continue;
+    if (i === col && cell.isInverse()) {
+      const next = line.getCell(i + 1);
+      if (next && isMutedCell(next, mutedForeground, defaultForeground)) {
+        continue;
+      }
+    }
+    return false;
+  }
+  return true;
+}
 
 function agentPromptFloor(prefix: string): number | null {
   if (SECRET_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
@@ -53,23 +122,35 @@ function applyOps(
   return out;
 }
 
-// Codex and Claude can show a dim suggestion at the insertion point.
-// Only a recognized prompt may ignore it. Never paint over real input.
-export function agentEchoPrefix(line: TerminalBufferLine, col: number) {
+// Codex, Claude, and other TUI agents can show a dim/muted placeholder or a
+// right-aligned status hint on the prompt row. Never paint over real input.
+export function agentEchoPrefix(
+  line: TerminalBufferLine,
+  col: number,
+  mutedForeground?: string,
+  defaultForeground?: string,
+) {
   const prefix = line.translateToString(false, 0, col);
   if (!AGENT_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
     return null;
-  if (!line.translateToString(true, col)) return prefix;
-  if (prefix.trim().length !== 1) return null;
-  for (let i = col; i < line.length; i++) {
-    const cell = line.getCell(i);
-    if (
-      cell?.getChars().trim() &&
-      !cell.isDim() &&
-      !(i === col && cell.isInverse() && line.getCell(i + 1)?.isDim())
-    )
-      return null;
-  }
+  if (!tailAllowsEcho(line, col, mutedForeground, defaultForeground))
+    return null;
+  return prefix;
+}
+
+// Shells such as fish/zsh with Starship can show muted (`brblack`/dim)
+// autosuggestions immediately after the cursor and/or a right-aligned prompt
+// (`RPROMPT` like `04:33`). Never paint over real mid-line text.
+export function shellEchoPrefix(
+  line: TerminalBufferLine,
+  col: number,
+  mutedForeground?: string,
+  defaultForeground?: string,
+) {
+  const prefix = line.translateToString(false, 0, col);
+  if (shellPromptFloor(prefix) === null) return null;
+  if (!tailAllowsEcho(line, col, mutedForeground, defaultForeground))
+    return null;
   return prefix;
 }
 
@@ -220,19 +301,16 @@ export function installTerminalEcho(
     const { row, col } = cursor;
     const line = buffer.getLine(buffer.viewportY + row);
     if (!line) return null;
+    const mutedFg = normalizeHexRgb(term.options.theme.brightBlack);
+    const defaultFg = normalizeHexRgb(term.options.theme.foreground);
     if (source === "agent") {
-      const prefix = agentEchoPrefix(line, col);
+      const prefix = agentEchoPrefix(line, col, mutedFg, defaultFg);
       return prefix === null
         ? null
         : { row, col, cols: term.cols, prefix, agent: true };
     }
-    if (line.translateToString(true, col)) return null;
-    return {
-      row,
-      col,
-      cols: term.cols,
-      prefix: line.translateToString(false, 0, col),
-    };
+    const prefix = shellEchoPrefix(line, col, mutedFg, defaultFg);
+    return prefix === null ? null : { row, col, cols: term.cols, prefix };
   };
   const paint = (line: EchoLine | null) => {
     if (!line || !echo.active) return reset();

@@ -669,7 +669,12 @@ export function TerminalView({
     refs.paneTerminalId.current = pane?.terminal_id;
     refs.paneId.current = pane?.pane_id;
     refs.agentPrompt.current =
-      (promptAgent === "codex" || promptAgent === "claude") &&
+      (promptAgent === "codex" ||
+        promptAgent === "claude" ||
+        promptAgent === "cursor" ||
+        promptAgent === "gemini" ||
+        promptAgent === "opencode" ||
+        promptAgent === "pi") &&
       pane?.agent_status !== "blocked";
     refs.paneTabId.current = pane?.tab_id;
     refs.paneLayout.current = s.layout;

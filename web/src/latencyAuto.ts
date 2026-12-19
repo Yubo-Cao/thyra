@@ -28,9 +28,10 @@ const latency = createStore(() => ({ high: false }));
 let users = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 
-// Terminal render callbacks share the editor's sampled verdict.
+// Terminal render callbacks share the editor's sampled verdict, evaluating the
+// latest probe immediately so Auto mode does not wait for the next 1 s tick.
 export function highLatencyNow() {
-  return latency.getState().high;
+  return autoEnabled(bridge.recentRoundTrips, latency.getState().high);
 }
 
 /** Keep the shared measurement live without re-rendering the terminal. */
