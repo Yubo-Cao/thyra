@@ -209,6 +209,20 @@ async function launcher(ctx: ConnectionRpcContext) {
  * Every other allowed method goes to `herdr-core` via the adapter; list
  * results are filtered to what the caller may see.
  */
+/** Terminal ids of the current panes; an unreadable pane list advertises none. */
+async function liveTerminalIds(
+  herdr: ConnectionRpcContext["connection"]["herdr"],
+): Promise<string[]> {
+  const result = (await herdr.call("pane.list", {}).catch(() => null)) as {
+    panes?: { terminal_id?: unknown }[];
+  } | null;
+  return (result?.panes ?? []).flatMap((pane) =>
+    typeof pane.terminal_id === "string" && pane.terminal_id
+      ? [pane.terminal_id]
+      : [],
+  );
+}
+
 export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
   const { ws, id, method, params, authorization, roles, scope } = ctx;
   const { sendReply, sendError } = ctx;
@@ -231,7 +245,9 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
       result = await enrichWorkspacesWithGitStatus(result);
       result = {
         ...result,
-        endpoint_availability: terminalBridge.endpointAvailability(),
+        endpoint_availability: terminalBridge.endpointAvailability(
+          await liveTerminalIds(herdr),
+        ),
       };
     }
     if (authorization.entry.scope === "list")

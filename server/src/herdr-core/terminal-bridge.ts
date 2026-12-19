@@ -188,6 +188,27 @@ interface ViewerAttachment {
  * Thyra's `ByteFrame` / `BinaryFrame` wire envelopes, driven natively by `hc`'s
  * in-band `SIZE_CONTROL` and `CREDIT` flow control.
  */
+/**
+ * Methods a herdr-core terminal endpoint serves: the terminal stream methods
+ * handled here, plus the pane/tab/workspace controls the rpc-adapter
+ * implements. `pane.scroll` and `pane.link.resolve` are deliberately absent:
+ * the adapter only stubs them.
+ */
+const HERDR_CORE_ENDPOINT_METHODS = [
+  "terminal.attach",
+  "terminal.detach",
+  "terminal.input",
+  "terminal.key",
+  "terminal.resize",
+  "terminal.focus",
+  "terminal.host_theme",
+  "terminal.history",
+  "terminal.preview_text",
+  "pane.focus",
+  "tab.create",
+  "workspace.create",
+] as const;
+
 export function createHerdrCoreTerminalBridge(args: {
   connectionId: string;
   connectionGeneration: number;
@@ -520,17 +541,7 @@ export function createHerdrCoreTerminalBridge(args: {
         endpoint: {
           generation: 1,
           serverVersion: args.client.helloInfo?.version ?? "herdr-core",
-          methods: [
-            "terminal.attach",
-            "terminal.detach",
-            "terminal.input",
-            "terminal.key",
-            "terminal.resize",
-            "terminal.focus",
-            "terminal.host_theme",
-            "terminal.history",
-            "terminal.preview_text",
-          ],
+          methods: [...HERDR_CORE_ENDPOINT_METHODS],
           capabilities: [
             "herdr-core",
             ...(stream.sizeControl ? ["size_control"] : []),
@@ -941,7 +952,17 @@ export function createHerdrCoreTerminalBridge(args: {
   return {
     currentTerminalId: (ws: ServerWebSocket<unknown>): string | null =>
       lastTerminalBySocket.get(ws) ?? null,
-    endpointAvailability: () => ({}),
+    /** Every herdr-core terminal is served by the same adapter, so all advertise the same methods. */
+    endpointAvailability: (terminalIds: Iterable<string>) =>
+      Object.fromEntries(
+        Array.from(new Set(terminalIds), (terminalId) => [
+          terminalId,
+          {
+            methods: [...HERDR_CORE_ENDPOINT_METHODS],
+            capabilities: ["herdr-core"],
+          },
+        ]),
+      ),
     handleTerminalRpc,
     acknowledgeFrame,
     handleBinaryAck,
