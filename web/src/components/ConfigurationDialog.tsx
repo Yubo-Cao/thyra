@@ -4,6 +4,11 @@ import {
   type ShellEditorMode,
 } from "../shellEditorPreferences";
 import {
+  type PredictiveEchoMode,
+  setPredictiveEchoMode,
+  usePredictiveEchoMode,
+} from "../predictiveEchoPreferences";
+import {
   Suspense,
   useEffect,
   useRef,
@@ -32,6 +37,7 @@ import {
   SunMoon,
   TextCursorInput,
   Type as TypeIcon,
+  Zap,
 } from "lucide-react";
 import {
   setPromptEditorEnabled,
@@ -201,6 +207,7 @@ export function ConfigurationDialog({
   );
   const promptEditorEnabled = usePromptEditorEnabled();
   const shellMode = useShellEditorMode();
+  const predictiveEchoMode = usePredictiveEchoMode();
   const [swipeFingers, setSwipeFingers] = useState(() =>
     String(paneSwipeFingers()),
   );
@@ -462,6 +469,27 @@ export function ConfigurationDialog({
             { value: "off", label: t("Off") },
           ]}
           onChange={(value) => setShellEditorMode(value as ShellEditorMode)}
+        />
+      </PreferenceRow>
+      <PreferenceRow
+        icon={<Zap size={15} />}
+        title={t("Predictive echo")}
+        description={t(
+          "Preview typed characters locally before the server echoes them. Auto enables above 60 ms.",
+        )}
+      >
+        <Select
+          aria-label={t("Predictive echo")}
+          align="end"
+          value={predictiveEchoMode}
+          options={[
+            { value: "auto", label: t("Auto") },
+            { value: "on", label: t("On") },
+            { value: "off", label: t("Off") },
+          ]}
+          onChange={(value) =>
+            setPredictiveEchoMode(value as PredictiveEchoMode)
+          }
         />
       </PreferenceRow>
       <PreferenceRow

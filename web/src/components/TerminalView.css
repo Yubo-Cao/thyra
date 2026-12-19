@@ -664,6 +664,13 @@
   user-select: none;
   white-space: pre;
   font-variant-ligatures: none;
+  overflow: visible;
+}
+
+.terminal-echo-text {
+  display: inline-block;
+  vertical-align: top;
+  height: 100%;
   text-decoration: underline dotted;
   border-right: 1px solid currentColor;
 }

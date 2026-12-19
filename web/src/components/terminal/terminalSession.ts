@@ -1,5 +1,6 @@
 import { terminalScreenCache } from "../../terminalScreenCache";
 import { installTerminalEcho } from "../../terminalEcho";
+import { predictiveEchoActiveNow } from "../../predictiveEchoPreferences";
 import { highLatencyNow } from "../../latencyAuto";
 import { attachTerminalGraphics } from "../../terminalGraphics";
 import { TerminalGraphicsStore } from "../../../../shared/terminalGraphics";
@@ -1399,7 +1400,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       term,
       (): "agent" | "shell" | null => {
         if (
-          !highLatencyNow() ||
+          !predictiveEchoActiveNow(highLatencyNow()) ||
           !session.acceptsInput() ||
           history.active ||
           !attachedTerminal.current ||

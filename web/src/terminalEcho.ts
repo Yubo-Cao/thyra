@@ -9,11 +9,55 @@ export type EchoLine = {
   agent?: boolean;
 };
 
+export type EchoDiff = {
+  col: number;
+  text: string;
+  eraseCols: number;
+};
+
+type EchoOp = { type: "char"; ch: string } | { type: "bs" };
+
+const SECRET_PROMPT_RE = /password|passphrase|secret|token|\bpin\b/i;
+const CHOICE_PROMPT_RE = /^\s*[›❯] \d+\.\s/u;
+const AGENT_PROMPT_RE = /^\s*[›❯] /u;
+const SHELL_PROMPT_RE = /(?:^|\S)[$#%>❯›] /u;
+const MAX_PENDING_OPS = 64;
+
+function agentPromptFloor(prefix: string): number | null {
+  if (SECRET_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
+    return null;
+  const match = AGENT_PROMPT_RE.exec(prefix);
+  return match ? match[0].length : null;
+}
+
+function shellPromptFloor(prefix: string): number | null {
+  if (SECRET_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
+    return null;
+  const match = SHELL_PROMPT_RE.exec(prefix);
+  return match ? match.index + match[0].length : null;
+}
+
+function applyOps(
+  startPrefix: string,
+  ops: readonly EchoOp[],
+  floor: number,
+): string {
+  let out = startPrefix;
+  for (const op of ops) {
+    if (op.type === "char") {
+      out += op.ch;
+    } else if (out.length > floor) {
+      out = out.slice(0, -1);
+    }
+  }
+  return out;
+}
+
 // Codex and Claude can show a dim suggestion at the insertion point.
 // Only a recognized prompt may ignore it. Never paint over real input.
 export function agentEchoPrefix(line: TerminalBufferLine, col: number) {
   const prefix = line.translateToString(false, 0, col);
-  if (!/^\s*[›❯] /u.test(prefix) || /^\s*[›❯] \d+\.\s/u.test(prefix))
+  if (!AGENT_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
     return null;
   if (!line.translateToString(true, col)) return prefix;
   if (prefix.trim().length !== 1) return null;
@@ -29,25 +73,46 @@ export function agentEchoPrefix(line: TerminalBufferLine, col: number) {
   return prefix;
 }
 
-// Only learn on a recognized prompt. The first two characters must
-// come back literally from the server before anything speculative is shown.
-// No prediction survives a control key, line change, mismatch or idle period.
+// Predict printable ASCII and plain Backspace immediately on recognized,
+// non-secret prompts. Server frames reconcile against the in-flight edit
+// queue; any mismatch, control key, wrap, or idle timeout clears the overlay.
 export class TerminalEcho {
   private base: EchoLine | null = null;
-  private pending = "";
-  private confirmed = 0;
+  private floor = 0;
+  private ops: EchoOp[] = [];
 
   get active() {
     return this.base !== null;
   }
+
+  get diff(): EchoDiff | null {
+    const base = this.base;
+    if (!base || this.ops.length === 0) return null;
+    const predicted = applyOps(base.prefix, this.ops, this.floor);
+    if (predicted === base.prefix) return null;
+    let common = 0;
+    const limit = Math.min(base.prefix.length, predicted.length);
+    while (
+      common < limit &&
+      base.prefix.charCodeAt(common) === predicted.charCodeAt(common)
+    ) {
+      common++;
+    }
+    return {
+      col: common,
+      text: predicted.slice(common),
+      eraseCols: Math.max(0, base.col - common),
+    };
+  }
+
   get preview() {
-    return this.confirmed >= 2 ? this.pending : "";
+    return this.diff?.text ?? "";
   }
 
   reset() {
     this.base = null;
-    this.pending = "";
-    this.confirmed = 0;
+    this.floor = 0;
+    this.ops = [];
   }
 
   observe(line: EchoLine | null) {
@@ -57,46 +122,67 @@ export class TerminalEcho {
       !line ||
       line.row !== base.row ||
       line.cols !== base.cols ||
-      line.agent !== base.agent
+      line.agent !== base.agent ||
+      line.col !== line.prefix.length
     )
       return this.reset();
-    const advanced = line.col - base.col;
-    if (
-      advanced < 0 ||
-      advanced > this.pending.length ||
-      line.prefix !== base.prefix + this.pending.slice(0, advanced)
-    )
-      return this.reset();
-    this.base = line;
-    this.confirmed += advanced;
-    this.pending = this.pending.slice(advanced);
+
+    let current = base.prefix;
+    for (let k = 0; k <= this.ops.length; k++) {
+      if (current === line.prefix) {
+        this.base = line;
+        this.ops = this.ops.slice(k);
+        return;
+      }
+      const op = this.ops[k];
+      if (!op) break;
+      if (op.type === "char") {
+        current += op.ch;
+      } else if (current.length > this.floor) {
+        current = current.slice(0, -1);
+      }
+    }
+    this.reset();
   }
 
   type(line: EchoLine | null, key: TerminalKey) {
     if (key.kind === "release") return;
-    if (
-      !line ||
-      key.key !== "Char" ||
-      key.mods & ~KEY_SHIFT ||
-      !key.text ||
-      !/^[ -~]$/.test(key.text)
-    )
-      return this.reset();
+    const isChar =
+      key.key === "Char" &&
+      !(key.mods & ~KEY_SHIFT) &&
+      Boolean(key.text) &&
+      /^[ -~]$/.test(key.text ?? "");
+    const isBackspace = key.key === "Backspace" && key.mods === 0;
+    if (!line || (!isChar && !isBackspace)) return this.reset();
+
     this.observe(line);
     if (!this.base) {
+      const floor = line.agent
+        ? agentPromptFloor(line.prefix)
+        : shellPromptFloor(line.prefix);
+      if (floor === null) return;
       if (
-        (!line.agent && !/[$#%>❯›] $/u.test(line.prefix)) ||
-        /password|passphrase|secret|token|\bpin\b/i.test(line.prefix)
+        isBackspace &&
+        (line.prefix.length <= floor ||
+          (line.agent && line.prefix.endsWith("]")))
       )
         return;
       this.base = line;
+      this.floor = floor;
+      this.ops = [];
     }
-    if (
-      this.pending.length >= 32 ||
-      line.col + this.pending.length + 1 >= line.cols
-    )
-      return this.reset();
-    this.pending += key.text;
+
+    if (this.ops.length >= MAX_PENDING_OPS) return this.reset();
+    const predicted = applyOps(this.base.prefix, this.ops, this.floor);
+    if (isChar) {
+      if (predicted.length + 1 >= line.cols) return this.reset();
+      this.ops.push({ type: "char", ch: key.text! });
+      return;
+    }
+
+    if (predicted.length <= this.floor) return this.reset();
+    if (line.agent && predicted.endsWith("]")) return this.reset();
+    this.ops.push({ type: "bs" });
   }
 }
 
@@ -108,12 +194,17 @@ export function installTerminalEcho(
 ) {
   const echo = new TerminalEcho();
   let preview: HTMLSpanElement | undefined;
+  let previewText: HTMLSpanElement | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const clearOverlay = () => {
+    preview?.remove();
+    preview = undefined;
+    previewText = undefined;
+  };
   const reset = () => {
     echo.reset();
     clearTimeout(timer);
-    preview?.remove();
-    preview = undefined;
+    clearOverlay();
   };
   const read = (): EchoLine | null => {
     const source = mode();
@@ -145,16 +236,20 @@ export function installTerminalEcho(
   };
   const paint = (line: EchoLine | null) => {
     if (!line || !echo.active) return reset();
-    if (!echo.preview) {
-      preview?.remove();
-      preview = undefined;
+    const diff = echo.diff;
+    if (!diff) {
+      clearOverlay();
       return;
     }
     const cell = term.cellSize();
-    if (!preview) {
-      preview = term.element.ownerDocument.createElement("span");
+    const doc = term.element.ownerDocument;
+    if (!preview || !previewText) {
+      preview = doc.createElement("span");
       preview.className = "terminal-echo";
       preview.setAttribute("aria-hidden", "true");
+      previewText = doc.createElement("span");
+      previewText.className = "terminal-echo-text";
+      preview.append(previewText);
       const { theme, fontSize } = term.options;
       Object.assign(preview.style, {
         left: term.screen.offsetLeft + "px",
@@ -162,25 +257,28 @@ export function installTerminalEcho(
         fontSize: fontSize + "px",
         fontFamily: term.cssFontFamily,
         lineHeight: cell.height + "px",
+        height: cell.height + "px",
         color: theme.foreground,
-        background:
-          term.buffer.active
-            .getLine(term.buffer.active.viewportY + line.row)
-            ?.getCell(line.col)
-            ?.background() ||
-          theme.background ||
-          "var(--terminal-bg)",
       });
       term.element.append(preview);
     }
+    const bg =
+      term.buffer.active
+        .getLine(term.buffer.active.viewportY + line.row)
+        ?.getCell(diff.col)
+        ?.background() ||
+      term.options.theme.background ||
+      "var(--terminal-bg)";
+    preview.style.background = bg;
     preview.style.transform =
       "translate(" +
-      line.col * cell.width +
+      diff.col * cell.width +
       "px," +
       line.row * cell.height +
       "px)";
-    preview.style.width = echo.preview.length * cell.width + "px";
-    preview.textContent = echo.preview;
+    const displayCols = Math.max(diff.text.length, diff.eraseCols);
+    preview.style.width = displayCols * cell.width + "px";
+    previewText.textContent = diff.text;
   };
   const render = term.onSyncRender(() => {
     if (!echo.active) return;
