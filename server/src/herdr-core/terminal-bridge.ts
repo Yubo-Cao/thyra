@@ -33,6 +33,7 @@ import {
   namedKeyToTerminalKey,
 } from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
+import { ClipboardScanner } from "./clipboard-scanner";
 import { framePacing, StreamCredit, ViewerCredit } from "./viewer-credit";
 
 const MAX_TERMINAL_COLS = 1000;
@@ -46,6 +47,8 @@ const MAX_ATTACH_HISTORY_LINES = 10_000;
 const INPUT_BOOST_MS = 300;
 /** Sent frames may wait this long (or eight round trips) for acknowledgement. */
 const ACK_TIMEOUT_MS = 10_000;
+/** Delays before retrying a repaint whose replacement stream failed to open. */
+const RESTREAM_RETRIES = [500, 2_000, 5_000];
 /** Wheel notches or cursor keys one scroll request may send, as before herdr-core. */
 const ALTERNATE_SCROLL_MAX_LINES = 8;
 
@@ -123,27 +126,6 @@ function clampDim(
   return Math.max(1, Math.min(max, Math.floor(value)));
 }
 
-/**
- * Extract any complete OSC 52 clipboard payloads (`ESC ] 52 ; <sel> ; <b64> BEL/ST`)
- * from a VT byte chunk so browsers receive `terminal_clipboard` pushes.
- */
-function extractOsc52ClipboardPayloads(bytes: Uint8Array): string[] {
-  const text = Buffer.from(
-    bytes.buffer,
-    bytes.byteOffset,
-    bytes.byteLength,
-  ).toString("latin1");
-  if (!text.includes("\x1b]52;")) return [];
-  const results: string[] = [];
-  const regex = /\x1b\]52;[^;]*;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)/g;
-  for (const match of text.matchAll(regex)) {
-    if (match[1] && match[1] !== "?") {
-      results.push(match[1]);
-    }
-  }
-  return results;
-}
-
 export type PaneTerminal = {
   paneId?: string;
   terminalId?: string;
@@ -185,12 +167,16 @@ interface ViewerAttachment {
   /** Bumped per opened stream; bytes of a replaced stream are dropped. */
   streamGeneration: number;
   restreaming?: Promise<void>;
+  /** Consecutive failed restreams, to retry a missed repaint with backoff. */
+  restreamFailures?: number;
+  restreamRetry?: ReturnType<typeof setTimeout>;
   canSize: boolean;
   binary: boolean;
   paused: boolean;
   mouseReporting: boolean;
   alternateScreen: boolean;
   keyboardMode: KeyboardModeTracker;
+  clipboard: ClipboardScanner;
   frameSeq: number;
   hasSentFirstPaint: boolean;
   /** CREDIT paced by the page's frame acknowledgements. */
@@ -494,6 +480,7 @@ export function createHerdrCoreTerminalBridge(args: {
     entry.outbox = undefined;
     clearTimeout(entry.flushTimer);
     clearTimeout(entry.ackWatchdog);
+    clearTimeout(entry.restreamRetry);
     const map = bySocket.get(entry.ws);
     if (map?.get(entry.terminalId) === entry) {
       map.delete(entry.terminalId);
@@ -549,14 +536,6 @@ export function createHerdrCoreTerminalBridge(args: {
     entry.alternateScreen = modes.alternateScreen;
     if (entry.paneId && entry.alternateScreen !== prevAlt) {
       args.onPaneAlternateScreen?.(entry.paneId, entry.alternateScreen);
-    }
-
-    for (const clip of extractOsc52ClipboardPayloads(bytes)) {
-      sendJson(
-        entry.ws,
-        { terminal_clipboard: { terminal_id: entry.terminalId, data: clip } },
-        "terminal-clipboard",
-      );
     }
 
     const baseSeq = !full && entry.frameSeq > 0 ? entry.frameSeq : undefined;
@@ -792,6 +771,15 @@ export function createHerdrCoreTerminalBridge(args: {
           queueOutput(entry, lane, bytes, isRepaint);
           // After a flush of the earlier batch, so its frame keeps its modes.
           entry.keyboardMode.feed(bytes);
+          // Every byte, paused or not, so a copy is never lost or cut.
+          if (isRepaint) entry.clipboard.reset();
+          for (const data of entry.clipboard.feed(bytes)) {
+            sendJson(
+              entry.ws,
+              { terminal_clipboard: { terminal_id: entry.terminalId, data } },
+              "terminal-clipboard",
+            );
+          }
         },
         onClose: (reason) => {
           if (!current() || !allAttachments.has(entry)) return;
@@ -825,6 +813,7 @@ export function createHerdrCoreTerminalBridge(args: {
           return;
         }
         entry.stream = next;
+        entry.restreamFailures = 0;
         const stale = streamLanes.get(previous);
         if (stale) entry.credit.forget(stale);
         previous.close();
@@ -834,8 +823,21 @@ export function createHerdrCoreTerminalBridge(args: {
           terminal: entry.terminalId,
           detail: error instanceof Error ? error.message : String(error),
         });
-        // Keep the previous stream when the replacement could not open.
-        if (allAttachments.has(entry)) entry.streamGeneration -= 1;
+        if (!allAttachments.has(entry)) return;
+        // Keep the previous stream when the replacement could not open, but
+        // it still lacks the repaint it needed: try again, a few times.
+        entry.streamGeneration -= 1;
+        const failures = (entry.restreamFailures ?? 0) + 1;
+        entry.restreamFailures = failures;
+        if (failures > RESTREAM_RETRIES.length) return;
+        clearTimeout(entry.restreamRetry);
+        entry.restreamRetry = setTimeout(
+          () => {
+            entry.restreamRetry = undefined;
+            if (allAttachments.has(entry)) void restream(entry);
+          },
+          RESTREAM_RETRIES[failures - 1],
+        );
       })
       .finally(() => {
         if (entry.restreaming === task) entry.restreaming = undefined;
@@ -954,6 +956,7 @@ export function createHerdrCoreTerminalBridge(args: {
       mouseReporting: false,
       alternateScreen: false,
       keyboardMode: new KeyboardModeTracker(),
+      clipboard: new ClipboardScanner(),
       frameSeq: 0,
       hasSentFirstPaint: false,
       credit: new ViewerCredit(),

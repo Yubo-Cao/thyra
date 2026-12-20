@@ -16,7 +16,8 @@ const hcBin = findHcBinary();
 // control FIFO are printed as printf formats, to switch the program's modes.
 const ECHO_INPUT = (bracketed: boolean, control: string) =>
   `mkfifo '${control}'; (while :; do IFS= read -r line < '${control}' && printf "$line"; done) & ` +
-  `printf '${bracketed ? "\\033[?2004h" : ""}READY\\n'; stty raw -echo; exec cat -v`;
+  // READY only once raw: earlier input would be echoed and cooked by the tty.
+  `stty raw -echo; printf '${bracketed ? "\\033[?2004h" : ""}READY\\r\\n'; exec cat -v`;
 
 describe.skipIf(!hcBin)("herdr-core pane input", () => {
   let hc: IsolatedHc;
@@ -37,13 +38,20 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
     });
     const paneId: string = created.root_pane.pane_id;
     const terminalId: string = created.root_pane.terminal_id;
+    const sent: Array<Record<string, any>> = [];
     const bridge = createHerdrCoreTerminalBridge({
       connectionId: "local",
       connectionGeneration: 1,
       client: adapter.client,
       resolveTerminalId: (id) => adapter.resolveTerminalId(id),
       logger: serverLogger.child("pane-input-test"),
-      safeSend: Object.assign(() => true, { binary: () => true }) as SafeSend,
+      safeSend: Object.assign(
+        (_ws: unknown, message: unknown) => {
+          if (typeof message === "string") sent.push(JSON.parse(message));
+          return true;
+        },
+        { binary: () => true },
+      ) as unknown as SafeSend,
       clientLabel: () => "page",
       markRpcError: () => undefined,
     });
@@ -92,7 +100,7 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
         { terminal_id: terminalId, source: "wheel", ...params },
         () => true,
       );
-    return { adapter, paneId, screen, until, close, run, scroll };
+    return { adapter, paneId, screen, until, close, run, scroll, sent };
   }
 
   for (const viewer of [true, false]) {
@@ -169,6 +177,19 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
       await scroll({ direction: "up", lines: 3, column: 1, row: 1 });
       const text = await until("marker", (t) => t.includes("MARK"));
       expect(text.slice(text.indexOf("MARK"))).not.toContain("^[[A");
+    } finally {
+      close();
+    }
+  }, 20_000);
+
+  test("forwards a program's OSC 52 copy to the page", async () => {
+    const { close, run, sent } = await open(true, true);
+    try {
+      await run("\\033]52;c;aGVsbG8=\\007");
+      const copied = () =>
+        sent.find((m) => m.terminal_clipboard)?.terminal_clipboard?.data;
+      for (let i = 0; i < 60 && !copied(); i++) await Bun.sleep(50);
+      expect(copied()).toBe("aGVsbG8=");
     } finally {
       close();
     }
