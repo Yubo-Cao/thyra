@@ -21,6 +21,7 @@ import {
 } from "./topology";
 import { findHcBinary, type IsolatedHc, startIsolatedHc } from "./test-hc";
 import { HERDR_APP_DOC_NAME } from "./types";
+import { browserSplitLayout } from "../../../web/src/paneLayoutSizing";
 import {
   decodeSizeControlPayload,
   defaultHcSocketPath,
@@ -167,6 +168,62 @@ describe("herdr-app topology compatibility", () => {
       "p3",
       "p1",
     ]);
+  });
+
+  test("describes each split by the area it divides, as clients project it", () => {
+    // p1 | (p2 / p3) | p4: a three-way row whose middle child is a column.
+    const root = {
+      type: "row",
+      id: "r",
+      children: [
+        createTerminalBlock("p1", "t1"),
+        {
+          type: "column",
+          id: "c",
+          children: [
+            createTerminalBlock("p2", "t2"),
+            createTerminalBlock("p3", "t3"),
+          ],
+        },
+        createTerminalBlock("p4", "t4"),
+      ],
+    } as unknown as Parameters<typeof computePaneLayout>[0]["root"];
+    const area = { x: 0, y: 0, width: 120, height: 40 };
+    const layout = computePaneLayout({
+      workspaceId: "s1",
+      tabId: "tab1",
+      root,
+      focusedPaneId: "p2",
+      zoomedPaneId: null,
+      area,
+    });
+    expect(layout.splits).toHaveLength(layout.panes.length - 1);
+    for (const split of layout.splits) {
+      expect(split.ratio).toBeGreaterThan(0);
+      expect(split.ratio).toBeLessThan(1);
+    }
+    const projected = browserSplitLayout(layout);
+    const rects = Object.fromEntries(
+      projected.panes.map((pane) => [pane.pane_id, pane.rect]),
+    );
+    const near = (a: number, b: number) => Math.abs(a - b) < 0.5;
+    // Every pane keeps its own tile; together they cover the area once.
+    for (const pane of layout.panes) {
+      const got = rects[pane.pane_id]!;
+      expect(near(got.x, pane.rect.x)).toBe(true);
+      expect(near(got.y, pane.rect.y)).toBe(true);
+      expect(near(got.width, pane.rect.width)).toBe(true);
+      expect(near(got.height, pane.rect.height)).toBe(true);
+    }
+    const covered = Object.values(rects).reduce(
+      (sum, r) => sum + r.width * r.height,
+      0,
+    );
+    expect(near(covered, area.width * area.height)).toBe(true);
+    expect(rects.p2!.y).toBe(0);
+    expect(rects.p3!.y).toBeGreaterThan(0);
+    expect(rects.p1!.x).toBe(0);
+    expect(rects.p4!.x + rects.p4!.width).toBe(120);
   });
 
   test("preserves unknown herdr-app fields and exposes standalone hc terminals", () => {

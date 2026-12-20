@@ -223,36 +223,35 @@ export function computePaneLayout(args: {
     const horizontal = node.type === "row";
     let cursor = horizontal ? rect.x : rect.y;
     const totalSpan = horizontal ? rect.width : rect.height;
+    const end = cursor + totalSpan;
 
+    // Clients project a binary split tree: each split names the area it
+    // divides and the share of its first part, ancestors before descendants.
+    // An n-way row or column becomes a chain (first child | the rest).
     for (let i = 0; i < children.length; i++) {
       const child = children[i]!;
-      const weight = weights[i]!;
-      const span =
-        i === children.length - 1
-          ? Math.max(
-              1,
-              (horizontal ? rect.x + rect.width : rect.y + rect.height) -
-                cursor,
-            )
-          : Math.max(1, Math.round(totalSpan * weight));
+      const last = i === children.length - 1;
+      const remaining = end - cursor;
+      const span = last
+        ? Math.max(1, remaining)
+        : Math.min(
+            Math.max(1, Math.round(totalSpan * weights[i]!)),
+            Math.max(1, remaining - 1),
+          );
+      if (!last) {
+        splits.push({
+          id: `${node.id || "split"}:${i}`,
+          direction: horizontal ? "right" : "down",
+          ratio: remaining > 1 ? span / remaining : 0.5,
+          rect: horizontal
+            ? { x: cursor, y: rect.y, width: remaining, height: rect.height }
+            : { x: rect.x, y: cursor, width: rect.width, height: remaining },
+        });
+      }
       const childRect: Rect = horizontal
         ? { x: cursor, y: rect.y, width: span, height: rect.height }
         : { x: rect.x, y: cursor, width: rect.width, height: span };
       layoutNode(child, childRect);
-
-      if (i < children.length - 1) {
-        const nextWeight = weights[i + 1]!;
-        const pairSum = weight + nextWeight;
-        const splitPos = cursor + span;
-        splits.push({
-          id: `${node.id || "split"}:${i}`,
-          direction: horizontal ? "right" : "down",
-          ratio: pairSum > 0 ? weight / pairSum : 0.5,
-          rect: horizontal
-            ? { x: splitPos, y: rect.y, width: 1, height: rect.height }
-            : { x: rect.x, y: splitPos, width: rect.width, height: 1 },
-        });
-      }
       cursor += span;
     }
   };
