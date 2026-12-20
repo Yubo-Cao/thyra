@@ -157,6 +157,12 @@ describe.skipIf(!hcBin)("herdr-core display ownership", () => {
         }),
       ).toEqual({ ok: true });
       await until("keyboard grid", async () => (await grid()) === "60x12");
+      // A quiet follower learns the new grid without waiting for output.
+      await frameAfter(
+        desktop,
+        mark,
+        (f) => f.bytes === "" && f.width === 60 && f.height === 12,
+      );
       await rpc(phone, "terminal.input", {
         terminal_id: terminalId,
         data: Buffer.from("echo OWNER\r").toString("base64"),
@@ -199,6 +205,30 @@ describe.skipIf(!hcBin)("herdr-core display ownership", () => {
       });
       expect(display.owner(paneId)?.participant_id).toBe("phone");
       await until("phone again", async () => (await grid()) === "60x12");
+
+      // Reopening on the owner's socket at another size (a second scene)
+      // moves the grid, and the quiet follower hears of it.
+      mark = frames(desktop).length;
+      const reopened = await rpc(phone, "terminal.attach", {
+        terminal_id: terminalId,
+        pane_id: paneId,
+        cols: 70,
+        rows: 16,
+        display: "take",
+      });
+      expect(reopened.controls_display).toBe(true);
+      await until("reopened grid", async () => (await grid()) === "70x16");
+      await frameAfter(
+        desktop,
+        mark,
+        (f) => f.bytes === "" && f.follow === true && f.width === 70,
+      );
+      await rpc(phone, "terminal.resize", {
+        terminal_id: terminalId,
+        cols: 60,
+        rows: 12,
+      });
+      await until("phone grid back", async () => (await grid()) === "60x12");
 
       // A resync is a fresh stream's styled first paint, and deltas continue.
       mark = frames(phone).length;

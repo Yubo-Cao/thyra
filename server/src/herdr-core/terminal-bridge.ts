@@ -188,6 +188,8 @@ interface ViewerAttachment {
   hcRows: number;
   /** Frames carry `follow: true`: another viewer sizes the terminal. */
   follow: boolean;
+  /** The grid and follow flag of the last frame this viewer was sent. */
+  reported?: { cols: number; rows: number; follow: boolean };
   /** Attached with `observe`: `herdr-core` ignores its input and size. */
   observe: boolean;
   /** Never sizes without a display claim (View, `preserve_size`, negotiated). */
@@ -338,11 +340,30 @@ export function createHerdrCoreTerminalBridge(args: {
     }
   }
 
-  /** A changed follow flag reaches even a quiet stream as an empty frame. */
-  function setFollow(entry: ViewerAttachment, follow: boolean) {
-    if (entry.follow === follow) return;
-    entry.follow = follow;
-    if (entry.frameSeq > 0) emitFrame(entry, new Uint8Array(0), false);
+  /**
+   * A changed grid or follow flag reaches even a quiet stream as an empty
+   * frame, so a mirror rescales without waiting for output.
+   */
+  function announce(entry: ViewerAttachment) {
+    const last = entry.reported;
+    if (
+      entry.frameSeq === 0 ||
+      !last ||
+      (last.cols === entry.cols &&
+        last.rows === entry.rows &&
+        last.follow === entry.follow)
+    )
+      return;
+    emitFrame(entry, new Uint8Array(0), false);
+  }
+
+  /** Set each viewer's follow flag and announce what changed. */
+  function settle(terminalId: string) {
+    const sizer = sizers.get(terminalId);
+    for (const entry of attachmentsOf(terminalId)) {
+      entry.follow = entry !== sizer;
+      announce(entry);
+    }
   }
 
   /** Pick the terminal's sizer, apply its viewport and replay follow flags. */
@@ -362,7 +383,7 @@ export function createHerdrCoreTerminalBridge(args: {
       sizers.set(terminalId, sizer);
       applyGrid(terminalId, sizer.wantCols, sizer.wantRows);
     }
-    for (const entry of entries) setFollow(entry, entry !== sizer);
+    settle(terminalId);
   }
 
   const reconcilePane = (paneId: string) => {
@@ -498,6 +519,7 @@ export function createHerdrCoreTerminalBridge(args: {
     const baseSeq = !full && entry.frameSeq > 0 ? entry.frameSeq : undefined;
     const frameSeq = ++entry.frameSeq;
     const follow = entry.follow;
+    entry.reported = { cols: entry.cols, rows: entry.rows, follow };
 
     if (entry.binary && args.safeSend.binary) {
       const wire = encodeBinaryFrame({
@@ -569,6 +591,7 @@ export function createHerdrCoreTerminalBridge(args: {
           if (!current()) return;
           entry.cols = size.cols || entry.cols;
           entry.rows = size.rows || entry.rows;
+          announce(entry);
         },
         onData: (bytes) => {
           if (bytes.byteLength === 0 || !current()) return;
@@ -962,8 +985,7 @@ export function createHerdrCoreTerminalBridge(args: {
           }
           sizers.set(entry.terminalId, entry);
           applyGrid(entry.terminalId, cols, rows);
-          for (const other of attachmentsOf(entry.terminalId))
-            setFollow(other, other !== entry);
+          settle(entry.terminalId);
           reply(ws, id, { ok: true }, "terminal-resize");
           return;
         }
