@@ -419,6 +419,6 @@ struct SessionPicker: View {
         .navigationTitle(palette ? "Command Palette" : "New Session")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(
-            text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Hosts, panes, sessions")
+            text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Hosts, tabs, agents")
     }
 }

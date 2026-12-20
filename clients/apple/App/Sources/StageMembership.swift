@@ -20,8 +20,8 @@ extension OpenTerminal {
             return sidebarText(label)
         }
         if let cwd = pane.cwd, !cwd.isEmpty { return URL(filePath: cwd).lastPathComponent }
-        let index = stage.members.keys.sorted().firstIndex(of: pane.paneID) ?? 0
-        return "Pane \(index + 1)"
+        // Never an ordinal: panes are regions of a tab, not numbered items.
+        return pane.brand == .shell ? sidebarText(title) : pane.agentDescription
     }
 }
 
