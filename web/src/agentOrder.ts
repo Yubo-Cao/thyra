@@ -104,6 +104,7 @@ export function parseAgentListPreferences(
 
 const ATTENTION_STATUSES = [
   "blocked",
+  "error",
   "done",
   "working",
   "idle",
@@ -112,6 +113,7 @@ const ATTENTION_STATUSES = [
 
 const AGENT_STATUS_TEXT: Record<string, string> = {
   blocked: msg("Blocked"),
+  error: msg("Error"),
   done: msg("Done"),
   working: msg("Working"),
   idle: msg("Idle"),
@@ -371,6 +373,7 @@ export function groupOrderedAgentPanes<
           : grouping === "status"
             ? {
                 blocked: t("Blocked"),
+                error: t("Error"),
                 done: t("Done"),
                 idle: t("Idle"),
                 working: t("Working"),

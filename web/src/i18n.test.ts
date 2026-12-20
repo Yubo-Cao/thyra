@@ -56,15 +56,14 @@ describe("interface translation", () => {
         ["Idle", "空闲"],
         ["Blocked", "已阻塞"],
         ["Done", "完成"],
+        ["Error", "错误"],
         ["Unknown", "未知"],
       ]) {
         expect(agentStatusText(status)).toBe(label);
         expect(agentStatusText(status.toLowerCase())).toBe(label);
       }
       expect(formatUiRelativeTime(-5, "minute")).toBe("5分钟前");
-      expect(t("Pane {index} / {count}", { index: 1, count: 2 })).toBe(
-        "窗格 1 / 2",
-      );
+      expect(t("{count} splits", { count: 2 })).toBe("2 个分屏");
     } finally {
       installCatalog("en", {});
     }

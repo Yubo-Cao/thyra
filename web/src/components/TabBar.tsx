@@ -18,6 +18,7 @@ import {
   terminalComposerDraftPaneIds,
 } from "../terminalComposer";
 import { summarizeTabAgents } from "./agentSession";
+import { tabName } from "../tabIdentity";
 import { Button } from "./ui/Button";
 import { ContextMenu } from "./ui/ContextMenu";
 import { InlineTextInput } from "./ui/InlineTextInput";
@@ -39,12 +40,7 @@ interface TabMenuState {
   y: number;
 }
 
-export function tabName(tab?: Tab) {
-  if (!tab) return "";
-  return tab.label && tab.label !== String(tab.number)
-    ? tab.label
-    : t("Tab {number}", { number: tab.number });
-}
+export { tabName } from "../tabIdentity";
 
 /**
  * Routes non-TabBar close controls through the same confirmation dialog used
@@ -56,7 +52,7 @@ export function requestCloseTab(tabId: string) {
   );
 }
 
-/** Routes pane shortcuts through confirmation even when terminals are hidden. */
+/** Routes split shortcuts through confirmation even when terminals are hidden. */
 export function requestClosePane(paneId: string) {
   window.dispatchEvent(
     new CustomEvent(REQUEST_CLOSE_PANE_EVENT, { detail: { paneId } }),
@@ -228,8 +224,8 @@ export function TabBar({
       />
       <ConfirmDialog
         open={!!pendingClosePane}
-        title={t("Close Pane")}
-        message={`${t("Close this terminal pane?")}${pendingClosePaneDraftWarning}`}
+        title={t("Close Terminal")}
+        message={`${t("Close this terminal?")}${pendingClosePaneDraftWarning}`}
         confirmLabel={t("Close")}
         danger
         onClose={() => setPendingClosePaneId(null)}

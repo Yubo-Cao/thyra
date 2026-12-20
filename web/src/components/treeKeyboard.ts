@@ -28,19 +28,19 @@ export function treeKeyboardAction(
 
 export function workspaceTreeItemIsTabStop({
   workspaceFocused,
-  directAgentActive,
+  directTabActive,
   collapsed,
   hiddenDescendantActive,
 }: {
   workspaceFocused: boolean;
-  directAgentActive: boolean;
+  directTabActive: boolean;
   collapsed: boolean;
   hiddenDescendantActive: boolean;
 }): boolean {
   if (collapsed) {
-    return workspaceFocused || directAgentActive || hiddenDescendantActive;
+    return workspaceFocused || directTabActive || hiddenDescendantActive;
   }
-  return workspaceFocused && !directAgentActive;
+  return workspaceFocused && !directTabActive;
 }
 
 export function focusTreeItem(

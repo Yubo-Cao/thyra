@@ -44,14 +44,14 @@
 
 :where(html:not([data-layout="mobile"]))
   .sidebar
-  :is(.tree-row.is-focused, .agent-row.is-selected) {
+  :is(.tree-row.is-focused, .tab-row.is-current, .agent-row.is-selected) {
   box-shadow: inset 3px 0 var(--accent);
   background: var(--accent-soft);
 }
 
 :where(html:not([data-layout="mobile"]))
   .sidebar
-  .tree-row.is-focused.has-active-agent {
+  .tree-row.is-focused.has-active-tab {
   background: transparent;
   box-shadow: none;
 }

@@ -2,23 +2,15 @@ import { hoverTerminal } from "../terminalHover";
 import { BellRing } from "lucide-react";
 import { memo, useRef } from "react";
 import { useLongPress } from "./useLongPress";
-import {
-  focusTreeItem,
-  keyboardContextMenuPoint,
-  treeKeyboardAction,
-} from "./treeKeyboard";
+import { keyboardContextMenuPoint, treeKeyboardAction } from "./treeKeyboard";
 import { useWorkspaceCan } from "../capabilities";
 import { store, useStoreSelector } from "../store";
 import type { Pane } from "../types";
-import { formatMemoryLimit, shortId } from "../utils";
+import { formatMemoryLimit } from "../utils";
 import { setPaneWatched, usePaneWatched } from "../paneWatch";
 import { agentStatusText } from "../agentOrder";
 import { t } from "../i18n";
-import {
-  customTabLabel,
-  paneDisplayName,
-  paneLocationName,
-} from "../paneIdentity";
+import { terminalLocation, terminalTitle } from "../tabIdentity";
 import {
   agentStateKind,
   shouldShowAgentStatusLabel,
@@ -26,7 +18,6 @@ import {
 } from "./agentSession";
 import { AgentStatusIcon } from "./AgentStatusIcon";
 import { PanePresence } from "./PanePresence";
-import { TREE_DEPTH_INDENT, treeInset } from "./treeIndent";
 import { ContextMenu } from "./ui/ContextMenu";
 import { Token, type TokenTone } from "./ui/Token";
 import "./WorkspaceAgentRows.css";
@@ -34,13 +25,14 @@ import "./WorkspaceAgentRows.css";
 const AGENT_STATUS_TONES: Record<AgentStateKind, TokenTone> = {
   working: "warning",
   blocked: "danger",
+  error: "danger",
   done: "success",
   idle: "accent",
   unknown: "neutral",
 };
 
 /** Token tone for an agent status label (rows, the history header). */
-function agentStatusTone(status?: string): TokenTone {
+export function agentStatusTone(status?: string): TokenTone {
   return AGENT_STATUS_TONES[agentStateKind(status)];
 }
 
@@ -50,7 +42,7 @@ export interface AgentMenuState {
   y: number;
 }
 
-/** Drag handlers shared by every row; each is told which pane it is for. */
+/** Drag handlers shared by every row; each is told which agent it is for. */
 export type AgentRowDragHandlers = {
   onDragStart: (pane: Pane, event: React.DragEvent<HTMLDivElement>) => void;
   onDragOver: (pane: Pane, event: React.DragEvent<HTMLDivElement>) => void;
@@ -59,15 +51,14 @@ export type AgentRowDragHandlers = {
 };
 
 /**
- * One agent pane in the tree or the agent list. Memoized: pass handlers
- * with a stable identity so a row re-renders only when its own pane does.
+ * One agent terminal in the Agents list: its icon and status, its title, and
+ * where it lives (workspace / tab). Selecting it shows that tab with this
+ * terminal focused. Memoized: pass handlers with a stable identity so a row
+ * re-renders only when its own terminal does.
  */
 export const AgentRow = memo(function AgentRow({
   pane,
   selected,
-  depth = 0,
-  showPaneId,
-  variant = "nested",
   workspaceLabel,
   onSelect,
   onOpenMenu,
@@ -77,10 +68,7 @@ export const AgentRow = memo(function AgentRow({
 }: {
   pane: Pane;
   selected: boolean;
-  depth?: number;
-  showPaneId: boolean;
-  variant?: "nested" | "standalone";
-  workspaceLabel?: string;
+  workspaceLabel: string;
   onSelect?: (pane: Pane) => void;
   onOpenMenu: (pane: Pane, x: number, y: number) => void;
   drag?: AgentRowDragHandlers;
@@ -96,78 +84,48 @@ export const AgentRow = memo(function AgentRow({
   );
   const connectionId = useStoreSelector((state) => state.activeConnectionId);
   const watched = usePaneWatched(connectionId, pane.pane_id);
-  const tabLabel = customTabLabel(tab?.label);
   const openMenu = (x: number, y: number) => {
     onOpenMenu(pane, x, y);
   };
   const longPress = useLongPress(openMenu);
   const showStatus = shouldShowAgentStatusLabel(pane.agent_status);
-  const nested = variant === "nested";
-  const locationName = paneLocationName(pane);
-  const name = paneDisplayName(pane, {
-    tabLabel,
-    tabPaneCount: tab?.pane_count,
-  });
-  const agentName = pane.agent ?? "Agent";
+  const title = terminalTitle(pane);
+  const location = terminalLocation(workspaceLabel, tab);
+  const agentName = pane.agent ?? t("Agent");
+  const select = () => {
+    void store.focusPane(pane.pane_id);
+    onSelect?.(pane);
+  };
 
   return (
     <div
-      className={`agent-row ${nested ? "is-nested" : "is-standalone"} ${
-        selected ? "is-selected" : ""
-      } ${pane.focused ? "is-focused" : ""} ${
-        isDragging ? "is-dragging" : ""
-      } ${dropPosition ? `drop-${dropPosition}` : ""}`}
-      style={
-        nested
-          ? { paddingLeft: treeInset(18 + depth * TREE_DEPTH_INDENT) }
-          : undefined
-      }
-      role={nested ? "treeitem" : "button"}
+      className={`agent-row ${selected ? "is-selected" : ""} ${
+        pane.focused ? "is-focused" : ""
+      } ${isDragging ? "is-dragging" : ""} ${
+        dropPosition ? `drop-${dropPosition}` : ""
+      }`}
+      role="button"
       data-pane-id={pane.pane_id}
       draggable={!!drag}
       onDragStart={drag ? (event) => drag.onDragStart(pane, event) : undefined}
       onDragOver={drag ? (event) => drag.onDragOver(pane, event) : undefined}
       onDrop={drag ? (event) => drag.onDrop(pane, event) : undefined}
       onDragEnd={drag?.onDragEnd}
-      tabIndex={nested ? (selected ? 0 : -1) : 0}
-      aria-level={nested ? depth + 1 : undefined}
-      aria-selected={nested ? selected : undefined}
-      aria-pressed={nested ? undefined : selected}
+      tabIndex={0}
+      aria-pressed={selected}
       onPointerEnter={(event) => hoverTerminal(event, { paneId: pane.pane_id })}
       onClick={(e) => {
         if (longPress.consumeClick(e)) return;
-        void store.focusPane(pane.pane_id);
-        onSelect?.(pane);
+        select();
       }}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         const action = treeKeyboardAction(event.key, event.shiftKey);
-        if (!action) return;
-        if (
-          nested &&
-          (action === "next" ||
-            action === "previous" ||
-            action === "first" ||
-            action === "last")
-        ) {
-          event.preventDefault();
-          focusTreeItem(event.currentTarget, action);
-          return;
-        }
-        if (nested && (action === "expand" || action === "collapse")) {
-          event.preventDefault();
-          focusTreeItem(
-            event.currentTarget,
-            action === "expand" ? "next" : "previous",
-          );
-          return;
-        }
         if (action !== "activate" && action !== "context-menu") return;
         event.preventDefault();
         event.stopPropagation();
         if (action === "activate") {
-          void store.focusPane(pane.pane_id);
-          onSelect?.(pane);
+          select();
         } else {
           const point = keyboardContextMenuPoint(event.currentTarget);
           openMenu(point.x, point.y);
@@ -178,32 +136,20 @@ export const AgentRow = memo(function AgentRow({
         e.preventDefault();
         openMenu(e.clientX, e.clientY);
       }}
-      title={[name, agentName, pane.pane_id, tabLabel, pane.cwd]
+      title={[title, agentName, location, pane.foreground_cwd ?? pane.cwd]
         .filter(Boolean)
         .join(" · ")}
-      aria-label={
-        tabLabel
-          ? t("{name}, {agent} pane {pane}, tab {tab}, status {status}", {
-              name,
-              agent: agentName,
-              pane: pane.pane_id,
-              tab: tabLabel,
-              status: agentStatusText(pane.agent_status),
-            })
-          : t("{name}, {agent} pane {pane}, status {status}", {
-              name,
-              agent: agentName,
-              pane: pane.pane_id,
-              status: agentStatusText(pane.agent_status),
-            })
-      }
+      aria-label={t("{name}, {agent} in {location}, status {status}", {
+        name: title,
+        agent: agentName,
+        location,
+        status: agentStatusText(pane.agent_status),
+      })}
     >
       <AgentStatusIcon agent={pane.agent} status={pane.agent_status} />
       <div className="agent-info">
         <div className="agent-title">
-          <span className="agent-title-label">
-            {nested ? name : (workspaceLabel ?? pane.workspace_id)}
-          </span>
+          <span className="agent-title-label">{title}</span>
           {pane.memory_incident ? (
             <Token
               tone="danger"
@@ -211,7 +157,7 @@ export const AgentRow = memo(function AgentRow({
               title={
                 pane.memory_incident.processes === 1
                   ? t(
-                      "The kernel killed {count} process in this pane at its {limit} memory limit",
+                      "The kernel killed {count} process in this terminal at its {limit} memory limit",
                       {
                         count: pane.memory_incident.processes,
                         limit: formatMemoryLimit(
@@ -220,7 +166,7 @@ export const AgentRow = memo(function AgentRow({
                       },
                     )
                   : t(
-                      "The kernel killed {count} processes in this pane at its {limit} memory limit",
+                      "The kernel killed {count} processes in this terminal at its {limit} memory limit",
                       {
                         count: pane.memory_incident.processes,
                         limit: formatMemoryLimit(
@@ -249,23 +195,8 @@ export const AgentRow = memo(function AgentRow({
               aria-label={t("Watched")}
             />
           ) : null}
-          {showPaneId ? (
-            <Token code className="agent-row-id" title={pane.pane_id}>
-              {shortId(pane.pane_id)}
-            </Token>
-          ) : null}
         </div>
-        {!nested ? (
-          <div className="agent-sub muted">
-            {[
-              name,
-              tabLabel && tabLabel !== name ? tabLabel : "",
-              locationName !== name ? locationName : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </div>
-        ) : null}
+        <div className="agent-sub muted">{location}</div>
       </div>
     </div>
   );
@@ -284,7 +215,7 @@ export function AgentContextMenu({
   onOpenEditor?: (pane: Pane) => void;
   onClosePane: (pane: Pane) => void;
 }) {
-  // The last pane keeps the menu's content while it animates closed.
+  // The last agent keeps the menu's content while it animates closed.
   const lastPaneRef = useRef<Pane | null>(null);
   if (state) lastPaneRef.current = state.pane;
   const pane = lastPaneRef.current;
@@ -293,21 +224,14 @@ export function AgentContextMenu({
   const watched = usePaneWatched(connectionId, pane?.pane_id ?? "");
   if (!pane) return null;
 
-  const paneName = paneDisplayName(pane);
-  const locationName = paneLocationName(pane);
   return (
     <ContextMenu
       position={state ? { x: state.x, y: state.y } : null}
       onClose={onClose}
-      aria-label={t("Pane actions")}
+      aria-label={t("Agent actions")}
       header={{
-        title: paneName,
-        subtitle: [
-          pane.agent ?? t("Agent"),
-          pane.pane_id,
-          agentStatusText(pane.agent_status),
-          locationName && locationName !== paneName ? locationName : "",
-        ]
+        title: terminalTitle(pane),
+        subtitle: [pane.agent ?? t("Agent"), agentStatusText(pane.agent_status)]
           .filter(Boolean)
           .join(" · "),
       }}
@@ -343,12 +267,12 @@ export function AgentContextMenu({
         ...(canEdit
           ? [
               {
-                title: t("Pane"),
+                title: t("Terminal"),
                 danger: true,
                 items: [
                   {
                     id: "close-pane",
-                    label: t("Close pane"),
+                    label: t("Close terminal"),
                     onAction: () => onClosePane(pane),
                   },
                 ],

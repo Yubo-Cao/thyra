@@ -71,7 +71,7 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.tree-row.is-focused.has-active-agent {
+.tree-row.is-focused.has-active-tab {
   background: transparent;
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
 }
@@ -180,53 +180,57 @@
   margin: 0;
 }
 
-/* A tab that holds several agent panes: a quiet heading plus a rail that
-   ties its panes together. */
-.tab-group-head {
-  box-sizing: border-box;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-right: 8px;
-  color: var(--muted);
-  font-size: var(--ui-font-size-xs);
+/* A tab under its workspace: agent icons (or a terminal glyph) in the
+   column where the workspace label starts, then the tab's name. */
+.tab-row {
+  gap: 8px;
   cursor: pointer;
 }
 
-.tab-group-head:hover {
-  color: var(--text);
-  background: var(--panel-2);
+.tab-row.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.tab-group.is-current > .tab-group-head {
-  color: var(--text);
+.tab-row-icons {
+  min-width: 18px;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
 }
 
-.tab-group-label {
+.tab-row-label {
   min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
+  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tab-group-panes {
-  position: relative;
+.tab-row.is-current > .tab-row-label {
+  color: var(--text-strong);
 }
 
-.tab-group-panes::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 6px;
-  left: var(--tab-rail-left, 2.25rem);
-  width: 1px;
-  background: var(--border);
-  pointer-events: none;
+.tab-row-split {
+  flex: 0 0 auto;
+  color: var(--muted);
 }
 
-.tab-group.is-current > .tab-group-panes::before {
-  background: color-mix(in srgb, var(--accent) 45%, var(--border));
+/* Agent icons side by side, each with its status dot. */
+.agent-icon-stack {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-icon-stack-more {
+  color: var(--muted);
+  font-size: var(--ui-font-size-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .agent-row.drop-before::after,

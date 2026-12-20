@@ -88,7 +88,7 @@
 
 .workspace-terminal-surface > .terminal-shell,
 .workspace-terminal-surface > .pane-layout,
-.workspace-terminal-surface > .pane-switcher-layout {
+.workspace-terminal-surface > .split-view-layout {
   flex: 1 1 auto;
 }
 
@@ -254,26 +254,30 @@
   background: color-mix(in srgb, var(--panel-2) 62%, transparent);
 }
 
-.pane-jump-status {
-  width: 9px;
-  height: 9px;
+/* An agent inside a split tab sits under its tab. */
+.pane-jump-item.is-agent {
+  padding-left: 30px;
+}
+
+.pane-jump-icon {
+  min-width: 23px;
   flex: 0 0 auto;
-  background: var(--muted);
-  box-shadow: 0 0 0 3px var(--border-soft);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--muted);
 }
 
-.pane-jump-status.status-working {
-  background: var(--yellow);
+.pane-jump-more {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
-.pane-jump-status.status-idle,
-.pane-jump-status.status-done {
-  background: var(--green);
-}
-
-.pane-jump-status.status-blocked,
-.pane-jump-status.status-error {
-  background: var(--red);
+.pane-jump-split {
+  flex: 0 0 auto;
+  color: var(--muted);
 }
 
 .pane-jump-text {
@@ -316,7 +320,37 @@
 
 .pane-jump-tab {
   min-width: 0;
-  max-width: 40%;
+  max-width: 60%;
+}
+
+.pane-jump-cwd {
+  min-width: 0;
+  flex: 1;
+}
+
+.pane-jump-agent-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-jump-title-line > strong {
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: 14px;
+}
+
+.pane-jump-subtitle {
+  display: flex;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pane-jump-tab {
+  min-width: 0;
+  max-width: 60%;
 }
 
 .pane-jump-cwd {
@@ -373,32 +407,40 @@
   background: var(--terminal-bg);
 }
 
-.pane-switcher-layout {
+.split-view-layout {
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--terminal-bg);
 }
 
-.pane-switcher-layout > .terminal-shell {
+.split-view-layout > .terminal-shell {
   flex: 1 1 auto;
 }
 
-.pane-switcher {
-  display: none;
+/* The split map over the one terminal a narrow view shows. */
+.split-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--shell-border);
+  background: var(--shell-panel);
 }
 
-.pane-switcher-label {
+.split-bar-name {
   min-width: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 1px;
+  gap: 6px;
+  color: var(--text);
+  font-size: var(--ui-font-size-xs);
 }
 
-.pane-switcher-label strong,
-.pane-switcher-label span {
-  max-width: 100%;
+.split-bar-name > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -653,40 +695,6 @@
   .main {
     padding: 0;
     gap: 0;
-  }
-
-  .pane-switcher {
-    flex: 0 0 auto;
-    display: grid;
-    grid-template-columns: 34px minmax(0, 1fr) 34px;
-    align-items: center;
-    gap: 6px;
-    min-height: 40px;
-    padding: 4px 6px;
-    border-bottom: 1px solid var(--shell-border);
-    background: var(--shell-panel);
-  }
-
-  .pane-switcher-button {
-    --button-height: 30px;
-    width: 34px;
-    touch-action: manipulation;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
-    -webkit-tap-highlight-color: transparent;
-  }
-
-  .pane-switcher-label strong {
-    color: var(--text-strong);
-    font-size: 12px;
-    line-height: 1.1;
-  }
-
-  .pane-switcher-label span {
-    color: var(--muted);
-    font-size: 11px;
-    line-height: 1.1;
   }
 
   /* With the composer open the shell stacks its children vertically, so the

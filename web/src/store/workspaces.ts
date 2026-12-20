@@ -238,7 +238,7 @@ export const workspaceActions = {
           });
         return result;
       },
-      { failureNotice: failWith(t("Could not rearrange panes")) },
+      { failureNotice: failWith(t("Could not rearrange splits")) },
     );
   },
 

@@ -1,5 +1,4 @@
 import type { TerminalTheme } from "../terminalEngine";
-import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   type ComponentProps,
   useCallback,
@@ -17,7 +16,8 @@ import {
 import { LazyBoundary, LazyLoadFailed } from "../components/LazyBoundary";
 import { PanePlaceholder } from "../components/terminal/PanePlaceholder";
 import type { TerminalWorkspaceFileRequest } from "../components/TerminalView";
-import { IconButton } from "../components/ui/IconButton";
+import { AgentIcon } from "../components/AgentIcon";
+import { SplitMiniMap } from "../components/SplitMiniMap";
 import { t } from "../i18n";
 import { useLayoutPreferences } from "../layoutPreferences";
 import { lazyWithReload } from "../lazyWithReload";
@@ -33,6 +33,7 @@ import {
 import { useWorkspaceCan } from "../capabilities";
 import { type State, store, useStoreSelector } from "../store";
 import { selectPanesWithoutActivity } from "../agentOrder";
+import { terminalTitle } from "../tabIdentity";
 import { terminalMountKey } from "../terminalConnection";
 import { useConnectionClient } from "../useConnectionClient";
 import { agentViewPanel } from "./lazySurfaces";
@@ -112,14 +113,6 @@ function PaneContent({
 function rectPercent(value: number, start: number, size: number) {
   if (size <= 0) return 0;
   return ((value - start) / size) * 100;
-}
-
-function paneTitle(paneId: string, panes: State["panes"]) {
-  const pane = panes.find((p) => p.pane_id === paneId);
-  if (pane?.agent) return pane.agent;
-  const cwd = pane?.foreground_cwd ?? pane?.cwd;
-  const name = cwd?.split(/[\\/]/).filter(Boolean).pop();
-  return name || paneId;
 }
 
 type PaneLayoutSnapshot = NonNullable<State["layout"]>;
@@ -262,7 +255,8 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
   const [layoutElement, setLayoutElement] = useState<HTMLDivElement | null>(
     null,
   );
-  const [responsivePaneSwitcher, setResponsivePaneSwitcher] = useState(false);
+  // Too narrow for the splits side by side: show one terminal at a time.
+  const [singleSplitView, setSingleSplitView] = useState(false);
   const layout = useMemo(
     () => s.layout && browserSplitLayout(s.layout),
     [s.layout],
@@ -306,10 +300,10 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
   }, []);
   const { uiScale } = props;
   useLayoutEffect(() => {
-    if (!layoutElement || !layout) return setResponsivePaneSwitcher(false);
-    // The minimum pane width counts terminal columns, whose font scales.
+    if (!layoutElement || !layout) return setSingleSplitView(false);
+    // The minimum split width counts terminal columns, whose font scales.
     const update = () =>
-      setResponsivePaneSwitcher(
+      setSingleSplitView(
         paneLayoutNeedsSwitcher(
           layout,
           (layoutElement.clientWidth * 100) / uiScale,
@@ -341,48 +335,28 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
       ? paneDropPreviewRect(dropTarget.zone, dropPane.rect)
       : null;
 
-  if ((mobile || responsivePaneSwitcher) && activePaneId) {
-    const activeIndex = Math.max(
-      0,
-      visiblePanes.findIndex((lp) => lp.pane_id === activePaneId),
-    );
-    const previousPane =
-      visiblePanes[
-        (activeIndex - 1 + visiblePanes.length) % visiblePanes.length
-      ];
-    const nextPane = visiblePanes[(activeIndex + 1) % visiblePanes.length];
+  // Phones and narrow windows show one split at a time, under a map of the
+  // tab's splits: tap a region to switch to that terminal.
+  if ((mobile || singleSplitView) && activePaneId) {
+    const activePane = s.panes.find((pane) => pane.pane_id === activePaneId);
     return (
-      <div
-        ref={setLayoutContainer}
-        className="pane-switcher-layout"
-        aria-label={t("Terminal pane switcher")}
-      >
-        <div className="pane-switcher">
-          <IconButton
-            className="pane-switcher-button"
-            label={t("Previous pane")}
-            icon={<ChevronLeft size={15} aria-hidden="true" />}
-            tabIndex={-1}
+      <div ref={setLayoutContainer} className="split-view-layout">
+        <div className="split-bar">
+          <SplitMiniMap
+            layout={layout}
+            panes={s.panes}
+            activePaneId={activePaneId}
             onPointerDown={blurActiveInput}
-            onClick={() => void store.focusPane(previousPane.pane_id)}
+            onSelect={(paneId) => void store.focusPane(paneId)}
           />
-          <div className="pane-switcher-label">
-            <strong>
-              {t("Pane {index} / {count}", {
-                index: activeIndex + 1,
-                count: visiblePanes.length,
-              })}
-            </strong>
-            <span>{paneTitle(activePaneId, s.panes)}</span>
-          </div>
-          <IconButton
-            className="pane-switcher-button"
-            label={t("Next pane")}
-            icon={<ChevronRight size={15} aria-hidden="true" />}
-            tabIndex={-1}
-            onPointerDown={blurActiveInput}
-            onClick={() => void store.focusPane(nextPane.pane_id)}
-          />
+          {activePane ? (
+            <span className="split-bar-name">
+              {activePane.agent ? (
+                <AgentIcon agent={activePane.agent} compact />
+              ) : null}
+              <span>{terminalTitle(activePane)}</span>
+            </span>
+          ) : null}
         </div>
         <PaneContent
           key={mountKeyForPane(activePaneId)}
@@ -463,7 +437,7 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
     <div
       ref={setLayoutContainer}
       className={`pane-layout ${canRearrange ? "can-rearrange" : ""}`}
-      aria-label={t("Terminal panes")}
+      aria-label={t("Splits")}
       onPointerDown={paneDrag.onPointerDown}
     >
       {visiblePanes.map((layoutPane) => {

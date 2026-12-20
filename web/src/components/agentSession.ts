@@ -6,22 +6,10 @@ export function paneHasAgent<T extends Pick<Pane, "agent">>(
   return typeof pane?.agent === "string" && pane.agent.trim().length > 0;
 }
 
-export function groupAgentPanesByWorkspace<
-  T extends Pick<Pane, "agent" | "workspace_id">,
->(panes: readonly T[]): Map<string, T[]> {
-  const grouped = new Map<string, T[]>();
-  for (const pane of panes) {
-    if (!paneHasAgent(pane)) continue;
-    const workspacePanes = grouped.get(pane.workspace_id);
-    if (workspacePanes) workspacePanes.push(pane);
-    else grouped.set(pane.workspace_id, [pane]);
-  }
-  return grouped;
-}
-
 export type AgentStateKind =
   | "working"
   | "blocked"
+  | "error"
   | "idle"
   | "done"
   | "unknown";
@@ -32,6 +20,8 @@ export function agentStateKind(status?: string): AgentStateKind {
       return "working";
     case "blocked":
       return "blocked";
+    case "error":
+      return "error";
     case "idle":
       return "idle";
     case "done":
@@ -47,7 +37,8 @@ export function shouldShowAgentStatusLabel(status?: string): boolean {
 }
 
 const AGENT_STATE_PRIORITY: Record<AgentStateKind, number> = {
-  blocked: 5,
+  blocked: 6,
+  error: 5,
   working: 4,
   idle: 3,
   done: 2,

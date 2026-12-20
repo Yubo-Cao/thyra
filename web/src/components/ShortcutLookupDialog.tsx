@@ -509,7 +509,7 @@ export function ShortcutLookupDialog({
             <h3>{t("Navigation & native controls")}</h3>
             <p>
               {t(
-                "Escape closes menus and dialogs or dismisses notifications. Tab moves focus; arrow keys and Enter navigate lists. In the recent pane switcher, use Up/Down and Enter, or release the modifier used to open it.",
+                "Escape closes menus and dialogs or dismisses notifications. Tab moves focus; arrow keys and Enter navigate lists. In the recent tab switcher, use Up/Down and Enter, or release the modifier used to open it.",
               )}
             </p>
             <p>

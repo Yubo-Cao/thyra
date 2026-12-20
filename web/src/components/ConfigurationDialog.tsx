@@ -510,13 +510,13 @@ export function ConfigurationDialog({
       </PreferenceRow>
       <PreferenceRow
         icon={<Hand size={15} />}
-        title={t("Pane swipe")}
+        title={t("Terminal swipe")}
         description={t(
-          "Swipe sideways with two or more fingers to change panes",
+          "Swipe sideways with two or more fingers to change terminals",
         )}
       >
         <Select
-          aria-label={t("Pane swipe")}
+          aria-label={t("Terminal swipe")}
           align="end"
           value={swipeFingers}
           options={PANE_SWIPE_OPTIONS.map((option) => ({
@@ -534,8 +534,8 @@ export function ConfigurationDialog({
           title={t("Reverse swipe direction")}
           description={
             swipeReversed
-              ? t("Swiping right moves to the next pane")
-              : t("Swiping right reveals the previous pane on the left")
+              ? t("Swiping right moves to the next terminal")
+              : t("Swiping right reveals the previous terminal on the left")
           }
         >
           <Switch

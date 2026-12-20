@@ -7,14 +7,16 @@ import {
   useRef,
   useState,
 } from "react";
+import { Columns2, SquareTerminal } from "lucide-react";
 import { agentStatusText } from "../agentOrder";
-import { AgentIcon } from "../components/AgentIcon";
+import { AgentStatusIcon } from "../components/AgentStatusIcon";
 import { focusIfUnchanged } from "../components/dialogFocus";
 import { t } from "../i18n";
 import {
-  paneJumpEntries,
-  paneJumpTargetId,
-  paneSearchEntries,
+  type JumpEntry,
+  jumpTarget,
+  recentTabJumpEntries,
+  tabJumpSearchEntries,
 } from "../paneJump";
 import { type State, store } from "../store";
 import { agentClass } from "../utils";
@@ -22,8 +24,8 @@ import { agentClass } from "../utils";
 type PaneJumpModifier = "ctrlKey" | "altKey" | "metaKey";
 
 /**
- * The recent-pane switcher (held modifier, commit on release) and its typed
- * search mode. Keys are routed here by useAppShortcuts.
+ * The recent-tab switcher (held modifier, commit on release) and its typed
+ * search over every tab and agent. Keys are routed here by useAppShortcuts.
  */
 export function usePaneJump(
   s: Pick<State, "layout" | "panes" | "recentPaneIds" | "tabs" | "workspaces">,
@@ -47,8 +49,8 @@ export function usePaneJump(
       workspaces: s.workspaces,
     };
     return search === null
-      ? paneJumpEntries(snapshot, activePaneId)
-      : paneSearchEntries(snapshot, search, activePaneId);
+      ? recentTabJumpEntries(snapshot, activePaneId)
+      : tabJumpSearchEntries(snapshot, search, activePaneId);
   }, [
     activePaneId,
     search,
@@ -83,12 +85,14 @@ export function usePaneJump(
     [options.length],
   );
   const commit = useCallback(
-    (target = indexRef.current) => {
-      const targetPaneId = paneJumpTargetId(options, target);
-      close(!targetPaneId);
-      if (!targetPaneId) return;
+    (index = indexRef.current) => {
+      const target = jumpTarget(options, index);
+      close(!target);
+      if (!target) return;
       onJump();
-      void store.focusPane(targetPaneId);
+      void (target.paneId
+        ? store.focusPane(target.paneId)
+        : store.focusTab(target.tabId));
     },
     [close, onJump, options],
   );
@@ -96,7 +100,7 @@ export function usePaneJump(
     (delta: number) => select(indexRef.current + delta),
     [select],
   );
-  /** Open the recent list on the previous pane, committing on `modifier` up. */
+  /** Open the recent list on the previous tab, committing on `modifier` up. */
   const openRecent = useCallback(
     (modifier: PaneJumpModifier | null) => {
       modifierRef.current = modifier;
@@ -135,7 +139,7 @@ export function usePaneJump(
     setIndex(0);
     setSearch(null);
   }, [resourceUiKey]);
-  // Search keeps the current pane listed for context, but focusing it is a
+  // Search keeps the current tab listed for context, but going there is a
   // no-op, so selection lands on the first entry a jump can actually reach.
   useEffect(() => {
     if (!open || search === null) return;
@@ -165,6 +169,25 @@ export function usePaneJump(
 }
 export type PaneJump = ReturnType<typeof usePaneJump>;
 
+/** A tab's agents as icons with status dots, or a terminal glyph. */
+function JumpEntryIcon({ entry }: { entry: JumpEntry }) {
+  if (entry.agents.length === 0)
+    return (
+      <span className="pane-jump-icon">
+        <SquareTerminal size={16} aria-hidden="true" />
+      </span>
+    );
+  const [first, ...rest] = entry.agents;
+  return (
+    <span className="pane-jump-icon">
+      <AgentStatusIcon agent={first.agent} status={first.status} />
+      {rest.length > 0 ? (
+        <span className="pane-jump-more">+{rest.length}</span>
+      ) : null}
+    </span>
+  );
+}
+
 export function PaneJumpOverlay({ paneJump }: { paneJump: PaneJump }) {
   const {
     options: entries,
@@ -178,11 +201,11 @@ export function PaneJumpOverlay({ paneJump }: { paneJump: PaneJump }) {
   const selectedItemRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searching = search !== null;
-  const selectedPaneId = entries[selectedIndex]?.paneId;
+  const selectedKey = entries[selectedIndex]?.key;
 
   useEffect(() => {
     selectedItemRef.current?.scrollIntoView({ block: "nearest" });
-  }, [selectedIndex, selectedPaneId]);
+  }, [selectedIndex, selectedKey]);
   useEffect(() => {
     if (searching) searchInputRef.current?.focus();
   }, [searching]);
@@ -193,10 +216,12 @@ export function PaneJumpOverlay({ paneJump }: { paneJump: PaneJump }) {
     <div className="pane-jump-backdrop">
       <div className="pane-jump-popover">
         <div className="pane-jump-head">
-          <strong>{searching ? t("Find Pane") : t("Switch Pane")}</strong>
+          <strong>
+            {searching ? t("Find Tab or Agent") : t("Switch Tab")}
+          </strong>
           <span>
             {searching
-              ? t("Filters every open pane. Use Up / Down and Enter")
+              ? t("Filters every open tab and agent. Use Up / Down and Enter")
               : t("K to search; Enter or release modifier to switch")}
           </span>
         </div>
@@ -208,15 +233,15 @@ export function PaneJumpOverlay({ paneJump }: { paneJump: PaneJump }) {
             value={search}
             spellCheck={false}
             autoComplete="off"
-            placeholder={t("Workspace, tab, directory, or agent")}
+            placeholder={t("Tab, workspace, directory, or agent")}
             role="combobox"
-            aria-label={t("Search panes")}
+            aria-label={t("Search tabs and agents")}
             aria-expanded={true}
             aria-autocomplete="list"
             aria-controls={listId}
             aria-activedescendant={
-              selectedPaneId
-                ? `${listId}-${encodeURIComponent(selectedPaneId)}`
+              selectedKey
+                ? `${listId}-${encodeURIComponent(selectedKey)}`
                 : undefined
             }
             onChange={(event) => onSearchChange(event.target.value)}
@@ -225,42 +250,48 @@ export function PaneJumpOverlay({ paneJump }: { paneJump: PaneJump }) {
         ) : null}
         {entries.length === 0 ? (
           <p className="pane-jump-empty" role="status">
-            {t("No panes match this search.")}
+            {t("No tabs or agents match this search.")}
           </p>
         ) : null}
         <div
           className="pane-jump-list"
           id={listId}
           role="listbox"
-          aria-label={searching ? t("Matching panes") : t("Recent panes")}
+          aria-label={
+            searching ? t("Matching tabs and agents") : t("Recent tabs")
+          }
         >
           {entries.map((entry, index) => (
             <button
-              key={entry.paneId}
-              id={`${listId}-${encodeURIComponent(entry.paneId)}`}
+              key={entry.key}
+              id={`${listId}-${encodeURIComponent(entry.key)}`}
               ref={index === selectedIndex ? selectedItemRef : undefined}
               type="button"
               tabIndex={-1}
               className={`pane-jump-item ${
-                index === selectedIndex ? "is-selected" : ""
-              } ${entry.current ? "is-current" : ""}`}
+                entry.kind === "agent" ? "is-agent" : ""
+              } ${index === selectedIndex ? "is-selected" : ""} ${
+                entry.current ? "is-current" : ""
+              }`}
               role="option"
               aria-selected={index === selectedIndex}
               onPointerEnter={() => onSelectIndex(index)}
               onMouseDown={keepFocus}
               onClick={() => onCommit(index)}
             >
-              {entry.agent ? (
-                <span className="pane-jump-agent-identity">
-                  <AgentIcon agent={entry.agent} compact />
-                  <span
-                    className={`pane-jump-status status-${entry.agentStatus ?? "unknown"}`}
-                  />
-                </span>
-              ) : null}
+              <JumpEntryIcon entry={entry} />
               <span className="pane-jump-text">
                 <span className="pane-jump-title-line">
                   <strong>{entry.title}</strong>
+                  {entry.kind === "tab" && entry.splitCount > 1 ? (
+                    <Columns2
+                      className="pane-jump-split"
+                      size={13}
+                      aria-label={t("{count} splits", {
+                        count: entry.splitCount,
+                      })}
+                    />
+                  ) : null}
                   {entry.current ? (
                     <span className="pane-jump-current-badge">
                       {t("Current")}
@@ -275,12 +306,17 @@ export function PaneJumpOverlay({ paneJump }: { paneJump: PaneJump }) {
                   ) : null}
                 </span>
                 <span className="pane-jump-subtitle">
-                  <span className="pane-jump-tab" title={entry.tabLabel}>
-                    {entry.tabLabel}
-                  </span>
-                  <span className="pane-jump-id" title={entry.paneId}>
-                    {" · "}
-                    {entry.paneLabel}
+                  <span
+                    className="pane-jump-tab"
+                    title={
+                      entry.kind === "agent"
+                        ? `${entry.workspaceLabel} / ${entry.tabLabel}`
+                        : entry.workspaceLabel
+                    }
+                  >
+                    {entry.kind === "agent"
+                      ? `${entry.workspaceLabel} / ${entry.tabLabel}`
+                      : entry.workspaceLabel}
                   </span>
                   {entry.cwd ? (
                     <span className="pane-jump-cwd" title={entry.cwd}>

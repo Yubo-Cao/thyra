@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   agentStateKind,
-  groupAgentPanesByWorkspace,
   paneHasAgent,
   shouldShowAgentStatusLabel,
   summarizeTabAgents,
@@ -14,22 +13,6 @@ describe("agent session presentation", () => {
     );
     expect(paneHasAgent({ agent: "   " })).toBe(false);
     expect(paneHasAgent(null)).toBe(false);
-  });
-
-  test("groups agent panes beneath their owning workspace", () => {
-    const grouped = groupAgentPanesByWorkspace([
-      { agent: "pi", workspace_id: "w1", pane_id: "p1" },
-      { agent: undefined, workspace_id: "w1", pane_id: "p2" },
-      { agent: "codex", workspace_id: "w2", pane_id: "p3" },
-      { agent: "claude", workspace_id: "w1", pane_id: "p4" },
-    ]);
-
-    expect(grouped.get("w1")?.map((pane) => pane.pane_id)).toEqual([
-      "p1",
-      "p4",
-    ]);
-    expect(grouped.get("w2")?.map((pane) => pane.pane_id)).toEqual(["p3"]);
-    expect(grouped.size).toBe(2);
   });
 
   test("summarizes the focused tab agent and its work state", () => {
@@ -69,6 +52,8 @@ describe("agent session presentation", () => {
     expect(summarizeTabAgents(panes, "missing")).toBeNull();
     expect(agentStateKind("WORKING")).toBe("working");
     expect(agentStateKind("stopped")).toBe("unknown");
+    expect(agentStateKind("error")).toBe("error");
+    expect(shouldShowAgentStatusLabel("error")).toBe(true);
     expect(shouldShowAgentStatusLabel("idle")).toBe(false);
     expect(shouldShowAgentStatusLabel("unknown")).toBe(false);
     expect(shouldShowAgentStatusLabel("working")).toBe(true);

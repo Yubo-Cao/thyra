@@ -50,16 +50,16 @@ export default {
   "Voice cleanup": "语音整理",
   "Rewrites a finished dictation with the server model":
     "使用服务器模型改写已完成的听写内容",
-  "Pane swipe": "滑动切换窗格",
-  "Swipe sideways with two or more fingers to change panes":
-    "用两指或多指左右滑动以切换窗格",
+  "Terminal swipe": "滑动切换终端",
+  "Swipe sideways with two or more fingers to change terminals":
+    "用两指或多指左右滑动以切换终端",
   "Two fingers": "两指",
   "Three fingers": "三指",
   "Four fingers": "四指",
   "Reverse swipe direction": "反转滑动方向",
-  "Swiping right moves to the next pane": "向右滑动切换到下一个窗格",
-  "Swiping right reveals the previous pane on the left":
-    "向右滑动显示左侧的上一个窗格",
+  "Swiping right moves to the next terminal": "向右滑动切换到下一个终端",
+  "Swiping right reveals the previous terminal on the left":
+    "向右滑动显示左侧的上一个终端",
   "Task notifications": "任务通知",
   "Agent needs input": "Agent 需要输入",
   "Task completed": "任务已完成",
@@ -181,8 +181,8 @@ export default {
     "多个备选项请用分号分隔。字母和数字快捷键按物理按键识别。Esc 和常规对话框导航仍然可用。",
   "No matching shortcuts.": "没有匹配的快捷键。",
   "Navigation & native controls": "导航与原生控件",
-  "Escape closes menus and dialogs or dismisses notifications. Tab moves focus; arrow keys and Enter navigate lists. In the recent pane switcher, use Up/Down and Enter, or release the modifier used to open it.":
-    "Esc 可关闭菜单和对话框，或关闭通知。Tab 移动焦点；方向键和 Enter 用于在列表中导航。在最近窗格切换器中，使用上/下方向键和 Enter，或松开用于打开它的修饰键。",
+  "Escape closes menus and dialogs or dismisses notifications. Tab moves focus; arrow keys and Enter navigate lists. In the recent tab switcher, use Up/Down and Enter, or release the modifier used to open it.":
+    "Esc 可关闭菜单和对话框，或关闭通知。Tab 移动焦点；方向键和 Enter 用于在列表中导航。在最近标签页切换器中，使用上/下方向键和 Enter，或松开用于打开它的修饰键。",
   "Terminal copy uses the selected text; Ctrl+C remains terminal input unless reassigned. Page Up/Down follows the application or shell, while half-page shortcuts scroll terminal history. Native text editing and editor search navigation follow those applications. Browser and operating system shortcuts may take precedence over configured bindings.":
     "终端复制使用所选文本；除非重新分配，Ctrl+C 仍作为终端输入。Page Up/Down 由应用程序或 shell 处理，半页快捷键则滚动终端历史记录。原生文本编辑和编辑器搜索导航遵循相应应用程序的行为。浏览器和操作系统的快捷键可能优先于已配置的绑定。",
   "Touch controls have their own editor: Behavior & automation → Mobile terminal shortcuts configures the two shortcut rows and four side buttons.":
@@ -222,7 +222,7 @@ export default {
 
   // Shortcut catalog
   Global: "全局",
-  "Tabs & panes": "标签页与窗格",
+  "Tabs & splits": "标签页与分屏",
   "Command menu": "命令菜单",
   Terminal: "终端",
   "Terminal composer": "终端输入框",
@@ -236,21 +236,21 @@ export default {
   "Reset text and UI size": "重置文字与界面大小",
   "Enter or leave full screen, capturing browser shortcuts":
     "进入或退出全屏，同时捕获浏览器快捷键",
-  "Open the recent pane switcher": "打开最近窗格切换器",
-  "Search panes in the pane switcher": "在窗格切换器中搜索窗格",
+  "Open the recent tab switcher": "打开最近标签页切换器",
+  "Search tabs and agents": "搜索标签页和 Agent",
   "Open Workspaces": "打开工作区",
   "Create a tab": "新建标签页",
-  "Close the active pane or its single-pane tab":
-    "关闭当前窗格或其所在的单窗格标签页",
+  "Close the active split, or a tab with one terminal":
+    "关闭当前分屏，或只有一个终端的标签页",
   "Switch to the previous tab": "切换到上一个标签页",
   "Switch to the next tab": "切换到下一个标签页",
-  "Focus the pane to the left": "聚焦左侧窗格",
-  "Focus the pane to the right": "聚焦右侧窗格",
-  "Focus the pane above": "聚焦上方窗格",
-  "Focus the pane below": "聚焦下方窗格",
-  "Split the active pane right": "向右拆分当前窗格",
-  "Split the active pane down": "向下拆分当前窗格",
-  "Zoom or restore the active pane": "最大化或还原当前窗格",
+  "Focus the split to the left": "聚焦左侧分屏",
+  "Focus the split to the right": "聚焦右侧分屏",
+  "Focus the split above": "聚焦上方分屏",
+  "Focus the split below": "聚焦下方分屏",
+  "Split the active terminal right": "向右拆分当前终端",
+  "Split the active terminal down": "向下拆分当前终端",
+  "Zoom or restore the active split": "最大化或还原当前分屏",
   "Switch to tab {number}": "切换到标签页 {number}",
   "Run numbered action {number} in the command menu":
     "运行命令菜单中的第 {number} 个操作",
@@ -270,8 +270,8 @@ export default {
   "Paste text or images": "粘贴文本或图片",
   "Open links or preview workspace paths": "打开链接或预览工作区路径",
   "Send the terminal composer draft": "发送终端输入框草稿",
-  "Show or hide the prompt editor of an agent pane":
-    "显示或隐藏 Agent 窗格的提示词编辑器",
+  "Show or hide the prompt editor of an agent terminal":
+    "显示或隐藏 Agent 终端的提示词编辑器",
   "Move focus between the terminal and its prompt editor":
     "在终端与其提示词编辑器之间切换焦点",
   "Open a local draft editor over the agent prompt. Leave off to type directly in the terminal.":
@@ -289,7 +289,6 @@ export default {
   Retry: "重试",
   Updated: "已更新",
   Workspace: "工作区",
-  Pane: "窗格",
   Copy: "复制",
   You: "你",
   "Full {role} message": "完整{role}消息",

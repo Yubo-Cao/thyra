@@ -33,3 +33,9 @@
 .agent-status-icon-dot.is-idle {
   background: var(--green);
 }
+
+/* An agent that failed: as urgent as a question, told apart by its ring. */
+.agent-status-icon-dot.is-error {
+  background: var(--shell-panel);
+  border-color: var(--red);
+}

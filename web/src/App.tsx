@@ -327,6 +327,9 @@ export default function App() {
               onSelect={(workspace) =>
                 inspector.keepForWorkspace(workspace.workspace_id)
               }
+              onSelectTab={(tab) =>
+                inspector.keepForWorkspace(tab.workspace_id)
+              }
               onOpenEditor={(workspace) =>
                 inspector.openEditor(workspace.workspace_id)
               }

@@ -90,7 +90,7 @@ export function useWorkspaceInspector({
       requestAnimationFrame(() => {
         document
           .querySelector<HTMLElement>(
-            ":is(.pane-layout-cell.is-active,.pane-switcher-layout,.workspace-terminal-surface>.terminal-shell) .terminal-engine-input",
+            ":is(.pane-layout-cell.is-active,.split-view-layout,.workspace-terminal-surface>.terminal-shell) .terminal-engine-input",
           )
           ?.focus();
       });

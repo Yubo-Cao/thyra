@@ -17,6 +17,7 @@ export function agentClass(status?: string): string {
     case "done":
       return "app-badge badge-done";
     case "blocked":
+    case "error":
       return "app-badge badge-blocked";
     case "idle":
       return "app-badge badge-idle";

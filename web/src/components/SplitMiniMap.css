@@ -1,0 +1,69 @@
+/* A split tab's layout in miniature. Regions are separated by a one-pixel
+   inset of the map's own tone, square like the rest of the UI. */
+.split-minimap {
+  position: relative;
+  width: 52px;
+  height: 32px;
+  flex: 0 0 auto;
+  background: var(--shell-panel);
+}
+
+.split-minimap-region {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+  box-shadow: inset 0 0 0 1px var(--shell-panel);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.split-minimap-region:hover {
+  background: color-mix(in srgb, var(--muted) 48%, transparent);
+}
+
+.split-minimap-region.is-active {
+  background: var(--accent);
+}
+
+.split-minimap-region:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* An agent's status in the region's corner, colored like its status dot. */
+.split-minimap-status {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 5px;
+  height: 5px;
+  background: var(--muted);
+  box-shadow: 0 0 0 1px var(--shell-panel);
+}
+
+.split-minimap-status.is-working {
+  background: var(--yellow);
+}
+
+.split-minimap-status.is-blocked,
+.split-minimap-status.is-error {
+  background: var(--red);
+}
+
+.split-minimap-status.is-done {
+  background: var(--blue);
+}
+
+.split-minimap-status.is-idle {
+  background: var(--green);
+}
+
+/* A larger map on touch layouts, so each region is a fair tap target. */
+:where(html[data-layout="mobile"]) .split-minimap {
+  width: 60px;
+  height: 36px;
+}

@@ -38,7 +38,7 @@ import {
   terminalComposerDraftPaneIds,
 } from "../terminalComposer";
 import type { Pane, Tab, Workspace } from "../types";
-import { basename, shortId } from "../utils";
+import { tabName, terminalTitle } from "../tabIdentity";
 import { luckyWorktreeBranchName } from "../luckyName";
 import { CreateWorkspaceDialog } from "./CreateWorkspaceDialog";
 import { ConfirmDialog, TextInputDialog } from "./ModalDialogs";
@@ -92,23 +92,12 @@ const ACTION_CAPABILITIES: [RegExp, "host" | "manage" | "edit"][] = [
   ],
 ];
 
-function tabName(tab?: Tab) {
-  if (!tab) return "";
-  return tab.label && tab.label !== String(tab.number)
-    ? tab.label
-    : t("Tab {number}", { number: tab.number });
-}
-
 function workspaceName(workspace?: Workspace) {
   return workspace?.label || workspace?.workspace_id || "";
 }
 
 function agentName(pane: Pane) {
-  return [
-    pane.agent || "Agent",
-    basename(pane.foreground_cwd || pane.cwd),
-    shortId(pane.pane_id),
-  ]
+  return [pane.agent || "Agent", terminalTitle(pane)]
     .filter(Boolean)
     .join(" · ");
 }
@@ -552,7 +541,7 @@ export function CommandCombobox({
         key: "current-agent-browser",
         icon: <Globe size={15} />,
         title: msg("Open agent browser"),
-        detail: shortId(activePane.pane_id),
+        detail: terminalTitle(activePane),
         keywords: ["browser", "chromium", "vnc", "review", "tab"],
         run: () =>
           openAgentBrowser({
@@ -575,13 +564,14 @@ export function CommandCombobox({
       currentActions.push({
         key: "current-toggle-pane-zoom",
         icon: <Maximize2 size={15} />,
-        title: msg("Toggle pane zoom"),
-        detail: shortId(activePane.pane_id),
+        title: msg("Toggle split zoom"),
+        detail: terminalTitle(activePane),
         keywords: [
+          "maximize split",
+          "zoom split",
           "maximize pane",
           "unmaximize pane",
           "zoom pane",
-          "full pane",
         ],
         run: () => store.zoomPane(activePane.pane_id),
       });
@@ -846,82 +836,95 @@ export function CommandCombobox({
           {
             key: "focus-pane-left",
             icon: <ArrowLeft size={15} />,
-            title: msg("Focus pane left"),
-            detail: shortId(activePane.pane_id),
+            title: msg("Focus split left"),
+            detail: terminalTitle(activePane),
             keywords: [
+              "switch split left",
+              "select terminal left",
               "switch pane left",
-              "select pane left",
-              "move pane left",
             ],
             run: () => store.focusPaneDirection(activePane.pane_id, "left"),
           },
           {
             key: "focus-pane-right",
             icon: <ArrowRight size={15} />,
-            title: msg("Focus pane right"),
-            detail: shortId(activePane.pane_id),
+            title: msg("Focus split right"),
+            detail: terminalTitle(activePane),
             keywords: [
+              "switch split right",
+              "select terminal right",
               "switch pane right",
-              "select pane right",
-              "move pane right",
             ],
             run: () => store.focusPaneDirection(activePane.pane_id, "right"),
           },
           {
             key: "focus-pane-up",
             icon: <ArrowUp size={15} />,
-            title: msg("Focus pane up"),
-            detail: shortId(activePane.pane_id),
-            keywords: ["switch pane up", "select pane up", "move pane up"],
+            title: msg("Focus split up"),
+            detail: terminalTitle(activePane),
+            keywords: [
+              "switch split up",
+              "select terminal up",
+              "switch pane up",
+            ],
             run: () => store.focusPaneDirection(activePane.pane_id, "up"),
           },
           {
             key: "focus-pane-down",
             icon: <ArrowDown size={15} />,
-            title: msg("Focus pane down"),
-            detail: shortId(activePane.pane_id),
+            title: msg("Focus split down"),
+            detail: terminalTitle(activePane),
             keywords: [
+              "switch split down",
+              "select terminal down",
               "switch pane down",
-              "select pane down",
-              "move pane down",
             ],
             run: () => store.focusPaneDirection(activePane.pane_id, "down"),
           },
           {
             key: "split-pane-right",
             icon: <SplitSquareHorizontal size={15} />,
-            title: msg("Split pane right"),
-            detail: shortId(activePane.pane_id),
-            keywords: ["new pane right", "create pane right", "vertical split"],
+            title: msg("Split right"),
+            detail: terminalTitle(activePane),
+            keywords: [
+              "new terminal right",
+              "new pane right",
+              "vertical split",
+            ],
             run: () => store.splitPane(activePane.pane_id, "right"),
           },
           {
             key: "split-pane-down",
             icon: <SplitSquareVertical size={15} />,
-            title: msg("Split pane down"),
-            detail: shortId(activePane.pane_id),
-            keywords: ["new pane down", "create pane down", "horizontal split"],
+            title: msg("Split down"),
+            detail: terminalTitle(activePane),
+            keywords: [
+              "new terminal down",
+              "new pane down",
+              "horizontal split",
+            ],
             run: () => store.splitPane(activePane.pane_id, "down"),
           },
           {
             key: "toggle-pane-zoom",
             icon: <Maximize2 size={15} />,
-            title: msg("Toggle pane zoom"),
-            detail: shortId(activePane.pane_id),
+            title: msg("Toggle split zoom"),
+            detail: terminalTitle(activePane),
             keywords: [
+              "maximize split",
+              "zoom split",
               "maximize pane",
               "unmaximize pane",
               "zoom pane",
-              "full pane",
             ],
             run: () => store.zoomPane(activePane.pane_id),
           },
           {
             key: "close-pane",
             icon: <X size={15} />,
-            title: msg("Close pane"),
-            detail: shortId(activePane.pane_id),
-            keywords: ["delete pane", "remove pane"],
+            title: msg("Close terminal"),
+            detail: terminalTitle(activePane),
+            keywords: ["close split", "close pane", "remove pane"],
             danger: true,
             run: () => setPendingClosePane(activePane),
           },
@@ -933,9 +936,14 @@ export function CommandCombobox({
       agentActions.push({
         key: "close-active-agent-pane",
         icon: <X size={15} />,
-        title: msg("Close active agent pane"),
+        title: msg("Close active agent"),
         detail: agentName(activeAgent),
-        keywords: ["close agent", "delete agent", "remove agent", "close pane"],
+        keywords: [
+          "close agent",
+          "remove agent",
+          "close terminal",
+          "close pane",
+        ],
         danger: true,
         run: () => setPendingClosePane(activeAgent),
       });
@@ -969,7 +977,7 @@ export function CommandCombobox({
       { heading: t("Workspaces"), actions: workspaceActions },
       { heading: t("Worktrees"), actions: worktreeActions },
       { heading: t("Tabs"), actions: tabActions },
-      { heading: t("Panes"), actions: paneActions },
+      { heading: t("Splits"), actions: paneActions },
       { heading: t("Agents"), actions: agentActions },
     ]
       .map((group) => ({
@@ -1179,14 +1187,14 @@ export function CommandCombobox({
       />
       <ConfirmDialog
         open={!!pendingClosePane}
-        title={t("Close Pane")}
+        title={t("Close Terminal")}
         message={
           pendingClosePane
-            ? t('Close pane "{pane}"?{warning}', {
-                pane: shortId(pendingClosePane.pane_id),
+            ? t('Close "{name}"?{warning}', {
+                name: terminalTitle(pendingClosePane),
                 warning: composerDraftWarningFor([pendingClosePane.pane_id]),
               })
-            : t("Close this pane?")
+            : t("Close this terminal?")
         }
         confirmLabel={t("Close")}
         danger

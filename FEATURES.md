@@ -4,23 +4,34 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 [Install](./docs/DEPLOYMENT.md) · [Tutorial](./docs/TUTORIAL.md) ·
 [Keyboard shortcuts](#keyboard-shortcuts)
 
-## Workspace, Tab, and Pane Navigation
+## Workspace, Tab, and Split Navigation
 
 - Create, rename, pin, switch, and close workspaces/tabs. Linked Git worktrees
   group under their repository; pins and collapsed groups stay in this browser.
+- A workspace holds tabs, and a tab is a split tree of terminals. In the
+  sidebar a workspace with several tabs expands to them: each tab row shows its
+  name, the icons of its agents with their status, a split mark when it holds
+  several terminals, and the most urgent agent status. A workspace with one
+  tab shows that tab's agents on its own row. Right-click or long-press a tab
+  row to rename or close the tab.
 - Switching back to a terminal shows its last screen while live output catches
   up. Hover over a tab, workspace, or agent with the mouse to prepare a
   read-only preview. Hovering leaves focus, input, and pane size unchanged.
 - Double-click a tab or a pane header to rename it in place: the name turns
   into a text field, Enter or clicking away saves, Escape cancels. An empty
   pane name clears it.
-- Split right/down, resize, focus neighbors, zoom, or close panes.
+- Split a tab right/down, resize, focus neighboring splits, zoom, or close
+  splits.
 - In a split tab, drag a pane by its header onto another pane: the centre
   swaps the two, an edge moves the pane to that side of the target. With a
   mouse or pen just drag; on a touch screen long-press the header first (a
   tap still focuses). Escape cancels. Editors and up only; not while zoomed
-  or in the one-pane switcher.
-- Search workspaces, worktrees, files, tabs, panes, and agents in the command
+  or while a narrow view shows one split at a time.
+- On phones, and in windows too narrow for a tab's splits side by side, the tab
+  shows one split at a time under a mini-map of its layout: the active split
+  is lit and agents show their status color. Tap a region to switch to that
+  terminal.
+- Search workspaces, worktrees, files, tabs, splits, and agents in the command
   menu. Enter a relative/absolute path to open a file.
 - Collapse or expand the desktop sidebar with the top-bar button, command menu,
   or `Cmd+B` / `Ctrl+Alt+B`; collapsed state and width stay in this browser.
@@ -29,32 +40,36 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 
 Every connection uses **Local navigation** per browser/connection: switching
 workspaces or tabs never moves other clients. Reconnect preserves selections; reload
-starts from Herdr's selection. Same-tab pane focus, topology, and terminal sizes
+starts from Herdr's selection. Same-tab split focus, topology, and terminal sizes
 remain shared. Creation preserves Herdr's cwd policy and requires a connected
 source terminal, except for the first workspace in an empty session and the
 [project launcher](#project-launcher), which always names its folder.
 See [compatibility](docs/DEPLOYMENT.md#herdr-compatibility).
 
-### Recent Pane Switcher
+### Recent Tab Switcher
 
-Switch across tabs/workspaces using the 12 most recently focused live panes plus
-the current layout. Use Up/Down; release the opening modifier or press Enter to
-switch, Esc to cancel. On macOS, hold Ctrl and repeat Tab (Shift reverses).
-Entries show workspace, tab, pane ID, cwd, and agent status; closed panes leave
+Switch across tabs and workspaces: the switcher lists the tabs of the 12 most
+recently focused terminals, most recent first, plus the current tab. Use
+Up/Down; release the opening modifier or press Enter to switch, Esc to cancel.
+On macOS, hold Ctrl and repeat Tab (Shift reverses). Entries show the tab, its
+workspace and folder, its agents with the most urgent status, and a split mark;
+switching returns to the terminal last focused in that tab. Closed tabs leave
 history. Press K while the switcher is open to start searching, even while
 holding the opening modifiers (and Shift when cycling backwards).
 
-### Pane Search
+### Tab and Agent Search
 
-Press `Alt+K` or choose **Search panes** in the wide desktop title bar to search
-**every** live pane, including panes you have never visited. Filter on workspace,
-tab, cwd, or agent name/status; terms match in any order, all must match, and
-results keep their recent-first order. Up/Down or Tab/Shift+Tab move, Enter
-switches, `Alt+K` or Esc closes. Search never commits on a modifier release, so
-it stays open while typing. K (including with the opening modifiers held) or
-`Alt+K` inside the recent switcher converts it in place without opening the
-command menu. The current pane stays listed for context, but selection starts on
-the first pane a jump can reach.
+Press `Alt+K` or choose **Search tabs and agents** in the wide desktop title bar
+to search **every** open tab, including tabs you have never visited, and the
+agents inside split tabs, listed under their tab; choosing an agent shows its
+tab with that terminal focused. Filter on workspace, tab, folder, agent
+name/status, or an agent's title; terms match in any order, all must match,
+and results keep their recent-first order. Up/Down or Tab/Shift+Tab move,
+Enter switches, `Alt+K` or Esc closes. Search never commits on a modifier
+release, so it stays open while typing. K (including with the opening
+modifiers held) or `Alt+K` inside the recent switcher converts it in place
+without opening the command menu. The current tab stays listed for context,
+but selection starts on the first entry a jump can reach.
 
 ### Project Launcher
 
@@ -248,18 +263,17 @@ host user and is available to instance admins on local connections.
 
 ## Agent Awareness
 
-- See recognized agents and working/blocked/done/idle status; focus their panes
-  from the tree, switcher, command menu, Agent panel, or notifications.
-- Agent rows show the agent icon with the pane's name (its Herdr pane name,
-  a custom single-pane tab name, or its directory) and a code-style pane ID;
-  the agent name is not repeated. Tabs holding several panes appear as a
-  heading that groups their agent rows. Pane headers show the same name and
-  a click-to-copy pane ID.
-- Choose nested agents, **Agents: Separate**, or **Agents: Compact**. Separate
-  supports attention-first, workspace/manual ordering, grouping, and dragging
-  in ungrouped manual mode. Idle recency uses session-file activity, falling
-  back to Herdr state changes. Preferences are browser-local; manual order is
-  per connection.
+- See recognized agents and working/blocked/done/idle/error status; focus
+  their terminals from the sidebar, switcher, command menu, or notifications.
+- The sidebar's **Agents** list, below the workspaces (or above them, per
+  layout), shows every agent terminal across workspaces: its icon and status,
+  its title (the name you gave the terminal, the title the agent set, or its
+  folder), and where it lives as *workspace / tab*. Selecting one shows that
+  tab with the terminal focused. Pane headers show a click-to-copy pane ID.
+- The Agents list supports attention-first, workspace/manual ordering,
+  grouping, and dragging in ungrouped manual mode. Idle recency uses
+  session-file activity, falling back to Herdr state changes. Preferences are
+  browser-local; manual order is per connection.
 - **Menu > Configuration > Integrations** installs, updates, or uninstalls
   Herdr's bundled integrations with confirmation, not agent applications.
   Changes affect the connected server user across sessions, including SSH.
@@ -328,15 +342,15 @@ that another fetch could change.
 - Pinch the terminal with two fingers to change its font size on this browser; the size shown while pinching applies on release.
   On a pane this device sizes, the new grid resizes it once; on a pane another device displays, pinching only magnifies the scaled view, two fingers pan it (and scroll the terminal once it reaches its top or bottom edge), and the pane is never resized.
   The percentage appears while pinching and for a moment after; tap it to restore the default size.
-- Swipe sideways with two fingers across the terminal or pane area to move between panes, which sit side by side in workspace order, then tab order, then pane order within the tab, wrapping from the last to the first.
-  Dragging the content right reveals the previous pane on the left; dragging it left reveals the next one on the right.
-  The revealed area shows that pane's screen as this browser last drew it, or else its last lines, fetched once and never attaching, resizing, or focusing anything until the switch; its name card stands in while they load.
+- Swipe sideways with two fingers across the terminal area to move between terminals, which sit side by side in workspace order, then tab order, then split order within the tab, wrapping from the last to the first.
+  Dragging the content right reveals the previous terminal on the left; dragging it left reveals the next one on the right.
+  The revealed area shows that terminal's screen as this browser last drew it, or else its last lines, fetched once and never attaching, resizing, or focusing anything until the switch; its name card stands in while they load.
   The destination's agent icon, name, and ID wait in the revealed top corner and fill with the accent once releasing would switch: past half the width, or past a quarter with a fast flick.
-  Anything shorter springs back, and a quick second swipe while the first settles moves on again, opening only the final pane.
+  Anything shorter springs back, and a quick second swipe while the first settles moves on again, opening only the final terminal.
   With reduced motion the content stays put, the destination fades in, and a brief banner names it.
   Two fingers still pinch to zoom and scroll vertically: a changing finger distance is a pinch, mostly vertical travel scrolls, and only a mostly horizontal drag at a steady distance swipes.
   On a magnified view that follows another device's size, a horizontal drag pans first; a swipe starts once the view is already at that edge.
-  **Configuration > Behavior > Pane swipe** switches to three or four fingers or turns it off, and **Reverse swipe direction** makes dragging right move to the next pane.
+  **Configuration > Behavior > Terminal swipe** switches to three or four fingers or turns it off, and **Reverse swipe direction** makes dragging right move to the next terminal.
   Three fingers take the gesture over from iOS's three-finger undo/redo while a text field is focused, though iOS may still show its own edit banner.
   Four-finger mode on an iPad requires turning off **Settings > Multitasking & Gestures > Gestures** (four- and five-finger app switching), which otherwise receives the swipe.
 - The floating controls (workspaces, launcher, tabs, composer, view switcher) start in the lower right corner; drag any of their buttons to move them out of the way.
@@ -469,13 +483,13 @@ Common defaults (Linux/Android exceptions follow):
 | Zen mode (desktop) | `Cmd+Shift+Z` | `Ctrl+Alt+Z` |
 | Full screen, capturing browser shortcuts | `Ctrl+Cmd+F` | `F11` |
 | Larger / smaller / default text and UI size | `Cmd+=` / `Cmd+-` / `Cmd+0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
-| Recent pane switcher | `Ctrl+Tab` | `Ctrl+Alt+J` |
-| Search panes | `Alt+K` | `Alt+K` |
-| Create / close tab or pane | `Cmd+T` / `Cmd+W` | `Ctrl+Alt+T` / `Ctrl+Alt+W` |
+| Recent tab switcher | `Ctrl+Tab` | `Ctrl+Alt+J` |
+| Search tabs and agents | `Alt+K` | `Alt+K` |
+| Create tab / close split or tab | `Cmd+T` / `Cmd+W` | `Ctrl+Alt+T` / `Ctrl+Alt+W` |
 | Previous / next tab | `Cmd+Option+Left/Right` | `Alt+Shift+Left/Right` |
-| Focus neighboring pane | `Cmd+Ctrl+Arrow` | `Ctrl+Shift+Arrow` |
+| Focus neighboring split | `Cmd+Ctrl+Arrow` | `Ctrl+Shift+Arrow` |
 | Split right / down | `Cmd+D` / `Cmd+Shift+D` | `Ctrl+Alt+D` / `Ctrl+Alt+Shift+D` |
-| Zoom / restore pane | `Cmd+Shift+Enter` | `Ctrl+Alt+Enter` |
+| Zoom / restore split | `Cmd+Shift+Enter` | `Ctrl+Alt+Enter` |
 | Voice typing (hold to talk, tap to toggle) | `Ctrl+Option+M` | `Ctrl+Alt+M` |
 | Host microphone: speak to the agent (press to start, again to send) | `Ctrl+M` | `Ctrl+M` |
 | Numbered tab | `Ctrl+1…9` | `Ctrl+Alt+1…9` |
@@ -503,4 +517,4 @@ as `Ctrl/Cmd+W/T/N` to the terminal; press the shortcut again or hold Escape to
 leave. Other browsers just go full screen. Native editing/IME/app keys
 remain available; remapped paste requires the Clipboard API. Touch shortcuts
 have a separate editor. Esc dismisses transient UI; Tab/arrows navigate controls,
-except in the pane switcher's search, which keeps typing in its field.
+except in the tab switcher's search, which keeps typing in its field.

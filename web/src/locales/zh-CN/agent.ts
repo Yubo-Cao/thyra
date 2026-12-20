@@ -12,8 +12,8 @@ export default {
   "Ended with an error": "出错结束",
   Ended: "已结束",
   "Loading the session": "正在加载会话",
-  "Close this pane and end its agent session?":
-    "关闭此窗格并结束其中的 Agent 会话？",
+  "Close this terminal and end its agent session?":
+    "关闭此终端并结束其中的 Agent 会话？",
   "Could not send the prompt": "无法发送提示",
   "Could not stop the agent": "无法停止 Agent",
   "End the agent session and go back to the shell":

@@ -45,17 +45,17 @@ Standalone and the installer's service default to `127.0.0.1:8787`, which
 | Object | Meaning |
 | --- | --- |
 | Workspace | Working environment, usually a project directory |
-| Tab | A layout within a workspace |
-| Pane | One terminal region within a tab |
+| Tab | A split tree of terminals within a workspace |
+| Split | One terminal region within a tab |
 | Worktree | A separate Git checkout directory and branch |
 
-**Splitting panes does not isolate files.** Use separate worktrees for parallel edits.
+**Splitting a tab does not isolate files.** Use separate worktrees for parallel edits.
 
 ## 2. Everyday work: verify what the agent changed
 
 <a id="daily"></a>
 
-### Find a pane and give the agent one task
+### Find a terminal and give the agent one task
 
 1. Select your project, create a tab, and split right from its pane menu.
 2. Start an installed, signed-in agent on the left; keep a shell on the right.
@@ -68,13 +68,13 @@ Modify only the README. Do not install dependencies, commit, or push.
 When finished, explain what changed and what you have not actually verified.
 ```
 
-The command menu searches workspaces, paths, tabs, panes, and agents. The recent
-pane switcher moves between live panes; release its modifier to switch, Esc to
-cancel. See [platform shortcuts](../FEATURES.md#keyboard-shortcuts); browsers
+The command menu searches workspaces, paths, tabs, splits, and agents. The recent
+tab switcher moves between tabs, and `Alt+K` searches every tab and agent;
+release the switcher's modifier to switch, Esc to cancel. See [platform shortcuts](../FEATURES.md#keyboard-shortcuts); browsers
 can intercept bindings, so use menus or customize them rather than replacing
 all Cmd keys with Ctrl.
 
-**You are done when:** you know which pane receives input and can read the agent's
+**You are done when:** you know which terminal receives input and can read the agent's
 explanation in its terminal. A `done` status is not proof that checks passed.
 
 ### Review the file and diff
@@ -115,7 +115,7 @@ Before removal, save wanted results, end tasks, and review confirmation.
 Complete [Tailscale + Serve](#tailscale) first. Use its HTTPS URL; `127.0.0.1`
 on a phone points to the phone, not your computer.
 
-1. Open Thyra on your phone, authenticate if required, and select your project/pane.
+1. Open Thyra on your phone, authenticate if required, and select your project and tab.
 2. Use the floating terminal shortcuts for Ctrl/arrows, then open Changes to review
    the unified diff. The folder button starts
    Claude, Codex, or Cursor in a pinned or recent folder.
@@ -321,7 +321,7 @@ Check in order (about 3 minutes):
 3. Once local access works, check the route: `tailscale status` /
    `tailscale serve status`, the SSH forwarding process, or both Tailcat processes
    and this run's address.
-4. If typing fails, check the selected pane, browser pause state, and proxy support
+4. If typing fails, check the selected terminal, browser pause state, and proxy support
    for WebSocket upgrades/long-lived connections. Retry locally to isolate the proxy.
 
 | Symptom | First check |
@@ -338,7 +338,7 @@ logs, versions, and the failing step when requesting help.
 
 ### Completion check
 
-- [ ] I know which workspace, tab, and pane will receive my input.
+- [ ] I know which workspace, tab, and terminal will receive my input.
 - [ ] I reviewed the actual diff and know that an agent's "done" is not verification.
 - [ ] I know which host receives file and Git operations.
 - [ ] For remote access, I checked the effective authentication boundary, listener address, allowed users, and how to stop sharing.

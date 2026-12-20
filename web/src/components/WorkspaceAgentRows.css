@@ -1,24 +1,13 @@
-.workspace-agent-layout-control {
-  box-sizing: border-box;
-  height: var(--ui-bar-height);
-  flex: 0 0 var(--ui-bar-height);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 6px 0 12px;
-  border-top: 1px solid var(--shell-border);
-  color: var(--muted);
-  font-size: var(--ui-font-size-xs);
-}
-
 .agent-row:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
   outline-offset: -2px;
 }
 
+/* The agents list takes the room its rows need, up to about half the
+   sidebar; the workspace tree fills the rest. */
 .sidebar-content > .agents-panel {
-  flex: 0.72 1 0;
+  max-height: 55%;
+  flex: 0 1 auto;
   margin: 0;
 }
 
@@ -41,18 +30,18 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 0 8px;
+  padding: 5px 8px 5px 12px;
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
 
-.agent-row.is-standalone[draggable="true"] {
+.agent-row[draggable="true"] {
   cursor: grab;
 }
 
-.agent-row.is-standalone[draggable="true"]:active {
+.agent-row[draggable="true"]:active {
   cursor: grabbing;
 }
 
@@ -62,10 +51,6 @@
 
 .agent-row:hover {
   background: var(--panel-2);
-}
-
-.agent-row.is-standalone {
-  padding: 5px 8px 5px 12px;
 }
 
 .agent-row.is-selected {
@@ -91,14 +76,6 @@
   line-height: 1.3;
 }
 
-.agent-row-id {
-  opacity: 0.8;
-}
-
-.agent-row:not(:hover):not(.is-selected) .agent-row-id {
-  opacity: 0.55;
-}
-
 .agent-title-label {
   min-width: 0;
   flex: 1 1 auto;
@@ -110,6 +87,12 @@
 .agent-row-status {
   flex: 0 0 auto;
   text-transform: capitalize;
+}
+
+.agents-empty {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: var(--ui-font-size);
 }
 
 .agent-sub {

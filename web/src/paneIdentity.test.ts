@@ -3,7 +3,6 @@ import {
   customTabLabel,
   groupPanesByTab,
   paneDisplayName,
-  shouldShowTabGroups,
 } from "./paneIdentity";
 
 const pane = (overrides: Record<string, unknown> = {}) => ({
@@ -56,7 +55,5 @@ describe("pane identity", () => {
       "w1:p2",
     ]);
     expect(groups[0]?.paneCount).toBe(3);
-    expect(shouldShowTabGroups(groups)).toBe(true);
-    expect(shouldShowTabGroups([{ paneCount: 1 }])).toBe(false);
   });
 });

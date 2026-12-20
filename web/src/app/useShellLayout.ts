@@ -185,7 +185,7 @@ export function useShellLayout(mobile: boolean) {
         (sidebarRef.current?.contains(active) || active === resizerRef.current);
       if (focusWasHidden) {
         const terminalInput = document.querySelector<HTMLElement>(
-          ":is(.pane-layout-cell.is-active,.pane-switcher-layout,.workspace-terminal-surface>.terminal-shell) .terminal-engine-input",
+          ":is(.pane-layout-cell.is-active,.split-view-layout,.workspace-terminal-surface>.terminal-shell) .terminal-engine-input",
         );
         terminalInput?.focus({ preventScroll: true });
         // A terminal hidden behind an expanded Inspector cannot take focus.

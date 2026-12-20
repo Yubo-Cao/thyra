@@ -16,7 +16,7 @@ describe("tree row keyboard actions", () => {
     expect(
       workspaceTreeItemIsTabStop({
         workspaceFocused: false,
-        directAgentActive: false,
+        directTabActive: false,
         collapsed: true,
         hiddenDescendantActive: true,
       }),
@@ -24,7 +24,7 @@ describe("tree row keyboard actions", () => {
     expect(
       workspaceTreeItemIsTabStop({
         workspaceFocused: true,
-        directAgentActive: true,
+        directTabActive: true,
         collapsed: false,
         hiddenDescendantActive: false,
       }),
@@ -32,7 +32,7 @@ describe("tree row keyboard actions", () => {
     expect(
       workspaceTreeItemIsTabStop({
         workspaceFocused: true,
-        directAgentActive: false,
+        directTabActive: false,
         collapsed: false,
         hiddenDescendantActive: false,
       }),

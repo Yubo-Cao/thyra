@@ -135,13 +135,13 @@ export default {
   "Thyra user": "Thyra 用户",
   "invalid collaboration snapshot": "协作状态快照无效",
   "Another collaborator": "另一位协作者",
-  "This pane is view only. Enable input to type here.":
-    "此窗格为只读。请先启用输入。",
+  "This terminal is view only. Enable input to type here.":
+    "此终端为只读。请先启用输入。",
 
   // Workspaces and tabs
   "Tab created, but naming failed": "标签页已创建，但命名失败",
   "Tab creation failed": "创建标签页失败",
-  "Could not rearrange panes": "无法重新排列窗格",
+  "Could not rearrange splits": "无法重新排列分屏",
   "Workspace creation failed": "创建工作区失败",
   "Workspace belongs to a group": "工作区属于一个分组",
   "Workspace close failed": "关闭工作区失败",

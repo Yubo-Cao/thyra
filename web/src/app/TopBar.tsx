@@ -96,13 +96,16 @@ export function TopBar({
       {!mobile && !zenMode ? (
         <Button
           className="topbar-search"
-          aria-label={t("Search panes")}
-          data-tooltip={shortcutTitle(t("Search panes"), "panes.search")}
+          aria-label={t("Search tabs and agents")}
+          data-tooltip={shortcutTitle(
+            t("Search tabs and agents"),
+            "panes.search",
+          )}
           onClick={onSearchPanes}
           disabled={!onSearchPanes}
         >
           <Search size={14} aria-hidden="true" />
-          <span>{t("Search panes")}</span>
+          <span>{t("Search tabs and agents")}</span>
           <kbd aria-hidden="true">{shortcutLabel("panes.search")}</kbd>
         </Button>
       ) : null}

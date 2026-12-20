@@ -23,7 +23,7 @@ export const commandComboboxPanel = lazyPanel("command-menu", () =>
 );
 
 export function isCommandMenuShortcut(e: KeyboardEvent) {
-  // The pane switcher owns K even when its held modifiers match this
+  // The tab switcher owns K even when its held modifiers match this
   // shortcut. Both handlers run on window, so listener order cannot decide.
   if (
     e.defaultPrevented ||

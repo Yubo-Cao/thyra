@@ -198,7 +198,9 @@ const paneInput = new Set([
 
 export function assertPaneInputAllowed(access: PaneControlState) {
   if (access.viewOnly)
-    throw new Error(t("This pane is view only. Enable input to type here."));
+    throw new Error(
+      t("This terminal is view only. Enable input to type here."),
+    );
 }
 
 // A viewing preference for this Thyra pane, not an authentication boundary.

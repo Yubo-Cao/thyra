@@ -35,7 +35,7 @@ function tabShortcutIndex(e: KeyboardEvent) {
   return number === undefined ? null : number - 1;
 }
 
-/** Window-level workspace, tab, pane, and pane-switcher shortcuts. */
+/** Window-level workspace, tab, split, and tab-switcher shortcuts. */
 export function useAppShortcuts({
   stepUiScale,
   mobile,

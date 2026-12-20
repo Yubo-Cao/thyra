@@ -625,8 +625,8 @@ export function AgentView({
         <ConfirmDialog
           open={closing}
           onOpenChange={setClosing}
-          title={t("Close Pane")}
-          message={t("Close this pane and end its agent session?")}
+          title={t("Close Terminal")}
+          message={t("Close this terminal and end its agent session?")}
           confirmLabel={t("Close")}
           tone="danger"
           onConfirm={() => {

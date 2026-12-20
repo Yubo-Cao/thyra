@@ -1,4 +1,4 @@
-import { Plus, X } from "lucide-react";
+import { Columns2, Plus, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { workspaceCan } from "../capabilities";
 import { t } from "../i18n";
@@ -101,6 +101,9 @@ export function MobileTabSheet({
         {tabs.map((tab) => {
           const name = tabName(tab);
           const agentSummary = summarizeTabAgents(s.panes, tab.tab_id);
+          const tabPaneIds = s.panes
+            .filter((pane) => pane.tab_id === tab.tab_id)
+            .map((pane) => pane.pane_id);
           return (
             <div key={tab.tab_id} role="listitem">
               <Button
@@ -132,11 +135,16 @@ export function MobileTabSheet({
                   </span>
                 ) : null}
                 <span className="mobile-tab-sheet-name">{name}</span>
-                <PanePresence
-                  paneIds={s.panes
-                    .filter((pane) => pane.tab_id === tab.tab_id)
-                    .map((pane) => pane.pane_id)}
-                />
+                {tabPaneIds.length > 1 ? (
+                  <Columns2
+                    className="tab-row-split"
+                    size={13}
+                    aria-label={t("{count} splits", {
+                      count: tabPaneIds.length,
+                    })}
+                  />
+                ) : null}
+                <PanePresence paneIds={tabPaneIds} />
               </Button>
               {canEdit ? (
                 <IconButton

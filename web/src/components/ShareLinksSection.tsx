@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { msg, t } from "../i18n";
-import { paneDisplayName } from "../paneIdentity";
+import { terminalTitle } from "../tabIdentity";
 import {
   createShareLink,
   listShareLinks,
@@ -114,7 +114,7 @@ export function ShareLinksSection({
     });
   const paneName = (paneId: string) => {
     const pane = panes.find((item) => item.pane_id === paneId);
-    return pane ? paneDisplayName(pane) : paneId;
+    return pane ? terminalTitle(pane) : t("Terminal");
   };
 
   return (
@@ -135,7 +135,7 @@ export function ShareLinksSection({
             { value: WHOLE_WORKSPACE, label: t("Whole workspace") },
             ...panes.map((pane) => ({
               value: pane.pane_id,
-              label: t("Only {pane}", { pane: paneDisplayName(pane) }),
+              label: t("Only {pane}", { pane: terminalTitle(pane) }),
             })),
           ]}
           onChange={setScope}

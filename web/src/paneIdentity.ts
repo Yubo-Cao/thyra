@@ -67,10 +67,3 @@ export function groupPanesByTab<T extends Pick<Pane, "tab_id">>(
     group.paneCount = Math.max(group.paneCount, group.panes.length);
   return [...groups.values()].sort((a, b) => a.number - b.number);
 }
-
-/** Tab headings only help once panes span tabs or share a split tab. */
-export function shouldShowTabGroups(
-  groups: readonly Pick<PaneTabGroup<Pick<Pane, "tab_id">>, "paneCount">[],
-): boolean {
-  return groups.length > 1 || groups.some((group) => group.paneCount > 1);
-}

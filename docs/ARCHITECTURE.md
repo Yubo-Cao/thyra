@@ -1002,7 +1002,7 @@ Presence reports include the active workspace, tab, and pane.
 Who a participant is (person and device) is decided by the bridge, not the page; see [collaborator identity](#collaborator-identity).
 
 Browsers group presence by person and list each person's devices ("Yubo · iphone, liveopt"); every tab or browser context of one device collapses into that device.
-Sidebar pane rows and the phone tab sheet show one avatar per person looking at the pane (this page excluded, hidden pages ignored, real Herdr TUI clients included) and mark the holder of the pane's input claim with an accent ring and keyboard badge.
+Sidebar tab and agent rows and the phone tab sheet show one avatar per person looking at one of their terminals (this page excluded, hidden pages ignored, real Herdr TUI clients included) and mark the holder of a terminal's input claim with an accent ring and keyboard badge.
 These are derived in the browser from the presence snapshot, which the bridge already forwards at most once per second, so they add no traffic.
 
 Focus changes skip that throttle: when a page's workspace, tab, pane, or visibility changes, the bridge sends a `collaboration.focus` event with only those ids at once, and browsers patch their latest snapshot.
