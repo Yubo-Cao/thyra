@@ -131,29 +131,16 @@
   transition: transform 120ms ease-out;
 }
 .pane-swipe-corner-name {
-  display: flex;
-  flex-direction: column;
   min-width: 0;
+  overflow: hidden;
   font-size: var(--ui-font-size-sm);
   line-height: 1.2;
-}
-.pane-swipe-corner-name,
-.pane-swipe-corner-name > small {
-  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.pane-swipe-corner-name > small {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.85em;
 }
 .pane-swipe-corner[data-armed] {
   background: var(--accent);
   color: var(--bg);
-}
-.pane-swipe-corner[data-armed] .pane-swipe-corner-name > small {
-  color: inherit;
 }
 .pane-swipe-corner[data-armed] .pane-swipe-corner-icon {
   transform: scale(1.2);

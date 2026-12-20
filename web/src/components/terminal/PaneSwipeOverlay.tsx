@@ -13,7 +13,6 @@ import { terminalScreens, TouchVelocity } from "../../touchGestures";
 import type { Pane } from "../../types";
 import { shortId } from "../../utils";
 import { AgentIcon } from "../AgentIcon";
-import { Token } from "../ui/Token";
 import {
   adjacentPane,
   paneNavigationOrder,
@@ -63,7 +62,6 @@ function PaneSwipeLabel({ pane }: { pane: Pane }) {
       {chevron}
       {pane.agent ? <AgentIcon agent={pane.agent} compact /> : null}
       <strong>{paneName(pane)}</strong>
-      <Token code>{shortId(pane.pane_id)}</Token>
     </>
   );
 }
@@ -76,10 +74,9 @@ function paneName(pane: Pane) {
   });
 }
 
-/** The destination in the revealed corner: its agent icon, name and ID. */
+/** The destination in the revealed corner: its agent icon and name. */
 function PaneSwipeCorner({ pane }: { pane: Pane }) {
   const name = paneName(pane);
-  const id = shortId(pane.pane_id);
   return (
     <>
       <span className="pane-swipe-corner-icon">
@@ -89,10 +86,7 @@ function PaneSwipeCorner({ pane }: { pane: Pane }) {
           <SquareTerminal size={16} aria-hidden="true" />
         )}
       </span>
-      <span className="pane-swipe-corner-name">
-        {name}
-        {name === id ? null : <small>{id}</small>}
-      </span>
+      <span className="pane-swipe-corner-name">{name}</span>
     </>
   );
 }

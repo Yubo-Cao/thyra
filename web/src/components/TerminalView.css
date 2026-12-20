@@ -587,17 +587,8 @@
 .terminal-pane-head.is-active .terminal-pane-name {
   color: var(--text-strong);
 }
-.terminal-pane-id {
-  cursor: copy;
-}
 .terminal-pane-status {
   text-transform: capitalize;
-}
-.terminal-pane-id:hover,
-.terminal-pane-id:focus-visible {
-  --chip-bg: color-mix(in srgb, var(--text) 13%, transparent);
-  color: var(--text);
-  outline: none;
 }
 /* Each split has its own width budget. Keep the two controls in stable
    positions when the input claim or display owner moves. */
@@ -627,9 +618,6 @@
 }
 
 @container terminal-pane (max-width: 680px) {
-  .terminal-pane-id {
-    display: none;
-  }
   /* Agent panes also need room for the view switch and status. */
   :where(html:not([data-layout="mobile"]))
     .terminal-pane-head:not(:has(.terminal-pane-shell-icon))

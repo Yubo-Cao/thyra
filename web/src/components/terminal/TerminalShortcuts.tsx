@@ -136,7 +136,7 @@ export function terminalShortcutActions(
   const disabledReason = (shortcut: MobileTerminalShortcut) =>
     viewOnly &&
     mobileTerminalShortcutExecution(shortcut.action)?.type !== "scroll"
-      ? t("This pane is view only")
+      ? t("This terminal is view only")
       : mobileTerminalShortcutExecution(shortcut.action)?.type === "scroll" &&
           terminalId
         ? store.terminalScrollReason(terminalId)

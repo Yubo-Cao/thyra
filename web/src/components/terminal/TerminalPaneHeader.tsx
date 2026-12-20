@@ -23,7 +23,6 @@ import { t } from "../../i18n";
 import { shortcutTitle } from "../../shortcutPreferences";
 import { setPaneWatched, usePaneWatched } from "../../paneWatch";
 import { store, useStoreSelector } from "../../store";
-import { copyTextFromUserGesture } from "../../terminalClipboard";
 import type { Pane } from "../../types";
 import type { usePaneControl } from "../../usePaneControl";
 import { agentClass } from "../../utils";
@@ -49,24 +48,6 @@ const preventPaneActionFocus = (e: PointerEvent<HTMLElement>) => {
   e.preventDefault();
   e.currentTarget.blur();
 };
-
-async function copyPaneId(paneId: string) {
-  try {
-    await copyTextFromUserGesture(paneId);
-    store.notify({
-      kind: "success",
-      message: t("Pane ID copied"),
-      detail: paneId,
-      autoDismissMs: 2500,
-    });
-  } catch (error) {
-    store.notify({
-      kind: "error",
-      message: t("Could not copy pane ID"),
-      detail: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
 
 /** The pane's identity, layout control, and split/zoom/close actions. */
 export function TerminalPaneHeader({
@@ -153,7 +134,7 @@ export function TerminalPaneHeader({
               className="terminal-pane-name"
               initialValue={pane.label ?? ""}
               placeholder={paneName}
-              ariaLabel={t("Rename pane")}
+              ariaLabel={t("Rename terminal")}
               onCancel={() => setRenaming(false)}
               onCommit={(value) => {
                 setRenaming(false);
@@ -166,25 +147,6 @@ export function TerminalPaneHeader({
           ) : (
             <span className="terminal-pane-name">{paneName}</span>
           )}
-          <Token
-            code
-            className="terminal-pane-id"
-            role="button"
-            tabIndex={0}
-            title={t("Pane {paneId} - click to copy", {
-              paneId: pane.pane_id,
-            })}
-            aria-label={t("Copy pane ID {paneId}", { paneId: pane.pane_id })}
-            onPointerDown={preventPaneActionFocus}
-            onClick={() => void copyPaneId(pane.pane_id)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" && event.key !== " ") return;
-              event.preventDefault();
-              void copyPaneId(pane.pane_id);
-            }}
-          >
-            {pane.pane_id}
-          </Token>
           {status !== undefined ? (
             status
           ) : pane.agent && shouldShowAgentStatusLabel(pane.agent_status) ? (
@@ -321,7 +283,7 @@ export function TerminalPaneHeader({
               <IconButton
                 className="terminal-pane-action"
                 disabled={access.viewOnly}
-                label={t("Split pane right")}
+                label={t("Split right")}
                 onPointerDown={preventPaneActionFocus}
                 onClick={() => store.splitPane(pane.pane_id, "right")}
                 icon={<Columns2 size={14} />}
@@ -329,7 +291,7 @@ export function TerminalPaneHeader({
               <IconButton
                 className="terminal-pane-action"
                 disabled={access.viewOnly}
-                label={t("Split pane down")}
+                label={t("Split down")}
                 onPointerDown={preventPaneActionFocus}
                 onClick={() => store.splitPane(pane.pane_id, "down")}
                 icon={<Rows2 size={14} />}
@@ -353,7 +315,7 @@ export function TerminalPaneHeader({
               className="terminal-pane-action"
               tone="danger"
               disabled={access.viewOnly}
-              label={t("Close pane")}
+              label={t("Close terminal")}
               onPointerEnter={() => void terminalConfirmDialog.preload()}
               onPointerDown={preventPaneActionFocus}
               onClick={onClosePane}

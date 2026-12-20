@@ -865,7 +865,7 @@ export function TerminalView({
     if (recording) takeOverOnInput();
   }, [recording, takeOverOnInput]);
   const voiceTypingDisabledReason = control.access.viewOnly
-    ? t("This pane is view only")
+    ? t("This terminal is view only")
     : s.status !== "connected" || s.connectionPaused || terminalAttachError
       ? t("The terminal is not connected")
       : null;
@@ -1313,7 +1313,7 @@ export function TerminalView({
         <ConfirmDialog
           open={closePaneRequested}
           onOpenChange={setClosePaneRequested}
-          title={t("Close Pane")}
+          title={t("Close Terminal")}
           message={`${t("Close this terminal pane?")}${composerDraftWarning}`}
           confirmLabel={t("Close")}
           tone="danger"
