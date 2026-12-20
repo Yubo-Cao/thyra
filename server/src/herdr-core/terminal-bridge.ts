@@ -9,6 +9,11 @@ import { encodeBinaryFrame } from "../bridge/terminal-binary";
 import { optionalNumber, optionalString } from "../utils/rpc-params";
 import type { Logger } from "../utils/logger";
 import type { HerdrCoreClient, HcTerminalStream } from "./client";
+import {
+  type DisplayOwnership,
+  type SocketIdentity,
+  validDisplayPaneId,
+} from "./display-ownership";
 import { normalizeHcKey } from "./rpc-adapter";
 import {
   encodeTerminalKeys,
@@ -168,9 +173,32 @@ interface ViewerAttachment {
   terminalId: string;
   paneId: string | null;
   stream: HcTerminalStream;
+  /** The grid this viewer's frames report: the shared grid, or the observed size. */
   cols: number;
   rows: number;
-  leads: boolean;
+  /** This viewer's own viewport, applied while it sizes the terminal. */
+  wantCols: number;
+  wantRows: number;
+  /**
+   * The size last sent on this stream. `herdr-core` applies any writable
+   * viewer's RESIZE at once and re-applies it when that viewer types or
+   * focuses, so every follower keeps the shared grid here.
+   */
+  hcCols: number;
+  hcRows: number;
+  /** Frames carry `follow: true`: another viewer sizes the terminal. */
+  follow: boolean;
+  /** Attached with `observe`: `herdr-core` ignores its input and size. */
+  observe: boolean;
+  /** Never sizes without a display claim (View, `preserve_size`, negotiated). */
+  passive: boolean;
+  /** Attach order: without a display owner the latest eligible viewer sizes. */
+  order: number;
+  /** Host display facts, kept to open a replacement stream. */
+  displayFacts?: HcDisplayFacts;
+  /** Bumped per opened stream; bytes of a replaced stream are dropped. */
+  streamGeneration: number;
+  restreaming?: Promise<void>;
   canSize: boolean;
   binary: boolean;
   paused: boolean;
@@ -230,6 +258,9 @@ export function createHerdrCoreTerminalBridge(args: {
   onPaneAlternateScreen?: (paneId: string, active: boolean) => void;
   onForgetPane?: (paneId: string) => void;
   onWorkspaceGone?: (workspaceId: string) => void;
+  /** Which device sizes each pane (see docs/ARCHITECTURE.md). */
+  displayOwnership?: DisplayOwnership;
+  socketIdentity?: (ws: ServerWebSocket<unknown>) => SocketIdentity | null;
 }) {
   // Each WebSocket may attach multiple terminals simultaneously (e.g. splits).
   const bySocket = new Map<
@@ -238,6 +269,11 @@ export function createHerdrCoreTerminalBridge(args: {
   >();
   const lastTerminalBySocket = new Map<ServerWebSocket<unknown>, string>();
   const allAttachments = new Set<ViewerAttachment>();
+  /** The viewer whose viewport sizes each terminal. */
+  const sizers = new Map<string, ViewerAttachment>();
+  /** The grid last applied to each terminal through this bridge. */
+  const grids = new Map<string, { cols: number; rows: number }>();
+  let attachOrder = 0;
   let disposed = false;
 
   const endpointWelcome = (extra: string[] = []): EndpointWelcome => ({
@@ -245,6 +281,103 @@ export function createHerdrCoreTerminalBridge(args: {
     serverVersion: args.client.helloInfo?.version ?? "herdr-core",
     methods: [...HERDR_CORE_ENDPOINT_METHODS],
     capabilities: ["herdr-core", ...extra],
+  });
+
+  const identityOf = (ws: ServerWebSocket<unknown>) =>
+    args.socketIdentity?.(ws) ?? null;
+
+  const attachmentsOf = (terminalId: string) =>
+    [...allAttachments].filter((entry) => entry.terminalId === terminalId);
+
+  /**
+   * Whether this viewer may size its terminal. A display owner decides for
+   * its pane; without one, the current sizer keeps the grid until it leaves
+   * and only a viewer that never negotiated display can inherit it.
+   */
+  function mayLead(entry: ViewerAttachment): boolean {
+    if (!entry.canSize || entry.observe) return false;
+    const display = args.displayOwnership;
+    if (entry.paneId && display?.owner(entry.paneId))
+      return display.permits(entry.paneId, identityOf(entry.ws), entry.ws);
+    if (entry.passive) return false;
+    const sizer = sizers.get(entry.terminalId);
+    return !sizer || sizer === entry || !allAttachments.has(sizer);
+  }
+
+  function controller(
+    ws: ServerWebSocket<unknown>,
+    who: SocketIdentity,
+    paneId: string,
+  ) {
+    return {
+      ...who,
+      socket: ws,
+      canInherit: () =>
+        [...(bySocket.get(ws)?.values() ?? [])].some(
+          (entry) => entry.paneId === paneId && entry.canSize && !entry.observe,
+        ),
+    };
+  }
+
+  /** Apply a grid on the sizer, then keep every follower stream at it. */
+  function applyGrid(terminalId: string, cols: number, rows: number) {
+    grids.set(terminalId, { cols, rows });
+    const sizer = sizers.get(terminalId);
+    const entries = attachmentsOf(terminalId);
+    const ordered = sizer
+      ? [sizer, ...entries.filter((entry) => entry !== sizer)]
+      : entries;
+    for (const entry of ordered) {
+      if (entry.observe) continue;
+      entry.cols = cols;
+      entry.rows = rows;
+      if (entry.hcCols === cols && entry.hcRows === rows) continue;
+      entry.hcCols = cols;
+      entry.hcRows = rows;
+      entry.stream.sendResize(cols, rows);
+    }
+  }
+
+  /** A changed follow flag reaches even a quiet stream as an empty frame. */
+  function setFollow(entry: ViewerAttachment, follow: boolean) {
+    if (entry.follow === follow) return;
+    entry.follow = follow;
+    if (entry.frameSeq > 0) emitFrame(entry, new Uint8Array(0), false);
+  }
+
+  /** Pick the terminal's sizer, apply its viewport and replay follow flags. */
+  function reconcile(terminalId: string) {
+    if (disposed) return;
+    let sizer = sizers.get(terminalId);
+    if (sizer && (!allAttachments.has(sizer) || !mayLead(sizer))) {
+      sizers.delete(terminalId);
+      sizer = undefined;
+    }
+    const entries = attachmentsOf(terminalId);
+    sizer ??= entries
+      .filter(mayLead)
+      .sort((a, b) => b.order - a.order)
+      .at(0);
+    if (sizer) {
+      sizers.set(terminalId, sizer);
+      applyGrid(terminalId, sizer.wantCols, sizer.wantRows);
+    }
+    for (const entry of entries) setFollow(entry, entry !== sizer);
+  }
+
+  const reconcilePane = (paneId: string) => {
+    const terminals = new Set<string>();
+    for (const entry of allAttachments)
+      if (entry.paneId === paneId) terminals.add(entry.terminalId);
+    for (const terminalId of terminals) reconcile(terminalId);
+  };
+
+  // A take, release or expiry moves the grid. Once display control is
+  // negotiated, an expired owner never falls back to the first-viewer rule.
+  const stopDisplayChanges = args.displayOwnership?.subscribe((paneId) => {
+    for (const entry of allAttachments)
+      if (entry.paneId === paneId) entry.passive = true;
+    reconcilePane(paneId);
   });
 
   const sendJson = (
@@ -296,6 +429,7 @@ export function createHerdrCoreTerminalBridge(args: {
   const detachEntry = (
     entry: ViewerAttachment,
     notifyClosedReason?: string,
+    handOff = true,
   ) => {
     const map = bySocket.get(entry.ws);
     if (map?.get(entry.terminalId) === entry) {
@@ -311,6 +445,13 @@ export function createHerdrCoreTerminalBridge(args: {
     entry.releaseMic?.();
     entry.releaseMic = undefined;
     entry.stream.close();
+    if (sizers.get(entry.terminalId) === entry) {
+      sizers.delete(entry.terminalId);
+      // A detached owner keeps its claim, so a follower inherits only
+      // without one (or after an explicit View release).
+      if (handOff) reconcile(entry.terminalId);
+    }
+    if (!attachmentsOf(entry.terminalId).length) grids.delete(entry.terminalId);
     if (notifyClosedReason) {
       sendJson(
         entry.ws,
@@ -356,7 +497,7 @@ export function createHerdrCoreTerminalBridge(args: {
 
     const baseSeq = !full && entry.frameSeq > 0 ? entry.frameSeq : undefined;
     const frameSeq = ++entry.frameSeq;
-    const follow = !entry.leads;
+    const follow = entry.follow;
 
     if (entry.binary && args.safeSend.binary) {
       const wire = encodeBinaryFrame({
@@ -402,6 +543,101 @@ export function createHerdrCoreTerminalBridge(args: {
     );
   };
 
+  /**
+   * Open a `herdr-core` stream for this viewer at its stream size. Its
+   * first paint (CAN + reset) is a full frame; bytes and closes of a stream
+   * that was since replaced are ignored.
+   */
+  async function openStream(entry: ViewerAttachment, resumed: boolean) {
+    const generation = ++entry.streamGeneration;
+    let firstPaint = true;
+    let own: HcTerminalStream | null = null;
+    const current = () => entry.streamGeneration === generation;
+    own = await args.client.attachTerminal(entry.terminalId, {
+      cols: entry.hcCols,
+      rows: entry.hcRows,
+      observe: entry.observe,
+      resumed,
+      sizeControl: true,
+      resizeNotifications: true,
+      ...(entry.displayFacts ? { display: entry.displayFacts } : {}),
+      handlers: {
+        // The bridge arbitrates sizing between its viewers itself.
+        onSizeControl: () => undefined,
+        onResize: (size) => {
+          // Only observers receive RESIZE; it reports the terminal's size.
+          if (!current()) return;
+          entry.cols = size.cols || entry.cols;
+          entry.rows = size.rows || entry.rows;
+        },
+        onData: (bytes) => {
+          if (bytes.byteLength === 0 || !current()) return;
+          entry.keyboardMode.feed(bytes);
+          // `herdr-core` begins every initial paint and 4 MiB stall repaint
+          // with CAN (`0x18`) + reset (`\x1bc` / `\x1b[!p`).
+          const isRepaint =
+            firstPaint ||
+            (bytes[0] === 0x18 && bytes.byteLength > 2 && bytes[1] === 0x1b);
+          firstPaint = false;
+          entry.hasSentFirstPaint = true;
+          emitFrame(entry, bytes, isRepaint);
+
+          entry.uncreditedBytes += bytes.byteLength;
+          // Early bytes can arrive before the attach reply resolves.
+          if (entry.uncreditedBytes >= STREAM_CREDIT_CHUNK && own) {
+            const credit = entry.uncreditedBytes;
+            entry.uncreditedBytes = 0;
+            own.sendCredit(credit);
+          }
+        },
+        onClose: (reason) => {
+          if (!current() || !allAttachments.has(entry)) return;
+          const mappedReason =
+            reason.includes("exited") ||
+            reason.includes("killed") ||
+            reason.includes("removed")
+              ? "terminal_gone"
+              : reason;
+          detachEntry(entry, mappedReason);
+        },
+      },
+    });
+    return own;
+  }
+
+  /**
+   * A lost base needs a styled repaint with the right cursor, which only a
+   * fresh stream's first paint carries. Reattach at the same size without
+   * moving the grid, then continue deltas from that paint.
+   */
+  function restream(entry: ViewerAttachment) {
+    if (entry.restreaming) return entry.restreaming;
+    const previous = entry.stream;
+    const task = openStream(entry, true)
+      .then((next) => {
+        if (disposed || !allAttachments.has(entry)) {
+          next.close();
+          return;
+        }
+        entry.stream = next;
+        entry.uncreditedBytes = 0;
+        previous.close();
+      })
+      .catch((error) => {
+        args.logger.warn("terminal restream failed", {
+          terminal: entry.terminalId,
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        // Keep the previous stream when the replacement could not open.
+        if (allAttachments.has(entry)) entry.streamGeneration -= 1;
+      })
+      .finally(() => {
+        if (entry.restreaming === task) entry.restreaming = undefined;
+      });
+    entry.restreaming = task;
+    return task;
+  }
+
   async function handleAttach(
     ws: ServerWebSocket<unknown>,
     id: string,
@@ -415,10 +651,20 @@ export function createHerdrCoreTerminalBridge(args: {
       throw new Error("terminal_id is required");
     }
     const terminalId = await args.resolveTerminalId(requestedId);
-    const paneId =
-      optionalString(params, "pane_id") ??
-      (await args.lookupPaneId?.(terminalId).catch(() => null)) ??
-      null;
+    const intent = params.display;
+    if (intent !== undefined && intent !== "take" && intent !== "join") {
+      throw new Error("display must be take or join");
+    }
+    const displayOwnership = args.displayOwnership;
+    // A claim resolves the pane server-side: the supplied pane_id is only a
+    // hint, never authority to take the display of another pane.
+    const resolvePane = !!intent || !!displayOwnership?.active();
+    const hint = optionalString(params, "pane_id");
+    const lookup = () =>
+      args.lookupPaneId?.(terminalId).catch(() => null) ?? null;
+    const paneId = resolvePane
+      ? ((await lookup()) ?? hint ?? null)
+      : (hint ?? (await lookup()) ?? null);
 
     const cols = clampDim(
       optionalNumber(params, "cols"),
@@ -432,7 +678,7 @@ export function createHerdrCoreTerminalBridge(args: {
     );
 
     const observe = !canSizeTerminal || params.follow === true;
-    const resumed = params.preserve_size === true || params.display === "join";
+    const preserveSize = params.preserve_size === true;
     const parsedTheme =
       params.host_theme && typeof params.host_theme === "object"
         ? parseHostTheme(params.host_theme as Record<string, unknown>)
@@ -443,10 +689,32 @@ export function createHerdrCoreTerminalBridge(args: {
     const display = parsedTheme ? toHcDisplayFacts(parsedTheme) : undefined;
 
     const binaryRequested = params.binary === true;
+    if (!requestIsCurrent()) return;
+
+    // A fresh Control open takes the display (respecting pins); a return or
+    // reconnect only resumes this device's own claim.
+    const who = identityOf(ws);
+    if (
+      intent &&
+      !observe &&
+      !preserveSize &&
+      displayOwnership &&
+      who &&
+      paneId
+    ) {
+      displayOwnership.claim(
+        paneId,
+        controller(ws, who, paneId),
+        false,
+        intent === "take" ? "automatic" : "join",
+      );
+    }
+    const managed = !!intent || !!(paneId && displayOwnership?.owner(paneId));
 
     // Close any prior attachment of the same socket to the same terminal.
+    // Its replacement inherits the grid, so do not hand it to a follower.
     const existing = bySocket.get(ws)?.get(terminalId);
-    if (existing) detachEntry(existing);
+    if (existing) detachEntry(existing, undefined, false);
 
     const entry: ViewerAttachment = {
       ws,
@@ -456,7 +724,16 @@ export function createHerdrCoreTerminalBridge(args: {
       stream: null as unknown as HcTerminalStream,
       cols,
       rows,
-      leads: !observe,
+      wantCols: cols,
+      wantRows: rows,
+      hcCols: cols,
+      hcRows: rows,
+      follow: true,
+      observe,
+      passive: managed || preserveSize,
+      order: ++attachOrder,
+      ...(display ? { displayFacts: display } : {}),
+      streamGeneration: 0,
       canSize: canSizeTerminal,
       binary: binaryRequested,
       paused: false,
@@ -467,64 +744,49 @@ export function createHerdrCoreTerminalBridge(args: {
       hasSentFirstPaint: false,
       uncreditedBytes: 0,
     };
+    // The sizer's first paint already has its grid. A follower attaches as
+    // `resumed` at the shared grid, so attaching or typing never moves it.
+    const leads = mayLead(entry);
+    entry.follow = !leads;
+    if (!leads && !grids.has(terminalId)) {
+      // A cold follower starts from the terminal's current grid, which its
+      // first frame must already report.
+      const facts = (await args.client
+        .call("terminal.get", { terminal: terminalId })
+        .catch(() => null)) as { cols?: unknown; rows?: unknown } | null;
+      const known = (value: unknown) =>
+        typeof value === "number" && value > 0 ? value : null;
+      const knownCols = known(facts?.cols);
+      const knownRows = known(facts?.rows);
+      if (knownCols && knownRows && !grids.has(terminalId))
+        grids.set(terminalId, { cols: knownCols, rows: knownRows });
+      if (disposed || !requestIsCurrent()) return;
+    }
+    const grid = grids.get(terminalId);
+    if (!leads && grid) {
+      entry.cols = entry.hcCols = grid.cols;
+      entry.rows = entry.hcRows = grid.rows;
+    }
 
-    const stream = await args.client.attachTerminal(terminalId, {
-      cols,
-      rows,
-      observe,
-      resumed,
-      sizeControl: true,
-      resizeNotifications: true,
-      ...(display ? { display } : {}),
-      handlers: {
-        onSizeControl: (size) => {
-          entry.cols = size.cols || entry.cols;
-          entry.rows = size.rows || entry.rows;
-          entry.leads = size.leads;
-        },
-        onResize: (size) => {
-          entry.cols = size.cols || entry.cols;
-          entry.rows = size.rows || entry.rows;
-        },
-        onData: (bytes) => {
-          if (bytes.byteLength === 0) return;
-          entry.keyboardMode.feed(bytes);
-          // `herdr-core` begins every initial paint and 4 MiB stall repaint
-          // with CAN (`0x18`) + reset (`\x1bc` / `\x1b[!p`).
-          const isRepaint =
-            !entry.hasSentFirstPaint ||
-            (bytes[0] === 0x18 && bytes.byteLength > 2 && bytes[1] === 0x1b);
-          entry.hasSentFirstPaint = true;
-          emitFrame(entry, bytes, isRepaint);
-
-          entry.uncreditedBytes += bytes.byteLength;
-          if (entry.uncreditedBytes >= STREAM_CREDIT_CHUNK) {
-            const credit = entry.uncreditedBytes;
-            entry.uncreditedBytes = 0;
-            entry.stream.sendCredit(credit);
-          }
-        },
-        onClose: (reason) => {
-          if (!allAttachments.has(entry)) return;
-          const mappedReason =
-            reason.includes("exited") ||
-            reason.includes("killed") ||
-            reason.includes("removed")
-              ? "terminal_gone"
-              : reason;
-          detachEntry(entry, mappedReason);
-        },
-      },
-    });
-
+    const stream = await openStream(entry, !leads);
     if (disposed || !requestIsCurrent()) {
       stream.close();
       return;
     }
 
     entry.stream = stream;
-    entry.cols = stream.terminal.cols || cols;
-    entry.rows = stream.terminal.rows || rows;
+    if (!leads && !grids.has(terminalId)) {
+      // A cold follower starts from the terminal's current grid.
+      grids.set(terminalId, {
+        cols: stream.terminal.cols || entry.hcCols,
+        rows: stream.terminal.rows || entry.hcRows,
+      });
+    }
+    const current = grids.get(terminalId);
+    if (!leads && current) {
+      entry.cols = current.cols;
+      entry.rows = current.rows;
+    }
     if (retainMic) {
       entry.releaseMic = retainMic();
     }
@@ -537,11 +799,11 @@ export function createHerdrCoreTerminalBridge(args: {
     socketMap.set(terminalId, entry);
     lastTerminalBySocket.set(ws, terminalId);
     allAttachments.add(entry);
+    if (leads) sizers.set(terminalId, entry);
+    reconcile(terminalId);
+    const controls = sizers.get(terminalId) === entry;
 
-    if (params.display === "take" && canSizeTerminal) {
-      stream.sendFocus(true);
-      stream.sendResize(cols, rows);
-    }
+    if (intent === "take" && controls) stream.sendFocus(true);
 
     reply(
       ws,
@@ -549,7 +811,7 @@ export function createHerdrCoreTerminalBridge(args: {
       {
         ok: true,
         endpoint: endpointWelcome(stream.sizeControl ? ["size_control"] : []),
-        controls_display: entry.leads,
+        controls_display: controls,
       },
       "terminal-attach",
     );
@@ -561,7 +823,7 @@ export function createHerdrCoreTerminalBridge(args: {
     method: string,
     params: Record<string, unknown>,
     requestIsCurrent: () => boolean,
-    _filterDisplay?: (result: unknown) => unknown,
+    filterDisplay?: (result: unknown) => unknown,
     canSizeTerminal: boolean | (() => boolean) = true,
     retainMic?: () => () => void,
   ): Promise<void> {
@@ -667,20 +929,42 @@ export function createHerdrCoreTerminalBridge(args: {
           if (!entry) throw new Error("terminal is not attached");
           const cols = clampDim(
             optionalNumber(params, "cols"),
-            entry.cols,
+            entry.wantCols,
             MAX_TERMINAL_COLS,
           );
           const rows = clampDim(
             optionalNumber(params, "rows"),
-            entry.rows,
+            entry.wantRows,
             MAX_TERMINAL_ROWS,
           );
-          if (entry.canSize && params.passive !== true) {
-            entry.stream.sendResize(cols, rows);
-          } else {
+          if (!entry.canSize || entry.observe || params.passive === true) {
             entry.stream.sendFacts({ size: { cols, rows } });
+            reply(ws, id, { ok: true }, "terminal-resize");
+            return;
           }
-          reply(ws, id, { ok: true, cols, rows }, "terminal-resize");
+          // Remember the viewport: it applies once this viewer sizes again.
+          entry.wantCols = cols;
+          entry.wantRows = rows;
+          if (!mayLead(entry)) {
+            const owner =
+              entry.paneId && args.displayOwnership?.owner(entry.paneId);
+            reply(
+              ws,
+              id,
+              {
+                ok: true,
+                skipped: true,
+                reason: owner ? "display_owner" : "follow",
+              },
+              "terminal-resize",
+            );
+            return;
+          }
+          sizers.set(entry.terminalId, entry);
+          applyGrid(entry.terminalId, cols, rows);
+          for (const other of attachmentsOf(entry.terminalId))
+            setFollow(other, other !== entry);
+          reply(ws, id, { ok: true }, "terminal-resize");
           return;
         }
 
@@ -688,6 +972,16 @@ export function createHerdrCoreTerminalBridge(args: {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
           if (!entry) throw new Error("terminal is not attached");
+          // Focusing makes a `herdr-core` viewer the active one; only the
+          // viewer that sizes the terminal may do so.
+          if (!mayLead(entry)) {
+            reply(ws, id, { ok: true, skipped: true }, "terminal-focus");
+            return;
+          }
+          if (sizers.get(entry.terminalId) !== entry) {
+            sizers.set(entry.terminalId, entry);
+            reconcile(entry.terminalId);
+          }
           const focused = params.focused !== false;
           entry.stream.sendFocus(focused);
           reply(ws, id, { ok: true }, "terminal-focus");
@@ -695,23 +989,53 @@ export function createHerdrCoreTerminalBridge(args: {
         }
 
         case "terminal.display": {
-          const action = optionalString(params, "action");
-          const paneId = optionalString(params, "pane_id");
-          const map = bySocket.get(ws);
-          const entry =
-            (paneId &&
-              map &&
-              [...map.values()].find((e) => e.paneId === paneId)) ||
-            getAttachment(ws);
-          if (entry) {
-            if (action === "take" && entry.canSize) {
-              entry.stream.sendFocus(true);
-              entry.stream.sendResize(entry.cols, entry.rows);
-            } else if (action === "release" || action === "join") {
-              entry.stream.sendFocus(false);
+          // Pin a pane to this device's screen, take its display here or
+          // give it back. The owner's viewport alone sizes the pane.
+          const display = args.displayOwnership;
+          const who = identityOf(ws);
+          if (!display || !who)
+            throw new Error(
+              "display ownership is unavailable on this connection",
+            );
+          const paneId = validDisplayPaneId(params.pane_id);
+          if (!paneId) throw new Error("pane_id required");
+          if (
+            params.automatic !== undefined &&
+            typeof params.automatic !== "boolean"
+          )
+            throw new Error("automatic must be a boolean");
+          const action = params.action;
+          const result = () => {
+            const owners = { display_owners: display.list() };
+            return filterDisplay ? filterDisplay(owners) : owners;
+          };
+          if (action === "pin" || action === "take" || action === "join") {
+            display.claim(
+              paneId,
+              controller(ws, who, paneId),
+              action === "pin",
+              action === "join"
+                ? "join"
+                : action === "take" && params.automatic
+                  ? "automatic"
+                  : "explicit",
+            );
+          } else if (action === "release") {
+            // Legacy automatic releases have no effect.
+            if (params.automatic === true) {
+              reply(ws, id, result(), "terminal-display");
+              return;
             }
+            // A released page stays attached for viewing and typing only.
+            for (const entry of bySocket.get(ws)?.values() ?? [])
+              if (entry.paneId === paneId) entry.passive = true;
+            display.release(paneId, { ...who, socket: ws });
+          } else {
+            throw new Error("action must be pin, take, join, or release");
           }
-          reply(ws, id, { display_owners: [] }, "terminal-display");
+          // An unchanged owner emits no change; still settle this pane.
+          reconcilePane(paneId);
+          reply(ws, id, result(), "terminal-display");
           return;
         }
 
@@ -722,11 +1046,15 @@ export function createHerdrCoreTerminalBridge(args: {
           const target = optionalString(params, "terminal_id");
           if (target) {
             const entry = getAttachment(ws, target);
-            entry?.stream.sendFacts({ display: facts });
+            if (entry) {
+              entry.displayFacts = facts;
+              entry.stream.sendFacts({ display: facts });
+            }
           } else {
             const map = bySocket.get(ws);
             if (map) {
               for (const entry of map.values()) {
+                entry.displayFacts = facts;
                 entry.stream.sendFacts({ display: facts });
               }
             }
@@ -748,15 +1076,7 @@ export function createHerdrCoreTerminalBridge(args: {
           if (typeof params.binary === "boolean") {
             entry.binary = params.binary;
           }
-          if (params.resync === true) {
-            // Re-attach cleanly to trigger a fresh `first_paint` from `herdr-core`.
-            const read = (await args.client.call("terminal.read", {
-              terminal: entry.terminalId,
-              lines: 0,
-            })) as HcReadResult;
-            const repaint = `\x1bc${read?.text ?? ""}`;
-            emitFrame(entry, Buffer.from(repaint, "utf8"), true);
-          }
+          if (params.resync === true) await restream(entry);
           reply(ws, id, { ok: true, paused: entry.paused }, "terminal-stream");
           return;
         }
@@ -879,28 +1199,19 @@ export function createHerdrCoreTerminalBridge(args: {
       entry.uncreditedBytes = 0;
       entry.stream.sendCredit(credit);
     }
-    if (ack.resync) {
-      void args.client
-        .call("terminal.read", { terminal: entry.terminalId, lines: 0 })
-        .then((read: HcReadResult) => {
-          emitFrame(
-            entry,
-            Buffer.from(`\x1bc${read?.text ?? ""}`, "utf8"),
-            true,
-          );
-        })
-        .catch(() => undefined);
-    }
+    if (ack.resync) void restream(entry);
   }
 
   function cleanupWs(ws: ServerWebSocket<unknown>) {
     const map = bySocket.get(ws);
-    if (!map) return;
-    for (const entry of [...map.values()]) {
+    for (const entry of [...(map?.values() ?? [])]) {
       detachEntry(entry);
     }
     bySocket.delete(ws);
     lastTerminalBySocket.delete(ws);
+    // The owner keeps its claim through the grace period: a reconnect on
+    // the same device resumes the grid, another device can take it.
+    args.displayOwnership?.forgetSocket(ws);
   }
 
   function notePaneInput(_ws: ServerWebSocket<unknown>, paneId: string) {
@@ -928,7 +1239,10 @@ export function createHerdrCoreTerminalBridge(args: {
   function paneRemoved(paneId?: string, reason?: string, workspaceId?: string) {
     void reason;
     void workspaceId;
-    if (paneId) args.onForgetPane?.(paneId);
+    if (paneId) {
+      args.onForgetPane?.(paneId);
+      args.displayOwnership?.forgetPane(paneId);
+    }
     for (const entry of [...allAttachments]) {
       if (paneId && (entry.paneId === paneId || entry.terminalId === paneId)) {
         detachEntry(entry, "terminal_gone");
@@ -938,17 +1252,21 @@ export function createHerdrCoreTerminalBridge(args: {
 
   function forgetPane(paneId: string) {
     args.onForgetPane?.(paneId);
+    args.displayOwnership?.forgetPane(paneId);
   }
 
   function dispose() {
     if (disposed) return;
     disposed = true;
+    stopDisplayChanges?.();
     for (const entry of [...allAttachments]) {
       detachEntry(entry);
     }
     bySocket.clear();
     lastTerminalBySocket.clear();
     allAttachments.clear();
+    sizers.clear();
+    grids.clear();
   }
 
   return {

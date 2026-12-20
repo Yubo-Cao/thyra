@@ -675,6 +675,11 @@
   border-right: 1px solid currentColor;
 }
 
+/* Only scopes pane-activity listeners; the composer lays out as before. */
+.terminal-composer-activity {
+  display: contents;
+}
+
 .terminal-paste-progress {
   position: absolute;
   inset: 8px auto auto 12px;

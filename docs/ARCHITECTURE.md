@@ -1031,6 +1031,8 @@ Records live in connection runtime memory. A change broadcasts `collaboration.di
 
 View clients attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller. Authorized viewers can still type without taking geometry.
 
+`herdr-core` applies a writable viewer's resize at once and reapplies that viewer's size when it types or focuses. The bridge therefore attaches followers as `resumed` at the shared grid and keeps every follower stream at the owner's grid, so follower input never moves it. Frames report that grid. A resync (`terminal.stream` `resync` or a binary ack) reattaches the viewer's stream at the same size and sends its styled first paint as the new full base.
+
 Mirrors receive live frames with `follow: true` and scale the shared grid to
 fit. Pinch zoom magnifies and pans the mirror locally. A sizing page refits
 once at the end of a pinch. The input owner on a mirror can switch to a text

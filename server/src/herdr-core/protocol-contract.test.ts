@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { componentValidator } from "../../../scripts/protocol/validate";
 import { serverLogger } from "../utils/logger";
+import { createDisplayOwnership } from "./display-ownership";
 import { HerdrCoreAdapter } from "./rpc-adapter";
 import { createHerdrCoreTerminalBridge } from "./terminal-bridge";
 import { findHcBinary, type IsolatedHc, startIsolatedHc } from "./test-hc";
@@ -111,6 +112,11 @@ describe.skipIf(!hcBin)("herdr-core results match the shared protocol", () => {
       },
       clientLabel: () => "contract",
       markRpcError: () => undefined,
+      displayOwnership: createDisplayOwnership(),
+      socketIdentity: () => ({
+        participantId: "contract-participant",
+        deviceKey: "device:contract",
+      }),
     });
 
     const list = await call("workspace.list", {});

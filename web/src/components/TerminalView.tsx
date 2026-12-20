@@ -521,19 +521,29 @@ export function TerminalView({
   // control here. Only the person's own keys, IME and paste count: the
   // terminal's automatic replies to the application do not.
   const takeOverOnInput = control.takeOverOnInput;
+  // The docked composer belongs to the pane too: focusing it opens the
+  // software keyboard, which must refit this device's grid, not scale a
+  // mirror of another device's.
+  const [composerRoot, setComposerRoot] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
-    const main = container?.parentElement;
-    if (!main) return;
-    return listenForPaneActivity(
-      main,
-      takeOverOnInput,
-      () => refs.automaticFocus.current || !document.hasFocus(),
-      (event) =>
-        MODIFIER_KEYS.has(event.key) ||
-        shortcutMatches(event, "terminal.remoteMic") ||
-        shortcutMatches(event, "voice.pushToTalk"),
+    const roots = [container?.parentElement, composerRoot].filter(
+      (root): root is HTMLElement => !!root,
     );
-  }, [container, refs, takeOverOnInput]);
+    const stops = roots.map((root) =>
+      listenForPaneActivity(
+        root,
+        takeOverOnInput,
+        () => refs.automaticFocus.current || !document.hasFocus(),
+        (event) =>
+          MODIFIER_KEYS.has(event.key) ||
+          shortcutMatches(event, "terminal.remoteMic") ||
+          shortcutMatches(event, "voice.pushToTalk"),
+      ),
+    );
+    return () => {
+      for (const stop of stops) stop();
+    };
+  }, [composerRoot, container, refs, takeOverOnInput]);
   const [previewMode, setPreviewMode] = useState<TerminalPreviewMode>(
     loadTerminalPreviewMode,
   );
@@ -1252,28 +1262,30 @@ export function TerminalView({
           />
         ) : null}
         {composerOpen ? (
-          <LazyBoundary fallback={<LazyPendingStatus />}>
-            <TerminalComposer
-              textareaRef={composerInput}
-              draftKey={composerDraftKey}
-              shortcutRows={mobileShortcuts}
-              onRunShortcut={shortcuts.run}
-              shortcutDisabledReason={shortcuts.disabledReason}
-              onClose={() => setComposerOpen(false)}
-              onSubmit={submitTerminalComposer}
-              onUploadImage={async (file) => {
-                assertInputAllowed();
-                return uploadTerminalImage(connectionClient, file);
-              }}
-              onError={(message) =>
-                store.notify({
-                  kind: "error",
-                  message: t("Terminal composer failed"),
-                  detail: message,
-                })
-              }
-            />
-          </LazyBoundary>
+          <div className="terminal-composer-activity" ref={setComposerRoot}>
+            <LazyBoundary fallback={<LazyPendingStatus />}>
+              <TerminalComposer
+                textareaRef={composerInput}
+                draftKey={composerDraftKey}
+                shortcutRows={mobileShortcuts}
+                onRunShortcut={shortcuts.run}
+                shortcutDisabledReason={shortcuts.disabledReason}
+                onClose={() => setComposerOpen(false)}
+                onSubmit={submitTerminalComposer}
+                onUploadImage={async (file) => {
+                  assertInputAllowed();
+                  return uploadTerminalImage(connectionClient, file);
+                }}
+                onError={(message) =>
+                  store.notify({
+                    kind: "error",
+                    message: t("Terminal composer failed"),
+                    detail: message,
+                  })
+                }
+              />
+            </LazyBoundary>
+          </div>
         ) : null}
       </div>
       <Latched open={closePaneRequested}>

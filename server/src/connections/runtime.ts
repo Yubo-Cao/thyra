@@ -12,6 +12,7 @@ import {
 import { createPresenceFocusTracker } from "../bridge/presence-focus";
 import { createSettingsRpcHandler } from "../bridge/settings-rpc";
 import { readGuiSettings, updateGuiSettings } from "../config/gui-settings";
+import { createDisplayOwnership } from "../herdr-core/display-ownership";
 import { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
 import { createHerdrCoreTerminalBridge } from "../herdr-core/terminal-bridge";
 import type { HerdrCoreTarget } from "../herdr-core/types";
@@ -140,8 +141,32 @@ export function createLegacyConnectionRuntime(args: {
   });
 
   const presenceFocus = createPresenceFocusTracker();
+  // Which device sizes each pane; announced at once like focus changes.
+  const graceMs = Number(process.env.THYRA_DISPLAY_GRACE_MS);
+  const displayOwnership = createDisplayOwnership({
+    graceMs:
+      Number.isSafeInteger(graceMs) && graceMs >= 0 && graceMs <= 2_147_483_647
+        ? graceMs
+        : undefined,
+    onChange: (owners) => {
+      if (disposed) return;
+      args.onEvent(
+        {
+          event: "collaboration.display",
+          data: { display_owners: owners },
+        },
+        identity,
+      );
+    },
+  });
+  const presence = {
+    ...presenceFocus,
+    annotate<T>(snapshot: T): T {
+      return displayOwnership.annotate(presenceFocus.annotate(snapshot));
+    },
+  };
   const presentSnapshot = <T>(snapshot: T): T => {
-    const filtered = presenceFocus.annotate(snapshot);
+    const filtered = presence.annotate(snapshot);
     return args.presentSnapshot
       ? args.presentSnapshot(filtered, presenceContext)
       : filtered;
@@ -161,7 +186,7 @@ export function createLegacyConnectionRuntime(args: {
   // `herdr-core` does not own Thyra's multi-viewer presence leases; Thyra's
   // bridge-local collaboration service manages them directly.
   const collaboration = createCollaborationService({
-    presence: presenceFocus,
+    presence,
     onFocus: (focus) =>
       args.onEvent(
         {
@@ -284,6 +309,8 @@ export function createLegacyConnectionRuntime(args: {
     },
     onPaneAlternateScreen: (pane, active) =>
       shell.state.setAlternate(pane, active),
+    displayOwnership,
+    socketIdentity: args.socketIdentity,
     onWorkspaceGone: (workspace_id) => {
       if (!firstWorkspaceClose(workspace_id)) return;
       const event = { event: "workspace.closed", data: { workspace_id } };
@@ -481,6 +508,7 @@ export function createLegacyConnectionRuntime(args: {
     taskEvents.stop();
     pendingTaskEvents.clear();
     terminalBridge.dispose();
+    displayOwnership.clear();
     const subscriptionStop = subscriptionLoop.stop();
     herdr.close();
     stopTask = Promise.all([shell.stop(), subscriptionStop]).then(
