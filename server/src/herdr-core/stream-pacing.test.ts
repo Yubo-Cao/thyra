@@ -30,7 +30,14 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
   });
   afterAll(() => hc?.dispose());
 
-  async function open() {
+  async function open(
+    options: {
+      adaptive?: boolean;
+      ackTimeoutMs?: number;
+      /** Acknowledge each frame this long after it arrives (a slow link). */
+      ackDelayMs?: number;
+    } = {},
+  ) {
     const adapter = new HerdrCoreAdapter({
       target: { kind: "socket", socketPath: hc.socketPath },
     });
@@ -52,6 +59,9 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       modes: new Set<string>(),
       history: undefined as Uint8Array | undefined,
       fullFrames: 0,
+      frames: 0,
+      /** Stops the simulated link from acknowledging. */
+      deaf: false,
     };
     const safeSend = Object.assign(() => true, {
       binary: (_ws: unknown, bytes: Uint8Array) => {
@@ -75,6 +85,13 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
         page.lastSeq = frame.frame_seq ?? page.lastSeq;
         page.modes.add(`${frame.compression}/${frame.outer_codec ?? "-"}`);
         if (frame.full) page.fullFrames++;
+        page.frames++;
+        const seq = frame.frame_seq;
+        if (options.ackDelayMs !== undefined && seq !== undefined)
+          setTimeout(() => {
+            if (!page.deaf)
+              bridge.handleBinaryAck(ws, { terminal_id: terminalId, seq });
+          }, options.ackDelayMs);
         return true;
       },
     }) as SafeSend;
@@ -87,6 +104,7 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       safeSend,
       clientLabel: () => "page",
       markRpcError: () => undefined,
+      ackTimeoutMs: options.ackTimeoutMs,
     });
     await bridge.handleTerminalRpc(
       ws,
@@ -99,18 +117,19 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
         rows: 30,
         binary: true,
         frame_delta: true,
+        ...(options.adaptive ? { adaptive: true } : {}),
       },
       () => true,
     );
     await until("first paint", () => page.lastSeq > 0);
-    const type = (text: string) =>
+    const type = (text: string, enter = true) =>
       bridge.handleTerminalRpc(
         ws,
         `input-${text.length}`,
         "terminal.input",
         {
           terminal_id: terminalId,
-          data: Buffer.from(`${text}\r`).toString("base64"),
+          data: Buffer.from(enter ? `${text}\r` : text).toString("base64"),
         },
         () => true,
       );
@@ -162,6 +181,69 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       expect(before).toBeGreaterThan(0);
       await resync();
       await until("repaint", () => page.fullFrames > before);
+    } finally {
+      close();
+    }
+  }, 20_000);
+
+  // Output dribbling out for about three seconds, one line every 20 ms.
+  const DRIBBLE =
+    "i=0; while [ $i -lt 150 ]; do echo line $i; sleep 0.02; i=$((i+1)); done; echo DRIB''BLE_DONE";
+
+  test("an adaptive page on a slow link gets fewer, larger frames", async () => {
+    const count = async (adaptive: boolean) => {
+      const { page, type, close } = await open({ adaptive, ackDelayMs: 400 });
+      try {
+        await Bun.sleep(500);
+        const before = page.frames;
+        await type(DRIBBLE);
+        await until("output", () => page.text.includes("DRIBBLE_DONE"), 15_000);
+        return page.frames - before;
+      } finally {
+        close();
+      }
+    };
+    const paced = await count(true);
+    const unpaced = await count(false);
+    // About one frame per 400 ms round trip, instead of one per line.
+    expect(paced).toBeLessThan(25);
+    expect(unpaced).toBeGreaterThan(paced * 3);
+  }, 40_000);
+
+  test("echo is not held behind a slow link's frame in flight", async () => {
+    const { page, type, close } = await open({
+      adaptive: true,
+      ackDelayMs: 600,
+    });
+    try {
+      await type("while :; do printf .; sleep 0.05; done &");
+      await Bun.sleep(1500);
+      const typed = performance.now();
+      await type("Q", false);
+      await until("echo", () => page.text.includes("Q"), 5000);
+      expect(performance.now() - typed).toBeLessThan(300);
+    } finally {
+      await type("kill %1");
+      close();
+    }
+  }, 20_000);
+
+  test("unacknowledged frames are repainted once", async () => {
+    const { page, type, close } = await open({
+      adaptive: true,
+      ackDelayMs: 50,
+      ackTimeoutMs: 500,
+    });
+    try {
+      await Bun.sleep(300);
+      page.deaf = true;
+      const before = page.fullFrames;
+      await type("echo DEAF_''OUTPUT");
+      await until("repaint", () => page.fullFrames > before, 5000);
+      // Still deaf: no second repaint until something is acknowledged.
+      const after = page.fullFrames;
+      await Bun.sleep(1500);
+      expect(page.fullFrames).toBe(after);
     } finally {
       close();
     }

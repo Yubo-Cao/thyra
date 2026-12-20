@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   EAGER_CREDIT_CHUNK,
+  framePacing,
   StreamCredit,
   ViewerCredit,
 } from "./viewer-credit";
@@ -54,6 +55,35 @@ describe("viewer credit", () => {
     viewer.ack(6);
     expect(a.total()).toBe(50);
     expect(b.total()).toBe(80);
+  });
+
+  test("times acknowledgements and counts frames in flight", () => {
+    let now = 0;
+    const viewer = new ViewerCredit(() => now);
+    const a = lane();
+    viewer.ack();
+    expect(viewer.rtt).toBeUndefined();
+    viewer.sent(a.credit, 10, 1);
+    now = 100;
+    viewer.sent(a.credit, 10, 2);
+    expect(viewer.framesInFlight).toBe(2);
+    now = 300;
+    // Cumulative: the sample is the newest covered frame, 300 - 100.
+    viewer.ack(2);
+    expect(viewer.rtt).toBe(200);
+    expect(viewer.framesInFlight).toBe(0);
+    viewer.sent(a.credit, 10, 3);
+    now = 400;
+    viewer.ack(3);
+    expect(viewer.rtt).toBe(200 * 0.8 + 100 * 0.2);
+  });
+
+  test("paces frames by round trip as the legacy adaptive stream did", () => {
+    expect(framePacing(undefined)).toEqual({ frames: 4, intervalMs: 0 });
+    expect(framePacing(120)).toEqual({ frames: 4, intervalMs: 0 });
+    expect(framePacing(200)).toEqual({ frames: 2, intervalMs: 50 });
+    expect(framePacing(450)).toEqual({ frames: 1, intervalMs: 100 });
+    expect(framePacing(900)).toEqual({ frames: 1, intervalMs: 160 });
   });
 
   test("holds credit until the stream's attach resolves", () => {

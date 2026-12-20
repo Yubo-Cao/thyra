@@ -33,7 +33,7 @@ import {
   namedKeyToTerminalKey,
 } from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
-import { StreamCredit, ViewerCredit } from "./viewer-credit";
+import { framePacing, StreamCredit, ViewerCredit } from "./viewer-credit";
 
 const MAX_TERMINAL_COLS = 1000;
 const MAX_TERMINAL_ROWS = 500;
@@ -42,6 +42,10 @@ const DEFAULT_ROWS = 24;
 const MAX_HISTORY_LINES = 1000;
 const MAX_PREVIEW_LINES = 200;
 const MAX_ATTACH_HISTORY_LINES = 10_000;
+/** Output this soon after a viewer's keystroke is its echo: send it at once. */
+const INPUT_BOOST_MS = 300;
+/** Sent frames may wait this long (or eight round trips) for acknowledgement. */
+const ACK_TIMEOUT_MS = 10_000;
 /** Wheel notches or cursor keys one scroll request may send, as before herdr-core. */
 const ALTERNATE_SCROLL_MAX_LINES = 8;
 
@@ -205,6 +209,18 @@ interface ViewerAttachment {
   };
   /** Output was dropped while paused, so resuming needs a fresh paint. */
   missedWhilePaused: boolean;
+  /** The page asked for RTT-paced frames (`adaptive`). */
+  adaptive: boolean;
+  /** When this viewer last typed, so its echo is not paced. */
+  lastInputAt?: number;
+  lastFrameAt?: number;
+  /** A flush is queued (microtask or timer) for the outbox. */
+  flushArmed?: boolean;
+  flushTimer?: ReturnType<typeof setTimeout>;
+  /** Fires when sent frames go unacknowledged too long. */
+  ackWatchdog?: ReturnType<typeof setTimeout>;
+  /** The watchdog repainted; it waits for an acknowledgement to rearm. */
+  ackLost?: boolean;
   /** Detached: queued output is dropped. */
   detached?: boolean;
   releaseMic?: () => void;
@@ -279,6 +295,8 @@ export function createHerdrCoreTerminalBridge(args: {
   /** Which device sizes each pane (see docs/ARCHITECTURE.md). */
   displayOwnership?: DisplayOwnership;
   socketIdentity?: (ws: ServerWebSocket<unknown>) => SocketIdentity | null;
+  /** How long sent frames may go unacknowledged before a repaint (tests). */
+  ackTimeoutMs?: number;
 }) {
   // Each WebSocket may attach multiple terminals simultaneously (e.g. splits).
   const bySocket = new Map<
@@ -474,6 +492,8 @@ export function createHerdrCoreTerminalBridge(args: {
   ) => {
     entry.detached = true;
     entry.outbox = undefined;
+    clearTimeout(entry.flushTimer);
+    clearTimeout(entry.ackWatchdog);
     const map = bySocket.get(entry.ws);
     if (map?.get(entry.terminalId) === entry) {
       map.delete(entry.terminalId);
@@ -619,6 +639,83 @@ export function createHerdrCoreTerminalBridge(args: {
       ? undefined
       : emitFrame(entry, concatChunks(batch.chunks, batch.bytes), batch.full);
     entry.credit.sent(batch.lane, batch.bytes, seq);
+    if (seq !== undefined) {
+      entry.lastFrameAt = performance.now();
+      armAckWatchdog(entry);
+    }
+  };
+
+  /**
+   * How long the outbox waits: 0 sends now, null waits for an acknowledgement.
+   * Only an acknowledging page that asked for `adaptive` frames is paced.
+   * Output right after the viewer's own keystroke is not held at all: raw VT
+   * cannot tell its echo from a spinner that shares the frame.
+   */
+  const pacingDelay = (entry: ViewerAttachment, now: number) => {
+    if (!entry.adaptive || !entry.credit.acknowledging) return 0;
+    if (now - (entry.lastInputAt ?? -Infinity) < INPUT_BOOST_MS) return 0;
+    const pace = framePacing(entry.credit.rtt);
+    if (entry.credit.framesInFlight >= pace.frames) return null;
+    return Math.max(
+      0,
+      pace.intervalMs - (now - (entry.lastFrameAt ?? -Infinity)),
+    );
+  };
+
+  const scheduleFlush = (entry: ViewerAttachment) => {
+    if (!entry.outbox || entry.flushArmed || entry.detached) return;
+    const wait = pacingDelay(entry, performance.now());
+    if (wait === null) return;
+    entry.flushArmed = true;
+    const fire = () => {
+      entry.flushArmed = false;
+      entry.flushTimer = undefined;
+      if (!entry.outbox) return;
+      if (pacingDelay(entry, performance.now()) === 0) flushOutbox(entry);
+      else scheduleFlush(entry);
+    };
+    if (wait === 0) queueMicrotask(fire);
+    else entry.flushTimer = setTimeout(fire, wait);
+  };
+
+  /** Pacing changed (an acknowledgement or a keystroke): look again. */
+  const repace = (entry: ViewerAttachment) => {
+    if (entry.flushTimer) {
+      clearTimeout(entry.flushTimer);
+      entry.flushTimer = undefined;
+      entry.flushArmed = false;
+    }
+    scheduleFlush(entry);
+  };
+
+  const noteInput = (entry: ViewerAttachment) => {
+    entry.lastInputAt = performance.now();
+    if (entry.outbox) repace(entry);
+  };
+
+  /**
+   * A lost acknowledgement would stall an acknowledging stream for good:
+   * hc gets no credit and the page no output. Repaint once, then wait for
+   * the page to acknowledge something before watching again.
+   */
+  const armAckWatchdog = (entry: ViewerAttachment) => {
+    if (!entry.credit.acknowledging || entry.ackLost || entry.ackWatchdog)
+      return;
+    const timeout = Math.max(
+      args.ackTimeoutMs ?? ACK_TIMEOUT_MS,
+      8 * (entry.credit.rtt ?? 0),
+    );
+    entry.ackWatchdog = setTimeout(() => {
+      entry.ackWatchdog = undefined;
+      if (entry.detached || entry.credit.framesInFlight === 0) return;
+      entry.ackLost = true;
+      args.logger.debug("unacknowledged frames, repainting", {
+        terminal: entry.terminalId,
+        frames: entry.credit.framesInFlight,
+      });
+      entry.credit.ack();
+      void restream(entry);
+    }, timeout);
   };
 
   /**
@@ -637,6 +734,8 @@ export function createHerdrCoreTerminalBridge(args: {
     if (entry.outbox) {
       entry.outbox.chunks.push(bytes);
       entry.outbox.bytes += bytes.byteLength;
+      // A held batch may now be an echo that should go at once.
+      scheduleFlush(entry);
       return;
     }
     entry.outbox = {
@@ -645,7 +744,9 @@ export function createHerdrCoreTerminalBridge(args: {
       full: repaint,
       lane,
     };
-    queueMicrotask(() => flushOutbox(entry));
+    // A repaint is the page's new base: never hold it for pacing.
+    if (repaint) queueMicrotask(() => flushOutbox(entry));
+    else scheduleFlush(entry);
   };
 
   /**
@@ -857,6 +958,7 @@ export function createHerdrCoreTerminalBridge(args: {
       hasSentFirstPaint: false,
       credit: new ViewerCredit(),
       missedWhilePaused: false,
+      adaptive: params.adaptive === true,
     };
     // The sizer's first paint already has its grid. A follower attaches as
     // `resumed` at the shared grid, so attaching or typing never moves it.
@@ -977,6 +1079,7 @@ export function createHerdrCoreTerminalBridge(args: {
             throw new Error("invalid base64 input");
           }
           entry.stream.sendData(decoded);
+          noteInput(entry);
           if (entry.paneId) args.onPaneInput?.(entry.paneId);
           reply(ws, id, { ok: true }, "terminal-input");
           return;
@@ -996,6 +1099,7 @@ export function createHerdrCoreTerminalBridge(args: {
             if (encoded.byteLength > 0) {
               entry.stream.sendData(encoded);
             }
+            noteInput(entry);
             if (entry.paneId) args.onPaneInput?.(entry.paneId);
             reply(ws, id, { ok: true }, "terminal-key");
             return;
@@ -1014,6 +1118,7 @@ export function createHerdrCoreTerminalBridge(args: {
               if (encoded.byteLength > 0) {
                 entry.stream.sendData(encoded);
               }
+              noteInput(entry);
               if (entry.paneId) args.onPaneInput?.(entry.paneId);
               reply(ws, id, { ok: true }, "terminal-key");
               return;
@@ -1307,8 +1412,15 @@ export function createHerdrCoreTerminalBridge(args: {
         ? ack.seq
         : undefined;
     const resync = ack.resync === true;
-    if (!resync || seq !== undefined) entry.credit.ack(seq);
+    if (!resync || seq !== undefined) {
+      entry.credit.ack(seq);
+      entry.ackLost = false;
+      clearTimeout(entry.ackWatchdog);
+      entry.ackWatchdog = undefined;
+      if (entry.credit.framesInFlight > 0) armAckWatchdog(entry);
+    }
     if (resync) void restream(entry);
+    if (entry.outbox) repace(entry);
   }
 
   /**
@@ -1377,6 +1489,7 @@ export function createHerdrCoreTerminalBridge(args: {
       return false;
     }
     for (const bytes of out) entry.stream.sendData(bytes);
+    noteInput(entry);
     if (entry.paneId) args.onPaneInput?.(entry.paneId);
     return true;
   }
@@ -1430,6 +1543,7 @@ export function createHerdrCoreTerminalBridge(args: {
       const bytes = encodeTerminalKeys(parsed, mode);
       if (bytes.byteLength > 0) entry.stream.sendData(bytes);
     }
+    noteInput(entry);
     if (entry.paneId) args.onPaneInput?.(entry.paneId);
     return true;
   }
