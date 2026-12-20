@@ -27,7 +27,7 @@ for package tests, simulator builds and OTA builds from this checkout.
 
 Change wire definitions only in [shared/protocol](shared/protocol/). Run
 `bun run protocol:gen` at the repository root and commit the generated
-TypeScript, Swift, C# and OpenRPC files together with the schema. Use those
+TypeScript, Swift and OpenRPC files together with the schema. Use those
 types in clients and handlers. Keep UI state and validation outside generated
 files. Run `bun run protocol:check` to verify byte-for-byte agreement. Precommit
 and CI run the same check. See [the protocol guide](docs/PROTOCOL.md).

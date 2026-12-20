@@ -1,6 +1,5 @@
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
-import { csharpSource } from "./csharp";
 import { swiftSource } from "./swift";
 import { contract, pascal } from "./schema";
 
@@ -38,10 +37,6 @@ const files = new Map([
   [
     "clients/apple/Packages/ThyraKit/Sources/ThyraKit/Generated/ThyraRPC.swift",
     swiftSource(doc),
-  ],
-  [
-    "clients/windows/src/Thyra.Core/Protocol/Generated/ThyraRpc.g.cs",
-    csharpSource(doc),
   ],
 ]);
 const check = process.argv.includes("--check");

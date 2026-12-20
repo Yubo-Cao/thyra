@@ -4,7 +4,7 @@ A native terminal for iPad and iPhone. It is not a browser. Three kinds of sessi
 
 | Kind | Backend | Package |
 | --- | --- | --- |
-| `thyra` | herdr panes through a Thyra server (`/ws` JSON-RPC, same protocol as `clients/windows`) | `ThyraKit` |
+| `thyra` | herdr panes through a Thyra server (`/ws` JSON-RPC, see `docs/PROTOCOL.md`) | `ThyraKit` |
 | `ssh` | SSH shells, exec, port forwards and SFTP (SwiftNIO SSH through Citadel) | `SSHKit` |
 | `local` | An in-process, BusyBox-style shell over the app's own files | `LocalShell` |
 
@@ -25,7 +25,7 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 ## Contracts
 
 - Every backend is a `TerminalSession` that emits `SessionEvent.output(Data)` VT bytes. Thyra frames become
-  repaint sequences (port `clients/windows/src/Thyra.Core/Protocol/TerminalFrameAssembler.cs`).
+  repaint sequences.
 - Keys: the terminal view turns `UIPress`/`UIKey` into `TerminalKey`. Sessions with `prefersSemanticKeys`
   (Thyra) receive keys through `terminal.key` so Ctrl+/ arrives as Ctrl+/; others get `KeyEncoder` bytes.
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote

@@ -24,11 +24,6 @@ server/thyra-*
 server/*.bun-build
 
 # Windows WinUI 3 client build artifacts
-clients/windows/**/bin/
-clients/windows/**/obj/
-clients/windows/publish/
-clients/windows/native/**/target/
-clients/windows/src/Thyra.App/native/bin/
 
 # Publisher credentials and push relay runtime state
 *.p8
