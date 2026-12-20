@@ -42,7 +42,11 @@ import {
   TerminalFrameDecoder,
   TerminalResyncRetry,
 } from "../../terminalFrameDecoder";
-import { TerminalBinaryStreamDecoder } from "../../terminalBinaryCodec";
+import {
+  decodeBase64Bytes,
+  TerminalBinaryStreamDecoder,
+  TerminalUtf8Stream,
+} from "../../terminalBinaryCodec";
 import {
   acknowledgeTerminalFrame,
   requestTerminalResync,
@@ -101,7 +105,6 @@ import {
   terminalSelectionContent,
   terminalMarkdownContent,
 } from "../../terminalRichCopy";
-import { b64toText } from "../../utils";
 
 export function focusTerminalEndpoint(
   client: ConnectionClient,
@@ -1486,6 +1489,8 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     {
       decoder: TerminalFrameDecoder;
       binaryDecoder: TerminalBinaryStreamDecoder;
+      /** Unsequenced byte frames, whose characters can span two frames. */
+      utf8: TerminalUtf8Stream;
       resync: TerminalResyncRetry;
     }
   >();
@@ -1523,7 +1528,12 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
           return true;
         },
       );
-      stream = { decoder, binaryDecoder, resync };
+      stream = {
+        decoder,
+        binaryDecoder,
+        utf8: new TerminalUtf8Stream(),
+        resync,
+      };
       frameStreams.set(terminalId, stream);
     }
     return stream;
@@ -1601,8 +1611,11 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     } else {
       refs.resumeFrame.current = null;
       if (frame.bytes === undefined) return;
-      text = b64toText(frame.bytes);
-      if (text === null) return;
+      const bytes = decodeBase64Bytes(frame.bytes);
+      if (bytes === null) return;
+      const { utf8 } = frameStream(frame.terminal_id);
+      if (frame.full) utf8.reset();
+      text = utf8.decode(bytes);
     }
     if (!frame.link_frame || frame.link_frame !== session.latestLinkFrame)
       invalidateLinks();

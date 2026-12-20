@@ -1,23 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { b64toText, formatMemoryLimit, frameCoalescer } from "./utils";
+import { formatMemoryLimit, frameCoalescer } from "./utils";
 
 describe("formatMemoryLimit", () => {
   test("words a limit the way the server words the same one", () => {
     expect(formatMemoryLimit(12 * 1024 * 1024 * 1024)).toBe("12.0 GiB");
     expect(formatMemoryLimit(1536 * 1024 * 1024)).toBe("1.5 GiB");
     expect(formatMemoryLimit(512 * 1024 * 1024)).toBe("512 MiB");
-  });
-});
-
-describe("b64toText", () => {
-  test("decodes each call on its own with the shared decoder", () => {
-    const encode = (text: string) =>
-      btoa(String.fromCharCode(...new TextEncoder().encode(text)));
-    expect(b64toText(encode("héllo ✓"))).toBe("héllo ✓");
-    // A truncated sequence must not leak into the next decode.
-    expect(b64toText(btoa("\xe2\x9c"))).toBe("\ufffd");
-    expect(b64toText(encode("plain"))).toBe("plain");
-    expect(b64toText("not base64!")).toBeNull();
   });
 });
 

@@ -47,22 +47,6 @@ export function isEditableElement(target: EventTarget | null) {
   return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-// Terminal frames decode through here; a non-streaming decoder keeps no state
-// between calls, so one serves every frame.
-const utf8Decoder = new TextDecoder();
-
-/** Decodes base64 UTF-8 text; null when it is not valid base64. */
-export function b64toText(b64: string): string | null {
-  try {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return utf8Decoder.decode(bytes);
-  } catch {
-    return null;
-  }
-}
-
 export function bytesToB64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);

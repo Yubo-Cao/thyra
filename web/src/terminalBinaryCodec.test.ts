@@ -25,6 +25,7 @@ import {
   encodeBinaryTerminalAck,
   encodeCompressedEnvelopeSync,
   TerminalBinaryStreamDecoder,
+  TerminalUtf8Stream,
   thyraDictLzDecode,
 } from "./terminalBinaryCodec";
 import { encodeVoiceAdpcm } from "./voice/adpcm";
@@ -537,5 +538,111 @@ describe("returning to a cached terminal", () => {
     expect(decoder.checkpoint()).toBeNull();
     decoder.decode(first);
     expect(decoder.checkpoint()?.seq).toBe(1);
+  });
+});
+
+describe("characters split across frames", () => {
+  // CJK (3 bytes), accented Latin (2), emoji (4) and a ZWJ sequence.
+  const text = "终端输出 café 🎉 👩\u200d💻 done";
+  const bytes = new TextEncoder().encode(text);
+  const base64 = (part: Uint8Array) => btoa(String.fromCharCode(...part));
+
+  test("decodes the same text at every split point", () => {
+    for (let cut = 0; cut <= bytes.length; cut++) {
+      const stream = new TerminalUtf8Stream();
+      const decoded =
+        stream.decode(bytes.subarray(0, cut)) +
+        stream.decode(bytes.subarray(cut));
+      expect(decoded).toBe(text);
+      expect(stream.pending.length).toBe(0);
+    }
+  });
+
+  test("decodes the same text split into three frames anywhere", () => {
+    for (let a = 0; a <= bytes.length; a++)
+      for (let b = a; b <= bytes.length; b++) {
+        const stream = new TerminalUtf8Stream();
+        const decoded =
+          stream.decode(bytes.subarray(0, a)) +
+          stream.decode(bytes.subarray(a, b)) +
+          stream.decode(bytes.subarray(b));
+        if (decoded !== text) throw new Error(`split at ${a}, ${b}`);
+      }
+  });
+
+  test("holds back only the incomplete character", () => {
+    const stream = new TerminalUtf8Stream();
+    // "终" is e7 bb 88; "🎉" is f0 9f 8e 89.
+    expect(stream.decode(new Uint8Array([0x61, 0xe7, 0xbb]))).toBe("a");
+    expect([...stream.pending]).toEqual([0xe7, 0xbb]);
+    expect(stream.decode(new Uint8Array([0x88, 0xf0, 0x9f, 0x8e]))).toBe("终");
+    expect(stream.decode(new Uint8Array([0x89]))).toBe("🎉");
+    // Bytes no character starts with decode as U+FFFD at once.
+    expect(stream.decode(new Uint8Array([0x62, 0xff]))).toBe("b\ufffd");
+    expect(stream.decode(new Uint8Array([0x80, 0x63]))).toBe("\ufffdc");
+    expect(stream.pending.length).toBe(0);
+  });
+
+  test("a sequenced stream joins binary and JSON frames; a repaint drops the tail", () => {
+    for (let cut = 1; cut < bytes.length; cut++) {
+      const decoder = new TerminalBinaryStreamDecoder();
+      const first = decoder.decode({
+        full: true,
+        frame_seq: 1,
+        binary_payload: bytes.subarray(0, cut),
+      });
+      const second = decoder.decode({
+        full: false,
+        frame_seq: 2,
+        base_seq: 1,
+        bytes: base64(bytes.subarray(cut)),
+      });
+      if (first.kind !== "frame" || second.kind !== "frame")
+        throw new Error("expected frames");
+      if (first.text + second.text !== text) throw new Error(`cut ${cut}`);
+    }
+    const decoder = new TerminalBinaryStreamDecoder();
+    decoder.decode({
+      full: true,
+      frame_seq: 1,
+      binary_payload: new Uint8Array([0x61, 0xe7, 0xbb]),
+    });
+    expect(
+      decoder.decode({
+        full: true,
+        frame_seq: 2,
+        binary_payload: new Uint8Array([0x88, 0x62]),
+      }),
+    ).toMatchObject({ kind: "frame", text: "\ufffdb" });
+  });
+
+  test("a checkpoint resumes with the pending bytes", () => {
+    const decoder = new TerminalBinaryStreamDecoder();
+    decoder.decode({
+      full: true,
+      frame_seq: 1,
+      binary_payload: new Uint8Array([0x24, 0x20, 0xe7]),
+    });
+    const base = decoder.checkpoint()!;
+    expect(base.repaint).toBe("$ ");
+    expect([...base.pending]).toEqual([0xe7]);
+    const reopened = new TerminalBinaryStreamDecoder();
+    reopened.resume(base);
+    expect(
+      reopened.decode({
+        full: false,
+        frame_seq: 2,
+        base_seq: 1,
+        binary_payload: new Uint8Array([0xbb, 0x88]),
+      }),
+    ).toMatchObject({ kind: "frame", incremental: false, text: "$ 终" });
+    reopened.markLost();
+    expect(
+      reopened.decode({
+        full: true,
+        frame_seq: 3,
+        binary_payload: new Uint8Array([0x88]),
+      }),
+    ).toMatchObject({ kind: "frame", text: "\ufffd" });
   });
 });

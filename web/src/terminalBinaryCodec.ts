@@ -507,7 +507,58 @@ export function decompressTerminalPayload(
   return mode & 2 ? thyraDictLzDecode(stage1, history, maxOutput) : stage1;
 }
 
-function decodeBase64Bytes(b64: string): Uint8Array | null {
+/** How many bytes at the end of `bytes` start a character still incomplete. */
+function incompleteUtf8Tail(bytes: Uint8Array): number {
+  for (let back = 1; back <= Math.min(3, bytes.length); back++) {
+    const byte = bytes[bytes.length - back]!;
+    if ((byte & 0xc0) === 0x80) continue;
+    // Only a valid lead byte waits; anything else decodes as U+FFFD now.
+    const length =
+      byte >= 0xc2 && byte <= 0xdf
+        ? 2
+        : byte >= 0xe0 && byte <= 0xef
+          ? 3
+          : byte >= 0xf0 && byte <= 0xf4
+            ? 4
+            : 1;
+    return length > back ? back : 0;
+  }
+  return 0;
+}
+
+/**
+ * Decodes one terminal's byte stream as UTF-8. herdr-core cuts its stream
+ * anywhere, so a character can begin in one frame and end in the next: the
+ * incomplete tail waits for the following bytes instead of becoming U+FFFD.
+ */
+export class TerminalUtf8Stream {
+  private tail: Uint8Array = EMPTY;
+
+  /** Bytes of a character the next frame completes. */
+  get pending(): Uint8Array {
+    return this.tail;
+  }
+
+  decode(bytes: Uint8Array): string {
+    let input = bytes;
+    if (this.tail.length) {
+      input = new Uint8Array(this.tail.length + bytes.length);
+      input.set(this.tail);
+      input.set(bytes, this.tail.length);
+    }
+    const end = input.length - incompleteUtf8Tail(input);
+    this.tail = end < input.length ? input.slice(end) : EMPTY;
+    return utf8Lossy.decode(input.subarray(0, end));
+  }
+
+  /** Starts over, or from a checkpoint's pending bytes. */
+  reset(pending: Uint8Array = EMPTY): void {
+    this.tail = pending;
+  }
+}
+
+/** Decodes base64 bytes; null when it is not valid base64. */
+export function decodeBase64Bytes(b64: string): Uint8Array | null {
   try {
     const binary = atob(b64);
     const bytes = new Uint8Array(binary.length);
@@ -554,6 +605,8 @@ export type TerminalCheckpoint = {
   seq: number;
   history: Uint8Array;
   repaint: string;
+  /** The start of a character the repaint has not decoded yet. */
+  pending: Uint8Array;
 };
 
 /**
@@ -571,11 +624,17 @@ export class TerminalBinaryStreamDecoder {
 
   private repaint: string | null = null;
   private restoring = false;
+  private readonly utf8 = new TerminalUtf8Stream();
 
   checkpoint(): TerminalCheckpoint | null {
     return this.lastSeq === null || !this.repaint || this.awaitingFull
       ? null
-      : { seq: this.lastSeq, history: this.history, repaint: this.repaint };
+      : {
+          seq: this.lastSeq,
+          history: this.history,
+          repaint: this.repaint,
+          pending: this.utf8.pending,
+        };
   }
 
   /** Only a matching first delta confirms that the bridge retained this base. */
@@ -584,6 +643,7 @@ export class TerminalBinaryStreamDecoder {
     this.lastSeq = base.seq;
     this.history = base.history;
     this.repaint = base.repaint;
+    this.utf8.reset(base.pending);
     this.restoring = true;
   }
 
@@ -646,7 +706,9 @@ export class TerminalBinaryStreamDecoder {
       frame.chunk_index === undefined ||
       (frame.chunk_total !== undefined &&
         frame.chunk_index + 1 >= frame.chunk_total);
-    const text = utf8Lossy.decode(raw);
+    // A repaint starts the byte stream over.
+    if (isFullStart) this.utf8.reset();
+    const text = this.utf8.decode(raw);
     const previous = isFullStart ? "" : this.repaint;
     const restore = this.restoring && !isFullStart && previous !== null;
     this.restoring = false;
@@ -682,6 +744,7 @@ export class TerminalBinaryStreamDecoder {
     this.repaint = null;
     this.restoring = false;
     this.history = EMPTY;
+    this.utf8.reset();
     this.awaitingFull = true;
     this.requestedAt = now;
   }
@@ -691,6 +754,7 @@ export class TerminalBinaryStreamDecoder {
     this.repaint = null;
     this.restoring = false;
     this.history = EMPTY;
+    this.utf8.reset();
     this.awaitingFull = false;
     this.resyncAttempts = 0;
     this.codecFailed = false;
@@ -710,6 +774,7 @@ export class TerminalBinaryStreamDecoder {
     this.repaint = null;
     this.restoring = false;
     this.history = EMPTY;
+    this.utf8.reset();
     this.awaitingFull = true;
     this.requestedAt = now;
     this.resyncAttempts = Math.min(this.resyncAttempts + 1, 4);

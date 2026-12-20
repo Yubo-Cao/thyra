@@ -120,7 +120,12 @@ test("a confirmed checkpoint is scoped to both pane and terminal and cleared on 
   const view = mount();
   view.show("pane", "term");
   view.presented();
-  const checkpoint = { seq: 15, history: new Uint8Array(), repaint: "hi" };
+  const checkpoint = {
+    seq: 15,
+    history: new Uint8Array(),
+    repaint: "hi",
+    pending: new Uint8Array(),
+  };
   view.dispose(checkpoint);
   const next = mount();
   expect(next.show("pane", "new")).toBeUndefined();
