@@ -320,6 +320,7 @@ public actor ThyraSession: TerminalSession {
                 let rejoining = openedControl || retryReason != nil
                 let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (rejoining ? .join : .take) : nil
                 let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
+                assembler.continuous = caps?.terminal_stream_continuous == true
                 assembler.restart(resuming: canResume)
                 let requestedBandwidth = lowBandwidth
                 let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,

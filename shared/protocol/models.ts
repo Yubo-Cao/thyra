@@ -95,6 +95,12 @@ export interface BridgeCapabilities {
   remote_mic_channel?: boolean;
   remote_mic_start?: boolean;
   terminal_stream_ansi?: boolean;
+  /**
+   * `terminal.bytes` is the terminal's continuous VT output, not viewport
+   * repaints: a delta applies to the current screen even when the frame size
+   * changed, and only a frame without `base_seq` resets the screen.
+   */
+  terminal_stream_continuous?: boolean;
   /** Scroll-region (DECSTBM+SU/SD), sub-row cell-span diffs, minimal SGR, and ansi resume_seq. */
   terminal_stream_delta_v2?: boolean;
   /** Progressive cursor/bottom-first chunked initial and full terminal repaints. */

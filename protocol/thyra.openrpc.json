@@ -3227,6 +3227,10 @@
           "terminal_stream_ansi": {
             "type": "boolean"
           },
+          "terminal_stream_continuous": {
+            "type": "boolean",
+            "description": "`terminal.bytes` is the terminal's continuous VT output, not viewport repaints: a delta applies to the current screen even when the frame size changed, and only a frame without `base_seq` resets the screen."
+          },
           "terminal_stream_delta_v2": {
             "type": "boolean",
             "description": "Scroll-region (DECSTBM+SU/SD), sub-row cell-span diffs, minimal SGR, and ansi resume_seq."

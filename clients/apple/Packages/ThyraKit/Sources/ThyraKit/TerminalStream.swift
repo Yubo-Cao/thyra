@@ -19,6 +19,10 @@ struct TerminalStream {
     private var historyTop: Int?
     private var resuming = false
     private(set) var chunkProgress: LinkQuality.ChunkProgress?
+    /// The bridge streams the terminal's own VT output (`terminal_stream_continuous`),
+    /// so a byte delta still applies after the grid size changed. Viewport
+    /// repaint streams start a new base on every size change instead.
+    var continuous = false
     var lastSeq: Int? { recovering || chunkProgress != nil ? nil : sequence }
 
     /// A bridge can decline a resume and start a fresh sequence at one.
@@ -45,7 +49,7 @@ struct TerminalStream {
                 return .ignored
             }
         }
-        if let base, recovering || sequence != base || grid != size || rows != nil || next == nil {
+        if let base, recovering || sequence != base || (grid != size && !continuous) || rows != nil || next == nil {
             return loseBase()
         }
         if let index, let total {

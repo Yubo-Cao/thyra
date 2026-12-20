@@ -39,6 +39,23 @@ struct StreamTests {
         #expect(stream.apply(bytes("edit", seq: 3, base: 2, width: 5)) == .resync)
     }
 
+    @Test func continuousStreamKeepsItsBaseAcrossSizeChanges() {
+        var stream = TerminalStream()
+        stream.continuous = true
+        #expect(stream.apply(bytes("paint", seq: 1)) == .output(Data("paint".utf8), reset: true, sequence: 1))
+        // herdr-core keeps streaming the program's redraw after a resize.
+        #expect(stream.apply(bytes("redraw", seq: 2, base: 1, width: 5))
+                == .output(Data("redraw".utf8), reset: false, sequence: 2))
+        #expect(stream.apply(bytes("more", seq: 3, base: 2, width: 5))
+                == .output(Data("more".utf8), reset: false, sequence: 3))
+        // Sequence gaps still lose the base.
+        #expect(stream.apply(bytes("gap", seq: 5, base: 4, width: 5)) == .resync)
+
+        var repaints = TerminalStream()
+        _ = repaints.apply(bytes("paint", seq: 1))
+        #expect(repaints.apply(bytes("redraw", seq: 2, base: 1, width: 5)) == .resync)
+    }
+
     @Test func rowReplayAfterEditsUsesCurrentRowsAndCursor() {
         var stream = TerminalStream()
         func frame(_ row: String, _ tail: String) -> ThyraRPC.WireFrame {
