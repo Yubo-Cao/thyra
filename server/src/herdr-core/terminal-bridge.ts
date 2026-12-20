@@ -1,5 +1,8 @@
 import type { ServerWebSocket } from "bun";
-import type { TerminalHistoryData } from "../../../shared/protocol/generated";
+import type {
+  EndpointWelcome,
+  TerminalHistoryData,
+} from "../../../shared/protocol/generated";
 import { parseTerminalKeys } from "../../../shared/terminalKey";
 import type { SafeSend } from "../bridge/client-registry";
 import { encodeBinaryFrame } from "../bridge/terminal-binary";
@@ -236,6 +239,13 @@ export function createHerdrCoreTerminalBridge(args: {
   const lastTerminalBySocket = new Map<ServerWebSocket<unknown>, string>();
   const allAttachments = new Set<ViewerAttachment>();
   let disposed = false;
+
+  const endpointWelcome = (extra: string[] = []): EndpointWelcome => ({
+    generation: 1,
+    serverVersion: args.client.helloInfo?.version ?? "herdr-core",
+    methods: [...HERDR_CORE_ENDPOINT_METHODS],
+    capabilities: ["herdr-core", ...extra],
+  });
 
   const sendJson = (
     ws: ServerWebSocket<unknown>,
@@ -538,15 +548,7 @@ export function createHerdrCoreTerminalBridge(args: {
       id,
       {
         ok: true,
-        endpoint: {
-          generation: 1,
-          serverVersion: args.client.helloInfo?.version ?? "herdr-core",
-          methods: [...HERDR_CORE_ENDPOINT_METHODS],
-          capabilities: [
-            "herdr-core",
-            ...(stream.sizeControl ? ["size_control"] : []),
-          ],
-        },
+        endpoint: endpointWelcome(stream.sizeControl ? ["size_control"] : []),
         controls_display: entry.leads,
       },
       "terminal-attach",
@@ -952,15 +954,18 @@ export function createHerdrCoreTerminalBridge(args: {
   return {
     currentTerminalId: (ws: ServerWebSocket<unknown>): string | null =>
       lastTerminalBySocket.get(ws) ?? null,
-    /** Every herdr-core terminal is served by the same adapter, so all advertise the same methods. */
-    endpointAvailability: (terminalIds: Iterable<string>) =>
+    /**
+     * Every herdr-core terminal is served by the same adapter, so all advertise
+     * the same methods. Entries are complete `EndpointWelcome` values: native
+     * clients decode `generation` and `serverVersion` as required fields.
+     */
+    endpointAvailability: (
+      terminalIds: Iterable<string>,
+    ): Record<string, EndpointWelcome> =>
       Object.fromEntries(
         Array.from(new Set(terminalIds), (terminalId) => [
           terminalId,
-          {
-            methods: [...HERDR_CORE_ENDPOINT_METHODS],
-            capabilities: ["herdr-core"],
-          },
+          endpointWelcome(),
         ]),
       ),
     handleTerminalRpc,

@@ -64,6 +64,15 @@ function isConflictError(error: unknown): boolean {
   return error instanceof HcRpcError && error.kind === "conflict";
 }
 
+/**
+ * Herdr's success reply (`HerdrOk` in the shared protocol). `ok` stays for
+ * callers that predate the protocol shape.
+ */
+type HerdrOk = { type: "ok"; ok: true };
+function herdrOk(): HerdrOk {
+  return { type: "ok", ok: true };
+}
+
 function decodeBase64(b64: string): string {
   return Buffer.from(b64, "base64").toString("utf8");
 }
@@ -97,6 +106,8 @@ export class HerdrCoreAdapter extends EventEmitter {
     zoomedByTab: new Map(),
   };
   private eventSub: HcEventSubscription | null = null;
+  /** Last `layout.updated` geometry sent per tab, to publish only real changes. */
+  private readonly publishedLayouts = new Map<string, string>();
   private disposed = false;
 
   constructor(options: {
@@ -161,7 +172,7 @@ export class HerdrCoreAdapter extends EventEmitter {
           this.seedTerminals(snapshot.terminals);
           void this.refreshDoc(true).finally(() => {
             this.revision++;
-            this.emit("event", {
+            this.publish({
               event: "session.resync_required",
               data: {},
             });
@@ -310,6 +321,84 @@ export class HerdrCoreAdapter extends EventEmitter {
     });
   }
 
+  /** The tab's split geometry, focusing `fallbackPaneId` when Thyra has no focus for it. */
+  private layoutForTab(
+    proj: ProjectedTopology,
+    tabId: string,
+    fallbackPaneId?: string,
+  ): PaneLayout | null {
+    const root = proj.tabRoots.get(tabId);
+    const tab = proj.tabs.find((t) => t.tab_id === tabId);
+    if (!root || !tab) return null;
+    return computePaneLayout({
+      workspaceId: tab.workspace_id,
+      tabId,
+      root,
+      focusedPaneId: this.focus.paneByTab.get(tabId) ?? fallbackPaneId ?? "",
+      zoomedPaneId: this.focus.zoomedByTab.get(tabId) ?? null,
+    });
+  }
+
+  /**
+   * Emit a Thyra event with the payload the shared protocol requires, read
+   * synchronously from the cached topology so events keep their order. Native
+   * clients decode `layout`, `workspace` and `tab` as required fields. A
+   * `layout.updated` without a tab becomes one event per tab whose geometry
+   * changed since it was last published.
+   */
+  private publish(message: {
+    event: string;
+    data: Record<string, unknown>;
+  }): void {
+    const { event, data } = message;
+    if (event !== "layout.updated" && !event.endsWith(".created")) {
+      this.emit("event", message);
+      return;
+    }
+    const proj = this.cachedSnapshot();
+    if (event === "layout.updated") {
+      if (data.layout) {
+        this.emit("event", message);
+        return;
+      }
+      const tabId = asString(data.tab_id);
+      const live = new Set(proj.tabs.map((t) => t.tab_id));
+      for (const id of this.publishedLayouts.keys())
+        if (!live.has(id)) this.publishedLayouts.delete(id);
+      for (const id of tabId ? [tabId] : live) {
+        const layout = this.layoutForTab(proj, id);
+        if (!layout) continue;
+        const key = JSON.stringify(layout);
+        if (!tabId && this.publishedLayouts.get(id) === key) continue;
+        this.publishedLayouts.set(id, key);
+        this.emit("event", {
+          event,
+          data: {
+            type: "layout_updated",
+            workspace_id: layout.workspace_id,
+            tab_id: id,
+            layout,
+          },
+        });
+      }
+      return;
+    }
+    const enriched = { ...data };
+    if (event === "workspace.created" && !enriched.workspace) {
+      const workspace = proj.workspaces.find(
+        (w) => w.workspace_id === data.workspace_id,
+      );
+      if (workspace) enriched.workspace = workspace;
+    } else if (event === "tab.created" && !enriched.tab) {
+      const tab = proj.tabs.find((t) => t.tab_id === data.tab_id);
+      if (tab) enriched.tab = tab;
+    } else if (event === "pane.created" && !enriched.pane) {
+      const pane = proj.panes.find((p) => p.pane_id === data.pane_id);
+      if (pane) enriched.pane = pane;
+    }
+    this.emit("event", { event, data: enriched });
+  }
+
   private handleHcEvent(event: HcEvent): void {
     const kind = event.type;
     const addr = event.terminal;
@@ -351,7 +440,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       const proj = this.cachedSnapshot();
       const pane = proj.panes.find((p) => p.terminal_id === addr);
       if (pane) {
-        this.emit("event", {
+        this.publish({
           event: "pane.created",
           data: {
             type: "pane_created",
@@ -383,7 +472,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       }
       this.revision++;
       if (prevPane) {
-        this.emit("event", {
+        this.publish({
           event: kind === "removed" ? "pane.closed" : "pane.exited",
           data: {
             type: kind === "removed" ? "pane_closed" : "pane_exited",
@@ -435,7 +524,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         const seq = this.stateChangeSeq++;
         this.paneStateChangeSeq.set(pane.pane_id, seq);
         if (pane.agent && pane.agent !== prevAgent) {
-          this.emit("event", {
+          this.publish({
             event: "pane.agent_detected",
             data: {
               type: "pane_agent_detected",
@@ -447,7 +536,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             },
           });
         }
-        this.emit("event", {
+        this.publish({
           event: "pane.agent_status_changed",
           data: {
             type: "pane_agent_status_changed",
@@ -472,7 +561,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       const proj = this.cachedSnapshot();
       const pane = proj.panes.find((p) => p.terminal_id === addr);
       if (pane) {
-        this.emit("event", {
+        this.publish({
           event: "pane.title_changed",
           data: {
             type: "pane_title_changed",
@@ -491,8 +580,18 @@ export class HerdrCoreAdapter extends EventEmitter {
         event.data?.labels && typeof event.data.labels === "object"
           ? (event.data.labels as Record<string, string>)
           : existing.labels;
+      const before = this.cachedSnapshot().panes.find(
+        (p) => p.terminal_id === addr,
+      );
       this.terminals.set(addr, { ...existing, labels });
       this.revision++;
+      const pane = this.cachedSnapshot().panes.find(
+        (p) => p.terminal_id === addr,
+      );
+      // Another client renamed the pane.
+      if (before && pane && before.label !== pane.label) {
+        this.publishPaneRenamed(pane);
+      }
       return;
     }
 
@@ -516,6 +615,20 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
   }
 
+  private publishPaneRenamed(pane: Pane): void {
+    this.publish({
+      event: "pane.renamed",
+      data: {
+        type: "pane_renamed",
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+        pane_id: pane.pane_id,
+        label: pane.label ?? null,
+        pane,
+      },
+    });
+  }
+
   private emitTopologyDiff(
     prev: ProjectedTopology,
     next: ProjectedTopology,
@@ -524,7 +637,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     const nextWs = new Set(next.workspaces.map((w) => w.workspace_id));
     for (const id of nextWs) {
       if (!prevWs.has(id)) {
-        this.emit("event", {
+        this.publish({
           event: "workspace.created",
           data: { type: "workspace_created", workspace_id: id },
         });
@@ -532,7 +645,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
     for (const id of prevWs) {
       if (!nextWs.has(id)) {
-        this.emit("event", {
+        this.publish({
           event: "workspace.closed",
           data: { type: "workspace_closed", workspace_id: id },
         });
@@ -542,7 +655,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     const nextTabs = new Set(next.tabs.map((t) => t.tab_id));
     for (const t of next.tabs) {
       if (!prevTabs.has(t.tab_id)) {
-        this.emit("event", {
+        this.publish({
           event: "tab.created",
           data: {
             type: "tab_created",
@@ -554,7 +667,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
     for (const t of prev.tabs) {
       if (!nextTabs.has(t.tab_id)) {
-        this.emit("event", {
+        this.publish({
           event: "tab.closed",
           data: {
             type: "tab_closed",
@@ -564,7 +677,52 @@ export class HerdrCoreAdapter extends EventEmitter {
         });
       }
     }
-    this.emit("event", {
+    // Another client (herdr-app, another bridge) may rename or reorder.
+    const prevLabels = new Map(
+      prev.workspaces.map((w) => [w.workspace_id, w.label]),
+    );
+    for (const w of next.workspaces) {
+      const before = prevLabels.get(w.workspace_id);
+      if (before !== undefined && before !== w.label) {
+        this.publish({
+          event: "workspace.renamed",
+          data: {
+            type: "workspace_renamed",
+            workspace_id: w.workspace_id,
+            label: w.label,
+          },
+        });
+      }
+    }
+    const kept = (list: ProjectedTopology["workspaces"], keep: Set<string>) =>
+      list.map((w) => w.workspace_id).filter((id) => keep.has(id));
+    const order = kept(next.workspaces, prevWs);
+    if (order.join("\n") !== kept(prev.workspaces, nextWs).join("\n")) {
+      this.publish({
+        event: "workspace.reordered",
+        data: {
+          type: "workspace_reordered",
+          workspace_ids: order,
+          workspaces: next.workspaces,
+        },
+      });
+    }
+    const prevTabLabels = new Map(prev.tabs.map((t) => [t.tab_id, t.label]));
+    for (const t of next.tabs) {
+      const before = prevTabLabels.get(t.tab_id);
+      if (before !== undefined && before !== t.label) {
+        this.publish({
+          event: "tab.renamed",
+          data: {
+            type: "tab_renamed",
+            workspace_id: t.workspace_id,
+            tab_id: t.tab_id,
+            label: t.label,
+          },
+        });
+      }
+    }
+    this.publish({
       event: "layout.updated",
       data: { type: "layout_updated" },
     });
@@ -625,7 +783,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         }
         this.focus.workspaceId = workspaceId;
         if (tabId) this.focus.tabByWorkspace.set(workspaceId, tabId);
-        this.emit("event", {
+        this.publish({
           event: "workspace.focused",
           data: {
             type: "workspace_focused",
@@ -633,7 +791,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             ...(tabId ? { tab_id: tabId } : {}),
           },
         });
-        return { ok: true };
+        return herdrOk();
       }
 
       case "workspace.rename": {
@@ -652,6 +810,14 @@ export class HerdrCoreAdapter extends EventEmitter {
         const workspace = proj.workspaces.find(
           (w) => w.workspace_id === workspaceId,
         );
+        this.publish({
+          event: "workspace.renamed",
+          data: {
+            type: "workspace_renamed",
+            workspace_id: workspaceId,
+            label: workspace?.label ?? label,
+          },
+        });
         return { type: "workspace_info", workspace };
       }
 
@@ -661,7 +827,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         if (!workspaceId || targetIndex === undefined) {
           throw new Error("workspace_id and index required");
         }
-        await this.mutateDoc((doc) => {
+        const insertIndex = await this.mutateDoc((doc) => {
           const from = doc.spaces.findIndex((s) => s.id === workspaceId);
           if (from === -1) {
             throw new Error(`workspace not found: ${workspaceId}`);
@@ -672,13 +838,19 @@ export class HerdrCoreAdapter extends EventEmitter {
             Math.min(doc.spaces.length, Math.floor(targetIndex)),
           );
           doc.spaces.splice(to, 0, moved!);
-          return { doc, result: undefined };
+          return { doc, result: to };
         });
-        this.emit("event", {
-          event: "layout.updated",
-          data: { type: "layout_updated" },
+        const proj = await this.snapshot(true);
+        this.publish({
+          event: "workspace.moved",
+          data: {
+            type: "workspace_moved",
+            workspace_id: workspaceId,
+            insert_index: insertIndex,
+            workspaces: proj.workspaces,
+          },
         });
-        return { ok: true };
+        return herdrOk();
       }
 
       case "workspace.close":
@@ -704,7 +876,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         if (!tab) throw new Error(`tab not found: ${tabId}`);
         this.focus.workspaceId = tab.workspace_id;
         this.focus.tabByWorkspace.set(tab.workspace_id, tabId);
-        this.emit("event", {
+        this.publish({
           event: "tab.focused",
           data: {
             type: "tab_focused",
@@ -712,7 +884,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             tab_id: tabId,
           },
         });
-        return { ok: true };
+        return herdrOk();
       }
 
       case "tab.rename": {
@@ -731,6 +903,17 @@ export class HerdrCoreAdapter extends EventEmitter {
         });
         const proj = await this.snapshot(true);
         const tab = proj.tabs.find((t) => t.tab_id === tabId);
+        if (tab) {
+          this.publish({
+            event: "tab.renamed",
+            data: {
+              type: "tab_renamed",
+              workspace_id: tab.workspace_id,
+              tab_id: tabId,
+              label: tab.label,
+            },
+          });
+        }
         return { type: "tab_info", tab };
       }
 
@@ -781,7 +964,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         this.focus.workspaceId = pane.workspace_id;
         this.focus.tabByWorkspace.set(pane.workspace_id, pane.tab_id);
         this.focus.paneByTab.set(pane.tab_id, pane.pane_id);
-        this.emit("event", {
+        this.publish({
           event: "pane.focused",
           data: {
             type: "pane_focused",
@@ -790,7 +973,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             pane_id: pane.pane_id,
           },
         });
-        return { ok: true };
+        return herdrOk();
       }
 
       case "pane.focus_direction": {
@@ -799,9 +982,20 @@ export class HerdrCoreAdapter extends EventEmitter {
         const { layout } = await this.getPaneLayout(params);
         const sourceId = asString(params.pane_id) ?? layout.focused_pane_id;
         const neighbor = findDirectionalNeighbor(layout, sourceId, direction);
-        if (!neighbor) return { ok: false };
+        if (!neighbor) {
+          return {
+            type: "pane_focus_direction",
+            focus: {
+              changed: false,
+              reason: "no_neighbor",
+              layout,
+              source_pane_id: sourceId,
+              focused_pane_id: layout.focused_pane_id,
+            },
+          };
+        }
         this.focus.paneByTab.set(layout.tab_id, neighbor);
-        this.emit("event", {
+        this.publish({
           event: "pane.focused",
           data: {
             type: "pane_focused",
@@ -810,7 +1004,16 @@ export class HerdrCoreAdapter extends EventEmitter {
             pane_id: neighbor,
           },
         });
-        return { ok: true, pane_id: neighbor };
+        const moved = await this.getPaneLayout({ pane_id: neighbor });
+        return {
+          type: "pane_focus_direction",
+          focus: {
+            changed: neighbor !== layout.focused_pane_id,
+            layout: moved.layout,
+            source_pane_id: sourceId,
+            focused_pane_id: neighbor,
+          },
+        };
       }
 
       case "pane.split":
@@ -831,7 +1034,10 @@ export class HerdrCoreAdapter extends EventEmitter {
           timeoutMs,
         );
         const proj = await this.snapshot(true);
-        const pane = proj.panes.find((p) => p.pane_id === paneId);
+        const pane = proj.panes.find(
+          (p) => p.pane_id === paneId || p.terminal_id === paneId,
+        );
+        if (pane) this.publishPaneRenamed(pane);
         return { type: "pane_info", pane };
       }
 
@@ -839,49 +1045,103 @@ export class HerdrCoreAdapter extends EventEmitter {
         return await this.resizePane(params);
 
       case "pane.zoom": {
-        const paneId = asString(params.pane_id);
         const { layout } = await this.getPaneLayout(params);
-        const target = paneId ?? layout.focused_pane_id;
-        const current = this.focus.zoomedByTab.get(layout.tab_id);
-        const zoomed = current === target ? null : target;
-        if (zoomed) this.focus.zoomedByTab.set(layout.tab_id, zoomed);
+        const target =
+          layout.panes.find((p) => p.pane_id === asString(params.pane_id))
+            ?.pane_id ?? layout.focused_pane_id;
+        const mode = asString(params.mode) ?? "toggle";
+        if (mode !== "toggle" && mode !== "on" && mode !== "off") {
+          throw new Error(`invalid zoom mode: ${mode}`);
+        }
+        const current = this.focus.zoomedByTab.get(layout.tab_id) ?? null;
+        const zoom =
+          mode === "on" ? true : mode === "off" ? false : current !== target;
+        const next = zoom ? target : null;
+        if (next) this.focus.zoomedByTab.set(layout.tab_id, next);
         else this.focus.zoomedByTab.delete(layout.tab_id);
+        // Zooming a pane also focuses it, as Herdr does.
+        if (zoom) this.focus.paneByTab.set(layout.tab_id, target);
         const updated = await this.getPaneLayout({ pane_id: target });
-        this.emit("event", {
-          event: "layout.updated",
-          data: {
-            type: "layout_updated",
-            workspace_id: layout.workspace_id,
-            tab_id: layout.tab_id,
+        const zoomChanged = current !== next;
+        const focusChanged =
+          updated.layout.focused_pane_id !== layout.focused_pane_id;
+        if (focusChanged) {
+          this.publish({
+            event: "pane.focused",
+            data: {
+              type: "pane_focused",
+              workspace_id: layout.workspace_id,
+              tab_id: layout.tab_id,
+              pane_id: updated.layout.focused_pane_id,
+            },
+          });
+        }
+        if (zoomChanged) {
+          this.publish({
+            event: "layout.updated",
+            data: {
+              type: "layout_updated",
+              workspace_id: layout.workspace_id,
+              tab_id: layout.tab_id,
+            },
+          });
+        }
+        return {
+          type: "pane_zoom",
+          zoom: {
+            changed: zoomChanged || focusChanged,
+            layout: updated.layout,
+            pane_id: target,
+            focused_pane_id: updated.layout.focused_pane_id,
+            zoomed: updated.layout.zoomed,
+            zoom_changed: zoomChanged,
+            focus_changed: focusChanged,
           },
-        });
-        return { ok: true, zoomed: Boolean(zoomed), layout: updated.layout };
+        };
       }
 
       case "pane.swap": {
-        const paneId = asString(params.pane_id);
+        const paneId =
+          asString(params.source_pane_id) ?? asString(params.pane_id);
         const targetPaneId =
           asString(params.target_pane_id) ?? asString(params.other_pane_id);
         if (!paneId || !targetPaneId) {
-          throw new Error("pane_id and target_pane_id required");
+          throw new Error("source_pane_id and target_pane_id required");
         }
-        await this.mutateDoc((doc) => {
+        const swapped = await this.mutateDoc<string | null>((doc) => {
           for (const space of doc.spaces) {
             for (const tab of space.tabs) {
               const res = swapPanesInTree(tab.root, paneId, targetPaneId);
               if (res.swapped) {
                 tab.root = res.root;
-                return { doc, result: undefined };
+                return { doc, result: tab.id };
               }
             }
           }
-          return { doc, result: undefined, changed: false };
+          return { doc, result: null, changed: false };
         });
-        this.emit("event", {
-          event: "layout.updated",
-          data: { type: "layout_updated" },
-        });
-        return { ok: true };
+        const { layout } = await this.getPaneLayout({ pane_id: paneId });
+        if (swapped) {
+          this.publish({
+            event: "layout.updated",
+            data: {
+              type: "layout_updated",
+              workspace_id: layout.workspace_id,
+              tab_id: swapped,
+            },
+          });
+        }
+        return {
+          type: "pane_swap",
+          swap: {
+            changed: swapped !== null,
+            ...(swapped ? {} : { reason: "not_swappable" }),
+            layout,
+            source_pane_id: paneId,
+            target_pane_id: targetPaneId,
+            focused_pane_id: layout.focused_pane_id,
+          },
+        };
       }
 
       case "pane.move":
@@ -906,7 +1166,7 @@ export class HerdrCoreAdapter extends EventEmitter {
           },
           timeoutMs,
         );
-        return { ok: true };
+        return herdrOk();
       }
 
       case "pane.send_key": {
@@ -919,7 +1179,7 @@ export class HerdrCoreAdapter extends EventEmitter {
           { terminal: terminalId, keys: [normalizeHcKey(key)] },
           timeoutMs,
         );
-        return { ok: true };
+        return herdrOk();
       }
 
       case "pane.send_keys": {
@@ -936,7 +1196,7 @@ export class HerdrCoreAdapter extends EventEmitter {
           { terminal: terminalId, keys: keys.map(normalizeHcKey) },
           timeoutMs,
         );
-        return { ok: true };
+        return herdrOk();
       }
 
       case "pane.read": {
@@ -1001,7 +1261,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       }
 
       case "pane.scroll":
-        return { ok: true };
+        return herdrOk();
 
       case "pane.notification_action": {
         const paneId = asString(params.pane_id);
@@ -1013,7 +1273,7 @@ export class HerdrCoreAdapter extends EventEmitter {
           { terminal: terminalId, keys: [normalizeHcKey(key)] },
           timeoutMs,
         );
-        return { ok: true };
+        return herdrOk();
       }
 
       case "agent.list": {
@@ -1154,7 +1414,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     const tab = proj.tabs.find((t) => t.tab_id === tabId)!;
     const root_pane = proj.panes.find((p) => p.pane_id === paneId)!;
 
-    this.emit("event", {
+    this.publish({
       event: "workspace.created",
       data: { type: "workspace_created", workspace_id: spaceId, workspace },
     });
@@ -1164,7 +1424,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async closeWorkspace(
     params: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<{ ok: true }> {
+  ): Promise<HerdrOk> {
     const workspaceId = asString(params.workspace_id);
     if (!workspaceId) throw new Error("workspace_id required");
 
@@ -1176,11 +1436,11 @@ export class HerdrCoreAdapter extends EventEmitter {
       await Promise.all(
         panes.map((p) => this.killAndRemoveTerminal(p.terminal_id, timeoutMs)),
       );
-      this.emit("event", {
+      this.publish({
         event: "workspace.closed",
         data: { type: "workspace_closed", workspace_id: workspaceId },
       });
-      return { ok: true };
+      return herdrOk();
     }
 
     const terminalIds = await this.mutateDoc<string[]>((doc) => {
@@ -1204,11 +1464,11 @@ export class HerdrCoreAdapter extends EventEmitter {
       this.focus.workspaceId = null;
     }
     this.focus.tabByWorkspace.delete(workspaceId);
-    this.emit("event", {
+    this.publish({
       event: "workspace.closed",
       data: { type: "workspace_closed", workspace_id: workspaceId },
     });
-    return { ok: true };
+    return herdrOk();
   }
 
   private async createTab(
@@ -1266,7 +1526,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     const tab = proj.tabs.find((t) => t.tab_id === tabId)!;
     const root_pane = proj.panes.find((p) => p.pane_id === paneId)!;
 
-    this.emit("event", {
+    this.publish({
       event: "tab.created",
       data: {
         type: "tab_created",
@@ -1281,7 +1541,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async closeTab(
     params: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<{ ok: true }> {
+  ): Promise<HerdrOk> {
     const tabId = asString(params.tab_id);
     if (!tabId) throw new Error("tab_id required");
 
@@ -1321,17 +1581,17 @@ export class HerdrCoreAdapter extends EventEmitter {
 
     this.focus.paneByTab.delete(tabId);
     this.focus.zoomedByTab.delete(tabId);
-    this.emit("event", {
+    this.publish({
       event: "tab.closed",
       data: { type: "tab_closed", workspace_id: workspaceId, tab_id: tabId },
     });
     if (workspaceClosed) {
-      this.emit("event", {
+      this.publish({
         event: "workspace.closed",
         data: { type: "workspace_closed", workspace_id: workspaceId },
       });
     }
-    return { ok: true };
+    return herdrOk();
   }
 
   private async getPaneLayout(
@@ -1350,19 +1610,10 @@ export class HerdrCoreAdapter extends EventEmitter {
         `pane_not_found: pane not found: ${requestedPaneId ?? ""}`,
       );
     }
-    const root = proj.tabRoots.get(pane.tab_id);
-    if (!root) {
+    const layout = this.layoutForTab(proj, pane.tab_id, pane.pane_id);
+    if (!layout) {
       throw new Error(`layout unavailable for tab: ${pane.tab_id}`);
     }
-    const focusedPaneId = this.focus.paneByTab.get(pane.tab_id) ?? pane.pane_id;
-    const zoomedPaneId = this.focus.zoomedByTab.get(pane.tab_id) ?? null;
-    const layout = computePaneLayout({
-      workspaceId: pane.workspace_id,
-      tabId: pane.tab_id,
-      root,
-      focusedPaneId,
-      zoomedPaneId,
-    });
     return { type: "pane_layout", layout };
   }
 
@@ -1450,7 +1701,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     this.focus.paneByTab.set(pane.tab_id, pane.pane_id);
     this.focus.zoomedByTab.delete(pane.tab_id);
 
-    this.emit("event", {
+    this.publish({
       event: "pane.created",
       data: {
         type: "pane_created",
@@ -1460,7 +1711,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         pane,
       },
     });
-    this.emit("event", {
+    this.publish({
       event: "layout.updated",
       data: {
         type: "layout_updated",
@@ -1474,7 +1725,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async closePane(
     params: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<{ ok: true }> {
+  ): Promise<HerdrOk> {
     const paneId = asString(params.pane_id);
     if (!paneId) throw new Error("pane_id required");
     const proj = await this.snapshot();
@@ -1513,7 +1764,7 @@ export class HerdrCoreAdapter extends EventEmitter {
 
     await this.killAndRemoveTerminal(pane.terminal_id, timeoutMs);
 
-    this.emit("event", {
+    this.publish({
       event: "pane.closed",
       data: {
         type: "pane_closed",
@@ -1524,7 +1775,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       },
     });
     if (tabClosed) {
-      this.emit("event", {
+      this.publish({
         event: "tab.closed",
         data: {
           type: "tab_closed",
@@ -1534,12 +1785,12 @@ export class HerdrCoreAdapter extends EventEmitter {
       });
     }
     if (workspaceClosed) {
-      this.emit("event", {
+      this.publish({
         event: "workspace.closed",
         data: { type: "workspace_closed", workspace_id: pane.workspace_id },
       });
     } else {
-      this.emit("event", {
+      this.publish({
         event: "layout.updated",
         data: {
           type: "layout_updated",
@@ -1548,7 +1799,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         },
       });
     }
-    return { ok: true };
+    return herdrOk();
   }
 
   private async pruneExitedPane(pane: {
@@ -1585,7 +1836,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     });
     if (!removed) return;
     if (tabClosed) {
-      this.emit("event", {
+      this.publish({
         event: "tab.closed",
         data: {
           type: "tab_closed",
@@ -1595,12 +1846,12 @@ export class HerdrCoreAdapter extends EventEmitter {
       });
     }
     if (workspaceClosed) {
-      this.emit("event", {
+      this.publish({
         event: "workspace.closed",
         data: { type: "workspace_closed", workspace_id: pane.workspace_id },
       });
     } else {
-      this.emit("event", {
+      this.publish({
         event: "layout.updated",
         data: {
           type: "layout_updated",
@@ -1611,44 +1862,60 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
   }
 
-  private async resizePane(
-    params: Record<string, unknown>,
-  ): Promise<{ type: "pane_layout"; layout: PaneLayout }> {
+  private async resizePane(params: Record<string, unknown>): Promise<{
+    type: "pane_resize";
+    resize: {
+      changed: boolean;
+      reason?: string;
+      layout: PaneLayout;
+      pane_id: string;
+      focused_pane_id: string;
+    };
+  }> {
     const direction = asString(params.direction) ?? "right";
     const amount = asNumber(params.amount) ?? 5;
     const { layout: before } = await this.getPaneLayout(params);
     const paneId = asString(params.pane_id) ?? before.focused_pane_id;
 
-    await this.mutateDoc((doc) => {
+    const changed = await this.mutateDoc((doc) => {
       for (const space of doc.spaces) {
         for (const tab of space.tabs) {
           if (tab.id !== before.tab_id) continue;
           const res = resizePaneInTree(tab.root, paneId, direction, amount);
           if (res.resized) {
             tab.root = res.root;
-            return { doc, result: undefined };
+            return { doc, result: true };
           }
-          return { doc, result: undefined, changed: false };
+          return { doc, result: false, changed: false };
         }
       }
-      return { doc, result: undefined, changed: false };
+      return { doc, result: false, changed: false };
     });
 
     const after = await this.getPaneLayout({ pane_id: paneId });
-    this.emit("event", {
-      event: "layout.updated",
-      data: {
-        type: "layout_updated",
-        workspace_id: after.layout.workspace_id,
-        tab_id: after.layout.tab_id,
+    if (changed) {
+      this.publish({
+        event: "layout.updated",
+        data: {
+          type: "layout_updated",
+          workspace_id: after.layout.workspace_id,
+          tab_id: after.layout.tab_id,
+        },
+      });
+    }
+    return {
+      type: "pane_resize",
+      resize: {
+        changed,
+        ...(changed ? {} : { reason: "no_split_in_direction" }),
+        layout: after.layout,
+        pane_id: paneId,
+        focused_pane_id: after.layout.focused_pane_id,
       },
-    });
-    return after;
+    };
   }
 
-  private async movePane(
-    params: Record<string, unknown>,
-  ): Promise<{ ok: true }> {
+  private async movePane(params: Record<string, unknown>): Promise<HerdrOk> {
     const paneId = asString(params.pane_id);
     const targetTabId = asString(params.target_tab_id);
     const targetWorkspaceId = asString(params.target_workspace_id);
@@ -1698,17 +1965,17 @@ export class HerdrCoreAdapter extends EventEmitter {
       return { doc, result: undefined };
     });
 
-    this.emit("event", {
+    this.publish({
       event: "layout.updated",
       data: { type: "layout_updated" },
     });
-    return { ok: true };
+    return herdrOk();
   }
 
   private async sendPaneInput(
     params: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<{ ok: true }> {
+  ): Promise<HerdrOk> {
     const paneId = asString(params.pane_id);
     if (!paneId) throw new Error("pane_id required");
     const terminalId = await this.resolveTerminalId(paneId);
@@ -1729,7 +1996,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         timeoutMs,
       );
       if (keys.length === 1 && keys[0]?.toLowerCase() === "enter") {
-        return { ok: true };
+        return herdrOk();
       }
     }
     if (keys.length > 0) {
@@ -1739,7 +2006,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         timeoutMs,
       );
     }
-    return { ok: true };
+    return herdrOk();
   }
 
   private async killAndRemoveTerminal(
@@ -1876,7 +2143,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       { cwd: targetPath, label: asString(params.label) ?? branch },
       timeoutMs,
     );
-    this.emit("event", {
+    this.publish({
       event: "worktree.created",
       data: {
         type: "worktree_created",
@@ -1903,7 +2170,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       { cwd: path, label: asString(params.label) ?? basename(path) },
       timeoutMs,
     );
-    this.emit("event", {
+    this.publish({
       event: "worktree.opened",
       data: {
         type: "worktree_opened",
@@ -1917,7 +2184,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async removeWorktree(
     params: Record<string, unknown>,
     timeoutMs: number,
-  ): Promise<{ ok: true }> {
+  ): Promise<HerdrOk> {
     const workspaceId = asString(params.workspace_id);
     const checkoutPath =
       asString(params.path) ??
@@ -1950,7 +2217,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     if (removeRes.code !== 0) {
       throw new Error(removeRes.stderr.trim() || "git worktree remove failed");
     }
-    this.emit("event", {
+    this.publish({
       event: "worktree.removed",
       data: {
         type: "worktree_removed",
@@ -1958,7 +2225,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         checkout_path: checkoutPath,
       },
     });
-    return { ok: true };
+    return herdrOk();
   }
 }
 

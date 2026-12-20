@@ -1,7 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { serverLogger } from "../utils/logger";
 import { probeHerdrCore } from "./client";
@@ -22,6 +19,7 @@ import {
   splitNodeInTree,
   swapPanesInTree,
 } from "./topology";
+import { findHcBinary, type IsolatedHc, startIsolatedHc } from "./test-hc";
 import { HERDR_APP_DOC_NAME } from "./types";
 import {
   decodeSizeControlPayload,
@@ -256,52 +254,17 @@ describe("herdr-app topology compatibility", () => {
   });
 });
 
-function findHcBinary(): string | null {
-  const fromPath = Bun.which("hc");
-  if (fromPath) return fromPath;
-  const candidates = [
-    join(homedir(), ".local", "bin", "hc"),
-    "/usr/local/bin/hc",
-    "/usr/bin/hc",
-  ];
-  for (const p of candidates) {
-    if (p && existsSync(p)) return p;
-  }
-  return null;
-}
-
 const hcBin = findHcBinary();
 
 describe.skipIf(!hcBin)("live herdr-core (hc) integration", () => {
-  const tempRoot = mkdtempSync(join(tmpdir(), "thyra-hc-live-"));
-  const runDir = join(tempRoot, "run");
-  const stateDir = join(tempRoot, "state");
-  const configDir = join(tempRoot, "config");
-  const session = "thyra-test";
-  const env = {
-    ...process.env,
-    XDG_RUNTIME_DIR: runDir,
-    XDG_STATE_HOME: stateDir,
-    XDG_CONFIG_HOME: configDir,
-    HC_SESSION: session,
-    DBUS_SESSION_BUS_ADDRESS: "",
-  };
-  const socketPath = join(runDir, "herdr-core", `${session}.sock`);
-
-  afterAll(() => {
-    try {
-      Bun.spawnSync([hcBin!, "server", "stop"], { env });
-    } catch {
-      // Ignore cleanup errors.
-    }
-    rmSync(tempRoot, { recursive: true, force: true });
+  let hc: IsolatedHc;
+  beforeAll(() => {
+    hc = startIsolatedHc(hcBin!, "thyra-test");
   });
+  afterAll(() => hc?.dispose());
 
   test("boots isolated hc, syncs herdr-app doc, and streams raw VT bytes", async () => {
-    // Trigger isolated core startup via `hc server status` (or `hc ls`).
-    const boot = Bun.spawnSync([hcBin!, "ls"], { env });
-    expect(boot.exitCode).toBe(0);
-    expect(existsSync(socketPath)).toBe(true);
+    const { socketPath, root: tempRoot } = hc;
 
     // 1. Probe connectivity & protocol.
     const probe = await probeHerdrCore({ kind: "socket", socketPath });
