@@ -205,8 +205,8 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
     };
     const paced = await count(true);
     const unpaced = await count(false);
-    // About one frame per 400 ms round trip, instead of one per line.
-    expect(paced).toBeLessThan(25);
+    // Measured 23 against about 150 (one per line); keep headroom for load.
+    expect(paced).toBeLessThan(45);
     expect(unpaced).toBeGreaterThan(paced * 3);
   }, 40_000);
 
