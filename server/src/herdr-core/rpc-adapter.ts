@@ -42,6 +42,20 @@ import {
   type HerdrAppTab,
   type HerdrCoreTarget,
 } from "./types";
+import {
+  encodePaste,
+  encodeTerminalKeys,
+  KeyboardModeTracker,
+  namedKeyToTerminalKey,
+} from "./terminal-key-encoder";
+import type { TerminalKey } from "../../../shared/terminalKey";
+
+/** Type pane input through an attached viewer; false when none can. */
+export type DirectInput = (
+  terminalId: string,
+  text: string,
+  keys: readonly string[],
+) => boolean;
 
 const MAX_DOC_CAS_RETRIES = 6;
 const DOC_CACHE_TTL_MS = 1_500;
@@ -109,6 +123,8 @@ export class HerdrCoreAdapter extends EventEmitter {
   /** Last `layout.updated` geometry sent per tab, to publish only real changes. */
   private readonly publishedLayouts = new Map<string, string>();
   private disposed = false;
+  /** Types pane input through an attached viewer's stream (the bridge). */
+  private directInput: DirectInput | null = null;
 
   constructor(options: {
     target?: HerdrCoreTarget;
@@ -124,6 +140,11 @@ export class HerdrCoreAdapter extends EventEmitter {
       throw new Error("HerdrCoreAdapter requires target or client");
     }
     this.machine = options.machine?.trim() || null;
+  }
+
+  /** Route pane input through viewers the terminal bridge has attached. */
+  setDirectInput(writer: DirectInput | null): void {
+    this.directInput = writer;
   }
 
   private get onParam(): Record<string, unknown> {
@@ -1151,23 +1172,16 @@ export class HerdrCoreAdapter extends EventEmitter {
         return await this.sendPaneInput(params, timeoutMs);
 
       case "pane.send_text":
-      case "pane.paste": {
-        const paneId = asString(params.pane_id);
-        const text = typeof params.text === "string" ? params.text : "";
-        if (!paneId) throw new Error("pane_id required");
-        const terminalId = await this.resolveTerminalId(paneId);
-        await this.client.call(
-          "terminal.send",
+      case "pane.paste":
+        return await this.sendPaneInput(
           {
-            terminal: terminalId,
-            text,
-            submit: params.submit === true || params.enter === true,
-            force: true,
+            pane_id: params.pane_id,
+            text: params.text,
+            keys:
+              params.submit === true || params.enter === true ? ["Enter"] : [],
           },
           timeoutMs,
         );
-        return herdrOk();
-      }
 
       case "pane.send_key": {
         const paneId = asString(params.pane_id);
@@ -1972,6 +1986,12 @@ export class HerdrCoreAdapter extends EventEmitter {
     return herdrOk();
   }
 
+  /**
+   * Type text, then keys, as a person at the terminal would: right away,
+   * bracketed when the program asked for it, and never pressing Enter that
+   * was not requested. hc's `terminal.send` is for agents: it always presses
+   * Enter, and only after the person's draft is sent or a quiet period.
+   */
   private async sendPaneInput(
     params: Record<string, unknown>,
     timeoutMs: number,
@@ -1983,21 +2003,14 @@ export class HerdrCoreAdapter extends EventEmitter {
     const keys = Array.isArray(params.keys)
       ? params.keys.filter((k): k is string => typeof k === "string")
       : [];
-
-    if (text.length > 0) {
-      await this.client.call(
-        "terminal.send",
-        {
-          terminal: terminalId,
-          text,
-          submit: keys.length === 1 && keys[0]?.toLowerCase() === "enter",
-          force: true,
-        },
-        timeoutMs,
-      );
-      if (keys.length === 1 && keys[0]?.toLowerCase() === "enter") {
-        return herdrOk();
-      }
+    if (!text && keys.length === 0) return herdrOk();
+    if (this.directInput?.(terminalId, text, keys)) return herdrOk();
+    if (await this.typeThroughBriefViewer(terminalId, text, keys)) {
+      return herdrOk();
+    }
+    if (text) {
+      // A key without a stream encoding: paste first, then let hc press it.
+      await this.typeThroughBriefViewer(terminalId, text, []);
     }
     if (keys.length > 0) {
       await this.client.call(
@@ -2007,6 +2020,57 @@ export class HerdrCoreAdapter extends EventEmitter {
       );
     }
     return herdrOk();
+  }
+
+  /**
+   * With no viewer attached here, type through a short passive attach at the
+   * terminal's own grid once its paint has restated the program's modes.
+   * False, having typed nothing, when a key has no stream encoding.
+   */
+  private async typeThroughBriefViewer(
+    terminalId: string,
+    text: string,
+    keys: readonly string[],
+  ): Promise<boolean> {
+    const parsed: TerminalKey[] = [];
+    for (const spec of keys) {
+      const key = namedKeyToTerminalKey(spec);
+      if (!key) return false;
+      parsed.push(key);
+    }
+    const term = (await this.client.call("terminal.get", {
+      terminal: terminalId,
+    })) as HcTerminal;
+    const modes = new KeyboardModeTracker();
+    let seen = "";
+    let painted!: () => void;
+    const paint = new Promise<void>((resolve) => {
+      painted = resolve;
+    });
+    const stream = await this.client.attachTerminal(terminalId, {
+      cols: term.cols || 80,
+      rows: term.rows || 24,
+      resumed: true,
+      handlers: {
+        onData: (bytes) => {
+          modes.feed(bytes);
+          // The attach paint ends by stating win32-input-mode (9001).
+          seen = (seen + Buffer.from(bytes).toString("latin1")).slice(-64);
+          if (/\x1b\[\?9001[hl]/.test(seen)) painted();
+        },
+        onClose: () => painted(),
+      },
+    });
+    try {
+      await Promise.race([paint, Bun.sleep(1500)]);
+      if (stream.closed) throw new Error("terminal closed");
+      const mode = modes.snapshot();
+      if (text) stream.sendData(encodePaste(text, mode.bracketedPaste));
+      if (parsed.length > 0) stream.sendData(encodeTerminalKeys(parsed, mode));
+    } finally {
+      stream.close();
+    }
+    return true;
   }
 
   private async killAndRemoveTerminal(

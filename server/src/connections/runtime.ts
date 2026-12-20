@@ -320,6 +320,8 @@ export function createLegacyConnectionRuntime(args: {
     },
   });
 
+  herdr.setDirectInput(terminalBridge.writeInput);
+
   const pendingTaskEvents = new Map<string, TaskEvent>();
   const taskEvents = createTaskEventTracker(
     async (event) => {

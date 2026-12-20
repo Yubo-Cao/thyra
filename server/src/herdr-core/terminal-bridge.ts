@@ -3,7 +3,10 @@ import type {
   EndpointWelcome,
   TerminalHistoryData,
 } from "../../../shared/protocol/generated";
-import { parseTerminalKeys } from "../../../shared/terminalKey";
+import {
+  parseTerminalKeys,
+  type TerminalKey,
+} from "../../../shared/terminalKey";
 import type { SafeSend } from "../bridge/client-registry";
 import type { WireEncoding } from "../../../shared/wireCodec";
 import { encodeBinaryFrame } from "../bridge/terminal-binary";
@@ -22,9 +25,11 @@ import {
 } from "./display-ownership";
 import { normalizeHcKey } from "./rpc-adapter";
 import {
+  encodePaste,
   encodeTerminalKeys,
   KeyboardModeTracker,
   legacySingleKeyToTerminalKey,
+  namedKeyToTerminalKey,
 } from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
 import { StreamCredit, ViewerCredit } from "./viewer-credit";
@@ -1342,6 +1347,47 @@ export function createHerdrCoreTerminalBridge(args: {
     args.displayOwnership?.forgetSocket(ws);
   }
 
+  /**
+   * Type `pane.send_input` text and keys through a viewer's own stream, as
+   * herdr-app pastes: hc's `terminal.send` always presses Enter, after a
+   * quiet period. Prefer the viewer that sizes the grid so control stays.
+   * False when no viewer here is attached or a key has no encoding.
+   */
+  function writeInput(
+    terminalId: string,
+    text: string,
+    keys: readonly string[],
+  ): boolean {
+    const parsed: TerminalKey[] = [];
+    for (const spec of keys) {
+      const key = namedKeyToTerminalKey(spec);
+      if (!key) return false;
+      parsed.push(key);
+    }
+    const typable = (entry: ViewerAttachment | undefined) =>
+      !!entry &&
+      allAttachments.has(entry) &&
+      !entry.observe &&
+      !entry.detached &&
+      !!entry.stream &&
+      !entry.stream.closed;
+    const sizer = sizers.get(terminalId);
+    const entry = typable(sizer)
+      ? sizer!
+      : attachmentsOf(terminalId)
+          .filter(typable)
+          .sort((a, b) => b.order - a.order)[0];
+    if (!entry) return false;
+    const mode = entry.keyboardMode.snapshot();
+    if (text) entry.stream.sendData(encodePaste(text, mode.bracketedPaste));
+    if (parsed.length > 0) {
+      const bytes = encodeTerminalKeys(parsed, mode);
+      if (bytes.byteLength > 0) entry.stream.sendData(bytes);
+    }
+    if (entry.paneId) args.onPaneInput?.(entry.paneId);
+    return true;
+  }
+
   function notePaneInput(_ws: ServerWebSocket<unknown>, paneId: string) {
     args.onPaneInput?.(paneId);
   }
@@ -1419,6 +1465,7 @@ export function createHerdrCoreTerminalBridge(args: {
     handleBinaryAck,
     cleanupWs,
     notePaneInput,
+    writeInput,
     viewedTerminals,
     statusTerminals,
     refreshSurfaceCodecs: () => undefined,

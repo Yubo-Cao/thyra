@@ -11,6 +11,8 @@ export interface KeyboardModeSnapshot {
   applicationCursor: boolean;
   modifyOtherKeys: 0 | 1 | 2;
   kittyFlags: number;
+  /** DECSET 2004: the program wants pasted text bracketed. */
+  bracketedPaste: boolean;
 }
 
 const KITTY_DISAMBIGUATE = 1;
@@ -24,11 +26,13 @@ const MAX_PENDING_ESCAPE_BYTES = 64;
 
 /**
  * Tracks a terminal's live keyboard encoding modes (DECCKM application cursor,
- * xterm `modifyOtherKeys`, and Kitty keyboard protocol stacks per screen) from
- * raw VT output chunks emitted by `herdr-core`.
+ * xterm `modifyOtherKeys`, and Kitty keyboard protocol stacks per screen) and
+ * bracketed paste from raw VT output chunks emitted by `herdr-core`. Its attach
+ * paint restates every mode, so a late viewer starts in sync.
  */
 export class KeyboardModeTracker {
   private applicationCursor = false;
+  private bracketedPaste = false;
   private modifyOtherKeys: 0 | 1 | 2 = 0;
   private alternateScreen = false;
   private normalKittyStack: number[] = [];
@@ -37,6 +41,7 @@ export class KeyboardModeTracker {
 
   reset(): void {
     this.applicationCursor = false;
+    this.bracketedPaste = false;
     this.modifyOtherKeys = 0;
     this.alternateScreen = false;
     this.normalKittyStack.length = 0;
@@ -52,6 +57,7 @@ export class KeyboardModeTracker {
       applicationCursor: this.applicationCursor,
       modifyOtherKeys: this.modifyOtherKeys,
       kittyFlags: stack.length > 0 ? stack[stack.length - 1]! : 0,
+      bracketedPaste: this.bracketedPaste,
     };
   }
 
@@ -137,6 +143,8 @@ export class KeyboardModeTracker {
       for (const part of parts) {
         if (part === "1") {
           this.applicationCursor = enable;
+        } else if (part === "2004") {
+          this.bracketedPaste = enable;
         } else if (part === "1049" || part === "1047" || part === "47") {
           this.alternateScreen = enable;
         }
@@ -629,6 +637,43 @@ const LEGACY_KEY_MAP: Record<string, TerminalKeyName> = {
  * into a semantic `TerminalKey` so it goes through the same immediate stream
  * encoder instead of waiting for `herdr-core`'s 3 s quiet-delay `terminal.keys`.
  */
+/**
+ * Text as a terminal pastes it: line breaks become CR, and a program in
+ * bracketed paste mode (DECSET 2004) gets one paste it will not submit.
+ * Markers inside the text are dropped so it cannot end the paste early.
+ */
+export function encodePaste(text: string, bracketed: boolean): string {
+  const body = text.replace(/\r?\n/g, "\r");
+  return bracketed
+    ? `\x1b[200~${body.replace(/\x1b\[20[01]~/g, "")}\x1b[201~`
+    : body;
+}
+
+/**
+ * Parse a named key as `pane.send_input` callers write it (`Enter`,
+ * `ctrl+j`, `shift+tab`, `page_up`).
+ */
+export function namedKeyToTerminalKey(spec: string): TerminalKey | null {
+  const trimmed = spec.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split("+");
+  // "ctrl++" names the plus key.
+  const key = parts.length > 1 && parts.at(-1) === "" ? "+" : parts.pop()!;
+  if (key === "+" && parts.at(-1) === "") parts.pop();
+  const params: Record<string, unknown> = { key };
+  for (const raw of parts) {
+    const mod = raw.toLowerCase();
+    if (mod === "ctrl" || mod === "control" || mod === "c") params.ctrl = true;
+    else if (mod === "alt" || mod === "option" || mod === "m")
+      params.alt = true;
+    else if (mod === "shift" || mod === "s") params.shift = true;
+    else if (mod === "super" || mod === "cmd" || mod === "meta") {
+      params.super = true;
+    } else return null;
+  }
+  return legacySingleKeyToTerminalKey(params);
+}
+
 export function legacySingleKeyToTerminalKey(
   params: Record<string, unknown>,
 ): TerminalKey | null {

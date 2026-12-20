@@ -12,12 +12,14 @@ import {
   KeyboardModeTracker,
   type KeyboardModeSnapshot,
   legacySingleKeyToTerminalKey,
+  namedKeyToTerminalKey,
 } from "./terminal-key-encoder";
 
 const LEGACY: KeyboardModeSnapshot = {
   applicationCursor: false,
   modifyOtherKeys: 0,
   kittyFlags: 0,
+  bracketedPaste: false,
 };
 
 describe("KeyboardModeTracker", () => {
@@ -51,6 +53,14 @@ describe("KeyboardModeTracker", () => {
     expect(tracker.snapshot().modifyOtherKeys).toBe(2);
     tracker.feed(Buffer.from("\x1b[>4m"));
     expect(tracker.snapshot().modifyOtherKeys).toBe(0);
+
+    // Bracketed paste, including a combined DECSET split across chunks.
+    tracker.feed(Buffer.from("\x1b[?1;20"));
+    tracker.feed(Buffer.from("04h"));
+    expect(tracker.snapshot().bracketedPaste).toBe(true);
+    tracker.feed(Buffer.from("\x1b[?2004l"));
+    expect(tracker.snapshot().bracketedPaste).toBe(false);
+    tracker.feed(Buffer.from("\x1b[?2004h"));
 
     // Full reset clears all state.
     tracker.feed(Buffer.from("\x1bc"));
@@ -134,6 +144,7 @@ describe("encodeTerminalKey", () => {
       applicationCursor: false,
       modifyOtherKeys: 0,
       kittyFlags: 1,
+      bracketedPaste: false,
     };
     // Plain printable text stays literal UTF-8 without REPORT_ALL_KEYS.
     expect(
@@ -184,6 +195,7 @@ describe("encodeTerminalKey", () => {
       applicationCursor: false,
       modifyOtherKeys: 2,
       kittyFlags: 0,
+      bracketedPaste: false,
     };
     expect(
       encodeTerminalKey({ key: "Enter", mods: KEY_SHIFT, kind: "press" }, mok2),
@@ -210,5 +222,19 @@ describe("encodeTerminalKey", () => {
     const legacyCtrlC = legacySingleKeyToTerminalKey({ key: "c", ctrl: true });
     expect(legacyCtrlC).not.toBeNull();
     expect(encodeTerminalKey(legacyCtrlC!, LEGACY)).toBe("\x03");
+  });
+
+  test("parses named keys as pane.send_input callers write them", () => {
+    const encode = (spec: string) => {
+      const key = namedKeyToTerminalKey(spec);
+      return key ? encodeTerminalKey(key, LEGACY) : null;
+    };
+    expect(encode("Enter")).toBe("\r");
+    expect(encode("enter")).toBe("\r");
+    expect(encode("ctrl+j")).toBe("\n");
+    expect(encode("ctrl+c")).toBe("\x03");
+    expect(encode("page_up")).toBe("\x1b[5~");
+    expect(encode("hyper+x")).toBeNull();
+    expect(encode("")).toBeNull();
   });
 });
