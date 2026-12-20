@@ -230,6 +230,7 @@ public enum ThyraRPC {
         public let `remote_mic_start`: Bool?
         public let `terminal_stream_ansi`: Bool?
         public let `terminal_stream_continuous`: Bool?
+        public let `terminal_local_history`: Bool?
         public let `terminal_stream_delta_v2`: Bool?
         public let `terminal_stream_chunked`: Bool?
         public let `terminal_binary_frames`: Bool?
@@ -238,7 +239,7 @@ public enum ThyraRPC {
         public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
@@ -251,6 +252,7 @@ public enum ThyraRPC {
             self.`remote_mic_start` = `remote_mic_start`
             self.`terminal_stream_ansi` = `terminal_stream_ansi`
             self.`terminal_stream_continuous` = `terminal_stream_continuous`
+            self.`terminal_local_history` = `terminal_local_history`
             self.`terminal_stream_delta_v2` = `terminal_stream_delta_v2`
             self.`terminal_stream_chunked` = `terminal_stream_chunked`
             self.`terminal_binary_frames` = `terminal_binary_frames`
@@ -3065,7 +3067,8 @@ public enum ThyraRPC {
         public let `chunk_bytes`: Int?
         public let `binary`: Bool?
         public let `adaptive`: Bool?
-        public init(`terminal_id`: String, `pane_id`: String? = nil, `cols`: Int? = nil, `rows`: Int? = nil, `surface_cols`: Int? = nil, `surface_rows`: Int? = nil, `preserve_size`: Bool? = nil, `display`: TerminalAttachParamsDisplay? = nil, `follow`: Bool? = nil, `host_theme`: HostTheme? = nil, `frame_delta`: Bool? = nil, `resume_seq`: Int? = nil, `prepare_mic`: Bool? = nil, `encoding`: StreamEncoding? = nil, `min_frame_interval_ms`: Int? = nil, `delta_v2`: Bool? = nil, `chunk_bytes`: Int? = nil, `binary`: Bool? = nil, `adaptive`: Bool? = nil) {
+        public let `history_lines`: Int?
+        public init(`terminal_id`: String, `pane_id`: String? = nil, `cols`: Int? = nil, `rows`: Int? = nil, `surface_cols`: Int? = nil, `surface_rows`: Int? = nil, `preserve_size`: Bool? = nil, `display`: TerminalAttachParamsDisplay? = nil, `follow`: Bool? = nil, `host_theme`: HostTheme? = nil, `frame_delta`: Bool? = nil, `resume_seq`: Int? = nil, `prepare_mic`: Bool? = nil, `encoding`: StreamEncoding? = nil, `min_frame_interval_ms`: Int? = nil, `delta_v2`: Bool? = nil, `chunk_bytes`: Int? = nil, `binary`: Bool? = nil, `adaptive`: Bool? = nil, `history_lines`: Int? = nil) {
             self.`terminal_id` = `terminal_id`
             self.`pane_id` = `pane_id`
             self.`cols` = `cols`
@@ -3085,6 +3088,7 @@ public enum ThyraRPC {
             self.`chunk_bytes` = `chunk_bytes`
             self.`binary` = `binary`
             self.`adaptive` = `adaptive`
+            self.`history_lines` = `history_lines`
         }
     }
 

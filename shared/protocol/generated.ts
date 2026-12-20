@@ -16,6 +16,7 @@ export type BridgeCapability =
   | "remote_mic_start"
   | "terminal_stream_ansi"
   | "terminal_stream_continuous"
+  | "terminal_local_history"
   | "terminal_stream_delta_v2"
   | "terminal_stream_chunked"
   | "terminal_binary_frames"

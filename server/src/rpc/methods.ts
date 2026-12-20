@@ -56,6 +56,8 @@ export const TERMINAL_RPC_CAPABILITIES = {
   terminal_stream_ansi: true,
   /** herdr-core streams the terminal's own VT output: deltas survive a size change. */
   terminal_stream_continuous: true,
+  /** terminal.attach history_lines seeds the viewer's own scrollback. */
+  terminal_local_history: true,
   /** `terminal.frame_ack` is accepted without an `id` and gets no reply. */
   terminal_frame_ack_notify: true,
   terminal_frame_resume: true,

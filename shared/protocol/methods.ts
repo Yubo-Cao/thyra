@@ -356,6 +356,8 @@ export interface Methods {
       binary?: boolean;
       /** Enable server RTT-aware adaptive congestion control, input boost, and spinner throttling. */
       adaptive?: boolean;
+      /** With terminal_local_history: lines of main-screen history above the screen in every full paint, to seed this viewer's own scrollback. */
+      history_lines?: AttachHistoryLines;
     };
     result: {
       ok: boolean;
@@ -582,6 +584,11 @@ type ChunkBytes = number;
  * @maximum 1000
  */
 type HistoryLines = number;
+/** @asType integer
+ * @minimum 0
+ * @maximum 10000
+ */
+type AttachHistoryLines = number;
 /** @asType integer
  * @minimum 1
  * @maximum 200

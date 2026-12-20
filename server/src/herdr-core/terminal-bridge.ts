@@ -41,6 +41,7 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const MAX_HISTORY_LINES = 1000;
 const MAX_PREVIEW_LINES = 200;
+const MAX_ATTACH_HISTORY_LINES = 10_000;
 /** Wheel notches or cursor keys one scroll request may send, as before herdr-core. */
 const ALTERNATE_SCROLL_MAX_LINES = 8;
 
@@ -173,6 +174,8 @@ interface ViewerAttachment {
   passive: boolean;
   /** Attach order: without a display owner the latest eligible viewer sizes. */
   order: number;
+  /** Main-screen history lines each full paint seeds the viewer's scrollback with. */
+  historyLines: number;
   /** Host display facts, kept to open a replacement stream. */
   displayFacts?: HcDisplayFacts;
   /** Bumped per opened stream; bytes of a replaced stream are dropped. */
@@ -660,6 +663,7 @@ export function createHerdrCoreTerminalBridge(args: {
       rows: entry.hcRows,
       observe: entry.observe,
       resumed,
+      ...(entry.historyLines > 0 ? { history: entry.historyLines } : {}),
       sizeControl: true,
       resizeNotifications: true,
       ...(entry.displayFacts ? { display: entry.displayFacts } : {}),
@@ -790,6 +794,13 @@ export function createHerdrCoreTerminalBridge(args: {
     const display = parsedTheme ? toHcDisplayFacts(parsedTheme) : undefined;
 
     const binaryRequested = params.binary === true;
+    const historyLines = Math.max(
+      0,
+      Math.min(
+        MAX_ATTACH_HISTORY_LINES,
+        Math.floor(optionalNumber(params, "history_lines") ?? 0) || 0,
+      ),
+    );
     if (!requestIsCurrent()) return;
 
     // A fresh Control open takes the display (respecting pins); a return or
@@ -833,6 +844,7 @@ export function createHerdrCoreTerminalBridge(args: {
       observe,
       passive: managed || preserveSize,
       order: ++attachOrder,
+      historyLines,
       ...(display ? { displayFacts: display } : {}),
       streamGeneration: 0,
       canSize: canSizeTerminal,

@@ -84,6 +84,7 @@ public static class Capability
     public const string RemoteMicStart = "remote_mic_start";
     public const string TerminalStreamAnsi = "terminal_stream_ansi";
     public const string TerminalStreamContinuous = "terminal_stream_continuous";
+    public const string TerminalLocalHistory = "terminal_local_history";
     public const string TerminalStreamDeltaV2 = "terminal_stream_delta_v2";
     public const string TerminalStreamChunked = "terminal_stream_chunked";
     public const string TerminalBinaryFrames = "terminal_binary_frames";
@@ -276,6 +277,10 @@ public sealed record BridgeCapabilities
     [JsonPropertyName("terminal_stream_continuous")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? TerminalStreamContinuous { get; init; }
+
+    [JsonPropertyName("terminal_local_history")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TerminalLocalHistory { get; init; }
 
     [JsonPropertyName("terminal_stream_delta_v2")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -3595,6 +3600,10 @@ public sealed record TerminalAttachParams
     [JsonPropertyName("adaptive")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Adaptive { get; init; }
+
+    [JsonPropertyName("history_lines")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? HistoryLines { get; init; }
 }
 
 public sealed record TerminalAttachResult

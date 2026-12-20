@@ -101,6 +101,14 @@ export interface BridgeCapabilities {
    * changed, and only a frame without `base_seq` resets the screen.
    */
   terminal_stream_continuous?: boolean;
+  /**
+   * Viewers keep their own scrollback. `terminal.attach` accepts
+   * `history_lines` to seed it from the main screen's history; every full
+   * paint (first paint, resync, recovery) repeats it after a full reset, so a
+   * viewer clears its scrollback on reset. Wheels on the main screen move that
+   * local scrollback; `terminal.scroll` only reaches full-screen programs.
+   */
+  terminal_local_history?: boolean;
   /** Scroll-region (DECSTBM+SU/SD), sub-row cell-span diffs, minimal SGR, and ansi resume_seq. */
   terminal_stream_delta_v2?: boolean;
   /** Progressive cursor/bottom-first chunked initial and full terminal repaints. */

@@ -1682,6 +1682,16 @@
             "description": "Enable server RTT-aware adaptive congestion control, input boost, and spinner throttling."
           },
           "required": false
+        },
+        {
+          "name": "history_lines",
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "With terminal_local_history: lines of main-screen history above the screen in every full paint, to seed this viewer's own scrollback."
+          },
+          "required": false
         }
       ],
       "result": {
@@ -3230,6 +3240,10 @@
           "terminal_stream_continuous": {
             "type": "boolean",
             "description": "`terminal.bytes` is the terminal's continuous VT output, not viewport repaints: a delta applies to the current screen even when the frame size changed, and only a frame without `base_seq` resets the screen."
+          },
+          "terminal_local_history": {
+            "type": "boolean",
+            "description": "Viewers keep their own scrollback. `terminal.attach` accepts `history_lines` to seed it from the main screen's history; every full paint (first paint, resync, recovery) repeats it after a full reset, so a viewer clears its scrollback on reset. Wheels on the main screen move that local scrollback; `terminal.scroll` only reaches full-screen programs."
           },
           "terminal_stream_delta_v2": {
             "type": "boolean",
@@ -7214,6 +7228,12 @@
           "adaptive": {
             "type": "boolean",
             "description": "Enable server RTT-aware adaptive congestion control, input boost, and spinner throttling."
+          },
+          "history_lines": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "With terminal_local_history: lines of main-screen history above the screen in every full paint, to seed this viewer's own scrollback."
           }
         },
         "required": ["terminal_id"]
