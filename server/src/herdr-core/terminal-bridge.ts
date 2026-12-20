@@ -5,7 +5,13 @@ import type {
 } from "../../../shared/protocol/generated";
 import { parseTerminalKeys } from "../../../shared/terminalKey";
 import type { SafeSend } from "../bridge/client-registry";
+import type { WireEncoding } from "../../../shared/wireCodec";
 import { encodeBinaryFrame } from "../bridge/terminal-binary";
+import {
+  appendHistory,
+  compressAdaptivePayload,
+  MAX_BINARY_OUTPUT,
+} from "../bridge/terminal-dict-lz";
 import { optionalNumber, optionalString } from "../utils/rpc-params";
 import type { Logger } from "../utils/logger";
 import type { HerdrCoreClient, HcTerminalStream } from "./client";
@@ -21,12 +27,12 @@ import {
   legacySingleKeyToTerminalKey,
 } from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
+import { StreamCredit, ViewerCredit } from "./viewer-credit";
 
 const MAX_TERMINAL_COLS = 1000;
 const MAX_TERMINAL_ROWS = 500;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
-const STREAM_CREDIT_CHUNK = 16 * 1024;
 const MAX_HISTORY_LINES = 1000;
 const MAX_PREVIEW_LINES = 200;
 
@@ -209,8 +215,44 @@ interface ViewerAttachment {
   keyboardMode: KeyboardModeTracker;
   frameSeq: number;
   hasSentFirstPaint: boolean;
-  uncreditedBytes: number;
+  /** CREDIT paced by the page's frame acknowledgements. */
+  credit: ViewerCredit;
+  /**
+   * The rolling ThyraDictLZ history after the last binary frame, which the
+   * page rebuilds from the same frames. Undefined resets it on the next one.
+   */
+  dictHistory?: Uint8Array;
+  /** Stream output that arrived in this event-loop turn, sent as one frame. */
+  outbox?: {
+    chunks: Uint8Array[];
+    bytes: number;
+    full: boolean;
+    lane: StreamCredit;
+  };
+  /** Output was dropped while paused, so resuming needs a fresh paint. */
+  missedWhilePaused: boolean;
+  /** Detached: queued output is dropped. */
+  detached?: boolean;
   releaseMic?: () => void;
+}
+
+/** The page's negotiated outer codecs (`?enc=`), if any. */
+function wireEncodingsOf(
+  ws: ServerWebSocket<unknown>,
+): ReadonlySet<WireEncoding> | undefined {
+  const data = ws.data as { wireEncodings?: ReadonlySet<WireEncoding> } | null;
+  return data && typeof data === "object" ? data.wireEncodings : undefined;
+}
+
+function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 /**
@@ -271,6 +313,8 @@ export function createHerdrCoreTerminalBridge(args: {
   >();
   const lastTerminalBySocket = new Map<ServerWebSocket<unknown>, string>();
   const allAttachments = new Set<ViewerAttachment>();
+  /** The credit lane of each opened stream. */
+  const streamLanes = new WeakMap<HcTerminalStream, StreamCredit>();
   /** The viewer whose viewport sizes each terminal. */
   const sizers = new Map<string, ViewerAttachment>();
   /** The grid last applied to each terminal through this bridge. */
@@ -345,6 +389,8 @@ export function createHerdrCoreTerminalBridge(args: {
    * frame, so a mirror rescales without waiting for output.
    */
   function announce(entry: ViewerAttachment) {
+    // Queued output belongs before the new metadata.
+    flushOutbox(entry);
     const last = entry.reported;
     if (
       entry.frameSeq === 0 ||
@@ -452,6 +498,8 @@ export function createHerdrCoreTerminalBridge(args: {
     notifyClosedReason?: string,
     handOff = true,
   ) => {
+    entry.detached = true;
+    entry.outbox = undefined;
     const map = bySocket.get(entry.ws);
     if (map?.get(entry.terminalId) === entry) {
       map.delete(entry.terminalId);
@@ -488,12 +536,17 @@ export function createHerdrCoreTerminalBridge(args: {
     }
   };
 
+  /** Send one frame; returns its sequence, or undefined when dropped. */
   const emitFrame = (
     entry: ViewerAttachment,
     bytes: Uint8Array,
     full: boolean,
-  ) => {
-    if (disposed || entry.paused) return;
+  ): number | undefined => {
+    if (disposed) return undefined;
+    if (entry.paused) {
+      if (bytes.byteLength > 0) entry.missedWhilePaused = true;
+      return undefined;
+    }
 
     const prevAlt = entry.alternateScreen;
     entry.mouseReporting = updateMouseReportingState(
@@ -521,7 +574,20 @@ export function createHerdrCoreTerminalBridge(args: {
     const follow = entry.follow;
     entry.reported = { cols: entry.cols, rows: entry.rows, follow };
 
-    if (entry.binary && args.safeSend.binary) {
+    if (
+      entry.binary &&
+      args.safeSend.binary &&
+      // Bound the raw output and the largest intermediate DictLZ literal run.
+      bytes.byteLength + Math.ceil(bytes.byteLength / 128) <= MAX_BINARY_OUTPUT
+    ) {
+      // The rolling dictionary follows the frame chain, so a repaint (and the
+      // first frame after a JSON fallback) starts it over on both ends.
+      const history = full ? undefined : entry.dictHistory;
+      const { mode, outerCodec, payload } = compressAdaptivePayload(
+        bytes,
+        history,
+        wireEncodingsOf(entry.ws),
+      );
       const wire = encodeBinaryFrame({
         connection_id: args.connectionId,
         terminal_id: entry.terminalId,
@@ -532,15 +598,21 @@ export function createHerdrCoreTerminalBridge(args: {
         mouse_reporting: entry.mouseReporting,
         frame_seq: frameSeq,
         ...(baseSeq !== undefined ? { base_seq: baseSeq } : {}),
-        compression: 0,
-        dict_reset: full,
-        payload: bytes,
+        compression: mode,
+        ...(outerCodec === "br" || outerCodec === "zstd"
+          ? { outer_codec: outerCodec }
+          : {}),
+        dict_reset: history === undefined,
+        payload,
       });
       if (wire) {
+        entry.dictHistory = appendHistory(history, bytes);
         args.safeSend.binary(entry.ws, wire, "terminal-binary-frame");
-        return;
+        return frameSeq;
       }
     }
+    // JSON frames carry no dictionary flags; the next binary frame resets it.
+    entry.dictHistory = undefined;
 
     sendJson(
       entry.ws,
@@ -563,6 +635,47 @@ export function createHerdrCoreTerminalBridge(args: {
       },
       "terminal-frame",
     );
+    return frameSeq;
+  };
+
+  /** Send the output gathered in this event-loop turn as one frame. */
+  const flushOutbox = (entry: ViewerAttachment) => {
+    const batch = entry.outbox;
+    if (!batch) return;
+    entry.outbox = undefined;
+    // The first paint can arrive before the attachment is registered, so
+    // only a detached viewer drops its output.
+    const seq = entry.detached
+      ? undefined
+      : emitFrame(entry, concatChunks(batch.chunks, batch.bytes), batch.full);
+    entry.credit.sent(batch.lane, batch.bytes, seq);
+  };
+
+  /**
+   * Queue stream output. hc delivers a burst as many DATA frames in one read;
+   * coalescing them costs no latency and gives the dictionary longer matches.
+   * A repaint starts its own frame so the page can reset on it.
+   */
+  const queueOutput = (
+    entry: ViewerAttachment,
+    lane: StreamCredit,
+    bytes: Uint8Array,
+    repaint: boolean,
+  ) => {
+    const open = entry.outbox;
+    if (open && (repaint || open.lane !== lane)) flushOutbox(entry);
+    if (entry.outbox) {
+      entry.outbox.chunks.push(bytes);
+      entry.outbox.bytes += bytes.byteLength;
+      return;
+    }
+    entry.outbox = {
+      chunks: [bytes],
+      bytes: bytes.byteLength,
+      full: repaint,
+      lane,
+    };
+    queueMicrotask(() => flushOutbox(entry));
   };
 
   /**
@@ -573,9 +686,9 @@ export function createHerdrCoreTerminalBridge(args: {
   async function openStream(entry: ViewerAttachment, resumed: boolean) {
     const generation = ++entry.streamGeneration;
     let firstPaint = true;
-    let own: HcTerminalStream | null = null;
+    const lane = new StreamCredit();
     const current = () => entry.streamGeneration === generation;
-    own = await args.client.attachTerminal(entry.terminalId, {
+    const own = await args.client.attachTerminal(entry.terminalId, {
       cols: entry.hcCols,
       rows: entry.hcRows,
       observe: entry.observe,
@@ -603,15 +716,9 @@ export function createHerdrCoreTerminalBridge(args: {
             (bytes[0] === 0x18 && bytes.byteLength > 2 && bytes[1] === 0x1b);
           firstPaint = false;
           entry.hasSentFirstPaint = true;
-          emitFrame(entry, bytes, isRepaint);
-
-          entry.uncreditedBytes += bytes.byteLength;
-          // Early bytes can arrive before the attach reply resolves.
-          if (entry.uncreditedBytes >= STREAM_CREDIT_CHUNK && own) {
-            const credit = entry.uncreditedBytes;
-            entry.uncreditedBytes = 0;
-            own.sendCredit(credit);
-          }
+          // Early bytes can arrive before the attach reply resolves; their
+          // credit waits in the lane until the stream is bound below.
+          queueOutput(entry, lane, bytes, isRepaint);
         },
         onClose: (reason) => {
           if (!current() || !allAttachments.has(entry)) return;
@@ -625,6 +732,8 @@ export function createHerdrCoreTerminalBridge(args: {
         },
       },
     });
+    lane.bind(own);
+    streamLanes.set(own, lane);
     return own;
   }
 
@@ -643,7 +752,8 @@ export function createHerdrCoreTerminalBridge(args: {
           return;
         }
         entry.stream = next;
-        entry.uncreditedBytes = 0;
+        const stale = streamLanes.get(previous);
+        if (stale) entry.credit.forget(stale);
         previous.close();
       })
       .catch((error) => {
@@ -765,7 +875,8 @@ export function createHerdrCoreTerminalBridge(args: {
       keyboardMode: new KeyboardModeTracker(),
       frameSeq: 0,
       hasSentFirstPaint: false,
-      uncreditedBytes: 0,
+      credit: new ViewerCredit(),
+      missedWhilePaused: false,
     };
     // The sizer's first paint already has its grid. A follower attaches as
     // `resumed` at the shared grid, so attaching or typing never moves it.
@@ -1093,12 +1204,18 @@ export function createHerdrCoreTerminalBridge(args: {
             return;
           }
           if (typeof params.paused === "boolean") {
+            if (params.paused) flushOutbox(entry);
             entry.paused = params.paused;
           }
           if (typeof params.binary === "boolean") {
+            // The page's dictionary only follows binary frames.
+            if (params.binary !== entry.binary) entry.dictHistory = undefined;
             entry.binary = params.binary;
           }
-          if (params.resync === true) await restream(entry);
+          // Output dropped while paused leaves a gap: repaint before resuming.
+          const missed = !entry.paused && entry.missedWhilePaused;
+          if (missed) entry.missedWhilePaused = false;
+          if (params.resync === true || missed) await restream(entry);
           reply(ws, id, { ok: true, paused: entry.paused }, "terminal-stream");
           return;
         }
@@ -1130,11 +1247,7 @@ export function createHerdrCoreTerminalBridge(args: {
         case "terminal.frame_ack": {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
-          if (entry && entry.uncreditedBytes > 0) {
-            const credit = entry.uncreditedBytes;
-            entry.uncreditedBytes = 0;
-            entry.stream.sendCredit(credit);
-          }
+          entry?.credit.ack(optionalNumber(params, "seq"));
           if (id) reply(ws, id, { ok: true }, "terminal-frame-ack");
           return;
         }
@@ -1203,24 +1316,17 @@ export function createHerdrCoreTerminalBridge(args: {
       terminalId ??
       (params ? optionalString(params, "terminal_id") : undefined);
     const entry = getAttachment(ws, target);
-    if (entry && entry.uncreditedBytes > 0) {
-      const credit = entry.uncreditedBytes;
-      entry.uncreditedBytes = 0;
-      entry.stream.sendCredit(credit);
-    }
+    entry?.credit.ack(params ? optionalNumber(params, "seq") : undefined);
   }
 
   function handleBinaryAck(
     ws: ServerWebSocket<unknown>,
-    ack: { terminal_id: string; resync?: boolean },
+    ack: { terminal_id: string; seq?: number; resync?: boolean },
   ) {
     const entry = getAttachment(ws, ack.terminal_id);
     if (!entry) return;
-    if (entry.uncreditedBytes > 0) {
-      const credit = entry.uncreditedBytes;
-      entry.uncreditedBytes = 0;
-      entry.stream.sendCredit(credit);
-    }
+    // A resync request acknowledges nothing new; its stream is replaced.
+    if (!ack.resync || ack.seq !== undefined) entry.credit.ack(ack.seq);
     if (ack.resync) void restream(entry);
   }
 
