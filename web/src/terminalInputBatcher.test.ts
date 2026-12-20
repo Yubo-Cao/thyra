@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   MAX_PIPELINED_CALLS,
+  onTerminalInput,
   queueTerminalCall,
   queueTerminalInput,
   type TerminalInput,
@@ -355,4 +356,22 @@ test("the shared queue pipelines only when the bridge names the capability", asy
   // An older bridge, or one naming other capabilities: one call in flight.
   expect(await run(["terminal_frame_ack_notify"])).toEqual(["terminal.input"]);
   expect(await run(null)).toEqual(["terminal.input"]);
+});
+
+test("listeners hear each input queued for a terminal, a call as null", async () => {
+  const heard: string[] = [];
+  const off = onTerminalInput((connectionId, terminalId, input) =>
+    heard.push(`${connectionId}/${terminalId}:${input ? text(input) : "call"}`),
+  );
+  const client = {
+    connectionId: "c9",
+    generation: 1,
+    call: () => Promise.resolve(),
+  };
+  queueTerminalInput(client, new TextEncoder().encode("ls"), "t1");
+  queueTerminalInput(client, [{ key: "Enter", mods: 0 }], "t1");
+  await queueTerminalCall(client, "t2", () => Promise.resolve());
+  off();
+  queueTerminalInput(client, new TextEncoder().encode("x"), "t1");
+  expect(heard).toEqual(["c9/t1:ls", "c9/t1:<Enter>", "c9/t2:call"]);
 });

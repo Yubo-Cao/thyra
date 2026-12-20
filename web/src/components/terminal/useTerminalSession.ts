@@ -40,6 +40,7 @@ import {
   openTerminalSession,
   shouldAvoidVirtualKeyboard,
   terminalDensity,
+  terminalLocalHistory,
   type TerminalSessionBindings,
   type TerminalViewInputs,
 } from "./terminalSession";
@@ -142,6 +143,16 @@ export function useTerminalBindings(
       const term = refs.term.current;
       if (!term) return;
       if (shouldAvoidVirtualKeyboard()) term.textarea.blur();
+      const page = terminalPageScroll(direction, term.rows, amount);
+      // A herdr-core main screen pages through its own scrollback.
+      if (
+        refs.smoothScroll.current?.page(
+          page.direction === "up" ? page.lines : -page.lines,
+        )
+      ) {
+        ui.setFileLinkMenu(null);
+        return;
+      }
       refs.smoothScroll.current?.snap(false);
       const targetTerminalId =
         refs.desiredTerminal.current ?? refs.paneTerminalId.current;
@@ -154,10 +165,7 @@ export function useTerminalBindings(
       term.refresh();
       ui.setFileLinkMenu(null);
       client
-        .call("terminal.scroll", {
-          terminal_id: targetTerminalId,
-          ...terminalPageScroll(direction, term.rows, amount),
-        })
+        .call("terminal.scroll", { terminal_id: targetTerminalId, ...page })
         .catch(() => {});
     },
     [client, refs, ui],
@@ -427,6 +435,9 @@ export function useTerminalAttach(
             ? refs.resumeFrame.current.seq
             : undefined,
         prepare_mic: !refs.viewOnly.current && refs.isActivePane.current,
+        ...(client.supports?.("terminal_local_history")
+          ? { history_lines: terminalLocalHistory().attach }
+          : {}),
         ...(surfaceSize
           ? { surface_cols: surfaceSize.cols, surface_rows: surfaceSize.rows }
           : {}),

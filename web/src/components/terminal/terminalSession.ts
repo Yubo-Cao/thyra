@@ -83,6 +83,7 @@ import {
 import { terminalFileTarget, terminalHyperlinkUrl } from "../../terminalLinks";
 import {
   type RenderState,
+  TERMINAL_RESET,
   TerminalEngine,
   type TerminalTheme,
 } from "../../terminalEngine";
@@ -91,6 +92,7 @@ import {
   TerminalResizeSync,
   type TerminalSize,
 } from "../../terminalResize";
+import { onTerminalInput } from "../../terminalInputBatcher";
 import { TerminalTouchSelection } from "../../terminalTouchSelection";
 import {
   terminalScreens,
@@ -240,7 +242,10 @@ function createTerminalRefs(initial: {
   return {
     term: box<TerminalEngine | null>(null),
     presentation: box<TerminalEndpointPresentation | null>(null),
-    smoothScroll: box<{ snap(animate?: boolean): void } | null>(null),
+    smoothScroll: box<Pick<
+      TerminalSmoothScroll,
+      "snap" | "follow" | "page"
+    > | null>(null),
     resizeSync: box<TerminalResizeSync | null>(null),
     touchSelection: box<TerminalTouchSelection | null>(null),
     linkRevision: box(0),
@@ -365,10 +370,35 @@ const HISTORY_PREFETCH_RETRY_MS = 2000;
 const TUI_WHEEL_WINDOW_MS = 700;
 
 /**
+ * With terminal_local_history: the main-screen history a full paint seeds
+ * the engine's scrollback with, and the lines it keeps as output goes on.
+ * Phones and tablets take less, for their links and memory.
+ */
+export function terminalLocalHistory() {
+  const touch =
+    isMobileLayout() || window.matchMedia("(pointer: coarse)").matches;
+  return touch
+    ? { attach: 500, scrollback: 2_000 }
+    : { attach: 2_000, scrollback: 10_000 };
+}
+
+const reportDecoder = new TextDecoder();
+/** Input that reports to the program instead of typing: a wheel, or focus. */
+function reportsOnly(input: Uint8Array): boolean {
+  const data = reportDecoder.decode(input);
+  return isMouseWheelReport(data) || /^(?:\x1b\[[IO])+$/.test(data);
+}
+
+/**
  * Half-line smooth scrolling of a scrollback pane. A presented frame only
  * queues its commit; the commit runs inside the engine's draw of that frame,
  * so the server's whole-line shift, the offset that absorbs it, and the rows
  * uncovered at the edge all reach the screen in one composited frame.
+ *
+ * With local history the engine's own scrollback takes the server's place:
+ * whole lines scroll it at once, its position stands in for the frame's
+ * history, and every draw that moved it commits. Rows a glide is about to
+ * uncover are read from the engine ahead of the draw.
  *
  * Mouse-reporting apps, the alternate screen and panes without history never
  * shift: their wheel goes out as whole lines. A followed view shifts inside
@@ -386,9 +416,17 @@ export function createTerminalSmoothScroll(options: {
   graphics: () => HTMLElement | null;
   mouseReporting: () => boolean | undefined;
   disposed: () => boolean;
+  /**
+   * The engine keeps the main screen's scrollback (a herdr-core stream with
+   * terminal_local_history), so positions come from it, not from frames.
+   */
+  localHistory?: () => boolean;
+  /** The screen left the live bottom of the local scrollback, or returned. */
+  scrolledBack?: (back: boolean) => void;
   now?: () => number;
 }) {
   const { term, client, refs } = options;
+  const localHistory = options.localHistory ?? (() => false);
   const now = options.now ?? (() => performance.now());
   const linkTimeout = () => scrollReconcileTimeout(bridge.recentRoundTrips);
   const engine = new WebSmoothScrollEngine(now, linkTimeout);
@@ -423,6 +461,12 @@ export function createTerminalSmoothScroll(options: {
   let prefetchInFlight = false;
   let prefetchEpoch = 0;
   let prefetchTimer: number | null = null;
+  // Bumped by every presented frame, as Herdr's history revision was by
+  // output: lines may have moved, so cached rows are checked again.
+  let localRevision = 0;
+  // Lines the local scrollback moved (positive: older) since the last commit.
+  let scrolled = 0;
+  let scrolledBack = false;
 
   const cellHeight = () => {
     const grid = term.deviceGrid();
@@ -449,6 +493,27 @@ export function createTerminalSmoothScroll(options: {
       cols: committedRows[0]!.cols,
       rows: committedRows.length,
     });
+  /** The engine's scrollback position, in the shape of Herdr's history. */
+  const localViewport = (): TerminalHistoryViewport | undefined => {
+    const position = term.scrollPosition();
+    return position
+      ? { revision: localRevision, ...position, cols: term.cols }
+      : undefined;
+  };
+  /** A main screen the program does not take the wheel on scrolls locally. */
+  const localScreen = () =>
+    localHistory() &&
+    options.mouseReporting() !== true &&
+    term.buffer.active.type !== "alternate";
+  /** The engine's screen moved since the last commit. */
+  const localMoved = () => {
+    const position = term.scrollPosition();
+    return (
+      !!position &&
+      (position.top !== committedHistory?.top ||
+        position.total !== committedHistory?.total)
+    );
+  };
   // The followed view's CSS scale: wheel pixels are screen pixels.
   const followScale = () => {
     if (!refs.followShared.current) return 1;
@@ -650,6 +715,10 @@ export function createTerminalSmoothScroll(options: {
     prefetchEpoch++;
     prefetchAt = Number.NEGATIVE_INFINITY;
   };
+  // hc reads history by scrolling a full-screen program, which every viewer
+  // would watch: only a bridge that keeps the history itself is asked.
+  const prefetchable = () =>
+    !localHistory() && client.supports?.("terminal_stream_continuous") !== true;
   const prefetchHistory = () => {
     prefetchTimer = null;
     const paneId = refs.paneId.current;
@@ -703,7 +772,8 @@ export function createTerminalSmoothScroll(options: {
    */
   const schedulePrefetch = (scrolling: boolean) => {
     const history = committedHistory;
-    if (!history || history.top <= 0 || prefetchInFlight) return;
+    if (!prefetchable() || !history || history.top <= 0 || prefetchInFlight)
+      return;
     const key = `${refs.desiredTerminal.current}:${refs.paneId.current}:${history.cols}x${history.rows}`;
     if (key === prefetchKey) {
       if (
@@ -720,6 +790,45 @@ export function createTerminalSmoothScroll(options: {
     prefetchTimer = window.setTimeout(prefetchHistory, scrolling ? 0 : 250);
   };
 
+  /** Keeps the engine's screen `top` and its rows at their lines. */
+  const captureLocal = (
+    view: TerminalHistoryViewport,
+    top: number,
+    state: RenderState,
+  ) => {
+    const viewport = { ...view, top };
+    cache.captureViewport(
+      viewport,
+      snapshotRenderState(state, committedRows, viewport).rows,
+    );
+  };
+  /**
+   * Reads the rows next to the local screen that a glide uncovers, unless
+   * they are cached: the screen drawn next, and a screen above and below it.
+   */
+  const readAhead = () => {
+    const view = localViewport();
+    if (!view || !term.drawing) return;
+    const { rows, top, total } = view;
+    if (!cache.hasLine(0, view) || !cache.hasLine(rows - 1, view)) {
+      const state = term.currentRenderState();
+      if (state) captureLocal(view, top, state);
+    }
+    if (top > 0 && !cache.hasLine(-1, view))
+      term.readScrolled(-rows, (state, at) => captureLocal(view, at, state));
+    if (top + rows < total && !cache.hasLine(rows, view))
+      term.readScrolled(rows, (state, at) => captureLocal(view, at, state));
+  };
+  /** Scrolls the local scrollback by whole lines (positive: older). */
+  const scrollLocal = (lines: number) => {
+    const before = term.scrollPosition()?.top;
+    if (lines && before !== undefined) {
+      term.scrollLines(-lines);
+      scrolled += before - (term.scrollPosition()?.top ?? before);
+    }
+    readAhead();
+  };
+
   const commit = (
     next: NonNullable<typeof pendingCommit>,
     state: ReturnType<TerminalEngine["currentRenderState"]>,
@@ -730,7 +839,17 @@ export function createTerminalSmoothScroll(options: {
       pendingCommit = next;
       return;
     }
-    const history = next.history;
+    const history = localHistory() ? localViewport() : next.history;
+    const localScrolled = scrolled;
+    scrolled = 0;
+    if (localHistory()) {
+      const back = !!history && history.top + history.rows < history.total;
+      if (back !== scrolledBack) {
+        scrolledBack = back;
+        // Inside the draw: tell the view after it.
+        queueMicrotask(() => options.scrolledBack?.(back));
+      }
+    }
     if (!state || !eligibleFor(history, next.mouseReporting, state)) {
       engine.reset();
       committedHistory = history;
@@ -746,16 +865,23 @@ export function createTerminalSmoothScroll(options: {
       previous.cols === history.cols &&
       previous.rows === history.rows
     ) {
-      const delta = detectTerminalScrollShift(
-        previous,
-        history,
-        committedHashes,
-        snapshot.hashes,
-      );
-      if (delta !== 0) {
-        cache.recordShiftOverscan(delta, committedRows);
-        engine.tryReconcileServerShift(delta, cellHeight());
-      }
+      // A local line keeps its index while output appends below it, so the
+      // index of the screen's top is how far it moved; dropping the oldest
+      // lines or a reset renumbers them.
+      const delta =
+        localHistory() && history.total >= previous.total
+          ? previous.top - history.top
+          : detectTerminalScrollShift(
+              previous,
+              history,
+              committedHashes,
+              snapshot.hashes,
+            );
+      if (delta !== 0) cache.recordShiftOverscan(delta, committedRows);
+      // Of a local move only the scrolled lines are absorbed: output that
+      // moved the live screen shows at once, as from the server.
+      const shift = localHistory() ? localScrolled : delta;
+      if (shift !== 0) engine.tryReconcileServerShift(shift, cellHeight());
     } else if (committedRows.length) {
       cache.clear();
       engine.reset();
@@ -774,10 +900,14 @@ export function createTerminalSmoothScroll(options: {
     // only frame landed under the preview) captures the rows it shows.
     const next =
       pendingCommit ??
+      ((localHistory() && localMoved()) ||
       (!committedRows.length &&
-      state &&
-      eligibleFor(committedHistory, options.mouseReporting() === true, state)
-        ? { history: committedHistory, mouseReporting: false }
+        state &&
+        eligibleFor(committedHistory, options.mouseReporting() === true, state))
+        ? {
+            history: committedHistory,
+            mouseReporting: options.mouseReporting() === true,
+          }
         : null);
     if (next) {
       pendingCommit = null;
@@ -805,6 +935,10 @@ export function createTerminalSmoothScroll(options: {
     get enabled(): boolean {
       return eligible();
     },
+    /** Whether the wheel moves the engine's own scrollback, not the program. */
+    get local(): boolean {
+      return localScreen();
+    },
     get offsetPx(): number {
       return engine.visualOffsetPx;
     },
@@ -817,12 +951,14 @@ export function createTerminalSmoothScroll(options: {
     },
     /**
      * Takes a wheel event while enabled; returns whole lines to send now
-     * (positive = up into history), or null when the pane is not eligible.
+     * (positive = up into history), 0 when the local scrollback took them,
+     * or null when the pane is not eligible.
      */
     wheel(deltaY: number, deltaMode: number, touch = false): number | null {
       if (!eligible()) {
         snapScrollback(false);
-        return null;
+        // Nothing above a local screen yet: the program never takes it.
+        return localScreen() ? 0 : null;
       }
       const history = committedHistory!;
       const lines = engine.onWheel(
@@ -835,15 +971,39 @@ export function createTerminalSmoothScroll(options: {
         touch,
         followScale(),
       );
+      if (localHistory()) scrollLocal(lines);
       // Inertia already runs inside a display frame. Paint a precision
       // movement in that frame even while a server reply is outstanding.
       if (engine.isAnimating) loop.start();
       if (!engine.isAnimating || engine.tracking) apply();
+      if (localHistory()) return 0;
       if (engine.targetOffsetPx > 0) schedulePrefetch(true);
       return lines;
     },
+    /**
+     * Glides a local screen by a page key's `lines` (positive: older);
+     * false where the page key belongs to the program.
+     */
+    page(lines: number): boolean {
+      if (!localScreen()) return false;
+      if (!eligible()) return true;
+      const history = committedHistory!;
+      scrollLocal(
+        engine.onWheelLines(
+          lines,
+          false,
+          cellHeight(),
+          Math.max(0, history.top),
+          Math.max(0, history.total - history.rows - history.top),
+        ),
+      );
+      if (engine.isAnimating) loop.start();
+      else apply();
+      return true;
+    },
     /** A frame is on the screen: commit it with the engine's next draw. */
     presented(frame: TerminalPresentationFrame) {
+      if (localHistory()) localRevision++;
       pendingCommit = {
         history: frame.history,
         mouseReporting: options.mouseReporting() === true,
@@ -854,9 +1014,10 @@ export function createTerminalSmoothScroll(options: {
       const next = frame.history;
       if (
         engine.isShifted ||
-        previous?.top !== next?.top ||
-        previous?.total !== next?.total ||
-        previous?.revision !== next?.revision
+        (!localHistory() &&
+          (previous?.top !== next?.top ||
+            previous?.total !== next?.total ||
+            previous?.revision !== next?.revision))
       )
         term.requestRender();
     },
@@ -896,9 +1057,20 @@ export function createTerminalSmoothScroll(options: {
       if (tui.active || tuiPrevious) resetTui();
       snapScrollback(animate);
     },
+    /** Returns to the live screen (input, Back to live). */
+    follow() {
+      const position = localHistory() ? term.scrollPosition() : null;
+      if (!position || position.top + position.rows >= position.total) {
+        smooth.snap();
+        return;
+      }
+      smooth.snap(false);
+      term.scrollToBottom();
+    },
     /** Forgets the screen and its rows (another terminal, resize, font). */
     reset() {
       pendingCommit = null;
+      scrolled = 0;
       loop.stop();
       engine.reset();
       committedHistory = undefined;
@@ -985,6 +1157,8 @@ export type TerminalViewSetters = {
   setUploadError: (message: string) => void;
   /** Shows the pinch zoom percentage (and its reset control), or hides it. */
   setZoomBadge: (percent: number | null) => void;
+  /** The local scrollback shows older lines than the live screen, or not. */
+  setScrolledBack: (back: boolean) => void;
 };
 
 /** What the hosting view hands its terminal session. */
@@ -1070,6 +1244,9 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     fontPreset: normalizeTerminalFontFamily(refs.fontFamily.current),
     ...terminalDensity(refs.uiScale.current),
     theme: refs.terminalTheme.current,
+    scrollback: client.supports?.("terminal_local_history")
+      ? terminalLocalHistory().scrollback
+      : 0,
   });
   const { desiredTerminal } = refs;
   const { closeTerminalInput, fitVisibleTerminal } = bindings;
@@ -1330,6 +1507,10 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     graphics: () => graphics.canvas,
     mouseReporting: () => presentation.mouseReporting,
     disposed: () => session.disposed,
+    localHistory: () => client.supports?.("terminal_local_history") === true,
+    scrolledBack: (back) => {
+      if (!session.disposed) ui.setScrolledBack(back);
+    },
   });
   const screenCache = terminalScreenCache(
     bridge.connection(client.connectionId, client.serverRuntimeGeneration),
@@ -1468,6 +1649,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       term.dispose();
       refs.term.current = null;
       ui.setTermInstance(null);
+      ui.setScrolledBack(false);
       attachedTerminal.current = null;
       attachingTerminal.current = null;
       desiredTerminal.current = null;
@@ -1586,6 +1768,10 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       if (resync.armed) resync.cancel();
       text = decoded.text;
       incremental = decoded.incremental;
+      // hc starts a paint with a soft reset, which keeps the scrollback,
+      // and then seeds history: start over so a repaint cannot stack it.
+      if (!incremental && client.supports?.("terminal_local_history"))
+        text = TERMINAL_RESET + text;
     } else if (frame.frame_seq !== undefined) {
       const { decoder, resync } = frameStream(frame.terminal_id);
       const decoded = decoder.decode(frame);
@@ -1790,6 +1976,19 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     capture: true,
     signal: abort.signal,
   });
+  // Input of any kind (keys, a paste, the composer) returns a scrolled-back
+  // screen to the live one, as in any terminal. A wheel or focus report is
+  // not typing.
+  const offInput = onTerminalInput((connectionId, terminalId, input) => {
+    if (
+      connectionId !== client.connectionId ||
+      terminalId !== desiredTerminal.current ||
+      (input instanceof Uint8Array && reportsOnly(input))
+    )
+      return;
+    smoothScroll.follow();
+  });
+  abort.signal.addEventListener("abort", () => offInput());
   refs.smoothScroll.current = smoothScroll;
   abort.signal.addEventListener("abort", () => {
     if (refs.smoothScroll.current === smoothScroll)

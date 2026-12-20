@@ -40,9 +40,10 @@ function scrollCell(session: TerminalSession, point: { x: number; y: number }) {
 
 /**
  * The terminal's touch scroll, shared by one-finger drags and two-finger
- * pans (terminalPinch): Herdr scrolls its scrollback, or forwards wheel input
- * to a mouse-reporting or full-screen app, and a read-only viewer's request
- * opens its local history view (paneControl).
+ * pans (terminalPinch): the engine's own scrollback moves on a herdr-core
+ * main screen; otherwise Herdr scrolls its scrollback, or forwards wheel
+ * input to a mouse-reporting or full-screen app, and a read-only viewer's
+ * request opens its local history view (paneControl).
  */
 export function terminalTouchScroll(session: TerminalSession): TouchScroll {
   const { client, refs, ui, term, presentation, signal } = session;
@@ -300,7 +301,11 @@ export function installTerminalGestures(
       return;
     }
     if (presentation.mouseReporting !== undefined) {
-      if (term.hasSelection() || presentation.selectionDrag) {
+      // The local scrollback scrolls under a selection, which keeps its text.
+      if (
+        presentation.selectionDrag ||
+        (term.hasSelection() && !smoothScroll.local)
+      ) {
         cancelEvent(e);
         return;
       }

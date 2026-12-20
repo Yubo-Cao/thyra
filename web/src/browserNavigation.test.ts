@@ -1091,6 +1091,16 @@ test("frontend dispatch and availability track each terminal subset and refresh 
     );
     expect(store.terminalScrollReason("a1p-terminal")).toContain("pane.scroll");
     expect(store.terminalScrollReason("a1p-terminal", true)).toBeNull();
+    // herdr-core serves terminal.scroll itself and has no pane.scroll.
+    Object.defineProperty(bridge, "hello", {
+      configurable: true,
+      value: { capabilities: { terminal_stream_continuous: true } },
+    });
+    try {
+      expect(store.terminalScrollReason("a1p-terminal")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(bridge, "hello");
+    }
     await store.createWorkspace("blocked");
     await store.createTab("b");
     expect(calls.some((call) => call.method.endsWith(".create"))).toBe(false);

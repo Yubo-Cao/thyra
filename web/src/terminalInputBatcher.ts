@@ -200,6 +200,28 @@ export type TerminalInputClient = {
 };
 
 const queues = new Map<string, TerminalInputBatcher>();
+const inputListeners = new Set<
+  (
+    connectionId: string,
+    terminalId: string,
+    input: TerminalInput | null,
+  ) => void
+>();
+
+/**
+ * Calls `listener` with everything queued for a terminal: typed bytes or
+ * keys, or null for a paste or composer call. Returns the unsubscriber.
+ */
+export function onTerminalInput(
+  listener: (
+    connectionId: string,
+    terminalId: string,
+    input: TerminalInput | null,
+  ) => void,
+): () => void {
+  inputListeners.add(listener);
+  return () => inputListeners.delete(listener);
+}
 
 function terminalInputQueue(
   client: TerminalInputClient,
@@ -244,6 +266,8 @@ export function queueTerminalInput(
   terminalId: string,
 ): void {
   terminalInputQueue(client, terminalId).send(input);
+  for (const listener of inputListeners)
+    listener(client.connectionId, terminalId, input);
 }
 
 /**
@@ -255,5 +279,7 @@ export function queueTerminalCall<T>(
   terminalId: string,
   task: () => Promise<T>,
 ): Promise<T> {
+  for (const listener of inputListeners)
+    listener(client.connectionId, terminalId, null);
   return terminalInputQueue(client, terminalId).run(task);
 }

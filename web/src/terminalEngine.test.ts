@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
+import { createHeadlessTerminal } from "restty/headless";
 import {
   createResttyRuntime,
   createResttyRuntimeSession,
 } from "restty/internal/runtime";
 import { terminalFontOptions } from "./appearance";
-import { TerminalEngine } from "./terminalEngine";
+import { type RenderState, stateLine, TerminalEngine } from "./terminalEngine";
 import { headlessTerminal } from "./terminalEngine.fixture";
 
 test("reverse-video cells report inverse independently of dim", async () => {
@@ -192,4 +193,103 @@ test("repeated fits preserve canvas pixels and links until the physical grid cha
     if (original) Object.defineProperty(globalThis, "window", original);
     else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("modes cut between two writes still switch the screen", () => {
+  const engine = Object.assign(Object.create(TerminalEngine.prototype), {
+    privateModes: new Set<number>(),
+    modeTail: "",
+  }) as TerminalEngine;
+  const modes = (engine as unknown as { privateModes: Set<number> })
+    .privateModes;
+  const write = (text: string) =>
+    (engine as unknown as { trackModes(text: string): void }).trackModes(text);
+  write("out\x1b[?10");
+  write("49h\x1b");
+  expect([...modes]).toEqual([1049]);
+  write("[?1h\x1b[");
+  write("?1049l");
+  expect([...modes]).toEqual([1]);
+  expect(engine.modes.applicationCursorKeysMode).toBe(true);
+  write("\x1b");
+  write("c");
+  expect(modes.size).toBe(0);
+});
+
+test("a read beyond the screen leaves the engine where it was, still following output", async () => {
+  const core = await createHeadlessTerminal({
+    cols: 12,
+    rows: 3,
+    replay: false,
+  });
+  const exports = (
+    core.wasm as unknown as {
+      exports: Record<string, (handle: number) => number>;
+    }
+  ).exports;
+  const scrollbar = () => ({
+    total: exports.restty_scrollbar_total!(core.handle),
+    offset: exports.restty_scrollbar_offset!(core.handle),
+    len: exports.restty_scrollbar_len!(core.handle),
+  });
+  const engine = Object.assign(Object.create(TerminalEngine.prototype), {
+    stateGeneration: 0,
+    links: { refresh() {} },
+    host: {
+      scrollbar,
+      scrollViewport: (lines: number) => core.scrollViewport(lines),
+      renderState: () => core.getRenderState(),
+      selection: () => null,
+    },
+  }) as TerminalEngine;
+  try {
+    core.write(Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\r\n"));
+    const first = (state: RenderState, top: number) =>
+      [top, stateLine(state, 0).translateToString(true)] as const;
+    expect(engine.scrollPosition()).toEqual({ top: 7, total: 10, rows: 3 });
+    expect(engine.readScrolled(-3, first)).toEqual([4, "line 4"]);
+    expect(engine.readScrolled(3, first)).toBeNull();
+    expect(engine.scrollPosition()?.top).toBe(7);
+    core.write("\r\nline 10");
+    expect(engine.scrollPosition()).toEqual({ top: 8, total: 11, rows: 3 });
+    engine.scrollLines(-5);
+    expect(engine.readScrolled(-9, first)).toEqual([0, "line 0"]);
+    expect(engine.readScrolled(9, first)).toEqual([8, "line 8"]);
+    core.write("\r\nline 11");
+    expect(engine.scrollPosition()).toEqual({ top: 3, total: 12, rows: 3 });
+  } finally {
+    core.dispose();
+  }
+});
+
+test("scrolling keeps a selection on its text", () => {
+  let offset = 10;
+  let selection = {
+    anchor: { row: 1, col: 2 },
+    focus: { row: 2, col: 5 },
+    dragging: false,
+  };
+  const engine = Object.assign(Object.create(TerminalEngine.prototype), {
+    stateGeneration: 0,
+    links: { refresh() {} },
+    host: {
+      scrollbar: () => ({ total: 20, offset, len: 5 }),
+      scrollViewport: (lines: number) => {
+        offset = Math.max(0, Math.min(15, offset + lines));
+      },
+      selection: () => selection,
+      select: (
+        anchor: typeof selection.anchor,
+        focus: typeof selection.focus,
+      ) => {
+        selection = { anchor, focus, dragging: false };
+      },
+    },
+  }) as TerminalEngine;
+  engine.scrollLines(-3);
+  expect(selection.anchor).toEqual({ row: 4, col: 2 });
+  expect(selection.focus).toEqual({ row: 5, col: 5 });
+  engine.scrollLines(100);
+  expect(offset).toBe(15);
+  expect(selection.anchor.row).toBe(-4);
 });

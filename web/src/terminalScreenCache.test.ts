@@ -6,7 +6,7 @@ import { TerminalScreenCache } from "./terminalScreenCache";
 import type { WebScrollOverscanLayer } from "./terminalScrollOverscan";
 import type { Pane } from "./types";
 
-function setup() {
+function setup(herdrCore = false) {
   const reads: string[] = [];
   let resolve!: (result: { text: string }) => void;
   const client = {
@@ -14,6 +14,8 @@ function setup() {
     generation: 1,
     serverRuntimeGeneration: 7,
     isCurrent: () => true,
+    supports: (capability: string) =>
+      herdrCore && capability === "terminal_stream_continuous",
     call(method: string) {
       reads.push(method);
       return new Promise((done) => {
@@ -93,6 +95,15 @@ test("a mouse hover warms once and a quick click can use its late preview until 
   next.render();
   expect(next.visible()).toBe(false);
   next.dispose(null);
+  clear();
+});
+
+test("a hover reads no herdr-core history, which would scroll a full-screen program", () => {
+  const { cache, mount, pane, reads, clear } = setup(true);
+  const view = mount();
+  expect(cache.prefetch(pane)).toBeUndefined();
+  expect(reads).toEqual([]);
+  view.dispose(null);
   clear();
 });
 

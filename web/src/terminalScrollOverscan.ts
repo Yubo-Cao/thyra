@@ -433,6 +433,16 @@ export class WebScrollbackCache {
     return this.relativeOverscanRow(relativeRow, viewportRows, cols);
   }
 
+  /** Whether the row at `relativeRow` is cached at its absolute line. */
+  hasLine(relativeRow: number, history: TerminalHistoryViewport): boolean {
+    return (
+      this.hasAbsolute &&
+      this.cols === history.cols &&
+      this.revision === history.revision &&
+      this.absolute.has(history.top + relativeRow)
+    );
+  }
+
   /**
    * Adds prefetched history rows at the absolute lines they align to, found
    * by matching their text against the live viewport `liveRows`. Rows the

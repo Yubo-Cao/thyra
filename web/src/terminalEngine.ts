@@ -20,9 +20,10 @@ import {
 
 /**
  * Thyra's terminal surface: restty (libghostty-vt in WASM, drawn with WebGPU
- * or WebGL2) behind the small xterm-shaped API the views use. Herdr owns the
- * terminal state and streams full-screen repaints, so this surface renders,
- * selects and encodes input; it keeps no history of its own.
+ * or WebGL2) behind the small xterm-shaped API the views use. It renders,
+ * selects and encodes input for the stream it is given; with a herdr-core
+ * stream it also keeps the main screen's scrollback, which every full paint
+ * seeds again.
  *
  * restty loads lazily. Until it renders, the latest screen shows as plain text
  * so live output appears before the engine (about 0.5 MiB) has arrived.
@@ -60,7 +61,7 @@ export type TerminalEngineOptions = {
   fontPreset: string;
   theme: TerminalTheme;
   disableStdin: boolean;
-  /** Lines kept above the screen; Herdr owns live history, so 0 there. */
+  /** Lines kept above the screen; 0 where the bridge owns the history. */
   scrollback: number;
   /** Joins coding ligatures (`->`, `===`, runs of `-`) across cells. */
   ligatures: boolean;
@@ -169,6 +170,8 @@ export type TerminalLinkProvider = {
 
 /** Mode 2027: one cell cluster per grapheme, as Herdr lays frames out. */
 export const GRAPHEME_CLUSTERING = "\x1b[?2027h";
+/** A full reset (screens, scrollback, modes), and the engine's own modes. */
+export const TERMINAL_RESET = `\x1bc${GRAPHEME_CLUSTERING}`;
 
 const STYLE_BOLD = 1;
 const STYLE_ITALIC = 2;
@@ -724,6 +727,9 @@ let lastMeasuredCell:
   | { key: string; width: number; height: number }
   | undefined;
 
+/** restty stores about 9 bytes a cell: a 200-column line, as a budget. */
+const SCROLLBACK_BYTES_PER_LINE = 1800;
+
 export class TerminalEngine {
   readonly element: HTMLDivElement;
   /** The canvas; `screenBounds()` is the part the cell grid covers. */
@@ -751,6 +757,8 @@ export class TerminalEngine {
   private fixedSize: { cols: number; rows: number } | null = null;
   private selectionKey = "";
   private scrollOffset = 0;
+  // The start of a mode sequence the next write completes.
+  private modeTail = "";
   private keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
   // Render state views die with the next write; reread once per change.
   private stateGeneration = 0;
@@ -921,9 +929,9 @@ export class TerminalEngine {
         autoResize: false,
         showResizeOverlay: false,
         forwardTerminalReplies: false,
-        // Herdr owns the scrollback and Thyra the wheel; restty's native
-        // scroller would also keep the canvas on a sticky, will-change layer
-        // that it shifts by fractional pixels, which blurs the text.
+        // Thyra owns the wheel and the scrolling; restty's native scroller
+        // would also keep the canvas on a sticky, will-change layer that it
+        // shifts by fractional pixels, which blurs the text.
         nativeScrollbar: false,
         // Opt-in: glyphs from the browser's own text renderer, as xterm's
         // were (restty still shapes and lays out). Equal on Linux Chrome; left
@@ -932,7 +940,10 @@ export class TerminalEngine {
         // Blend glyph edges in sRGB like browser text on both backends.
         alphaBlending: "native",
         touchSelectionMode: "off",
-        maxScrollbackBytes: Math.max(64_000, this.opts.scrollback * 400),
+        maxScrollbackBytes: Math.max(
+          64_000,
+          this.opts.scrollback * SCROLLBACK_BYTES_PER_LINE,
+        ),
       },
       services: { ptyTransport: transport },
     }) as Runtime;
@@ -1203,7 +1214,10 @@ export class TerminalEngine {
     });
   }
 
-  private trackModes(text: string) {
+  private trackModes(chunk: string) {
+    // Frames end anywhere, inside a mode sequence too.
+    const text = this.modeTail + chunk;
+    this.modeTail = /\x1b(?:\[(?:\?[\d;]*)?)?$/.exec(text)?.[0] ?? "";
     if (!text.includes("\x1b")) return;
     if (text.includes("\x1bc")) this.privateModes.clear();
     for (const [, params = "", set] of text.matchAll(/\x1b\[\?([\d;]+)([hl])/g))
@@ -1271,9 +1285,10 @@ export class TerminalEngine {
   reset() {
     this.startupSnapshot = undefined;
     this.pending = "";
+    this.modeTail = "";
     this.clearSelection();
     this.textScreen = new TerminalTextScreen();
-    this.write(`\x1bc${GRAPHEME_CLUSTERING}`);
+    this.write(TERMINAL_RESET);
   }
 
   setOptions(options: Partial<TerminalEngineOptions>) {
@@ -1562,9 +1577,52 @@ export class TerminalEngine {
   }
 
   scrollLines(lines: number) {
-    this.host?.scrollViewport(lines);
+    const host = this.host;
+    if (!host) return;
+    const before = host.scrollbar()?.offset ?? 0;
+    host.scrollViewport(lines);
+    // A selection stays on its text, as in restty's own scrolling.
+    const moved = before - (host.scrollbar()?.offset ?? 0);
+    const selection = moved ? host.selection() : null;
+    if (selection && !selection.dragging)
+      host.select(
+        { ...selection.anchor, row: selection.anchor.row + moved },
+        { ...selection.focus, row: selection.focus.row + moved },
+      );
     this.stateGeneration++;
     this.links.refresh();
+  }
+
+  /**
+   * Where the screen sits in the scrollback: its first line's index, and how
+   * many lines there are, screen included. Null before the engine runs.
+   */
+  scrollPosition(): { top: number; total: number; rows: number } | null {
+    const bar = this.host?.scrollbar();
+    return bar ? { top: bar.offset, total: bar.total, rows: bar.len } : null;
+  }
+
+  /**
+   * Reads the screen `lines` away (negative: older) without showing it: the
+   * viewport moves there and straight back. `read` gets that screen and its
+   * first line's index; null when the viewport could not move.
+   */
+  readScrolled<T>(
+    lines: number,
+    read: (state: RenderState, top: number) => T,
+  ): T | null {
+    const host = this.host;
+    const before = host?.scrollbar()?.offset;
+    if (!host || before === undefined || !lines) return null;
+    host.scrollViewport(lines);
+    const top = host.scrollbar()?.offset ?? before;
+    try {
+      const state = top === before ? null : host.renderState();
+      return state ? read(state, top) : null;
+    } finally {
+      if (top !== before) host.scrollViewport(before - top);
+      this.stateGeneration++;
+    }
   }
 
   scrollToTop() {

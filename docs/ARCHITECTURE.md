@@ -163,8 +163,9 @@ without clearing the grid for a progressive repaint. It retains up to eight
 recent terminal previews (12 megapixels total) in page memory, scoped to a
 connection generation, pane, and terminal. A screen taken on departure is
 eligible for 60 seconds. After 90 ms of mouse hover, a cold pane can supply
-a five-second preview through a passive `terminal.history` read. These pixels
-are display-only. The first live draw replaces them. A separate bounded
+a five-second preview through a passive `terminal.history` read, except from
+herdr-core, whose history read scrolls a full-screen program for every
+viewer. These pixels are display-only. The first live draw replaces them. A separate bounded
 checkpoint holds the exact ANSI repaint and deltas plus the compression
 dictionary. Only a matching server base allows replay. A full response
 supersedes the checkpoint.
@@ -306,15 +307,30 @@ requests and invalidates clipboard ownership.
   reload/address/tab/window/zoom/find/select-all chords, which the opt-in exclusive keyboard
   (fullscreen plus Keyboard Lock, Chromium only) hands to the pane too. The
   Option-as-Alt setting (left by default) sends Option+f as Alt+f.
+- With `terminal_local_history` (herdr-core), each viewer keeps the main
+  screen's scrollback in its own engine, as any terminal does. `terminal.attach`
+  asks for `history_lines` (2000 lines; 500 on phones and tablets), and every
+  full paint resets the engine and seeds that history again; the engine keeps
+  up to 10,000 lines (2000 on touch devices) as output goes on. On the main
+  screen of a program that does not track the mouse, wheel, touch and page keys
+  move this scrollback locally with the smooth scrolling below, and nothing goes
+  to the bridge. New output keeps a scrolled-back screen where it is; input of
+  any kind or **Back to live** returns to the live screen. The browser never
+  reads herdr-core history from a passive path: `terminal.history` makes `hc`
+  scroll a full-screen program to collect it.
 - Full PageUp/PageDown sends semantic input for Herdr to route by PTY mode;
   explicit half-page history uses `pane.scroll`, even in mouse-aware apps.
+  On herdr-core both page the local scrollback on the main screen and reach a
+  full-screen program as PageUp/PageDown through `terminal.scroll`.
 - Wheel and touch scrolls (`source: "wheel"`) reach a mouse-reporting app as wheel input.
   Over a full-screen app without mouse reporting (the surface's `alternate_screen_active`, e.g. `less`, `man`), Herdr builds advertising the `alternate_scroll` endpoint capability get the wheel too, at most 8 lines per request, and turn it into that many Up/Down cursor keys in the app's cursor key mode, as terminals do in alternate scroll mode.
   Herdr alone decides keys versus scrollback from the app's DECSET 1007 and its `[terminal] alternate_scroll` setting (default on); without the capability, or on the normal screen, the wheel scrolls Herdr's history with `pane.scroll`.
   Only the pane's writer sends wheel input: the bridge turns anyone else's scroll into history.
+  herdr-core has no `pane.scroll`: its bridge routes `terminal.scroll` by the program's modes, sending wheel reports to a program tracking the mouse and up to 8 cursor keys to a full-screen program without it, and nothing on the main screen, whose history is the viewer's.
 - Herdr keeps one history position per pane, shared by every viewer, so a read-only viewer (workspace viewer or share-link guest) never sends `terminal.scroll` (the bridge refuses it).
   Its first scroll up reads the last 1000 lines with `terminal.history` (`pane.read`, `recent`, ANSI: Herdr's passive snapshot, never input) into a second, input-less terminal over the live one, at the live terminal's size, font and colors.
   Scrolling back to the bottom, Escape, End, or **Back to live** closes it; the live stream never stops.
+  On herdr-core a viewer scrolls its own local scrollback instead and never reads history.
 - Mouse cells are zero-based and pane-local. Only an in-pane press owns a drag;
   subsequent positions clamp to edges. Reporting changes/closure cancel ownership.
 - Smooth scrolling tracks pixel offsets from the wheel, touch drags and momentum

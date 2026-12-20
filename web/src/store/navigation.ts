@@ -1,6 +1,6 @@
 // Navigation: which workspace, tab and pane the user is looking at. Each
 // browser keeps its own target instead of moving Herdr's focus.
-import type { ConnectionClient } from "../api";
+import { bridge, type ConnectionClient } from "../api";
 import {
   type BrowserNavigation,
   browserPaneInDirection,
@@ -264,6 +264,10 @@ export const navigationActions = {
 
   terminalScrollReason(terminalId: string, mouseReporting = false) {
     if (mouseReporting) return null; // Wheel input uses the negotiated semantic codec.
+    // herdr-core has no pane.scroll: the bridge's terminal.scroll routes by
+    // the program's modes, and the viewer scrolls the main screen itself.
+    if (bridge.hello?.capabilities?.terminal_stream_continuous === true)
+      return null;
     return endpointMethodReason(
       state.endpointAvailability[terminalId],
       "pane.scroll",

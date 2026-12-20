@@ -1167,10 +1167,21 @@ function smoothPane(
     now?: () => number;
     /** The engine's canvas, in device pixels; else a plain element. */
     canvas?: { width: number; height: number };
+    /** A herdr-core engine's own scrollback, screen included. */
+    local?: string[];
   } = {},
 ) {
   const cols = 8;
   const rows = options.rows ?? 4;
+  const local = options.local;
+  // The screen's first line in `local`, pinned to the live bottom there.
+  let top = local ? Math.max(0, local.length - rows) : 0;
+  const clampTop = (line: number) =>
+    Math.max(0, Math.min((local?.length ?? rows) - rows, line));
+  const localState = () => linesState(local!.slice(top, top + rows), cols);
+  const reads: number[] = [];
+  const calls: string[] = [];
+  const scrolledBack: boolean[] = [];
   const listeners = new Set<(state: RenderState | null) => void>();
   const painted = {
     text: 0,
@@ -1202,6 +1213,7 @@ function smoothPane(
     return made;
   };
   let drawn: RenderState | null = null;
+  let ownState = false;
   const follow = {
     style: {
       getPropertyValue: (name: string) =>
@@ -1230,7 +1242,30 @@ function smoothPane(
     cssFontFamily: "monospace",
     deviceGrid: () => ({ cellW: 8, cellH: CELL, dpr: 1 }),
     cellSize: () => ({ width: 8, height: CELL }),
-    currentRenderState: () => drawn,
+    // A local screen reads as the engine's scrollback unless a draw gave
+    // its own state (a full-screen app's redraw).
+    currentRenderState: () => (local && !ownState ? localState() : drawn),
+    scrollPosition: () =>
+      local ? { top, total: Math.max(rows, local.length), rows } : null,
+    scrollLines(lines: number) {
+      top = clampTop(top + lines);
+    },
+    scrollToBottom() {
+      top = clampTop(Number.MAX_SAFE_INTEGER);
+    },
+    readScrolled<T>(
+      lines: number,
+      read: (state: RenderState, at: number) => T,
+    ) {
+      const before = top;
+      top = clampTop(top + lines);
+      reads.push(top - before);
+      try {
+        return top === before ? null : read(localState(), top);
+      } finally {
+        top = before;
+      }
+    },
     requestRender: () => renders++,
     onSyncRender(listener: (state: RenderState | null) => void) {
       listeners.add(listener);
@@ -1246,12 +1281,17 @@ function smoothPane(
     term: term as unknown as TerminalEngine,
     client: {
       isCurrent: () => true,
-      call: () => new Promise(() => {}),
+      call: (method: string) => {
+        calls.push(method);
+        return new Promise(() => {});
+      },
     } as unknown as ConnectionClient,
     refs,
     graphics: () => null,
     mouseReporting: () => options.mouseReporting ?? false,
     disposed: () => false,
+    localHistory: () => !!local,
+    scrolledBack: (back) => scrolledBack.push(back),
     now: options.now,
   });
   return {
@@ -1272,14 +1312,39 @@ function smoothPane(
     finishPreview() {
       previewDone = true;
     },
-    draw(state: RenderState | null = blankState(cols, rows)) {
+    draw(state?: RenderState | null) {
       if (previewDone) term.drawing = true;
-      drawn = state;
-      for (const listener of listeners) listener(state);
+      ownState = state !== undefined;
+      drawn =
+        state === undefined
+          ? local
+            ? localState()
+            : blankState(cols, rows)
+          : state;
+      for (const listener of listeners) listener(drawn);
     },
     present(history = { revision: 1, top: 0, total: 100, cols, rows }) {
-      smooth.presented({ text: "", history } as TerminalPresentationFrame);
+      smooth.presented({
+        text: "",
+        history: local ? undefined : history,
+      } as TerminalPresentationFrame);
     },
+    /** The local screen's first line. */
+    get top() {
+      return top;
+    },
+    /** New output, as the engine keeps it: a scrolled-back screen stays. */
+    output(lines: string[]) {
+      const live = top === clampTop(Number.MAX_SAFE_INTEGER);
+      local!.push(...lines);
+      if (live) top = clampTop(Number.MAX_SAFE_INTEGER);
+      smooth.presented({ text: "" } as TerminalPresentationFrame);
+    },
+    /** Lines each read beyond the screen moved the viewport. */
+    reads,
+    /** Methods called on the bridge. */
+    calls,
+    scrolledBack,
   };
 }
 
@@ -1391,14 +1456,22 @@ describe("full-screen app region glide", () => {
       8,
     );
 
-  function claudePane(canvas?: { width: number; height: number }) {
+  function claudePane(
+    canvas?: { width: number; height: number },
+    /** On herdr-core: the engine keeps history; the app's screen has none. */
+    local = false,
+  ) {
     let clock = 1000;
     const pane = smoothPane({
       rows: ROWS,
       mouseReporting: true,
       now: () => clock,
       canvas,
+      ...(local
+        ? { local: Array.from({ length: ROWS }, (_, i) => `${i}`) }
+        : {}),
     });
+    if (local) pane.term.buffer.active.type = "alternate";
     pane.finishPreview();
     pane.present({ revision: 1, top: 0, total: ROWS, cols: 8, rows: ROWS });
     pane.draw(screen(10));
@@ -1447,6 +1520,20 @@ describe("full-screen app region glide", () => {
     expect(pane.smooth.tuiActive).toBe(false);
     expect(region.hidden).toBe(true);
     expect(frames.size).toBe(0);
+  });
+
+  test("with local history the full-screen app's wheel and glide are its own", () => {
+    const { pane, advance, settle } = claudePane(undefined, true);
+    expect(pane.smooth.local).toBe(false);
+    expect(pane.smooth.wheel(-120, 0)).toBeNull();
+    pane.smooth.noteTuiWheel(-120);
+    advance(30);
+    pane.draw(screen(7));
+    expect(pane.smooth.tuiActive).toBe(true);
+    expect(pane.smooth.tuiOffsetPx).toBe(-3 * CELL);
+    settle();
+    expect(pane.smooth.tuiActive).toBe(false);
+    expect(pane.calls).toEqual([]);
   });
 
   test("ignores redraws without a wheel, and typing ends a glide at once", () => {
@@ -1689,5 +1776,119 @@ describe("full-screen app region glide", () => {
         next,
       ),
     ).toBe(0);
+  });
+});
+
+describe("local scrollback", () => {
+  const raf = globalThis.requestAnimationFrame;
+  const caf = globalThis.cancelAnimationFrame;
+  beforeEach(() => {
+    globalThis.requestAnimationFrame = () => 0;
+    globalThis.cancelAnimationFrame = () => {};
+  });
+  afterEach(() => {
+    globalThis.requestAnimationFrame = raf;
+    globalThis.cancelAnimationFrame = caf;
+  });
+
+  const history = (count: number) =>
+    Array.from({ length: count }, (_, i) => `line ${i}`);
+  function localPane(options: Parameters<typeof smoothPane>[0] = {}) {
+    const pane = smoothPane({ rows: 6, local: history(40), ...options });
+    pane.finishPreview();
+    pane.present();
+    pane.draw();
+    return pane;
+  }
+
+  test("a wheel notch scrolls the engine's scrollback and asks the bridge nothing", async () => {
+    const pane = localPane();
+    expect(pane.smooth.enabled).toBe(true);
+    expect(pane.smooth.local).toBe(true);
+    expect(pane.top).toBe(34);
+    // One 100px notch: three whole lines now, the rest held as an offset.
+    expect(pane.smooth.wheel(-100, 0)).toBe(0);
+    expect(pane.top).toBe(31);
+    pane.draw();
+    // The draw that shows the moved screen absorbs the three lines.
+    expect(pane.smooth.offsetPx).toBe(-60);
+    await Promise.resolve();
+    expect(pane.scrolledBack).toEqual([true]);
+    expect(pane.calls).toEqual([]);
+  });
+
+  test("a finger drag shows the rows above, read before the draw", () => {
+    const pane = localPane();
+    expect(pane.smooth.wheel(-100, 0, true)).toBe(0);
+    expect(pane.top).toBe(29);
+    expect(pane.reads).toEqual([-6]);
+    // Five rows above the drawn screen are known: no clipped feedback row.
+    expect(pane.term.screen.style).toMatchObject({
+      transform: "translate3d(0px, 100px, 0px)",
+    });
+    pane.draw();
+    expect(pane.smooth.offsetPx).toBe(0);
+  });
+
+  test("output keeps a scrolled-back screen where it is", () => {
+    const pane = localPane();
+    pane.smooth.wheel(-100, 0);
+    pane.draw();
+    const offset = pane.smooth.offsetPx;
+    pane.output(["new 1", "new 2"]);
+    pane.draw();
+    expect(pane.top).toBe(31);
+    expect(pane.smooth.offsetPx).toBe(offset);
+  });
+
+  test("output at the live bottom moves the screen without an offset", () => {
+    const pane = localPane();
+    pane.output(["new 1", "new 2"]);
+    pane.draw();
+    expect(pane.top).toBe(36);
+    expect(pane.smooth.offsetPx).toBe(0);
+    expect(pane.smooth.enabled).toBe(true);
+  });
+
+  test("follow returns to the live screen", async () => {
+    const pane = localPane();
+    pane.smooth.wheel(-100, 0);
+    pane.draw();
+    pane.smooth.follow();
+    expect(pane.top).toBe(34);
+    pane.draw();
+    await Promise.resolve();
+    expect(pane.smooth.offsetPx).toBe(0);
+    expect(pane.scrolledBack).toEqual([true, false]);
+  });
+
+  test("a page key glides a page through the local scrollback", () => {
+    const pane = localPane();
+    expect(pane.smooth.page(6)).toBe(true);
+    expect(pane.top).toBe(28);
+    pane.draw();
+    expect(pane.smooth.offsetPx).toBe(-120);
+    expect(pane.smooth.page(-100)).toBe(true);
+    expect(pane.top).toBe(34);
+  });
+
+  test("a screen with nothing above it still keeps the wheel from the program", () => {
+    const pane = localPane({ local: history(3) });
+    expect(pane.smooth.enabled).toBe(false);
+    expect(pane.smooth.wheel(-100, 0)).toBe(0);
+    expect(pane.smooth.page(6)).toBe(true);
+  });
+
+  test("the alternate screen and mouse reporting leave the wheel to the program", () => {
+    const pane = localPane();
+    pane.term.buffer.active.type = "alternate";
+    pane.present();
+    pane.draw();
+    expect(pane.smooth.local).toBe(false);
+    expect(pane.smooth.wheel(-100, 0)).toBeNull();
+    expect(pane.smooth.page(6)).toBe(false);
+    const tracked = localPane({ mouseReporting: true });
+    expect(tracked.smooth.wheel(-100, 0)).toBeNull();
+    expect(tracked.top).toBe(34);
   });
 });

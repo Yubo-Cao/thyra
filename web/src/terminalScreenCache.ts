@@ -96,7 +96,11 @@ export class TerminalScreenCache {
       this.forget(this.screens.keys().next().value!);
   }
 
-  /** One passive viewport read at a time, with no attach or ownership change. */
+  /**
+   * One passive viewport read at a time, with no attach or ownership change.
+   * Not from herdr-core: its history read scrolls a full-screen program,
+   * which every viewer would watch.
+   */
   prefetch(pane: Pane) {
     const key = this.key(pane.pane_id, pane.terminal_id);
     if (
@@ -104,6 +108,7 @@ export class TerminalScreenCache {
       this.pending.size ||
       this.get(key) ||
       !this.client.isCurrent() ||
+      this.client.supports?.("terminal_stream_continuous") ||
       pane.scroll?.offset_from_bottom
     )
       return;

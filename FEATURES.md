@@ -80,6 +80,7 @@ Cursor always opens in the terminal and defaults to Gemini 4 Neon Extra High wit
   The terminal follows pixel movement between rows when browsing scrollback.
   You can swipe the visible terminal even while the composer is open.
   Full page keys route to terminal apps or Herdr history; unavailable endpoint history controls explain missing support.
+  With herdr-core each browser keeps its own scrollback, seeded with the pane's recent history: new output keeps your place while you read, and typing or **Back to live** returns to the live screen.
   Full-screen apps without mouse support, such as `less` and `man`, scroll too: with a Herdr that supports alternate scroll, each step becomes Up/Down arrow keys, as in a desktop terminal (Herdr's `[terminal] alternate_scroll = false` turns this off).
 - Viewers and share-link guests browse a read-only copy of the last 1000 lines instead, so their scrolling never moves anyone else's view; scrolling back to the bottom, Escape, or **Back to live** returns to live output.
 - Pane apps see the browser's terminal colors: OSC 10/11/4 queries and

@@ -7,7 +7,7 @@ import { t } from "../i18n";
 import { promptDraftImageUrl } from "../workspaceFileUrl";
 import { shortcutMatches } from "../shortcutPreferences";
 import type { TerminalEngine, TerminalTheme } from "../terminalEngine";
-import { Keyboard } from "lucide-react";
+import { ArrowDownToLine, Keyboard } from "lucide-react";
 import { listenForPaneActivity } from "../paneControl";
 import { usePaneControl } from "../usePaneControl";
 import { paneDisplayName } from "../paneIdentity";
@@ -293,6 +293,7 @@ export function TerminalView({
   const [terminalAttachError, setTerminalAttachError] = useState("");
   const [pasteLoading, setPasteLoading] = useState(false);
   const [zoomBadge, setZoomBadge] = useState<number | null>(null);
+  const [scrolledBack, setScrolledBack] = useState(false);
   const terminalLoadingSpinner = useDelayedFlag(
     terminalLoading,
     TERMINAL_LOADING_SPINNER_DELAY_MS,
@@ -313,14 +314,20 @@ export function TerminalView({
   useEffect(() => {
     const localScroll = control.localScroll;
     localScroll.current = (params) => {
-      if (params.direction !== "up") return;
+      // On herdr-core the main screen scrolls locally anyway, and reading
+      // history would scroll a full-screen program for every viewer.
+      if (
+        params.direction !== "up" ||
+        connectionClient.supports?.("terminal_stream_continuous")
+      )
+        return;
       const lines = typeof params.lines === "number" ? params.lines : 3;
       setHistoryLines((open) => open ?? lines);
     };
     return () => {
       localScroll.current = null;
     };
-  }, [control.localScroll]);
+  }, [connectionClient, control.localScroll]);
   // Mirrors refs.term as state so the attach effect re-runs when the terminal
   // is recreated: the session's disposal resets the attach state,
   // and without an instance change in the deps the attach effect would not
@@ -340,6 +347,7 @@ export function TerminalView({
       setPasteLoading,
       setUploadError,
       setZoomBadge,
+      setScrolledBack,
     }),
     [],
   );
@@ -1155,6 +1163,19 @@ export function TerminalView({
               }}
             >
               {zoomBadge}%
+            </Button>
+          ) : null}
+          {scrolledBack ? (
+            <Button
+              variant="secondary"
+              className="terminal-live-button"
+              onClick={() => {
+                refs.smoothScroll.current?.follow();
+                focusTerminalSoon();
+              }}
+            >
+              <ArrowDownToLine size={14} aria-hidden="true" />
+              {t("Back to live")}
             </Button>
           ) : null}
           {historyLines !== null && refs.term.current ? (

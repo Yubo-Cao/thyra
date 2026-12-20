@@ -45,6 +45,18 @@
   font-variant-numeric: tabular-nums;
   touch-action: manipulation;
 }
+/* The local scrollback shows older lines: this returns to the live screen. */
+.terminal-live-button {
+  position: absolute;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  z-index: 6;
+  gap: 6px;
+  transform: translateX(-50%);
+  --button-bg: var(--panel);
+  box-shadow: var(--shadow-lg);
+  touch-action: manipulation;
+}
 /* The preview owns swipes. Keep the engine's textarea focusable for the
    software keyboard even while its canvas is covered and paused. */
 .terminal-view[data-preview="text"] {
