@@ -1,27 +1,24 @@
 // After bun run build:web, run with bun scripts/check-pane-control.ts.
-// Requires Herdr on PATH and Playwright Chromium. Never target a running server.
+// Requires `hc` (herdr-core) and Playwright Chromium. It boots a private core
+// and bridge and never targets a running server.
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
+import { HerdrCoreAdapter } from "../server/src/herdr-core/rpc-adapter";
+import {
+  findHcBinary,
+  startIsolatedHc,
+} from "../server/src/herdr-core/test-hc";
 
-const home = mkdtempSync(join(tmpdir(), "thyra-pane-"));
-const config = join(home, "config/herdr");
+const hcBin = findHcBinary();
+assert(hcBin, "hc (herdr-core) is not installed");
+const hc = startIsolatedHc(hcBin, "thyra-pane-control");
+const home = hc.root;
 const env = {
+  ...hc.env,
   HOME: home,
-  PATH: process.env.PATH,
   SHELL: "/bin/bash",
   LANG: "C.UTF-8",
-  XDG_CONFIG_HOME: join(home, "config"),
-  XDG_RUNTIME_DIR: join(home, "run"),
-  XDG_STATE_HOME: join(home, "state"),
   XDG_CACHE_HOME: join(home, "cache"),
   XDG_DATA_HOME: join(home, "data"),
 };
@@ -99,10 +96,22 @@ async function open(
         );
     });
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string" || !payload.startsWith("{")) return;
-      const frame = JSON.parse(payload).terminal;
-      if (frame?.width) {
-        grid = frame.width + "x" + frame.height;
+      let width = 0;
+      let height = 0;
+      if (typeof payload !== "string") {
+        // Binary terminal frame (0x01): flags, optional ext byte, then the
+        // big-endian grid.
+        if (payload[0] !== 1 || payload.length < 7) return;
+        const offset = payload[1]! & 0x80 ? 3 : 2;
+        width = payload.readUInt16BE(offset);
+        height = payload.readUInt16BE(offset + 2);
+      } else if (payload.startsWith("{")) {
+        const frame = JSON.parse(payload).terminal;
+        width = frame?.width ?? 0;
+        height = frame?.height ?? 0;
+      }
+      if (width) {
+        grid = width + "x" + height;
         first ||= grid;
       }
     });
@@ -118,20 +127,15 @@ async function open(
 }
 
 try {
-  mkdirSync(env.XDG_RUNTIME_DIR, { mode: 0o700 });
-  mkdirSync(config, { recursive: true });
-  writeFileSync(
-    join(config, "config.toml"),
-    'onboarding = false\n[terminal]\ndefault_shell = "/bin/bash"\n',
-  );
-  start(["herdr", "server"]);
-  const endpoint = join(config, "herdr-client.sock");
-  await until("isolated Herdr", () => existsSync(endpoint));
-  const workspace = Bun.spawnSync(
-    ["herdr", "workspace", "create", "--cwd", home, "--focus"],
-    { env, cwd: home },
-  );
-  assert.equal(workspace.exitCode, 0, workspace.stderr.toString());
+  const herdr = new HerdrCoreAdapter({
+    target: { kind: "socket", socketPath: hc.socketPath },
+  });
+  await herdr.call("workspace.create", {
+    cwd: home,
+    focus: true,
+    argv: ["/bin/bash"],
+  });
+  herdr.close();
   const bridge = start(
     [
       process.execPath,
@@ -141,9 +145,7 @@ try {
       "--port",
       "0",
       "--socket-path",
-      join(config, "herdr.sock"),
-      "--client-socket-path",
-      endpoint,
+      hc.socketPath,
     ],
     process.cwd(),
   );
@@ -194,6 +196,23 @@ try {
     () => phone.grid() !== wide && phone.grid() === desktop.grid(),
   );
   const narrow = phone.grid();
+  // A software keyboard shrinks the controlling page: it refits fewer rows
+  // and the follower mirrors them instead of the phone scaling its grid.
+  const rows = (grid: string) => Number(grid.split("x")[1]);
+  await phone.page.setViewportSize({ width: 410, height: 360 });
+  await until(
+    "keyboard refit",
+    () => rows(phone.grid()) < rows(narrow) && desktop.grid() === phone.grid(),
+  );
+  assert.equal(
+    await phone.page.locator(".terminal-view.is-following").count(),
+    0,
+  );
+  await phone.page.setViewportSize({ width: 410, height: 510 });
+  await until(
+    "keyboard closed",
+    () => phone.grid() === narrow && desktop.grid() === narrow,
+  );
   await view(phone.page);
   await controlled(desktop.page);
   await until("desktop handoff", () => desktop.grid() === wide);
@@ -322,5 +341,5 @@ try {
     if (child.exitCode === null) child.kill();
     await child.exited;
   }
-  rmSync(home, { recursive: true, force: true });
+  hc.dispose();
 }
