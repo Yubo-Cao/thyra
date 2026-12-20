@@ -329,6 +329,7 @@ actor WindowSession: TerminalSession {
     nonisolated var descriptor: SessionDescriptor { backend.descriptor }
     nonisolated var events: AsyncStream<SessionEvent> { backend.events }
     nonisolated var prefersSemanticKeys: Bool { backend.prefersSemanticKeys }
+    nonisolated var keepsLocalHistory: Bool { backend.keepsLocalHistory }
     private var size: TerminalSize?
     private var startup: Task<Void, any Error>?
     private var closed = false

@@ -34,6 +34,8 @@ struct PaneScroll {
     private(set) var offset = 0.0
 
     var moving: Bool { momentum.moving }
+    /// Travel past the last whole row, in rows.
+    var fraction: Double { remainder }
     var needsFrame: Bool { moving || pending != 0 || offset != target }
     var active: Bool { dragging || needsFrame || offset != 0 }
 

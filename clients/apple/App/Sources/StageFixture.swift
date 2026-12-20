@@ -26,7 +26,7 @@ extension AppEnvironment {
             ["$ bun run dev", "Listening on localhost", "GET /                  200", "GET /assets/main.js    200"]
         ]
         for (i, pane) in panes.enumerated() {
-            (stage.members[pane.paneID]?.session.backend as? FakeSession)?.history = history[i]
+            (stage.members[pane.paneID]?.session.backend as? FakeSession)?.history = FakeSession.seededHistory + history[i]
         }
         let area = ThyraRPC.Rect(x: 0, y: 0, width: 100, height: 100)
         let right = style == "right"

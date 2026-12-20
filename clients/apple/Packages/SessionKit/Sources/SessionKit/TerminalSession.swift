@@ -87,6 +87,9 @@ public protocol TerminalSession: AnyObject, Sendable {
     var events: AsyncStream<SessionEvent> { get }
     /// Whether the backend wants semantic keys (`send(key:)`) rather than encoded bytes.
     var prefersSemanticKeys: Bool { get }
+    /// Whether the engine keeps this pane's main-screen scrollback and scrolls it itself.
+    /// Thyra panes on herdr-core stream raw output, so their history is local as for SSH.
+    var keepsLocalHistory: Bool { get }
 
     func start(size: TerminalSize) async throws
     /// Text typed or pasted, or bytes from the engine's own key encoder.
@@ -101,6 +104,7 @@ public protocol TerminalSession: AnyObject, Sendable {
 
 public extension TerminalSession {
     var prefersSemanticKeys: Bool { false }
+    var keepsLocalHistory: Bool { false }
     func send(key: TerminalKey) async { await send(Data(KeyEncoder.xterm(key).utf8)) }
     func scroll(lines: Int) async {}
     func scroll(lines: Int, target: TerminalScrollTarget) async { await scroll(lines: lines) }

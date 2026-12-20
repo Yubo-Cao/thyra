@@ -7,6 +7,7 @@ public actor ThyraSession: TerminalSession {
     public nonisolated let descriptor: SessionDescriptor
     public nonisolated let events: AsyncStream<SessionEvent>
     public nonisolated let prefersSemanticKeys = true
+    public nonisolated let keepsLocalHistory = true
 
     /// Only a confirmed removal permits navigation. A stream ending leaves
     /// the pane's fate unknown. The associated reason is a diagnostic code.

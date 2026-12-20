@@ -19,6 +19,10 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private let clock = FrameClock()
     private var motion = PaneScroll()
     private var target = TerminalScrollTarget.history
+    /// The engine's own scrollback moves: no round trip, no position events.
+    private var local = false
+    /// Sub-row travel shown by translating the canvas, zero at either end.
+    private var localOffset = 0.0
     private var directTouch = false
     private var lastTick = 0.0
     private var tracking = false
@@ -321,6 +325,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
 
     func cancelScroll() {
         tracking = false
+        local = false
+        localOffset = 0
         motion.cancel()
         grid.host?.viewport?.scrolling = false
         grid.host?.viewport?.presentScroll(0)
@@ -342,6 +348,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             let cell = cell(at: CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY))
             target = gesture.numberOfTouches >= 2 ? .history :
                 .wheel(column: cell.col, row: min(max(0, grid.terminalDimensions.rows - 1), cell.row))
+            local = grid.host?.scrollsLocally(target) == true
+            localOffset = 0
             motion.begin()
             viewport.scrolling = true
             fallthrough
@@ -368,12 +376,27 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private func move(_ points: CGFloat, in viewport: PaneViewport, now: Double) {
         let excess = target == .history ? points : viewport.panVertically(points)
         guard excess != 0 else { return }
+        if local {
+            let lines = motion.travel(excess / viewport.rowHeight, history: false, now: now)
+            guard let ends = grid.host?.scrollLocally(lines) else { return }
+            // Never translate past the oldest row or below the live screen.
+            let fraction = motion.fraction
+            localOffset = (fraction > 0 && ends.top) || (fraction < 0 && ends.bottom) ? 0 : fraction
+            return
+        }
         let history = target == .history || grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
         let lines = motion.travel(excess / viewport.rowHeight, history: history, now: now)
         if lines != 0 { grid.host?.scrollHistory(lines, target: target) }
     }
 
     private func present(in viewport: PaneViewport) {
+        if local {
+            let settling = !tracking && !motion.moving && localOffset != 0
+            viewport.scrolling = tracking || motion.moving || settling
+            viewport.presentScroll(localOffset)
+            if motion.moving || settling { clock.schedule() }
+            return
+        }
         viewport.scrolling = motion.active
         viewport.presentScroll(motion.offset)
         if motion.needsFrame { clock.schedule() }
@@ -388,6 +411,15 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         if motion.moving {
             let lines = motion.coast(seconds: seconds)
             move(lines * viewport.rowHeight, in: viewport, now: now)
+        } else if local && !tracking && localOffset != 0 {
+            // Ease the last partial row to the nearest whole one, then let
+            // a whole row of translation become a row of scrollback.
+            let destination = localOffset.rounded()
+            localOffset = destination + (localOffset - destination) * exp(-seconds / 0.036)
+            if abs(destination - localOffset) < 0.003 {
+                if destination != 0 { grid.host?.scrollLocally(Int(destination)) }
+                localOffset = 0
+            }
         }
         motion.settle(seconds: seconds, now: now)
         present(in: viewport)

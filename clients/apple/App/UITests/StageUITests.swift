@@ -136,6 +136,25 @@ final class StageUITests: XCTestCase {
         XCTAssertEqual(app.keyboards.count, 0)
     }
 
+    /// A one-finger drag moves SwiftTerm's own scrollback, as herdr-core
+    /// panes keep their history locally. No navigation adapter: a real drag.
+    func testLocalHistoryDrag() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let settings = #"{"appearance":{"fontSize":13,"cursorBlinks":false},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
+        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history",
+                               "--software-keyboard", "--test-window-style", "--settings-json", settings]
+        app.launch()
+        XCTAssertTrue(active.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(delivered("$ "), app.debugDescription)
+        let start = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.25))
+        let end = start.withOffset(.init(dx: 0, dy: surface.frame.height * 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        shot("local-history")
+        // The cursor row now shows a seeded line, read from local history.
+        XCTAssertTrue(delivered("history "), String(describing: element("pane.grid").value))
+    }
+
     func testThreePaneReflow() {
         XCUIDevice.shared.orientation = .portrait
         launch("three")

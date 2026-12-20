@@ -351,10 +351,11 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         NSLayoutConstraint.activate(anchors)
     }
 
-    // Herdr owns history and search for pane sessions. SwiftTerm only
-    // displays their current grid, including when the user scrolls remotely.
+    // Old Herdr owned history for its panes and SwiftTerm only showed the
+    // current grid. herdr-core streams raw output, so the engine keeps it.
     private var boundedHistory: Int {
-        session.descriptor.kind == .thyra ? 0 : min(100_000, max(0, appearance.scrollbackLines))
+        session.descriptor.kind == .thyra && !session.keepsLocalHistory
+            ? 0 : min(100_000, max(0, appearance.scrollbackLines))
     }
 
     public func appearanceChanged() {
@@ -365,7 +366,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             if grid.font != fonts.normal { fonts.apply(to: grid) }
         }
         grid.optionAsMetaKey = appearance.optionIsMeta
-        grid.changeScrollback(viewport == nil ? boundedHistory : nil)
+        grid.changeScrollback(boundedHistory)
         applyCursor()
         applyTheme()
         view.setNeedsLayout()
@@ -686,6 +687,28 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     func scrollHistory(_ lines: Int, target: TerminalScrollTarget = .history) {
         grid?.cancelPredictions()
         if !exited { connection?.scroll(lines, target: target) }
+    }
+
+    /// Whether a gesture moves the engine's own scrollback: the main screen,
+    /// unless a one-finger wheel goes to an application tracking the mouse.
+    /// Full-screen applications get the wheel or cursor keys remotely.
+    func scrollsLocally(_ target: TerminalScrollTarget) -> Bool {
+        guard session.keepsLocalHistory, let state = grid?.terminalInputStateSnapshot(),
+              !state.isAlternateBuffer else { return false }
+        return target == .history || state.mouseMode == Terminal.MouseMode.off
+    }
+
+    /// Positive lines reveal older history. Returns which ends the view rests at.
+    @discardableResult
+    func scrollLocally(_ lines: Int) -> (top: Bool, bottom: Bool) {
+        guard let grid else { return (true, true) }
+        if lines != 0 {
+            grid.cancelPredictions()
+            if lines > 0 { grid.scrollUp(lines: lines) } else { grid.scrollDown(lines: -lines) }
+        }
+        guard grid.canScroll else { return (true, true) }
+        let position = grid.scrollPosition
+        return (position <= 0, position >= 1)
     }
 
     public func cancelScroll() {

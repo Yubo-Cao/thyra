@@ -64,7 +64,9 @@ extension ThyraConnection {
             delta_v2: caps?.terminal_stream_delta_v2 == true ? true : nil,
             chunk_bytes: caps?.terminal_stream_chunked == true ? (lowBandwidth ? 1536 : 2048) : nil,
             binary: caps?.terminal_binary_frames == true ? true : nil,
-            adaptive: caps?.terminal_stream_adaptive == true ? true : nil)
+            adaptive: caps?.terminal_stream_adaptive == true ? true : nil,
+            // Seeds SwiftTerm's own scrollback in every full paint.
+            history_lines: caps?.terminal_local_history == true ? (lowBandwidth ? 300 : 1000) : nil)
         if let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
         if let existing = attachments[terminal] {
             existing.viewers.insert(viewer)

@@ -16,7 +16,13 @@
         nonisolated let descriptor: SessionDescriptor
         nonisolated let events: AsyncStream<SessionEvent>
         private let output: AsyncStream<SessionEvent>.Continuation
-        var history = ["$ pwd", "~/Documents", "$ ls", "settings.json"]
+        /// Like a herdr-core pane: SwiftTerm keeps and scrolls a seeded history.
+        nonisolated static let localHistory = ProcessInfo.processInfo.arguments.contains("--local-history")
+        nonisolated var keepsLocalHistory: Bool { Self.localHistory }
+        nonisolated var prefersSemanticKeys: Bool { Self.localHistory }
+        /// Older output for the engine to keep, ahead of each fixture's own lines.
+        nonisolated static let seededHistory = localHistory ? (1...200).map { "history \($0)" } : []
+        var history = seededHistory + ["$ pwd", "~/Documents", "$ ls", "settings.json"]
         var input = ""
         var onExit: (() -> Void)?
         init(_ descriptor: SessionDescriptor) {
