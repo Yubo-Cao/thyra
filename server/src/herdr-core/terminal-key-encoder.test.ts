@@ -7,6 +7,8 @@ import {
   type TerminalKey,
 } from "../../../shared/terminalKey";
 import {
+  encodeMouseWheel,
+  encodePaste,
   encodeTerminalKey,
   encodeTerminalKeys,
   KeyboardModeTracker,
@@ -222,6 +224,50 @@ describe("encodeTerminalKey", () => {
     const legacyCtrlC = legacySingleKeyToTerminalKey({ key: "c", ctrl: true });
     expect(legacyCtrlC).not.toBeNull();
     expect(encodeTerminalKey(legacyCtrlC!, LEGACY)).toBe("\x03");
+  });
+
+  test("tracks mouse modes across chunks and encodes wheels for each", () => {
+    const tracker = new KeyboardModeTracker();
+    expect(tracker.modes().mouseTracking).toBe(false);
+    tracker.feed(Buffer.from("\x1b[?1049h\x1b[?10"));
+    tracker.feed(Buffer.from("02h"));
+    let modes = tracker.modes();
+    expect(modes).toMatchObject({
+      mouseTracking: true,
+      mouseEncoding: "x10",
+      alternateScreen: true,
+    });
+    expect(encodeMouseWheel(true, 0, 0, modes)).toEqual(
+      Buffer.from([0x1b, 0x5b, 0x4d, 96, 33, 33]),
+    );
+    // One raw byte per coordinate, up to 223.
+    expect(encodeMouseWheel(false, 150, 2, modes)![4]).toBe(151 + 32);
+    expect(encodeMouseWheel(false, 300, 2, modes)).toBeNull();
+    tracker.feed(Buffer.from("\x1b[?1006h"));
+    modes = tracker.modes();
+    expect(encodeMouseWheel(false, 4, 5, modes)!.toString()).toBe(
+      "\x1b[<65;5;6M",
+    );
+    // Turning off another tracking mode keeps 1002 on.
+    tracker.feed(Buffer.from("\x1b[?1000l"));
+    expect(tracker.modes().mouseTracking).toBe(true);
+    tracker.feed(Buffer.from("\x1b[?1002l\x1b[?1007h"));
+    expect(tracker.modes()).toMatchObject({
+      mouseTracking: false,
+      alternateScroll: true,
+    });
+    tracker.feed(Buffer.from("\x1bc"));
+    expect(tracker.modes()).toMatchObject({
+      mouseTracking: false,
+      mouseEncoding: "x10",
+      alternateScreen: false,
+      alternateScroll: false,
+    });
+  });
+
+  test("pastes as a terminal does", () => {
+    expect(encodePaste("a\r\nb\nc", false)).toBe("a\rb\rc");
+    expect(encodePaste("x\x1b[201~y", true)).toBe("\x1b[200~xy\x1b[201~");
   });
 
   test("parses named keys as pane.send_input callers write them", () => {

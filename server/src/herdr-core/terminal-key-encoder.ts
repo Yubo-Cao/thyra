@@ -15,6 +15,16 @@ export interface KeyboardModeSnapshot {
   bracketedPaste: boolean;
 }
 
+/** Modes that decide where a wheel goes: the program, its keys, or history. */
+export interface TerminalModes {
+  /** Any of DECSET 1000/1002/1003: the program receives wheel reports. */
+  mouseTracking: boolean;
+  mouseEncoding: "x10" | "utf8" | "sgr" | "urxvt" | "sgr-pixels";
+  alternateScreen: boolean;
+  /** DECSET 1007: wheels on the alternate screen become cursor keys. */
+  alternateScroll: boolean;
+}
+
 const KITTY_DISAMBIGUATE = 1;
 const KITTY_REPORT_EVENTS = 2;
 const KITTY_REPORT_ALTERNATES = 4;
@@ -22,6 +32,15 @@ const KITTY_REPORT_ALL_KEYS = 8;
 const KITTY_REPORT_TEXT = 16;
 
 const MAX_KITTY_STACK = 32;
+const MOUSE_MODES = new Set([
+  "1000",
+  "1002",
+  "1003",
+  "1005",
+  "1006",
+  "1015",
+  "1016",
+]);
 const MAX_PENDING_ESCAPE_BYTES = 64;
 
 /**
@@ -35,6 +54,9 @@ export class KeyboardModeTracker {
   private bracketedPaste = false;
   private modifyOtherKeys: 0 | 1 | 2 = 0;
   private alternateScreen = false;
+  private alternateScroll = false;
+  /** Enabled mouse tracking (1000/1002/1003) and encoding (1005/1006/1015/1016) modes. */
+  private readonly mouse = new Set<number>();
   private normalKittyStack: number[] = [];
   private altKittyStack: number[] = [];
   private pending = "";
@@ -44,9 +66,29 @@ export class KeyboardModeTracker {
     this.bracketedPaste = false;
     this.modifyOtherKeys = 0;
     this.alternateScreen = false;
+    this.alternateScroll = false;
+    this.mouse.clear();
     this.normalKittyStack.length = 0;
     this.altKittyStack.length = 0;
     this.pending = "";
+  }
+
+  modes(): TerminalModes {
+    const has = (mode: number) => this.mouse.has(mode);
+    return {
+      mouseTracking: has(1000) || has(1002) || has(1003),
+      mouseEncoding: has(1016)
+        ? "sgr-pixels"
+        : has(1006)
+          ? "sgr"
+          : has(1015)
+            ? "urxvt"
+            : has(1005)
+              ? "utf8"
+              : "x10",
+      alternateScreen: this.alternateScreen,
+      alternateScroll: this.alternateScroll,
+    };
   }
 
   snapshot(): KeyboardModeSnapshot {
@@ -147,6 +189,11 @@ export class KeyboardModeTracker {
           this.bracketedPaste = enable;
         } else if (part === "1049" || part === "1047" || part === "47") {
           this.alternateScreen = enable;
+        } else if (part === "1007") {
+          this.alternateScroll = enable;
+        } else if (MOUSE_MODES.has(part)) {
+          if (enable) this.mouse.add(Number(part));
+          else this.mouse.delete(Number(part));
         }
       }
       return;
@@ -637,6 +684,36 @@ const LEGACY_KEY_MAP: Record<string, TerminalKeyName> = {
  * into a semantic `TerminalKey` so it goes through the same immediate stream
  * encoder instead of waiting for `herdr-core`'s 3 s quiet-delay `terminal.keys`.
  */
+/**
+ * One wheel notch at a zero-based cell, encoded as the program's mouse mode
+ * asks, or null when the legacy encoding cannot express the cell.
+ */
+export function encodeMouseWheel(
+  up: boolean,
+  column: number,
+  row: number,
+  modes: TerminalModes,
+): Buffer | null {
+  const button = up ? 64 : 65;
+  const x = column + 1;
+  const y = row + 1;
+  const legacy = (x: number, y: number) =>
+    `\x1b[M${String.fromCharCode(button + 32, x + 32, y + 32)}`;
+  switch (modes.mouseEncoding) {
+    case "sgr":
+    case "sgr-pixels":
+      return Buffer.from(`\x1b[<${button};${x};${y}M`);
+    case "urxvt":
+      return Buffer.from(`\x1b[${button + 32};${x};${y}M`);
+    case "utf8":
+      // Coordinates past 95 are UTF-8 encoded code points.
+      return x > 2015 || y > 2015 ? null : Buffer.from(legacy(x, y), "utf8");
+    default:
+      // One raw byte per coordinate.
+      return x > 223 || y > 223 ? null : Buffer.from(legacy(x, y), "latin1");
+  }
+}
+
 /**
  * Text as a terminal pastes it: line breaks become CR, and a program in
  * bracketed paste mode (DECSET 2004) gets one paste it will not submit.

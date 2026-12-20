@@ -25,6 +25,7 @@ import {
 } from "./display-ownership";
 import { normalizeHcKey } from "./rpc-adapter";
 import {
+  encodeMouseWheel,
   encodePaste,
   encodeTerminalKeys,
   KeyboardModeTracker,
@@ -40,6 +41,8 @@ const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
 const MAX_HISTORY_LINES = 1000;
 const MAX_PREVIEW_LINES = 200;
+/** Wheel notches or cursor keys one scroll request may send, as before herdr-core. */
+const ALTERNATE_SCROLL_MAX_LINES = 8;
 
 export type HostRgb = { r: number; g: number; b: number };
 export interface ParsedHostTheme {
@@ -99,6 +102,13 @@ function toHcDisplayFacts(theme: ParsedHostTheme): HcDisplayFacts {
   };
 }
 
+/** Up to `count` lines from the end, ignoring trailing blank lines. */
+function lastLines(text: string, count: number): string {
+  const rows = text.split("\n");
+  while (rows.length > 0 && rows[rows.length - 1]!.trim() === "") rows.pop();
+  return rows.slice(-count).join("\n");
+}
+
 function clampDim(
   value: number | undefined,
   fallback: number,
@@ -127,50 +137,6 @@ function extractOsc52ClipboardPayloads(bytes: Uint8Array): string[] {
     }
   }
   return results;
-}
-
-/** Detect mouse-tracking DECSET/DECRST toggles in the raw VT stream. */
-function updateMouseReportingState(
-  current: boolean,
-  bytes: Uint8Array,
-): boolean {
-  const text = Buffer.from(
-    bytes.buffer,
-    bytes.byteOffset,
-    bytes.byteLength,
-  ).toString("latin1");
-  if (!text.includes("\x1b[?")) return current;
-  let state = current;
-  const regex = /\x1b\[\?([0-9;]+)([hl])/g;
-  for (const match of text.matchAll(regex)) {
-    const codes = match[1]!.split(";");
-    if (codes.some((c) => c === "1000" || c === "1002" || c === "1003")) {
-      state = match[2] === "h";
-    }
-  }
-  return state;
-}
-
-/** Detect alternate-screen buffer enter/leave (`?1049h/l`, `?1047h/l`, `?47h/l`). */
-function updateAlternateScreenState(
-  current: boolean,
-  bytes: Uint8Array,
-): boolean {
-  const text = Buffer.from(
-    bytes.buffer,
-    bytes.byteOffset,
-    bytes.byteLength,
-  ).toString("latin1");
-  if (!text.includes("\x1b[?")) return current;
-  let state = current;
-  const regex = /\x1b\[\?([0-9;]+)([hl])/g;
-  for (const match of text.matchAll(regex)) {
-    const codes = match[1]!.split(";");
-    if (codes.some((c) => c === "1049" || c === "1047" || c === "47")) {
-      state = match[2] === "h";
-    }
-  }
-  return state;
 }
 
 export type PaneTerminal = {
@@ -553,15 +519,11 @@ export function createHerdrCoreTerminalBridge(args: {
       return undefined;
     }
 
+    // The tracker has read through this batch, split sequences included.
     const prevAlt = entry.alternateScreen;
-    entry.mouseReporting = updateMouseReportingState(
-      entry.mouseReporting,
-      bytes,
-    );
-    entry.alternateScreen = updateAlternateScreenState(
-      entry.alternateScreen,
-      bytes,
-    );
+    const modes = entry.keyboardMode.modes();
+    entry.mouseReporting = modes.mouseTracking;
+    entry.alternateScreen = modes.alternateScreen;
     if (entry.paneId && entry.alternateScreen !== prevAlt) {
       args.onPaneAlternateScreen?.(entry.paneId, entry.alternateScreen);
     }
@@ -713,7 +675,6 @@ export function createHerdrCoreTerminalBridge(args: {
         },
         onData: (bytes) => {
           if (bytes.byteLength === 0 || !current()) return;
-          entry.keyboardMode.feed(bytes);
           // `herdr-core` begins every initial paint and 4 MiB stall repaint
           // with CAN (`0x18`) + reset (`\x1bc` / `\x1b[!p`).
           const isRepaint =
@@ -724,6 +685,8 @@ export function createHerdrCoreTerminalBridge(args: {
           // Early bytes can arrive before the attach reply resolves; their
           // credit waits in the lane until the stream is bound below.
           queueOutput(entry, lane, bytes, isRepaint);
+          // After a flush of the earlier batch, so its frame keeps its modes.
+          entry.keyboardMode.feed(bytes);
         },
         onClose: (reason) => {
           if (!current() || !allAttachments.has(entry)) return;
@@ -1229,22 +1192,7 @@ export function createHerdrCoreTerminalBridge(args: {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
           if (!entry) throw new Error("terminal is not attached");
-          const delta = optionalNumber(params, "delta") ?? 0;
-          if (delta !== 0) {
-            const encoded = encodeTerminalKeys(
-              [
-                {
-                  key: delta < 0 ? "PageUp" : "PageDown",
-                  mods: 0,
-                  kind: "press",
-                },
-              ],
-              entry.keyboardMode.snapshot(),
-            );
-            if (encoded.byteLength > 0) {
-              entry.stream.sendData(encoded);
-            }
-          }
+          scrollTerminal(entry, params);
           reply(ws, id, { ok: true }, "terminal-scroll");
           return;
         }
@@ -1252,7 +1200,7 @@ export function createHerdrCoreTerminalBridge(args: {
         case "terminal.frame_ack": {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
-          entry?.credit.ack(optionalNumber(params, "seq"));
+          if (entry) ackFrame(entry, params);
           if (id) reply(ws, id, { ok: true }, "terminal-frame-ack");
           return;
         }
@@ -1287,12 +1235,14 @@ export function createHerdrCoreTerminalBridge(args: {
             MAX_PREVIEW_LINES,
           );
           const terminalId = await args.resolveTerminalId(paneId);
+          // Screen only: reading history makes hc scroll a full-screen
+          // program to collect it, which every other viewer would watch.
           const read = (await args.client.call("terminal.read", {
             terminal: terminalId,
-            lines,
+            lines: 0,
           })) as HcReadResult;
           const result: TerminalHistoryData = {
-            text: Bun.stripANSI(read?.text ?? ""),
+            text: lastLines(Bun.stripANSI(read?.text ?? ""), lines),
             truncated: read?.complete === false,
           };
           reply(ws, id, result, "terminal-preview-text");
@@ -1321,7 +1271,7 @@ export function createHerdrCoreTerminalBridge(args: {
       terminalId ??
       (params ? optionalString(params, "terminal_id") : undefined);
     const entry = getAttachment(ws, target);
-    entry?.credit.ack(params ? optionalNumber(params, "seq") : undefined);
+    if (entry) ackFrame(entry, params ?? {});
   }
 
   function handleBinaryAck(
@@ -1329,10 +1279,94 @@ export function createHerdrCoreTerminalBridge(args: {
     ack: { terminal_id: string; seq?: number; resync?: boolean },
   ) {
     const entry = getAttachment(ws, ack.terminal_id);
-    if (!entry) return;
-    // A resync request acknowledges nothing new; its stream is replaced.
-    if (!ack.resync || ack.seq !== undefined) entry.credit.ack(ack.seq);
-    if (ack.resync) void restream(entry);
+    if (entry) ackFrame(entry, ack);
+  }
+
+  /**
+   * Credit what the page applied. A resync request acknowledges nothing new
+   * (unless it names a sequence) and replaces the stream with a fresh paint.
+   */
+  function ackFrame(
+    entry: ViewerAttachment,
+    ack: { seq?: unknown; resync?: unknown },
+  ) {
+    const seq =
+      typeof ack.seq === "number" && Number.isFinite(ack.seq)
+        ? ack.seq
+        : undefined;
+    const resync = ack.resync === true;
+    if (!resync || seq !== undefined) entry.credit.ack(seq);
+    if (resync) void restream(entry);
+  }
+
+  /**
+   * Deliver a wheel or page gesture as a terminal would: wheel reports to a
+   * program tracking the mouse, cursor or page keys to a full-screen program
+   * without it (alternate scroll). The main screen's scrollback belongs to
+   * the viewer, which moves it locally; nothing reaches the program then.
+   */
+  function scrollTerminal(
+    entry: ViewerAttachment,
+    params: Record<string, unknown>,
+  ): boolean {
+    if (entry.observe || !entry.stream || entry.stream.closed) return false;
+    // Before `direction`, a signed `delta` asked for a page (negative: up).
+    const delta = optionalNumber(params, "delta");
+    const direction =
+      optionalString(params, "direction") ??
+      (delta ? (delta < 0 ? "up" : "down") : undefined);
+    if (direction !== "up" && direction !== "down") return false;
+    const up = direction === "up";
+    const source =
+      optionalString(params, "source") ??
+      (delta !== undefined ? "page-key" : "wheel");
+    const requested = optionalNumber(params, "lines") ?? 1;
+    const lines = Math.max(
+      1,
+      Math.min(ALTERNATE_SCROLL_MAX_LINES, Math.floor(requested) || 1),
+    );
+    const modes = entry.keyboardMode.modes();
+    const out: Uint8Array[] = [];
+    if (modes.mouseTracking && source !== "page-key") {
+      // A history gesture has no pointer; aim at the middle of the grid.
+      const column = optionalNumber(params, "column");
+      const row = optionalNumber(params, "row");
+      const inside =
+        source === "wheel" &&
+        Number.isInteger(column) &&
+        Number.isInteger(row) &&
+        column! >= 0 &&
+        row! >= 0 &&
+        column! < entry.cols &&
+        row! < entry.rows;
+      if (source === "wheel" && !inside) return false;
+      const report = encodeMouseWheel(
+        up,
+        inside ? column! : Math.floor(entry.cols / 2),
+        inside ? row! : Math.floor(entry.rows / 2),
+        modes,
+      );
+      if (!report) return false;
+      for (let i = 0; i < lines; i++) out.push(report);
+    } else if (modes.alternateScreen) {
+      const page = source === "page-key";
+      const key: TerminalKey = {
+        key: page ? (up ? "PageUp" : "PageDown") : up ? "Up" : "Down",
+        mods: 0,
+        kind: "press",
+      };
+      out.push(
+        encodeTerminalKeys(
+          Array.from({ length: page ? 1 : lines }, () => key),
+          entry.keyboardMode.snapshot(),
+        ),
+      );
+    } else {
+      return false;
+    }
+    for (const bytes of out) entry.stream.sendData(bytes);
+    if (entry.paneId) args.onPaneInput?.(entry.paneId);
+    return true;
   }
 
   function cleanupWs(ws: ServerWebSocket<unknown>) {

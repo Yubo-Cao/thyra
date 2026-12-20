@@ -51,6 +51,7 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       lastSeq: 0,
       modes: new Set<string>(),
       history: undefined as Uint8Array | undefined,
+      fullFrames: 0,
     };
     const safeSend = Object.assign(() => true, {
       binary: (_ws: unknown, bytes: Uint8Array) => {
@@ -73,6 +74,7 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
         page.wire += bytes.length;
         page.lastSeq = frame.frame_seq ?? page.lastSeq;
         page.modes.add(`${frame.compression}/${frame.outer_codec ?? "-"}`);
+        if (frame.full) page.fullFrames++;
         return true;
       },
     }) as SafeSend;
@@ -121,7 +123,15 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       bridge.dispose();
       adapter.close();
     };
-    return { page, type, ack, close };
+    const resync = () =>
+      bridge.handleTerminalRpc(
+        ws,
+        "resync",
+        "terminal.frame_ack",
+        { terminal_id: terminalId, resync: true },
+        () => true,
+      );
+    return { page, type, ack, resync, close };
   }
 
   test("compresses frames with the rolling dictionary", async () => {
@@ -140,6 +150,18 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       expect(raw).toBeGreaterThan(10_000);
       expect(wire).toBeLessThan(raw / 3);
       expect([...page.modes].some((m) => m.startsWith("2/"))).toBe(true);
+    } finally {
+      close();
+    }
+  }, 20_000);
+
+  test("a JSON resync request repaints like a binary one", async () => {
+    const { page, resync, close } = await open();
+    try {
+      const before = page.fullFrames;
+      expect(before).toBeGreaterThan(0);
+      await resync();
+      await until("repaint", () => page.fullFrames > before);
     } finally {
       close();
     }

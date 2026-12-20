@@ -12,8 +12,10 @@ import type { HcReadResult } from "./types";
 
 const hcBin = findHcBinary();
 
-// Shows every byte it reads: ESC as ^[ and CR as ^M.
-const ECHO_INPUT = (bracketed: boolean) =>
+// Shows every byte it reads: ESC as ^[ and CR as ^M. Lines written to the
+// control FIFO are printed as printf formats, to switch the program's modes.
+const ECHO_INPUT = (bracketed: boolean, control: string) =>
+  `mkfifo '${control}'; (while :; do IFS= read -r line < '${control}' && printf "$line"; done) & ` +
   `printf '${bracketed ? "\\033[?2004h" : ""}READY\\n'; stty raw -echo; exec cat -v`;
 
 describe.skipIf(!hcBin)("herdr-core pane input", () => {
@@ -27,10 +29,11 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
     const adapter = new HerdrCoreAdapter({
       target: { kind: "socket", socketPath: hc.socketPath },
     });
+    const control = `${hc.root}/control-${crypto.randomUUID()}`;
     const created = await adapter.call("workspace.create", {
       cwd: hc.root,
       label: "Input",
-      argv: ["/bin/sh", "-c", ECHO_INPUT(bracketed)],
+      argv: ["/bin/sh", "-c", ECHO_INPUT(bracketed, control)],
     });
     const paneId: string = created.root_pane.pane_id;
     const terminalId: string = created.root_pane.terminal_id;
@@ -62,8 +65,8 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
       throw new Error(`timed out waiting for ${what}: ${JSON.stringify(text)}`);
     };
     await until("program", (text) => text.includes("READY"));
+    const ws = { data: {} } as unknown as ServerWebSocket<unknown>;
     if (viewer) {
-      const ws = { data: {} } as unknown as ServerWebSocket<unknown>;
       await bridge.handleTerminalRpc(
         ws,
         "attach",
@@ -76,7 +79,20 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
       bridge.dispose();
       adapter.close();
     };
-    return { adapter, paneId, screen, until, close };
+    /** Have the program print `format`, then let the viewer read it. */
+    const run = async (format: string) => {
+      await Bun.write(control, `${format}\n`);
+      await Bun.sleep(300);
+    };
+    const scroll = (params: Record<string, unknown>) =>
+      bridge.handleTerminalRpc(
+        ws,
+        `scroll-${crypto.randomUUID()}`,
+        "terminal.scroll",
+        { terminal_id: terminalId, source: "wheel", ...params },
+        () => true,
+      );
+    return { adapter, paneId, screen, until, close, run, scroll };
   }
 
   for (const viewer of [true, false]) {
@@ -132,6 +148,31 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
       }
     }, 20_000);
   }
+
+  test("routes wheels by the program's modes", async () => {
+    const { adapter, paneId, until, close, scroll, run } = await open(
+      true,
+      true,
+    );
+    try {
+      // Alternate screen without mouse tracking: cursor keys, capped at 8.
+      await run("\\033[?1049h");
+      await scroll({ direction: "up", lines: 20, column: 2, row: 2 });
+      await until("cursor keys", (t) => t.includes("^[[A".repeat(8)));
+      // SGR mouse tracking: one wheel report per line, at the cell.
+      await run("\\033[?1000h\\033[?1006h");
+      await scroll({ direction: "down", lines: 2, column: 4, row: 5 });
+      await until("wheel reports", (t) => t.includes("^[[<65;5;6M^[[<65;5;6M"));
+      // Main screen, no tracking: the viewer's own scrollback, nothing sent.
+      await run("\\033[?1000l\\033[?1049l");
+      await adapter.call("pane.paste", { pane_id: paneId, text: "MARK" });
+      await scroll({ direction: "up", lines: 3, column: 1, row: 1 });
+      const text = await until("marker", (t) => t.includes("MARK"));
+      expect(text.slice(text.indexOf("MARK"))).not.toContain("^[[A");
+    } finally {
+      close();
+    }
+  }, 20_000);
 
   test("types plain text when the program never asked for bracketed paste", async () => {
     const { adapter, paneId, until, close } = await open(false, true);

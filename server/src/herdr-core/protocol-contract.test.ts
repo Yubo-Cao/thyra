@@ -219,7 +219,14 @@ describe.skipIf(!hcBin)("herdr-core results match the shared protocol", () => {
       terminal_id: rootTerminal,
       paused: false,
     });
-    await terminal("terminal.scroll", { terminal_id: rootTerminal, delta: -1 });
+    await terminal("terminal.scroll", {
+      terminal_id: rootTerminal,
+      direction: "up",
+      lines: 3,
+      column: 1,
+      row: 1,
+      source: "wheel",
+    });
     await terminal("terminal.history", { pane_id: rootPane, lines: 10 });
     await terminal("terminal.preview_text", { pane_id: rootPane, lines: 10 });
     await terminal("terminal.host_theme", {
