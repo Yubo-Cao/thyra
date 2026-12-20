@@ -117,6 +117,11 @@ struct SettingsView: View {
                 Text("Live Stream").tag(VoiceInputMode.liveStream)
             }
             Toggle("Low-Bandwidth Mode", isOn: preference(\.lowBandwidthMode))
+            Picker("Connection Status", selection: preference(\.connectionIndicator)) {
+                Text("Auto-Hide").tag(ConnectionIndicatorMode.autoHide)
+                Text("Always").tag(ConnectionIndicatorMode.always)
+                Text("Hidden").tag(ConnectionIndicatorMode.hidden)
+            }
         } header: {
             Text("Network & Input")
         } footer: {

@@ -8,6 +8,8 @@ import ThyraKit
 
 enum PromptComposerMode: String, Codable, CaseIterable, Sendable { case automatic, manual, off }
 enum VoiceInputMode: String, Codable, CaseIterable, Sendable { case automatic, fastUpload, liveStream }
+/// The terminal's connection status pill. Auto-hide shows a change briefly; a lost connection stays visible.
+enum ConnectionIndicatorMode: String, Codable, CaseIterable, Sendable { case autoHide, always, hidden }
 
 struct AppSettings: Codable, Equatable {
     private static let oldSeeds = [
@@ -73,12 +75,13 @@ struct AppSettings: Codable, Equatable {
     var predictiveEcho = PredictiveEchoMode.automatic
     var lowBandwidthMode = false
     var voiceInputMode = VoiceInputMode.automatic
+    var connectionIndicator = ConnectionIndicatorMode.autoHide
     init() {}
 
     enum CodingKeys: String, CodingKey {
         case serverSeedVersion, softKeysVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
         case defaultPaneMode, microphone, showSessionTabs
-        case promptComposer, predictiveEcho, lowBandwidthMode, voiceInputMode
+        case promptComposer, predictiveEcho, lowBandwidthMode, voiceInputMode, connectionIndicator
     }
     private enum LegacyKey: CodingKey { case useHeadsetMicrophone }
     init(from decoder: Decoder) throws {
@@ -134,6 +137,8 @@ struct AppSettings: Codable, Equatable {
         predictiveEcho = try values.decodeIfPresent(PredictiveEchoMode.self, forKey: .predictiveEcho) ?? predictiveEcho
         lowBandwidthMode = try values.decodeIfPresent(Bool.self, forKey: .lowBandwidthMode) ?? lowBandwidthMode
         voiceInputMode = try values.decodeIfPresent(VoiceInputMode.self, forKey: .voiceInputMode) ?? voiceInputMode
+        connectionIndicator =
+            try values.decodeIfPresent(ConnectionIndicatorMode.self, forKey: .connectionIndicator) ?? connectionIndicator
         if let input = try values.decodeIfPresent(MicrophoneChoice.self, forKey: .microphone) {
             microphone = input
         } else {

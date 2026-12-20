@@ -369,6 +369,7 @@ private struct TerminalPage: View {
     let scheme: ColorScheme
     let keyboardVisible: Bool
     @State private var bannerHeight: CGFloat = 0
+    @State private var linkGlance = false
 
     var body: some View {
         Group {
@@ -437,7 +438,9 @@ private struct TerminalPage: View {
                     .padding(.top, 8)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
-            if !tab.ended { LinkQualityPill(tab: tab) }
+            if !tab.ended {
+                LinkQualityPill(tab: tab, mode: model.settings.value.connectionIndicator, glancing: linkGlance)
+            }
             if (tab.pane != nil || tab.stage != nil) && !tab.ended {
                 if tab.stage == nil { VoiceIndicator(tab: tab).id(tab.session.id) }
                 let target = tab.voiceTarget
@@ -464,18 +467,57 @@ private struct TerminalPage: View {
             }
         }
         .animation(SpringParameters.chrome, value: tab.ended)
+        .animation(.easeOut(duration: 0.25), value: linkGlance)
+        // The overlay stack always exists, so the glance timer runs even while the pill is hidden.
+        .task(id: LinkQualityPill.Signature(tab: tab)) {
+            linkGlance = true
+            try? await Task.sleep(for: LinkQualityPill.glance)
+            if !Task.isCancelled { linkGlance = false }
+        }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
     }
 }
 
 private struct LinkQualityPill: View {
     let tab: OpenTerminal
+    let mode: ConnectionIndicatorMode
+    /// Shown briefly after the state changed (auto-hide).
+    let glancing: Bool
+    /// Auto-hide shows each change of state for this long.
+    static let glance: Duration = .seconds(3)
+
+    /// What the pill reports, without the round-trip time: a new RTT
+    /// sample alone never brings a hidden pill back.
+    struct Signature: Equatable {
+        let tier: LinkQuality.Tier
+        let reconnecting: Bool
+        let chunking: Bool
+        let queued: Bool
+
+        @MainActor init(tab: OpenTerminal) {
+            tier = tab.linkQuality.tier
+            reconnecting = tab.linkQuality.reconnecting
+            chunking = tab.linkQuality.chunkProgress != nil
+            queued = tab.outbox.pendingCount > 0
+        }
+    }
 
     var body: some View {
         let quality = tab.linkQuality
         let pending = tab.outbox.pendingCount
         let warning = quality.tier == .degraded || quality.tier == .poor || quality.tier == .offline
-        if warning || quality.chunkProgress != nil || pending > 0 {
+        let active = warning || quality.chunkProgress != nil || pending > 0
+        // A lost connection stays visible: the pane cannot take input until it returns.
+        let shown = switch mode {
+        case .always: active
+        case .hidden: false
+        case .autoHide: active && (glancing || quality.tier == .offline)
+        }
+        if shown { pill(quality: quality, pending: pending, warning: warning) }
+    }
+
+    private func pill(quality: LinkQuality, pending: Int, warning: Bool) -> some View {
+        Group {
             HStack(spacing: 8) {
                 if warning {
                     HStack(spacing: 4) {
@@ -498,6 +540,7 @@ private struct LinkQualityPill: View {
             .background(.regularMaterial, in: Capsule())
             .allowsHitTesting(false).accessibilityElement(children: .combine)
             .accessibilityIdentifier("terminal.linkQuality")
+            .transition(.opacity)
         }
     }
 }
