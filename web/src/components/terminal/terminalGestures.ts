@@ -550,6 +550,27 @@ export function installTerminalGestures(
       return;
     swallowEvent(e);
   };
+  // A click beside the grid (the letterbox of a followed, smaller grid, or
+  // the padding) still aims at the terminal: focus its input, so the next
+  // keystroke goes there and takes control. The click itself takes nothing.
+  container.addEventListener(
+    "mousedown",
+    (e) => {
+      const target = e.target;
+      if (
+        e.button !== 0 ||
+        isTouchMouse(e) ||
+        !(target instanceof Element) ||
+        target === term.screen ||
+        target === term.textarea ||
+        target.closest("a, button, input, textarea, [contenteditable]")
+      )
+        return;
+      e.preventDefault();
+      term.focus();
+    },
+    { signal },
+  );
   term.textarea.addEventListener("focus", onTerminalFocus, { signal });
   for (const event of ["mouseup", "click", "dblclick", "contextmenu"] as const)
     container.addEventListener(event, blockMobileMouse, capture);
