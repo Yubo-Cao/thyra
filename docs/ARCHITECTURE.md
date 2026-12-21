@@ -236,6 +236,20 @@ that closes takes the normal WebSocket reconnect path.
 pane borders, not app chrome; surface feedback corrects stale hints. Repaints clip wide characters and cursors to
 the viewer's viewport; browsers reject oversized frames after shrinking.
 
+The web stage keeps every pane of the visible tab mounted in one absolutely
+placed cell whatever the mode (one pane, splits, a zoomed split, or one split
+at a time under the split map on narrow screens), so a mode change never
+remounts or reattaches a terminal; hidden cells stay attached at the box they
+would be shown at. A layout change (a split opening or closing, a program
+exiting, a zoom, a change from herdr-app) animates for 220 ms along an
+ease-out cubic (`web/src/paneStage.ts`, `web/src/app/paneStageMotion.ts`):
+siblings grow into the freed space while the closed pane fades and shrinks
+out above them, and a new pane grows in. A moving pane's terminal keeps its
+pre-motion size inside its clipping cell, so it refits and sends
+`terminal.resize` once, after the motion settles. Narrow views switch the
+shown split without motion (the pane swipe animates its own), and
+`prefers-reduced-motion` turns the motion off.
+
 When the median round trip rises above 60 ms, the browser can preview
 hardware keyboard input at a shell prompt or a recognized Codex or Claude
 input marker. Agent prompts can retain an image or a dim hint, but the

@@ -87,8 +87,7 @@
 }
 
 .workspace-terminal-surface > .terminal-shell,
-.workspace-terminal-surface > .pane-layout,
-.workspace-terminal-surface > .split-view-layout {
+.workspace-terminal-surface > .pane-stage {
   flex: 1 1 auto;
 }
 
@@ -401,21 +400,20 @@
 }
 
 /* ===== terminal ===== */
-.pane-layout {
-  position: relative;
-  min-height: 0;
-  background: var(--terminal-bg);
-}
-
-.split-view-layout {
+/* Every pane of the tab, one absolutely placed cell each; narrow views add
+   the split map above them. */
+.pane-stage {
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--terminal-bg);
 }
 
-.split-view-layout > .terminal-shell {
+.pane-layout {
+  position: relative;
   flex: 1 1 auto;
+  min-height: 0;
+  background: var(--terminal-bg);
 }
 
 /* The split map over the one terminal a narrow view shows. */
@@ -459,6 +457,23 @@
   flex: 1 1 auto;
 }
 
+/* Off screen, still attached and live: a zoomed-away split, or the other
+   splits of a narrow view. */
+.pane-layout-cell.is-hidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* A moving pane's terminal keeps its size until the motion settles; the
+   cell clips it. A closed pane fades out above its growing siblings. */
+.pane-layout-cell[data-motion] {
+  overflow: clip;
+}
+.pane-layout-cell.is-exiting {
+  z-index: 2;
+  pointer-events: none;
+}
+
 /* Pane headers drag onto another pane to swap or move it. */
 .pane-layout.can-rearrange .terminal-pane-identity {
   cursor: grab;
@@ -489,11 +504,17 @@
   pointer-events: none;
 }
 
-/* Split handles double as the single 1px divider between panes. */
+/* Split handles double as the single 1px divider between panes, and move
+   with them (`--stage-motion-ms` is 0 for reduced motion). */
 .pane-resize-handle {
   position: absolute;
   z-index: 4;
-  transition: background 120ms ease;
+  transition:
+    background 120ms ease,
+    left var(--stage-motion-ms, 0ms) cubic-bezier(0.33, 1, 0.68, 1),
+    top var(--stage-motion-ms, 0ms) cubic-bezier(0.33, 1, 0.68, 1),
+    width var(--stage-motion-ms, 0ms) cubic-bezier(0.33, 1, 0.68, 1),
+    height var(--stage-motion-ms, 0ms) cubic-bezier(0.33, 1, 0.68, 1);
 }
 
 .pane-resize-handle::before {
@@ -706,24 +727,6 @@
 
 /* Keep mobile styling in sync with the saved layout and URL override. */
 :where(html[data-layout="mobile"]) {
-  .pane-layout {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    overflow: auto;
-    overscroll-behavior: contain;
-  }
-
-  .pane-layout-cell {
-    position: relative;
-    left: auto !important;
-    top: auto !important;
-    width: 100% !important;
-    height: min(62dvh, 440px) !important;
-    flex: 0 0 min(62dvh, 440px);
-    padding: 0;
-  }
-
   .pane-resize-handle {
     display: none;
   }

@@ -28,7 +28,8 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   into a text field, Enter or clicking away saves, Escape cancels. An empty
   pane name clears it.
 - Split a tab right/down, resize, focus neighboring splits, zoom, or close
-  splits.
+  splits. Layout changes animate: a closed split fades out while its
+  neighbours grow into its space, and terminals refit once the motion ends.
 - In a split tab, drag a pane by its header onto another pane: the centre
   swaps the two, an edge moves the pane to that side of the target. With a
   mouse or pen just drag; on a touch screen long-press the header first (a

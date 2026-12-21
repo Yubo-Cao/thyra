@@ -799,11 +799,17 @@ export function TerminalView({
   );
 
   useTerminalSession(sessionBindings);
-  useTerminalAttach(sessionBindings, termInstance, pane?.terminal_id ?? null, {
-    status: s.status,
-    attachEpoch: s.terminalAttachEpoch,
-    attachRetry,
-  });
+  // A closing pane keeps its last screen and attaches nothing again.
+  useTerminalAttach(
+    sessionBindings,
+    termInstance,
+    closingPane ? null : (pane?.terminal_id ?? null),
+    {
+      status: s.status,
+      attachEpoch: s.terminalAttachEpoch,
+      attachRetry,
+    },
+  );
   useTerminalAppearance(sessionBindings, termInstance, {
     terminalTheme,
     uiScale,
