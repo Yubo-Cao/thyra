@@ -1355,12 +1355,15 @@ export function createHerdrCoreTerminalBridge(args: {
             MAX_PREVIEW_LINES,
           );
           const terminalId = await args.resolveTerminalId(paneId);
-          // Screen only: reading history makes hc scroll a full-screen
-          // program to collect it, which every other viewer would watch.
-          const read = (await args.client.call("terminal.read", {
-            terminal: terminalId,
-            lines: 0,
-          })) as HcReadResult;
+          // hc reads a full-screen program's history by scrolling it, which
+          // every other viewer would watch. A core with `read_scroll` reads
+          // only what it holds; ask an older one for the screen alone.
+          const read = (await args.client.call(
+            "terminal.read",
+            args.client.supports("read_scroll")
+              ? { terminal: terminalId, lines, scroll: false }
+              : { terminal: terminalId, lines: 0 },
+          )) as HcReadResult;
           const result: TerminalHistoryData = {
             text: lastLines(Bun.stripANSI(read?.text ?? ""), lines),
             truncated: read?.complete === false,

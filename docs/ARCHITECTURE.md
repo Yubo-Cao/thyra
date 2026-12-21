@@ -163,8 +163,8 @@ without clearing the grid for a progressive repaint. It retains up to eight
 recent terminal previews (12 megapixels total) in page memory, scoped to a
 connection generation, pane, and terminal. A screen taken on departure is
 eligible for 60 seconds. After 90 ms of mouse hover, a cold pane can supply
-a five-second preview through a passive `terminal.history` read, except from
-herdr-core, whose history read scrolls a full-screen program for every
+a five-second preview through a passive read: `terminal.preview_text` from
+herdr-core, whose `terminal.history` scrolls a full-screen program for every
 viewer. These pixels are display-only. The first live draw replaces them. A separate bounded
 checkpoint holds the exact ANSI repaint and deltas plus the compression
 dictionary. Only a matching server base allows replay. A full response
@@ -1054,7 +1054,10 @@ fit. Pinch zoom magnifies and pans the mirror locally. A sizing page refits
 once at the end of a pinch. The input owner on a mirror can switch to a text
 preview that pauses frames and polls `terminal.preview_text` for the last 60
 lines every 1.5 seconds while visible. The bridge strips ANSI from Herdr's
-passive `pane.read` snapshot.
+passive `pane.read` snapshot. On herdr-core it calls `terminal.read` with
+`scroll: false` when the core's hello lists `read_scroll`: the screen plus the
+history the core holds, never input to a full-screen program. An older core is
+asked for its screen alone.
 
 Herdr selects a geometry controller per tab. Thyra shares one endpoint
 shell per terminal among all browsers. A pin on any visible pane pins the

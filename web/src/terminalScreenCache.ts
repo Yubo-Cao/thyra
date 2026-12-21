@@ -98,8 +98,8 @@ export class TerminalScreenCache {
 
   /**
    * One passive viewport read at a time, with no attach or ownership change.
-   * Not from herdr-core: its history read scrolls a full-screen program,
-   * which every viewer would watch.
+   * herdr-core's history read scrolls a full-screen program, which every
+   * viewer would watch: read its preview text instead, which never does.
    */
   prefetch(pane: Pane) {
     const key = this.key(pane.pane_id, pane.terminal_id);
@@ -108,7 +108,6 @@ export class TerminalScreenCache {
       this.pending.size ||
       this.get(key) ||
       !this.client.isCurrent() ||
-      this.client.supports?.("terminal_stream_continuous") ||
       pane.scroll?.offset_from_bottom
     )
       return;
@@ -117,12 +116,11 @@ export class TerminalScreenCache {
     const render = painter(source);
     if (!render) return;
     const lines = Math.min(200, pane.scroll?.viewport_rows || source.rows);
+    const method = this.client.supports?.("terminal_stream_continuous")
+      ? "terminal.preview_text"
+      : "terminal.history";
     const request = this.client
-      .call(
-        "terminal.history",
-        { pane_id: pane.pane_id, lines },
-        { timeoutMs: 1500 },
-      )
+      .call(method, { pane_id: pane.pane_id, lines }, { timeoutMs: 1500 })
       .then((result) => {
         if (
           this.pending.get(key) !== request ||

@@ -98,11 +98,15 @@ test("a mouse hover warms once and a quick click can use its late preview until 
   clear();
 });
 
-test("a hover reads no herdr-core history, which would scroll a full-screen program", () => {
-  const { cache, mount, pane, reads, clear } = setup(true);
+test("a hover over herdr-core reads its preview text, never history that would scroll a full-screen program", async () => {
+  const { cache, mount, pane, reads, reply, clear } = setup(true);
   const view = mount();
-  expect(cache.prefetch(pane)).toBeUndefined();
-  expect(reads).toEqual([]);
+  const result = cache.prefetch(pane);
+  expect(reads).toEqual(["terminal.preview_text"]);
+  view.show("pane", "term");
+  reply();
+  await result;
+  expect(view.visible()).toBe(true);
   view.dispose(null);
   clear();
 });

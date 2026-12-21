@@ -356,6 +356,11 @@ export class HerdrCoreClient extends EventEmitter {
     return this.helloResult;
   }
 
+  /** Whether the connected core lists `feature` in its hello. */
+  supports(feature: string): boolean {
+    return this.helloResult?.features?.includes(feature) === true;
+  }
+
   async connect(timeoutMs = HELLO_TIMEOUT_MS): Promise<HcHelloResult> {
     if (this.disposed) {
       throw new Error("herdr-core client is disposed");
