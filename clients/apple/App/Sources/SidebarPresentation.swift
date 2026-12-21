@@ -127,6 +127,11 @@ enum PaneActivity: String, CaseIterable {
     }
 }
 
+/// Identifiers ("p_8d2c41", "w1:p2") are not names.
+func looksLikeTerminalID(_ text: String) -> Bool {
+    text.wholeMatch(of: /(?:w\d+:)?[ptw]\d+/) != nil || text.wholeMatch(of: /[ptw]_[0-9A-Za-z-]{3,}/) != nil
+}
+
 extension ThyraWorkspaceModel.Pane {
     var brand: PaneBrand { .identify(agentID, display: agent) }
 
@@ -139,10 +144,42 @@ extension ThyraWorkspaceModel.Pane {
     /// Suppress bare brand titles, never a task title that merely mentions the brand.
     func sidebarTitle(tab: String) -> String {
         let text = sidebarText(title)
-        if text.isEmpty || text == paneID || (brand != .shell && brand != .unknown && PaneBrand.identify(text) == brand)
-        {
-            return tab
-        }
+        if !telling(text) { return tab }
         return text
+    }
+
+    /// The name a terminal goes by in lists, as the web client names it: the
+    /// user's label, the title its program set (an agent's current task),
+    /// its folder, then its agent. Never a raw pane or terminal ID.
+    var sessionName: String {
+        let named = sidebarText(label ?? "")
+        if !named.isEmpty, !isRawID(named) { return named }
+        let text = sidebarText(title)
+        // Shells put paths and user@host prompts in titles; those are not news.
+        if telling(text), !text.hasPrefix("~"), !text.hasPrefix("/"), !text.contains("@") { return text }
+        let folder = (cwd ?? "").split { $0 == "/" || $0 == "\\" }.last.map { sidebarText(String($0)) } ?? ""
+        if !folder.isEmpty { return folder }
+        return brand == .shell ? "Terminal" : agentDescription
+    }
+
+    private func isRawID(_ text: String) -> Bool { text == paneID || text == id || looksLikeTerminalID(text) }
+
+    private func telling(_ text: String) -> Bool {
+        !text.isEmpty && !isRawID(text)
+            && !(brand != .shell && brand != .unknown && PaneBrand.identify(text) == brand)
+    }
+}
+
+extension ThyraWorkspaceModel.Tab {
+    /// A tab's name: its label, or "Tab N" when herdr numbered it automatically.
+    func name(at index: Int) -> String {
+        let text = sidebarText(title)
+        if text.isEmpty || looksLikeTerminalID(text) { return "Tab \(index + 1)" }
+        if text.allSatisfy(\.isNumber) { return "Tab " + text }
+        return text
+    }
+
+    var focusedPane: ThyraWorkspaceModel.Pane? {
+        panes.first { $0.paneID == focusedPaneID } ?? panes.first
     }
 }

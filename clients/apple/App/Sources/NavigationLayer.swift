@@ -168,6 +168,8 @@ final class PreviewSlot: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         map?.frame = CGRect(x: bounds.width - 52, y: 10, width: 42, height: 32)
+        // A split badge sized for cards would cover a small slot entirely.
+        map?.isHidden = bounds.width < 160 || bounds.height < 100
         guard let content else { return }
         let rect = ZoomGeometry.fill(content.bounds.size, in: bounds)
         let scale = rect.width / max(1, content.bounds.width)

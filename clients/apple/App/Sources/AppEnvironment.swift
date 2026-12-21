@@ -858,7 +858,7 @@ extension SessionDescriptor {
         .init(kind: .ssh, profileID: host.id, target: host.startupCommand, title: host.name)
     }
     static func pane(_ pane: ThyraWorkspaceModel.Pane, server: ThyraServerProfile) -> Self {
-        .init(kind: .thyra, profileID: server.id, target: pane.id, title: pane.title)
+        .init(kind: .thyra, profileID: server.id, target: pane.id, title: pane.sessionName)
     }
 }
 

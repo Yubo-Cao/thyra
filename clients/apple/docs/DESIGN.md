@@ -71,16 +71,21 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 ## UI
 
 - Home lists workspaces by server, recent sessions, SSH hosts and the on-device shell.
-  Use search to narrow the list, pull to refresh, tap a workspace header to toggle its sessions.
-  Multi-session workspaces start expanded. Home and overview share each workspace's
+  Use search to narrow the list, pull to refresh, tap a workspace header to toggle its tabs.
+  Multi-tab workspaces start expanded. Home and overview share each workspace's
   collapse preference on this device across launches. Landing after a pane closes
   temporarily expands its workspace without changing that preference.
-  A single session opens directly. Each split tab is one session with a small layout map.
-  Tap a session to zoom from its own preview. The disclosure button also expands single sessions.
+  A single-tab workspace opens directly. The disclosure button also expands it.
   Regular windows at least 600 points wide show workspace cards. Narrow windows and
   landscape phones use rows. Home and overview keep separate snapshots of the same session.
   Visible cards can read passive previews on activity changes at most once every five seconds
-  per workspace card and per session preview while the scene is active.
+  per workspace card while the scene is active.
+- Home, the overview and the iPad sidebar show each workspace as herdr-app does: its tabs
+  as headings and, under each, one session row per terminal, including every region of a split.
+  A row shows the agent mark, the session's own name and the agent's status. A terminal goes by
+  its label, the title its program set, its folder, then its agent, and never by its ID.
+  Tap a heading to open its tab on the focused terminal, or a row to open that terminal.
+  On home and in the overview the zoom lands on the row.
 - Statuses rank needs input, error, attention, working, background, done, sleeping and idle.
   Background means the turn ended while shells or helpers it started keep running.
   A status the app does not know shows no mark.

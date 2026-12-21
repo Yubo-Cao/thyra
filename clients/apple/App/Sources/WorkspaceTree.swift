@@ -24,6 +24,13 @@ extension AppEnvironment {
             open(.pane(pane, server: server), paneID: pane.paneID)
         }
     }
+
+    /// Whether the window shows this terminal: a split's active region, or a lone pane.
+    func isSelected(_ pane: ThyraWorkspaceModel.Pane, on server: ThyraServerProfile) -> Bool {
+        guard let selected else { return false }
+        if let stage = stage(for: pane, server: server.id) { return stage.id == selected && stage.active == pane.paneID }
+        return openSession(for: pane, on: server)?.id == selected
+    }
 }
 
 struct TreeChevron: View {
@@ -48,82 +55,6 @@ struct ServerTree: View {
         ForEach(tree.workspaceRows) { row in
             WorkspaceRows(model: model, server: server, tree: tree, row: row)
         }
-        let agents = tree.workspaceRows.flatMap { row in
-            row.value.tabs.flatMap { tab in
-                tab.panes.filter { $0.brand != .shell }.map { AgentRows.Agent(workspace: row.value, tab: tab, pane: $0) }
-            }
-        }
-        if !agents.isEmpty { AgentRows(model: model, server: server, tree: tree, agents: agents) }
-    }
-}
-
-/// Every agent on the server under the workspaces, as herdr-app lists them:
-/// what it is, how it is doing, and which workspace and tab it runs in.
-struct AgentRows: View {
-    struct Agent {
-        let workspace: ThyraWorkspaceModel.Workspace
-        let tab: ThyraWorkspaceModel.Tab
-        let pane: ThyraWorkspaceModel.Pane
-    }
-
-    let model: AppEnvironment
-    let server: ThyraServerProfile
-    let tree: ThyraWorkspaceModel
-    let agents: [Agent]
-    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
-    @State private var collapsed = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Button {
-                withAnimation(SpringParameters.chrome) { collapsed.toggle() }
-            } label: {
-                HStack(spacing: 6) {
-                    TreeChevron(collapsed: collapsed)
-                    Text("Agents").font(.subheadline.bold())
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 6)
-                .frame(minHeight: sidebarRowHeight)
-                .contentShape(Rectangle())
-            }
-            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("agents." + server.name)
-            if !collapsed {
-                ForEach(agents, id: \.pane.id) { agent in row(agent) }
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func row(_ agent: Agent) -> some View {
-        let tab = sidebarText(agent.tab.title)
-        let title = agent.pane.sidebarTitle(tab: tab)
-        let place = sidebarText(agent.workspace.title) + " / " + tab
-        let activity = PaneActivity.classify(agent.pane.state)
-        let selected = model.openSession(for: agent.pane, on: server)?.id == model.selected
-        return Button { model.showPane(agent.pane, on: server) } label: {
-            HStack(spacing: 6) {
-                AgentMark(brand: agent.pane.brand)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).fontWeight(selected ? .semibold : .regular)
-                    Text(place).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                if tree.state == .connected || model.fake, activity != .unknown {
-                    ActivityMark(activity: activity).fixedSize()
-                }
-            }
-            .font(.subheadline).lineLimit(1)
-            .padding(.leading, 6).padding(.trailing, 6).padding(.vertical, 3)
-            .frame(minHeight: sidebarRowHeight)
-            .background(Color.terminalAccent.opacity(selected ? 0.20 : 0), in: .rect(cornerRadius: 5))
-            .contentShape(Rectangle())
-        }
-        .accessibilityIdentifier("agent." + agent.pane.id)
-        .accessibilityLabel([title, agent.pane.agentDescription, place].joined(separator: ", "))
-        .accessibilityValue(activity == .unknown ? (agent.pane.state ?? "") : activity.rawValue)
     }
 }
 
@@ -164,135 +95,145 @@ private struct WorkspaceRows: View {
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("workspace." + workspace.id)
             if !collapsed {
-                WorkspacePanes(model: model, server: server, tree: tree, workspace: workspace)
+                WorkspaceTabs(model: model, server: server, tree: tree, workspace: workspace)
             }
         }
         .buttonStyle(.plain)
     }
 }
 
-struct WorkspacePanes: View {
+/// herdr-app's workspace tree: each tab is a heading, and under it every
+/// terminal in the tab is a session row with its own name. Home and the
+/// overview pass their destination so a row zooms into its session.
+struct WorkspaceTabs: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
-    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     let workspace: ThyraWorkspaceModel.Workspace
+    var item: WorkspaceDestination?
+    var route: NavigationMotion.Route = .home
 
     var body: some View {
-        // One row per tab, as herdr-app lists them. A split tab shows its
-        // layout and opens on its focused pane; the stage holds the rest.
-        ForEach(workspace.tabs) { tab in
-            if let pane = tab.panes.first(where: { $0.paneID == tab.focusedPaneID }) ?? tab.panes.first {
-                PaneRow(
-                    model: model, server: server, tree: tree, pane: pane, tabTitle: sidebarText(tab.title),
-                    single: true, split: tab.panes.count > 1 ? tab : nil)
+        ForEach(Array(workspace.tabs.enumerated()), id: \.element.id) { index, tab in
+            let name = tab.name(at: index)
+            TabHeader(model: model, server: server, tab: tab, name: name, item: item)
+            ForEach(tab.panes) { pane in
+                SessionRow(model: model, server: server, tree: tree, tab: tab, tabName: name, pane: pane,
+                           item: item, route: route)
             }
         }
     }
 }
 
-/// A tab's row in the sidebar, or a session row on the home screen.
-struct PaneRow: View {
+/// A tab's heading. Tapping it opens the tab on its focused session.
+struct TabHeader: View {
+    let model: AppEnvironment
+    let server: ThyraServerProfile
+    let tab: ThyraWorkspaceModel.Tab
+    let name: String
+    var item: WorkspaceDestination?
+    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
+
+    var body: some View {
+        let current = tab.panes.contains { model.isSelected($0, on: server) }
+        let count = tab.panes.count
+        Button(action: open) {
+            HStack(spacing: 5) {
+                Text(name).font(.footnote.weight(.semibold)).foregroundStyle(current ? .primary : .secondary)
+                if count > 1 {
+                    Text(count, format: .number).font(.caption2.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer(minLength: 0)
+            }
+            .lineLimit(1)
+            .padding(.leading, item == nil ? 24 : 2).padding(.trailing, 6)
+            .padding(.top, 4)
+            .frame(minHeight: sidebarRowHeight * 0.75)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(tab.focusedPane == nil)
+        .accessibilityIdentifier("tab." + tab.id)
+        .accessibilityLabel(name)
+        .accessibilityValue(count == 1 ? "1 session" : "\(count) sessions")
+        .accessibilityHint("Opens the tab")
+        .accessibilityAddTraits(current ? [.isHeader, .isSelected] : .isHeader)
+    }
+
+    private func open() {
+        guard let pane = tab.focusedPane else { return }
+        if let item { model.navigation.zoom(item.session(tab, pane: pane), from: .pane(server.id, pane.paneID)) }
+        else { model.showPane(pane, on: server) }
+    }
+}
+
+/// One terminal under its tab: what runs there, the session's own name and its
+/// agent's status. The sidebar opens it; home and the overview zoom into it.
+struct SessionRow: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
-    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
+    let tab: ThyraWorkspaceModel.Tab
+    let tabName: String
     let pane: ThyraWorkspaceModel.Pane
-    let tabTitle: String
-    let single: Bool
-    /// The tab this row stands for when it has several panes.
-    var split: ThyraWorkspaceModel.Tab?
-    var entry: WorkspaceDestination?
+    var item: WorkspaceDestination?
     var route: NavigationMotion.Route = .home
-    @ScaledMetric(relativeTo: .subheadline) private var titleSize = 14.0
+    @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     @State private var renaming = false
     @State private var draft = ""
 
+    private var highlight: Color { item == nil ? Color.terminalAccent.opacity(0.18) : Color.primary.opacity(0.07) }
+
     var body: some View {
-        let session = model.openSession(for: pane, on: server)
-        let members = split?.panes ?? [pane]
-        let selected = members.contains { member in
-            model.stage(for: member, server: server.id).map { $0.id == model.selected }
-                ?? (model.openSession(for: member, on: server)?.id == model.selected)
-        } && (session != nil || split != nil)
-        let title = pane.sidebarTitle(tab: tabTitle)
-        let brand = pane.brand
+        let name = pane.sessionName
+        let selected = model.isSelected(pane, on: server)
+        let open = model.openSession(for: pane, on: server) != nil || model.stage(for: pane, server: server.id) != nil
         let live = tree.state == .connected || model.fake
-        // A split tab reports its most urgent agent.
-        let activity = split.map { tab in
-            PaneActivity.allCases.first { state in
-                tab.panes.contains { $0.brand != .shell && PaneActivity.classify($0.state) == state }
-            } ?? .unknown
-        } ?? PaneActivity.classify(pane.state)
+        let activity = PaneActivity.classify(pane.state)
+        let agent = pane.brand != .shell
+        let entry = item?.session(tab, pane: pane)
         Button {
             if let entry { model.navigation.zoom(entry, from: .pane(server.id, pane.paneID)) }
             else { model.showPane(pane, on: server) }
         } label: {
-            HStack(spacing: 6) {
-                if let entry {
-                    SessionFace(model: model, item: entry, pane: pane, route: route)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(tabTitle).fontWeight(.semibold)
-                        if title != tabTitle { Text(title).font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if let tab = entry.workspace.tabs.first, tab.panes.count > 1 {
-                        SplitMap(tab: tab, tree: tree, active: pane.paneID)
-                    }
-                } else {
-                    Image(systemName: "arrowtriangle.right.fill")
-                        .font(.system(size: 8)).foregroundStyle(Color.terminalAccent)
-                        .frame(width: 12).opacity(pane.focused ? 1 : 0)
-                    AgentMark(brand: brand)
-                    if let split {
-                        Text(tabTitle).fontWeight(selected ? .semibold : .medium).layoutPriority(1)
-                        Spacer(minLength: 0)
-                        SplitMap(tab: split, tree: tree, active: pane.paneID)
-                    } else if single && title != tabTitle {
-                        Text(tabTitle).fontWeight(.medium).layoutPriority(1)
-                        Text(title).font(.system(size: titleSize)).foregroundStyle(.primary.opacity(0.76))
-                            .frame(minWidth: 48, alignment: .leading)
-                    } else {
-                        Text(title).fontWeight(selected ? .semibold : .regular)
-                    }
-                }
+            HStack(spacing: 7) {
+                AgentMark(brand: pane.brand)
+                Text(name).fontWeight(selected ? .semibold : .regular)
                 Spacer(minLength: 0)
-                if live, split != nil ? activity != .unknown : brand != .shell || ![.idle, .unknown].contains(activity) {
+                if live, agent ? activity != .unknown : ![.idle, .unknown].contains(activity) {
                     ActivityMark(activity: activity).fixedSize()
                 }
             }
             .font(.subheadline).lineLimit(1)
-            .padding(.leading, single ? 6 : 24).padding(.trailing, 6)
-            .padding(.vertical, entry == nil ? 0 : 4)
+            .padding(.leading, item == nil ? 30 : 12).padding(.trailing, 6)
             .frame(minHeight: sidebarRowHeight)
-            .background(
-                Color.terminalAccent.opacity(selected ? 0.20 : session != nil ? 0.09 : 0),
-                in: .rect(cornerRadius: 5)
-            )
+            .background {
+                // The zoom lands on the row itself; there is no thumbnail.
+                if let entry {
+                    ZoomAnchor(driver: model.navigation, id: entry.id, route: route, key: .pane(server.id, pane.paneID))
+                        .allowsHitTesting(false)
+                }
+            }
+            // The sidebar marks the window's session in the accent; home and the
+            // overview list destinations, so the current one is only shaded.
+            .background(selected ? highlight : .clear, in: .rect(cornerRadius: 6))
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("pane." + pane.id)
-        .accessibilityLabel(
-            [tabTitle, title == tabTitle ? nil : title, pane.agentDescription]
-                .compactMap { $0 }.joined(separator: ", ")
-        )
+        .accessibilityLabel([name, agent ? pane.agentDescription : nil, tabName].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(
             [
-                live ? (activity == .unknown ? pane.state : activity.rawValue) : "Offline",
-                pane.focused ? "Focused" : nil, session != nil ? "Open" : nil,
+                live ? (activity == .unknown ? (agent ? pane.state : nil) : activity.rawValue) : "Offline",
+                pane.focused ? "Focused" : nil, open ? "Open" : nil,
             ]
             .compactMap { $0 }.joined(separator: ", ")
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
-            if let tab = split ?? entry?.workspace.tabs.first, tab.panes.count > 1 {
-                Menu("Open Pane", systemImage: "rectangle.split.2x1") {
-                    ForEach(tab.panes) { member in
-                        Button(sidebarText(member.title)) { model.showPane(member, on: server) }
-                    }
-                }
-            }
             Button("Rename Pane", systemImage: "pencil") {
-                draft = pane.label ?? title
+                draft = pane.label ?? name
                 renaming = true
             }
             Button("Split Right", systemImage: "rectangle.split.2x1") {
@@ -304,9 +245,9 @@ struct PaneRow: View {
             Button("Toggle Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
                 perform { try await tree.zoomPane(pane.paneID) }
             }
-            let isSplit = !single || (entry?.workspace.tabs.first?.panes.count ?? 1) > 1
+            let isSplit = tab.panes.count > 1
             Button(role: .destructive) {
-                model.requestTerminate(pane: pane, tabTitle: tabTitle, on: server, isSplitPane: isSplit)
+                model.requestTerminate(pane: pane, on: server, isSplitPane: isSplit)
             } label: {
                 Label {
                     Text(isSplit ? "Terminate Pane" : "Terminate Session")

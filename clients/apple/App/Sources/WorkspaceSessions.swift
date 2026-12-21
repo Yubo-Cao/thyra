@@ -45,24 +45,14 @@ struct WorkspaceSessions: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        VStack(spacing: 6) {
-            ForEach(item.workspace.tabs) { tab in
-                if let tree = model.workspaces[item.server.id], let pane = target(tab) {
-                    let entry = item.session(tab, pane: pane)
-                    PaneRow(model: model, server: item.server, tree: tree, pane: pane,
-                            tabTitle: sidebarText(tab.title), single: true, entry: entry, route: route)
-                        .id(pane.paneID)
-                        .transition(.opacity)
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            if let tree = model.workspaces[item.server.id] {
+                WorkspaceTabs(model: model, server: item.server, tree: tree, workspace: item.workspace,
+                              item: item, route: route)
             }
         }
-        .buttonStyle(.plain)
-        .animation(SpringParameters.chrome, value: item.workspace.tabs.map(\.id))
+        .animation(SpringParameters.chrome, value: item.workspace.tabs.map { $0.panes.map(\.paneID) })
         .transition(reduced ? .opacity : .opacity.combined(with: .scale(scale: 0.94, anchor: .top)))
-    }
-
-    private func target(_ tab: ThyraWorkspaceModel.Tab) -> ThyraWorkspaceModel.Pane? {
-        tab.panes.first { $0.paneID == tab.focusedPaneID } ?? tab.panes.first
     }
 }
 
@@ -75,60 +65,5 @@ extension WorkspaceDestination {
         selected.focusedPaneID = pane.paneID
         subset.tabs = [selected]
         return Self(server: server, workspace: subset)
-    }
-}
-
-/// A session preview owns its own view. A cached face belongs to the
-/// outer card, and cannot be mounted in two slots on the same route.
-struct SessionFace: View {
-    let model: AppEnvironment
-    let item: WorkspaceDestination
-    let pane: ThyraWorkspaceModel.Pane
-    let route: NavigationMotion.Route
-    @State private var text = ""
-    @State private var onscreen = false
-
-    var body: some View {
-        let preview = SessionPreview(item, model: model, pane: pane)
-        let key = AnchorKey.pane(item.server.id, pane.paneID)
-        let tree = model.workspaces[item.server.id]
-        let visible = onscreen && (model.fake || tree?.state == .connected) && model.sceneActive && !model.switching && !model.closing && model.panel == nil &&
-            (route == .overview ? model.overview : !model.showTerminal && !model.overview)
-        let read = PreviewRead(pane: pane.paneID, activity: pane.lastActivity, ready: visible)
-        ZoomAnchor(driver: model.navigation, id: item.id, route: route, key: key, preview: preview, text: text)
-            .frame(width: 52, height: 46)
-            .clipShape(.rect(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
-            .onScrollVisibilityChange(threshold: 0.01) { onscreen = $0 }
-            .task(id: read) {
-                guard read.ready else { return }
-                if let tab = item.workspace.tabs.first, tab.panes.count > 1, !model.fake,
-                   tree?.layout(forTab: tab.id) == nil { _ = try? await tree?.fetchLayout(pane.paneID) }
-                if !model.fake {
-                    do { try await model.previews.waitForRead(key) } catch { return }
-                }
-                if let result = await preview.text(in: model), !Task.isCancelled { text = result }
-            }
-    }
-}
-
-struct SplitMap: View {
-    let tab: ThyraWorkspaceModel.Tab
-    let tree: ThyraWorkspaceModel
-    let active: String
-
-    var body: some View {
-        let rects = tree.layout(forTab: tab.id).map { StageLayout($0).rects }
-        Canvas { context, size in
-            let width = 1 / CGFloat(max(1, tab.panes.count))
-            for (index, pane) in tab.panes.enumerated() {
-                let rect = rects?[pane.paneID] ?? CGRect(x: CGFloat(index) * width, y: 0, width: width, height: 1)
-                let tile = rect.applying(.init(scaleX: size.width, y: size.height)).insetBy(dx: 1, dy: 1)
-                context.fill(Path(roundedRect: tile, cornerRadius: 2),
-                             with: .color(pane.paneID == active ? .terminalAccent : .secondary.opacity(0.4)))
-            }
-        }
-        .frame(width: 26, height: 20)
-        .accessibilityLabel("\(tab.panes.count) panes")
     }
 }

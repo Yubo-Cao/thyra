@@ -82,41 +82,30 @@ struct WorkspaceCard: View {
             }
             if route == .home {
                 WorkspaceStatus(workspace: item.workspace, live: live).font(.subheadline)
+                    .padding(.trailing, 42)
             } else {
                 Text(sidebarText(item.server.name)).font(.caption).foregroundStyle(.secondary)
             }
             let expanded = model.expanded(item, on: route)
             if route == .overview {
                 HStack(spacing: 4) {
-                    Text("\(item.workspace.tabs.count) \(item.workspace.tabs.count == 1 ? "session" : "sessions")")
+                    Text("\(item.workspace.tabs.count) \(item.workspace.tabs.count == 1 ? "tab" : "tabs")")
                         .font(.caption).foregroundStyle(.secondary)
                     if item.workspace.tabs.count > 1 && !active {
                         TreeChevron(collapsed: !expanded)
                     }
                 }
             }
-            // Expanded rows already show the tab title. Keep the agents and
-            // status of every split member visible even when only one is focused.
-            if expanded {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 40), spacing: 4)], alignment: .leading, spacing: 4) {
-                    ForEach(item.panes) { pane in
-                        HStack(spacing: 2) {
-                            AgentMark(brand: pane.brand)
-                            if live { activity(pane) }
-                        }
-                    }
-                }
-                .padding(.trailing, route == .home ? 42 : 0)
-            } else {
-                ForEach(item.workspace.tabs) { tab in
+            // Expanded, the session rows below list every terminal with its status.
+            if !expanded {
+                ForEach(Array(item.workspace.tabs.enumerated()), id: \.element.id) { index, tab in
                     HStack(spacing: 4) {
                         ForEach(tab.panes) { pane in AgentMark(brand: pane.brand) }
-                        let title = sidebarText(tab.title)
-                        Text(Int(title) == nil ? title : "Tab " + title).font(.subheadline)
+                        Text(tab.name(at: index)).font(.subheadline)
                         Spacer(minLength: 0)
-                        if live {
-                            ForEach(tab.panes) { pane in activity(pane) }
-                        }
+                        // One mark per tab: its most urgent agent.
+                        let urgent = PaneActivity.mostUrgent(tab.panes)
+                        if live && urgent != .unknown { ActivityMark(activity: urgent) }
                     }
                     .padding(.trailing, route == .home ? 42 : 0)
                 }
@@ -136,8 +125,8 @@ struct WorkspaceCard: View {
     private func cardLabel(live: Bool) -> String {
         var parts = [sidebarText(item.workspace.title), sidebarText(item.server.name)]
         if !live { parts.append("Offline") }
-        for tab in item.workspace.tabs {
-            parts.append(sidebarText(tab.title))
+        for (index, tab) in item.workspace.tabs.enumerated() {
+            parts.append(tab.name(at: index))
             for pane in tab.panes {
                 parts.append(pane.agentDescription)
                 let state = PaneActivity.classify(pane.state ?? item.workspace.state)
@@ -148,11 +137,6 @@ struct WorkspaceCard: View {
             parts.append("Last activity " + date.formatted(.relative(presentation: .numeric)))
         }
         return parts.joined(separator: ", ")
-    }
-
-    @ViewBuilder private func activity(_ pane: ThyraWorkspaceModel.Pane) -> some View {
-        let value = PaneActivity.classify(pane.state ?? item.workspace.state)
-        if value != .unknown { ActivityMark(activity: value) }
     }
 }
 

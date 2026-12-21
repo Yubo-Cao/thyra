@@ -25,7 +25,9 @@ struct HomeIndex {
             let all = matches(server.name + " " + (server.origin.host ?? ""))
             let items = model.visibleWorkspaces(on: server, includeGhost: true).filter { workspace in
                 all || matches(workspace.title) || workspace.tabs.contains { tab in
-                    matches(tab.title) || tab.panes.contains { matches($0.title + " " + $0.agentDescription) }
+                    matches(tab.title) || tab.panes.contains {
+                        matches($0.sessionName + " " + $0.title + " " + $0.agentDescription)
+                    }
                 }
             }
             guard all || !items.isEmpty else { return nil }

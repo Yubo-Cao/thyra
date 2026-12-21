@@ -212,14 +212,13 @@ extension AppEnvironment {
         pendingTermination = target
     }
 
-    func requestTerminate(pane: ThyraWorkspaceModel.Pane, tabTitle: String,
-                          on server: ThyraServerProfile, isSplitPane: Bool) {
+    func requestTerminate(pane: ThyraWorkspaceModel.Pane, on server: ThyraServerProfile, isSplitPane: Bool) {
         pendingTermination = TerminationTarget(
             tabID: openSession(for: pane, on: server)?.id,
             serverID: server.id,
             serverName: server.name,
             paneID: pane.paneID,
-            title: pane.sidebarTitle(tab: tabTitle),
+            title: pane.sessionName,
             isSplitPane: isSplitPane
         )
     }

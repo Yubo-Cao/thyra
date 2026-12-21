@@ -371,13 +371,14 @@ struct SessionPicker: View {
                         ServerRows(model: model, server: server)
                     } else if let tree = model.workspaces[server.id] {
                         ForEach(tree.workspaces) { ws in
-                            ForEach(ws.tabs) { tab in
+                            ForEach(Array(ws.tabs.enumerated()), id: \.element.id) { index, tab in
+                                let tabName = tab.name(at: index)
                                 ForEach(
                                     tab.panes.filter {
                                         matches(
                                             [
-                                                server.name, server.origin.host ?? "", ws.title, tab.title, $0.title,
-                                                $0.agentDescription, $0.agentID ?? "", $0.state ?? "",
+                                                server.name, server.origin.host ?? "", ws.title, tabName, $0.sessionName,
+                                                $0.title, $0.agentDescription, $0.agentID ?? "", $0.state ?? "",
                                             ].joined(separator: " "))
                                     }
                                 ) { pane in
@@ -387,8 +388,8 @@ struct SessionPicker: View {
                                         HStack {
                                             AgentMark(brand: pane.brand)
                                             VStack(alignment: .leading) {
-                                                Text(pane.sidebarTitle(tab: tab.title))
-                                                Text("\(server.name) / \(ws.title) / \(tab.title)").font(.caption)
+                                                Text(pane.sessionName)
+                                                Text("\(server.name) / \(sidebarText(ws.title)) / \(tabName)").font(.caption)
                                                     .foregroundStyle(.secondary)
                                             }
                                             Spacer()

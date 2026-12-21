@@ -253,6 +253,10 @@ extension AppEnvironment {
             installStage(on: server, style: arguments[index + 1])
             return
         }
+        if arguments.contains("--session-tree") {
+            installSessionTree(on: server, arguments: arguments)
+            return
+        }
         let titles = ["Atlas", "Borealis", "Cedar", "Delta", "Ember", "Fjord", "Grove", "Harbor", "Iris"]
         let count = arguments.contains("--empty") ? 0 : arguments.contains("--sole") ? 1 : arguments.contains("--dense") ? 9 : 3
         let samples = titles.prefix(count).enumerated().map { i, title in

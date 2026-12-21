@@ -75,6 +75,46 @@ struct SidebarTests {
         #expect(PaneActivity.summary(workspace).map(\.activity) == [.background])
     }
 
+    @Test func sessionsGoByTheirOwnNameNeverAnID() {
+        var agent = ThyraWorkspaceModel.Pane(id: "t_91", title: "THYRA \u{79fb}\u{52a8}\u{7aef}", agent: "claude")
+        agent.paneID = "p_8d2c41"
+        agent.cwd = "/home/dev/thyra"
+        #expect(agent.sessionName == "THYRA \u{79fb}\u{52a8}\u{7aef}")
+        agent.label = "Review"
+        #expect(agent.sessionName == "Review")
+        agent.label = "p_8d2c41"
+        agent.title = "Claude Code"
+        #expect(agent.sessionName == "thyra")
+        agent.cwd = nil
+        #expect(agent.sessionName == "claude")
+        agent.title = "p_8d2c41"
+        #expect(agent.sessionName == "claude")
+
+        var shell = ThyraWorkspaceModel.Pane(id: "t_91", title: "p_8d2c41")
+        shell.paneID = "p_8d2c41"
+        #expect(shell.sessionName == "Terminal")
+        shell.title = "dev@kitu: ~/site"
+        shell.cwd = "/home/dev/site/"
+        #expect(shell.sessionName == "site")
+        shell.title = "~/site"
+        shell.cwd = #"C:\Users\dev\notes"#
+        #expect(shell.sessionName == "notes")
+        shell.title = "vim README.md"
+        #expect(shell.sessionName == "vim README.md")
+        shell.title = "w1:p2"
+        shell.cwd = nil
+        #expect(shell.sessionName == "Terminal")
+        #expect(ThyraWorkspaceModel.Pane(id: "1", title: "w3m").sessionName == "w3m")
+        #expect(SessionDescriptor.pane(shell, server: .init(name: "s", origin: URL(string: "https://s.invalid")!)).title
+            == "Terminal")
+
+        let tab = ThyraWorkspaceModel.Tab(id: "t", title: "3", panes: [shell])
+        #expect(tab.name(at: 0) == "Tab 3")
+        #expect(ThyraWorkspaceModel.Tab(id: "t", title: " ", panes: []).name(at: 1) == "Tab 2")
+        #expect(ThyraWorkspaceModel.Tab(id: "t", title: "p_19ab3c", panes: []).name(at: 0) == "Tab 1")
+        #expect(ThyraWorkspaceModel.Tab(id: "t", title: "main", panes: []).name(at: 0) == "main")
+    }
+
     @Test func summarizesAllTabsWithoutCountingShells() {
         var workspace = ThyraWorkspaceModel.Workspace(
             id: "w", title: "Work",
