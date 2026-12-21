@@ -289,6 +289,11 @@ open class TerminalViewController: UIViewController {
         get { activeTile.onTerminalTap }
         set { activeTile.onTerminalTap = newValue }
     }
+    /// The grid this screen would size the pane to, as it settles.
+    public var onLocalGrid: ((TerminalSize) -> Void)? {
+        get { activeTile.onLocalGrid }
+        set { activeTile.onLocalGrid = newValue }
+    }
     public var onFontSizeChange: (Double) -> Void {
         get { activeTile.onFontSizeChange }
         set { activeTile.onFontSizeChange = newValue }

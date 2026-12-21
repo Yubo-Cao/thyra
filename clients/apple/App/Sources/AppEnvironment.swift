@@ -68,6 +68,13 @@ final class OpenTerminal: Identifiable {
     private(set) var paneMode: ThyraSession.DisplayMode
     private(set) var controlsPane = false
     private(set) var remotePaneSize: TerminalSize?
+    /// The grid this screen would size the pane to.
+    var localPaneSize: TerminalSize?
+    /// Whether Fit to Screen would change the pane's grid.
+    var fitChangesGrid: Bool {
+        guard let remotePaneSize, let localPaneSize else { return true }
+        return remotePaneSize.columns != localPaneSize.columns || remotePaneSize.rows != localPaneSize.rows
+    }
     private var presenter: UUID?
     var presented: Bool { presenter != nil }
     @ObservationIgnored private var presentationRevision = 0
@@ -243,7 +250,7 @@ final class OpenTerminal: Identifiable {
                 sibling.applyPresentation()
             }
         }
-        applyPresentation()
+        applyPresentation(explicit: mode == .control)
     }
 
     func focusPane(explicit: Bool = false) {
@@ -265,14 +272,16 @@ final class OpenTerminal: Identifiable {
         }
     }
 
-    private func applyPresentation() {
+    /// Presenting a pane follows its current grid. Only an explicit switch
+    /// to Control waits for this device to take it.
+    private func applyPresentation(explicit: Bool = false) {
         let visible = presenter != nil
         if !visible || paneMode == .view {
             controlsPane = false
             takingControl = false
             pinnedElsewhere = false
         }
-        awaitingControl = visible && paneMode == .control && !controlsPane
+        awaitingControl = explicit && visible && paneMode == .control && !controlsPane
         presentationRevision += 1
         let revision = presentationRevision
         presentationTask = Task { [weak self, session, paneMode] in
@@ -707,8 +716,8 @@ final class AppEnvironment {
         }
         dismissSidebarOverlay()
         if selected != id && !switching { previews.remember(current) }
-        if selected == id && showTerminal { current?.focusPane() }
-        else { Logger.log("tab.select", session: tab.session.id) }
+        // Showing a pane only watches it; it takes the grid when the user types.
+        if selected != id || !showTerminal { Logger.log("tab.select", session: tab.session.id) }
         overview = false
         tab.lastSelected = .now
         selected = id

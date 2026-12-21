@@ -22,6 +22,11 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public var onFocusChange: (Bool) -> Void = { _ in }
     public var onPasteImage: (() -> Void)?
     public var onTerminalTap: () -> Void = {}
+    /// The grid this screen would size the pane to, reported as it settles.
+    public var onLocalGrid: ((TerminalSize) -> Void)? {
+        didSet { reportedGrid = nil; viewIfLoaded?.setNeedsLayout() }
+    }
+    private var reportedGrid: TerminalSize?
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var predictiveEchoMode: PredictiveEchoMode = .automatic {
         didSet { if oldValue != predictiveEchoMode { grid?.reconcilePrediction() } }
@@ -507,6 +512,11 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         if viewport != nil, traitCollection.userInterfaceIdiom == .phone {
             guard let settled = phoneSizing.grid(size, hardware: hasHardwareKeyboard) else { return }
             size = settled
+        }
+        let measured = TerminalSize(columns: size.columns, rows: size.rows)
+        if !reflowing, reportedGrid != measured {
+            reportedGrid = measured
+            onLocalGrid?(measured)
         }
         guard connection != nil else {
             lastSize = size

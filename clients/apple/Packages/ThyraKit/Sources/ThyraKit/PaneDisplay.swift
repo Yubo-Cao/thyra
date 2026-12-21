@@ -57,9 +57,10 @@ extension ThyraConnection {
                         handedBack(shared, terminal: terminal, in: scope)
                     }
                 } else {
-                    // A snapshot for a different pane can race our first
-                    // take. An absent owner cannot revoke a pending grant.
-                    if owner == nil, !display.registered, !display.tookDisplay, display.operation != nil { continue }
+                    // A snapshot for a different pane can race a take,
+                    // including one after a passive join. An absent owner
+                    // cannot revoke a pending grant.
+                    if owner == nil, !display.tookDisplay, display.operation != nil { continue }
                     relinquish(display, in: scope)
                 }
             }
@@ -201,7 +202,9 @@ extension ThyraConnection {
                 display.pinnedElsewhere = owner != nil && !display.tookDisplay && owner?.pinned == true
                 guard current() else { return }
                 guard display.tookDisplay else {
-                    report(.init("session.resize", pinned ? "pinned" : "display unavailable", size: display.sizes[viewer]), to: viewer)
+                    // A passive join follows whoever sizes the grid.
+                    let reason: StaticString = pinned ? "pinned" : action == .join && !take ? "following" : "display unavailable"
+                    report(.init("session.resize", reason, size: display.sizes[viewer]), to: viewer)
                     return
                 }
             }

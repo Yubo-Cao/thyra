@@ -143,6 +143,8 @@ public actor ThyraSession: TerminalSession {
     private var mode = DisplayMode.control
     private var controlsDisplay = false
     private var openedControl = false
+    /// An explicit fit requested before the stream was attached.
+    private var takeOnAttach = false
     private var controlHandler: (@MainActor @Sendable (Bool) -> Void)?
     private var presentation = Presentation.watching
     /// Last accepted wire grid. Adopt this request before activating a follower.
@@ -318,13 +320,16 @@ public actor ThyraSession: TerminalSession {
                     return
                 }
                 let controlling = role == .lead && presentation == .active && mode == .control
-                let rejoining = openedControl || retryReason != nil
-                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (rejoining ? .join : .take) : nil
+                // Opening, switching to or returning to a pane only watches it:
+                // join resumes this device's own display claim and otherwise
+                // follows the current grid. Typing, pasting or an explicit fit
+                // takes the display (focusForTyping / focus(explicit:)).
+                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? .join : nil
                 let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
                 assembler.continuous = caps?.terminal_stream_continuous == true
                 assembler.restart(resuming: canResume)
                 let requestedBandwidth = lowBandwidth
-                let negotiated = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,
+                _ = try await connection.attach(viewer: id, terminal: terminal, pane: pane, size: size,
                                                              context: next, display: intent, surface: controlling ? surface : nil,
                                                              resumeSeq: assembler.lastSeq,
                                                              lowBandwidth: requestedBandwidth, theme: viewerTheme)
@@ -356,8 +361,12 @@ public actor ThyraSession: TerminalSession {
                 } else if role == .follower {
                     await connection.demote(viewer: id, terminal: terminal, in: next)
                 } else if presentation == .active && mode == .control {
-                    await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: !negotiated && intent != .join, in: next)
+                    await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: false, in: next)
                     openedControl = true
+                    if takeOnAttach {
+                        takeOnAttach = false
+                        await focus(explicit: true)
+                    }
                 } else if controlling && mode == .view {
                     await connection.releaseDisplay(viewer: id, terminal: terminal, in: next)
                 }
@@ -792,6 +801,7 @@ public actor ThyraSession: TerminalSession {
         let explicit = presentation == .active && self.mode == .view && mode == .control
         self.mode = mode
         presentation = active ? .active : .parked
+        if !active || mode == .view { takeOnAttach = false }
         guard let context else { return }
         if attached && (!active || leavingControl) {
             if active && mode == .view {
@@ -802,10 +812,23 @@ public actor ThyraSession: TerminalSession {
         }
         guard !closed, presentation == .active, self.context == context else { return }
         if attached && self.mode == .control {
-            await focus(explicit: explicit)
-        } else if attaching == nil {
-            await activate(context).value
+            // Showing a pane never resizes it. Only an explicit switch from
+            // View to Control fits the grid to this screen.
+            if explicit { await focus(explicit: true) } else { await join() }
+        } else {
+            if explicit { takeOnAttach = true }
+            if attaching == nil { await activate(context).value }
         }
+    }
+
+    /// Register this window as a passive controller candidate: resume this
+    /// device's own display claim, or follow whoever sizes the grid.
+    private func join() async {
+        guard role == .lead, let context, attached, presentation == .active, mode == .control else { return }
+        openedControl = true
+        await connection.present(viewer: id, terminal: terminal, pane: pane, size: size, take: false,
+                                 stagePanes: stagePanes, in: context)
+        await pinnedHandler?(await connection.isPinnedElsewhere(terminal: terminal))
     }
 
     public func setControlHandler(_ handler: (@MainActor @Sendable (Bool) -> Void)?) async {

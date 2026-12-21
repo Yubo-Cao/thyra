@@ -349,7 +349,7 @@ struct PaneModeActions: View {
             let follows = tab.stage?.follows ?? !tab.controlsPane
             Section(follows ? "Viewing" : "Controlled here") {
                 if follows {
-                    Button("Take control", systemImage: "arrow.up.left.and.arrow.down.right") {
+                    Button("Fit to This Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
                         tab.chooseMode(.control)
                         if model.selected != tab.id || !model.showTerminal { model.select(tab.id) }
                     }
@@ -444,17 +444,20 @@ private struct TerminalPage: View {
             if (tab.pane != nil || tab.stage != nil) && !tab.ended {
                 if tab.stage == nil { VoiceIndicator(tab: tab).id(tab.session.id) }
                 let target = tab.voiceTarget
+                // A watched pane renders at its real grid, scaled to fit. Offer
+                // Fit to Screen when taking the grid would change its size.
                 if target.pane != nil && (tab.stage?.follows ?? !target.controlsPane) && !target.awaitingControl && !target.ended
-                    && target.status == nil && target.recorder.phase == .idle {
+                    && target.status == nil && target.recorder.phase == .idle
+                    && (tab.stage != nil || target.fitChangesGrid || target.takingControl || target.pinnedElsewhere) {
                     HStack(spacing: 10) {
                         if target.takingControl || tab.takingControl {
                             ProgressView().controlSize(.small)
-                            Text("Taking control")
+                            Text("Fitting to screen")
                                 .font(.caption).fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text(target.pinnedElsewhere || tab.pinnedElsewhere ? "Pinned elsewhere" : "Viewing")
                                 .font(.caption).fixedSize(horizontal: false, vertical: true)
-                            Button("Take control") { target.chooseMode(.control) }
+                            Button("Fit to Screen") { target.chooseMode(.control) }
                                 .font(.subheadline.weight(.semibold))
                                 .accessibilityIdentifier("pane.takeControl")
                         }
@@ -656,7 +659,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                     if model.fake { tile.remotePaneSize = stage.projection?.requests[id] }
                     #endif
                     tile.activate = { [weak stage] in stage?.activate(id) }
-                    tile.onTerminalTap = { [weak member] in member?.focusPane() }
+                    // Tapping only shows the keyboard. Typing or Fit to Screen takes the grid.
+                    tile.onTerminalTap = {}
                     tile.onFocusChange = { [weak member, id = member.session.id] focused in
                         member?.gridFocusChanged(focused)
                         Logger.log(focused ? "responder.become" : "responder.resign", session: id)
@@ -725,7 +729,12 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         if let pane = target.session.backend as? ThyraSession {
             if tab.stage == nil { controller.remotePaneSize = target.remotePaneSize }
             controller.paneOverlayHeight = tab.stage != nil ? 30 : (target.controlsPane || target.awaitingControl ? 0 : bannerHeight)
-            controller.onTerminalTap = { [weak target] in target?.focusPane() }
+            controller.onTerminalTap = {}
+            if tab.stage == nil {
+                controller.onLocalGrid = { [weak target] grid in
+                    if target?.localPaneSize != grid { target?.localPaneSize = grid }
+                }
+            } else { controller.onLocalGrid = nil }
             controller.holdPaneSize = model.switching || model.inspecting || target.recorder.phase != .idle || target.recorder.error != nil
             controller.pasteToPane = { [weak pane] text in await pane?.paste(text) }
             controller.resolvePaneFile = { [weak pane] path in await pane?.resolveFile(path) }

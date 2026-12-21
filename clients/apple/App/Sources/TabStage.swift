@@ -306,17 +306,16 @@ final class TabStage {
         await task.value
     }
 
+    /// Activating a split only moves local focus. This device keeps sizing
+    /// the tab if it already did; otherwise typing or Fit to Screen takes it.
     func activate(_ id: String) {
-        guard let tab = members[id], !tab.ended else { return }
-        if id == active {
-            if follows && tab.paneMode == .control { tab.focusPane() }
-            return
-        }
+        guard let tab = members[id], !tab.ended, id != active else { return }
         guard layout?.zoomed != true else { return }
         let from = active
+        let controlled = !follows
         selectLocal(tab, id: id)
         project()
-        synchronize(take: true, from: from)
+        synchronize(take: controlled, from: from)
     }
 
     private func selectLocal(_ tab: OpenTerminal, id: String) {

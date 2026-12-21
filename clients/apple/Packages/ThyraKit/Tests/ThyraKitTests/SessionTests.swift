@@ -55,7 +55,7 @@ struct SessionTests {
                         case .terminalAttach:
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
                             #expect(params.terminal_id == "term" && params.pane_id == "pane")
-                            #expect(params.display == (index == 0 ? .take : .join))
+                            #expect(params.display == .join)
                             #expect(params.cols == (index == 0 ? 80 : 120))
                             #expect(params.encoding == (index == 0 ? .ansi : nil))
                             let frame: ThyraRPC.WireFrame = index == 0

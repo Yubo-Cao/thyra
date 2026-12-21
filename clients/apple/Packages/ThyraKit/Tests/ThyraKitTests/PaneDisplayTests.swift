@@ -27,6 +27,8 @@ struct PaneDisplayTests {
             await session.resize(.init(columns: 99, rows: 32))
             await session.setActive(true)
             await session.setActive(true)
+            // Showing the pane only joins. Typing takes it (focusForTyping).
+            await session.focus()
             await session.resize(.init(columns: 99, rows: 32, pixelWidth: 1200))
             await session.resize(.init(columns: 84, rows: 30))
             await session.resize(.init(columns: 84, rows: 30, pixelHeight: 620))
@@ -118,7 +120,7 @@ struct PaneDisplayTests {
                 try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
                 if outcome == .quietReturn, attaches == 1 { continue }
                 try await exercise
-                var expected = ["presence"]
+                var expected = ["presence", "join", "presence"]
                 if outcome != .pinned {
                     expected += ["take", "focus"]
                     if outcome != .skippedFocus && outcome != .sameGrid { expected.append("99x32") }
@@ -132,12 +134,13 @@ struct PaneDisplayTests {
                 #expect(trace == expected)
                 let logged = decisions.withLock { $0 }
                 switch outcome {
-                case .sameGrid: #expect(logged == ["applied 84x30"])
-                case .pinned: #expect(logged == ["pinned 99x32"])
-                case .skippedFocus: #expect(logged == ["focus skipped 99x32"])
-                case .skippedResize: #expect(logged == ["follow 99x32"])
-                case .lostDisplay: #expect(logged == ["applied 99x32"])
-                case .accepted, .retake, .handoff, .concurrentRelease, .quietReturn: #expect(logged == ["applied 99x32", "applied 84x30"])
+                case .sameGrid: #expect(logged == ["following 99x32", "applied 84x30"])
+                case .pinned: #expect(logged == ["pinned 99x32", "pinned 99x32"])
+                case .skippedFocus: #expect(logged == ["following 99x32", "focus skipped 99x32"])
+                case .skippedResize: #expect(logged == ["following 99x32", "follow 99x32"])
+                case .lostDisplay: #expect(logged == ["following 99x32", "applied 99x32"])
+                case .accepted, .retake, .handoff, .concurrentRelease, .quietReturn:
+                    #expect(logged == ["following 99x32", "applied 99x32", "applied 84x30"])
                 }
                 return
             default: throw ThyraClient.Failure.unexpectedResponse
@@ -284,7 +287,8 @@ extension PaneDisplayTests {
         }
         try await exercise
         let resize = granted ? ["82x37"] : []
-        #expect(trace == ["take", "detach", "join"] + resize + ["release", "detach", "view", "detach"])
+        // Opening only joins: it resumes a claim this device already holds.
+        #expect(trace == ["join", "detach", "join"] + resize + ["release", "detach", "view", "detach"])
     }
 
     @Test func explicitTakeOverridesInFlightJoinAndReportsPinnedPeer() async throws {

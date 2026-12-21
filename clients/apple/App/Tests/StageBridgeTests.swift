@@ -13,7 +13,7 @@ final class StageBridgeTests: XCTestCase {
         let params: [String: ThyraProtocol.Value]?
     }
 
-    @MainActor func testOneTakeNoResizeAndDesktopHandoff() async throws {
+    @MainActor func testWatchThenFitNoResizeAndDesktopHandoff() async throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init),
               ![0, 8787, 8788].contains(port) else { throw XCTSkip("Requires isolated Thyra and Herdr") }
         let origin = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
@@ -104,23 +104,39 @@ final class StageBridgeTests: XCTestCase {
             stage.measure(CGSize(width: 390, height: 720), cell: CGSize(width: 6, height: 12))
             stage.present(true, from: host)
             try await wait("both crops") {
-                stage.members.values.allSatisfy { $0.remotePaneSize != nil } && !stage.follows
+                stage.members.values.allSatisfy { $0.remotePaneSize != nil }
                     && calls.contains { $0.params?["min_frame_interval_ms"] == .number(100) }
             }
+            // Opening a split only watches it: nothing claims or resizes the tab.
+            XCTAssertTrue(stage.follows)
             let attaches = calls.filter { $0.method == "terminal.attach" }
             XCTAssertEqual(attaches.count, 2)
             XCTAssertEqual(attaches.first?.params?["surface_cols"], .number(65))
             XCTAssertEqual(attaches.first?.params?["surface_rows"], .number(60))
-            XCTAssertEqual(attaches.first?.params?["display"], .string("take"))
+            XCTAssertEqual(attaches.first?.params?["display"], .string("join"))
             XCTAssertEqual(attaches.last?.params?["preserve_size"], .bool(true))
             XCTAssertNil(attaches.last?.params?["display"])
-            XCTAssertFalse(calls.contains { $0.method == "terminal.display" || $0.method == "terminal.resize" })
+            XCTAssertFalse(calls.contains { $0.params?["action"] == .string("take") || $0.method == "terminal.resize" })
+            // Activating a sibling of a watched split still only watches.
+            stage.activate(b.paneID)
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(stage.follows)
+            XCTAssertFalse(calls.contains { $0.params?["action"] == .string("take") })
+            stage.activate(a.paneID)
+            // Fit to Screen takes the tab. Activating a sibling then keeps it.
+            model.current?.chooseMode(.control)
+            try await wait("fitted") { !stage.follows }
+            let fitted = calls.count
             let before = stage.members.mapValues(\.remotePaneSize)
             stage.activate(b.paneID)
             try await wait("second leads") {
-                !stage.follows && calls.contains { $0.method == "terminal.focus" && $0.params?["terminal_id"] == .string(b.id) }
+                !stage.follows && calls.dropFirst(fitted).contains {
+                    $0.method == "terminal.focus" && $0.params?["terminal_id"] == .string(b.id)
+                }
             }
-            XCTAssertEqual(calls.filter { $0.method == "terminal.display" && $0.params?["action"] == .string("take") }.count, 1)
+            XCTAssertEqual(calls.dropFirst(fitted).filter {
+                $0.method == "terminal.display" && $0.params?["action"] == .string("take")
+            }.count, 1)
             XCTAssertEqual(stage.members.mapValues(\.remotePaneSize), before)
             let peer = try ThyraConnection(origin: origin)
             let desktop = try ThyraSession(descriptor: .pane(a, server: profile), connection: peer)

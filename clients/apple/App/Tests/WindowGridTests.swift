@@ -430,7 +430,8 @@ extension WindowGridTests {
             let params = try convert(attach.params, to: ThyraRPC.TerminalAttachParams.self)
             XCTAssertEqual(params.terminal_id, "new")
             XCTAssertEqual(params.pane_id, original.paneID)
-            XCTAssertEqual(params.display, source == .open ? .take : .join)
+            // Opening only watches the pane; it resumes this device's claim if any.
+            XCTAssertEqual(params.display, .join)
             try await peer.reply(attach, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: true))
             let presence = try await request(.collaborationUpdate)
             try await peer.reply(presence, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(

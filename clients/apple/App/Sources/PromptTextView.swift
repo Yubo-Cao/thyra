@@ -161,7 +161,6 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         tab?.composerHasTools = inputAccessoryView != nil
         tab?.composerEditing = true
         tab?.requestComposerFocus = false
-        tab?.focusPane()
     }
     func textViewDidEndEditing(_ textView: UITextView) { tab?.composerEditing = false }
     func textViewDidChange(_ textView: UITextView) {

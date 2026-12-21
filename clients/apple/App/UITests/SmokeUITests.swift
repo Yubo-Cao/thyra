@@ -194,6 +194,13 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["workspace.overview"].wait(for: \.isHittable, toEqual: true, timeout: 12))
     }
 
+    /// Opening or switching to a pane only watches it. Fit it to this
+    /// screen before asserting that this device sizes its grid.
+    private func fitToScreen(_ app: XCUIApplication) {
+        let fit = app.buttons["pane.takeControl"]
+        if fit.waitForExistence(timeout: 8) { fit.tap() }
+    }
+
     private func showKeyboard(_ app: XCUIApplication) {
         let terminal = app.descendants(matching: .any).matching(identifier: "terminal.surface").firstMatch
         XCTAssertTrue(terminal.waitForExistence(timeout: 8))
@@ -279,6 +286,7 @@ final class SmokeUITests: XCTestCase {
         app.launchArguments = ["--software-keyboard", "-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
         openWorkspace(app)
+        fitToScreen(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 10))
         let actions = app.buttons["Session Actions"]
         actions.tap()
@@ -314,6 +322,7 @@ final class SmokeUITests: XCTestCase {
         app.launchArguments = ["--software-keyboard", "-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
         openWorkspace(app)
+        fitToScreen(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         showKeyboard(app)
         app.buttons["workspace.overview"].tap()
@@ -322,6 +331,7 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         cards.element(boundBy: cards.count > 1 ? 1 : 0).tap()
         XCTAssertTrue(cards.firstMatch.waitForNonExistence(timeout: 4))
+        fitToScreen(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         app.typeKey("o", modifierFlags: [.command, .shift])
@@ -366,6 +376,7 @@ final class SmokeUITests: XCTestCase {
         app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
         openWorkspace(app)
+        fitToScreen(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         showKeyboard(app)
         app.typeText(#"stty raw -echo; printf '\033[?25l\033[?1002h\033[?1006h\r\nRAW%s' READY; x=$(dd bs=1 count=6 2>/dev/null|od -An -tx1|tr -s ' '); stty sane; printf '\033[?1002l\033[?1006l\033[?25h\r\n%s' "$x"; read answer"# + "\n")
@@ -391,6 +402,7 @@ final class SmokeUITests: XCTestCase {
         app.launchArguments = ["--silent-test-mic", "-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
         openWorkspace(app)
+        fitToScreen(app)
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
         let accessory = useKeyboard && UIDevice.current.userInterfaceIdiom == .phone
         if accessory { showKeyboard(app) }
@@ -484,6 +496,7 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Host Microphone"].waitForExistence(timeout: 8))
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         if phone {
+            fitToScreen(app)
             XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
             showKeyboard(app)
             let mic = app.buttons["terminal.accessoryMicrophone"]

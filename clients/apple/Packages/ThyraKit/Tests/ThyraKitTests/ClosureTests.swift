@@ -37,7 +37,7 @@ private final class Viewer {
         self.peer = peer
         try await peer.hello(generation: generation)
         try await peer.list([stagePane()])
-        try await peer.attach("t", pane: "a", display: role == .lead ? .take : nil)
+        try await peer.attach("t", pane: "a", display: role == .lead ? .join : nil)
         try await started
         await session.setIdentityHandler { [weak self] pane, terminal, workspace in
             self?.paneID = pane
@@ -311,7 +311,7 @@ struct ClosureTests {
         #expect(await !session.isReconnecting)
         async let active: Void = session.setActive(true, mode: .control)
         try await peer.list([stagePane()])
-        try await peer.attach("t", pane: "a", display: restored ? .join : .take)
+        try await peer.attach("t", pane: "a", display: .join)
         await active
         async let close: Void = session.close()
         try await peer.detach("t")
@@ -447,7 +447,7 @@ struct ClosureTests {
         try await peer.list([stagePane()])
         for attempt in 0...3 {
             let attach = try await peer.request(.terminalAttach)
-            #expect(attach.params?["display"] == .string(attempt == 0 ? "take" : "join"))
+            #expect(attach.params?["display"] == .string("join"))
             #expect(await session.closure == nil)
             try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: attach.id,
                 error: .init(message: "Unavailable \(attempt)")))

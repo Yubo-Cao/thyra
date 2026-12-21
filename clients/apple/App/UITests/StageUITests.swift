@@ -115,6 +115,9 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 15))
         row.tap()
         XCTAssertTrue(active.waitForExistence(timeout: 15), app.debugDescription)
+        // Opening a split only watches it. Fit it to this screen first.
+        let fit = app.buttons["pane.takeControl"]
+        if fit.waitForExistence(timeout: 12) { fit.tap() }
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 12))
         if active.label == "Review" { tap(0.4, 0.3) }
         XCTAssertTrue(active.wait(for: \.label, toEqual: "Build", timeout: 6))
