@@ -1,5 +1,5 @@
-import { waiting } from "./prompt";
 import { herdrEventName } from "../utils/herdr-events";
+import { waiting } from "./prompt";
 
 export interface TaskEvent {
   /** `review`: an agent handed a browser tab over (agent-browser). */
@@ -56,7 +56,7 @@ export function createTaskEventTracker(
     if (
       !waiting(status) &&
       (previous?.agent_status !== "working" ||
-        !["done", "idle"].includes(status))
+        !["done", "idle", "background"].includes(status))
     )
       return;
     notify({

@@ -105,3 +105,15 @@ test("detects questions without a working sample, releases challenges and honors
   expect(events.map((task) => task.kind)).toEqual(["blocked", "completed"]);
   expect(invalidations).toEqual(["p1", "p1"]);
 });
+
+test("a turn that ends with background work still running completes once", () => {
+  const events: TaskEvent[] = [];
+  const tracker = createTaskEventTracker((task) => events.push(task));
+  tracker.reconcilePaneList({ panes: [pane] }, tracker.beginPaneList());
+  tracker.handleHerdrEvent(event("background"));
+  tracker.handleHerdrEvent(event("background"));
+  expect(events.map((task) => task.kind)).toEqual(["completed"]);
+  // The background work finishing ends quietly unless a new turn ran.
+  tracker.handleHerdrEvent(event("idle"));
+  expect(events.map((task) => task.kind)).toEqual(["completed"]);
+});

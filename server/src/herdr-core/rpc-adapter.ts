@@ -8,11 +8,18 @@ import type {
   Tab,
   Workspace,
 } from "../../../shared/protocol/generated";
+import type { TerminalKey } from "../../../shared/terminalKey";
 import {
+  type HcEventSubscription,
   HcRpcError,
   HerdrCoreClient,
-  type HcEventSubscription,
 } from "./client";
+import {
+  encodePaste,
+  encodeTerminalKeys,
+  KeyboardModeTracker,
+  namedKeyToTerminalKey,
+} from "./terminal-key-encoder";
 import {
   collectTerminalBlocks,
   computePaneLayout,
@@ -20,35 +27,28 @@ import {
   findDirectionalNeighbor,
   localAddress,
   normalizeHerdrAppDocument,
+  type ProjectedTopology,
   projectTopology,
   qualifyAddress,
   removeNodeFromTree,
   resizePaneInTree,
-  splitNodeInTree,
   STANDALONE_SPACE_ID,
+  splitNodeInTree,
   swapPanesInTree,
-  type ProjectedTopology,
   type TopologyFocusState,
 } from "./topology";
 import {
-  HERDR_APP_DOC_NAME,
   type HcDocGetResult,
   type HcEvent,
   type HcExecResult,
   type HcReadResult,
   type HcTerminal,
+  HERDR_APP_DOC_NAME,
   type HerdrAppDocument,
   type HerdrAppSpace,
   type HerdrAppTab,
   type HerdrCoreTarget,
 } from "./types";
-import {
-  encodePaste,
-  encodeTerminalKeys,
-  KeyboardModeTracker,
-  namedKeyToTerminalKey,
-} from "./terminal-key-encoder";
-import type { TerminalKey } from "../../../shared/terminalKey";
 
 /** Type pane input through an attached viewer; false when none can. */
 export type DirectInput = (
@@ -59,6 +59,14 @@ export type DirectInput = (
 
 const MAX_DOC_CAS_RETRIES = 6;
 const DOC_CACHE_TTL_MS = 1_500;
+/**
+ * herdr-app removes a pane itself when its program exits. Pruning the shared
+ * document at the same moment races its write, and it then shows "Layout
+ * changed elsewhere" and snaps to our version. The projection already hides
+ * dead panes, so the document is only cleaned up after this delay, and only
+ * when no other client has done it.
+ */
+export const EXITED_PANE_PRUNE_DELAY_MS = 5_000;
 
 function shortId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 8)}`;
@@ -123,6 +131,12 @@ export class HerdrCoreAdapter extends EventEmitter {
   /** Last `layout.updated` geometry sent per tab, to publish only real changes. */
   private readonly publishedLayouts = new Map<string, string>();
   private disposed = false;
+  /** Deferred document cleanups for exited panes, by pane id. */
+  private readonly pendingPrunes = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
+  private readonly prunePaneDelayMs: number;
   /** Types pane input through an attached viewer's stream (the bridge). */
   private directInput: DirectInput | null = null;
 
@@ -130,8 +144,12 @@ export class HerdrCoreAdapter extends EventEmitter {
     target?: HerdrCoreTarget;
     client?: HerdrCoreClient;
     machine?: string | null;
+    /** Override {@link EXITED_PANE_PRUNE_DELAY_MS} (tests). */
+    prunePaneDelayMs?: number;
   }) {
     super();
+    this.prunePaneDelayMs =
+      options.prunePaneDelayMs ?? EXITED_PANE_PRUNE_DELAY_MS;
     if (options.client) {
       this.client = options.client;
     } else if (options.target) {
@@ -220,6 +238,8 @@ export class HerdrCoreAdapter extends EventEmitter {
   close(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const timer of this.pendingPrunes.values()) clearTimeout(timer);
+    this.pendingPrunes.clear();
     this.eventSub?.close();
     this.eventSub = null;
     this.client.close();
@@ -504,7 +524,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             exit_code: event.data?.exit_code ?? null,
           },
         });
-        void this.pruneExitedPane(prevPane).catch(() => undefined);
+        this.schedulePrune(prevPane);
       }
       return;
     }
@@ -1814,6 +1834,22 @@ export class HerdrCoreAdapter extends EventEmitter {
       });
     }
     return herdrOk();
+  }
+
+  private schedulePrune(pane: {
+    pane_id: string;
+    workspace_id: string;
+    tab_id: string;
+  }): void {
+    if (pane.workspace_id === STANDALONE_SPACE_ID || this.disposed) return;
+    clearTimeout(this.pendingPrunes.get(pane.pane_id));
+    const timer = setTimeout(() => {
+      this.pendingPrunes.delete(pane.pane_id);
+      if (this.disposed) return;
+      void this.pruneExitedPane(pane).catch(() => undefined);
+    }, this.prunePaneDelayMs);
+    timer.unref?.();
+    this.pendingPrunes.set(pane.pane_id, timer);
   }
 
   private async pruneExitedPane(pane: {

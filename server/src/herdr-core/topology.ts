@@ -579,8 +579,21 @@ function inferAgentFromTerminal(terminal: HcTerminal): string | undefined {
   return undefined;
 }
 
+/**
+ * Claude Code keeps reporting `working` after its turn ends while background
+ * shells or agents run, with a message like "3 shells still running"; during
+ * a turn the message is the current activity instead.
+ */
+const BACKGROUND_ONLY_MESSAGE = /^\d+\s.*\bstill running\.?$/i;
+
 export function agentStatusFromTerminal(terminal: HcTerminal): string {
   const state = terminal.status?.state;
+  if (
+    state === "working" &&
+    BACKGROUND_ONLY_MESSAGE.test(terminal.status?.msg?.trim() ?? "")
+  ) {
+    return "background";
+  }
   if (
     state === "working" ||
     state === "blocked" ||
@@ -594,9 +607,10 @@ export function agentStatusFromTerminal(terminal: HcTerminal): string {
 }
 
 const STATUS_PRIORITY: Record<string, number> = {
-  blocked: 4,
-  error: 3,
-  working: 2,
+  blocked: 5,
+  error: 4,
+  working: 3,
+  background: 2,
   done: 1,
   idle: 0,
 };
