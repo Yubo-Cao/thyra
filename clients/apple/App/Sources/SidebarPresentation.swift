@@ -46,11 +46,14 @@ enum PaneBrand: String, CaseIterable {
 
 /// In descending priority for workspace summaries. Waiting requires attention even
 /// when a provider reports it without the longer "waiting for input" phrase.
+/// Background means the agent's turn ended while shells or helpers it started
+/// keep running: less urgent than a working turn, more than a finished one.
 enum PaneActivity: String, CaseIterable {
     case blocked = "Needs input"
     case error = "Error"
     case attention = "Attention"
     case working = "Working"
+    case background = "Background"
     case done = "Done"
     case sleeping = "Sleeping"
     case idle = "Idle"
@@ -78,6 +81,8 @@ enum PaneActivity: String, CaseIterable {
         if !tokens.isDisjoint(with: ["attention", "warning", "warnings", "warn", "review", "stalled", "stuck"]) {
             return .attention
         }
+        // Before working: background work is often described as still running.
+        if tokens.contains("background") { return .background }
         if !tokens.isDisjoint(with: [
             "working", "running", "busy", "thinking", "processing", "executing", "generating",
             "streaming", "compiling", "building", "loading", "active",
@@ -109,7 +114,16 @@ enum PaneActivity: String, CaseIterable {
                 return [(fallback, nil)]
             }
         }
-        return allCases.compactMap { activity in counts[activity].map { (activity, $0) } }
+        // A status the app does not know is not news either.
+        return allCases.compactMap { activity in
+            activity == .unknown ? nil : counts[activity].map { (activity, $0) }
+        }
+    }
+
+    /// The most urgent agent status among these terminals; shells do not count.
+    static func mostUrgent(_ panes: some Sequence<ThyraWorkspaceModel.Pane>) -> Self {
+        let present = Set(panes.lazy.filter { $0.brand != .shell }.map { classify($0.state) })
+        return allCases.first(where: present.contains) ?? .unknown
     }
 }
 

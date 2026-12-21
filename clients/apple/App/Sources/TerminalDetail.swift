@@ -114,7 +114,9 @@ struct TerminalDetail: View {
                 if current.session.descriptor.kind != .thyra {
                     Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
                 }
-                if let activity = current.agent, activity != "unknown" { Text(activity) }
+                if let activity = current.agent.map(PaneActivity.classify), activity != .unknown {
+                    Text(activity.rawValue)
+                }
             }
             .font(.caption).foregroundStyle(.secondary)
         }

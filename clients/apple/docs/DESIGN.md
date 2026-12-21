@@ -81,6 +81,9 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   landscape phones use rows. Home and overview keep separate snapshots of the same session.
   Visible cards can read passive previews on activity changes at most once every five seconds
   per workspace card and per session preview while the scene is active.
+- Statuses rank needs input, error, attention, working, background, done, sleeping and idle.
+  Background means the turn ended while shells or helpers it started keep running.
+  A status the app does not know shows no mark.
 - Both devices open the terminal full screen. The glass pane bar has a back button,
   session status, file inspector, workspace overview and session menu. Swipe from the
   left edge to return home. Local shells and SSH use the native navigation bar.

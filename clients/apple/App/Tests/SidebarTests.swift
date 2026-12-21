@@ -43,6 +43,38 @@ struct SidebarTests {
         #expect(PaneActivity.classify(nil) == .unknown)
     }
 
+    @Test func backgroundIsItsOwnCalmStatus() {
+        #expect(PaneActivity.classify("background") == .background)
+        #expect(PaneActivity.classify("Background") == .background)
+        // Background work is still running, but the turn is over.
+        #expect(PaneActivity.classify("background: 3 shells still running") == .background)
+        #expect(PaneActivity.classify("waiting") == .blocked)
+        #expect(PaneActivity.classify("background, waiting") == .blocked)
+        // Unknown statuses stay neutral rather than looking busy.
+        for status in ["quantum-flux", "", "   ", "\u{0}\u{202e}", "unknown"] {
+            #expect(PaneActivity.classify(status) == .unknown)
+        }
+        // Urgency: blocked > error > working > background > done > idle.
+        func tab(_ states: [String?]) -> [ThyraWorkspaceModel.Pane] {
+            states.enumerated().map { .init(id: "\($0.offset)", title: "", agent: "claude", state: $0.element) }
+        }
+        #expect(PaneActivity.mostUrgent(tab(["done", "background", "idle"])) == .background)
+        #expect(PaneActivity.mostUrgent(tab(["background", "working"])) == .working)
+        #expect(PaneActivity.mostUrgent(tab(["background", "error", "waiting"])) == .blocked)
+        #expect(PaneActivity.mostUrgent(tab(["mystery", "idle"])) == .idle)
+        #expect(PaneActivity.mostUrgent(tab(["mystery"])) == .unknown)
+        let shell = ThyraWorkspaceModel.Pane(id: "s", title: "", agent: "zsh", state: "working")
+        #expect(PaneActivity.mostUrgent([shell]) == .unknown)
+        var workspace = ThyraWorkspaceModel.Workspace(
+            id: "w", title: "Work", tabs: [.init(id: "t", title: "1", panes: tab(["done", "background", "background", "?"]))])
+        #expect(PaneActivity.summary(workspace).map(\.activity) == [.background, .done])
+        #expect(PaneActivity.summary(workspace).map(\.count) == [2, 1])
+        workspace.tabs = [.init(id: "t", title: "1", panes: tab(["mystery"]))]
+        #expect(PaneActivity.summary(workspace).isEmpty)
+        workspace.state = "background"
+        #expect(PaneActivity.summary(workspace).map(\.activity) == [.background])
+    }
+
     @Test func summarizesAllTabsWithoutCountingShells() {
         var workspace = ThyraWorkspaceModel.Workspace(
             id: "w", title: "Work",

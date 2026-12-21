@@ -51,6 +51,8 @@ struct ActivityMark: View {
             case .blocked: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
             case .error: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             case .attention: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            // Still, unlike a working turn: the agent waits on work it left running.
+            case .background: Image(systemName: "ellipsis.circle").foregroundStyle(.teal)
             case .done: Image(systemName: "checkmark").foregroundStyle(Color.terminalAccent)
             case .sleeping: Image(systemName: "zzz").foregroundStyle(.secondary)
             case .idle: Circle().fill(.secondary.opacity(0.65)).frame(width: 7, height: 7)
