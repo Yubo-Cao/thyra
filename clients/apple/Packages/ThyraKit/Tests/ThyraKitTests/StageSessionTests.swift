@@ -116,6 +116,10 @@ struct StageSessionTests {
         try await peer.reply(input, result: ThyraRPC.TerminalInputResult(ok: true))
         try await sendFrame(follow: false)
         try await peer.presence("b")
+        // A take first hands the bridge this screen's viewport, which it skips.
+        let viewport = try await peer.request(.terminalResize)
+        #expect(viewport.params?["terminal_id"] == .string("u"))
+        try await peer.reply(viewport, result: ThyraRPC.TerminalResizeResult(ok: true, skipped: true, reason: .follow))
         let display = try await peer.request(.terminalDisplay)
         #expect(display.params?["action"] == .string("take") && display.params?["automatic"] == .bool(true))
         #expect(display.params?["pane_id"] == .string("b"))

@@ -59,6 +59,7 @@ struct PaneDisplayTests {
                                              participant_id: "pad", capabilities: .init()))
         var trace: [String] = []
         var attaches = 0
+        var taken = false
         let owner = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "pad", pinned: false, since_unix_ms: 1)
         let pin = ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "desktop", pinned: true, since_unix_ms: 1)
         while true {
@@ -92,6 +93,7 @@ struct PaneDisplayTests {
                 #expect(params.pane_id == "p")
                 #expect(params.automatic == true)
                 trace.append(params.action.rawValue)
+                if params.action == .take { taken = true }
                 if outcome == .concurrentRelease, params.action == .take {
                     let event = ThyraRPC.CollaborationDisplayEvent(display_owners: [])
                     await connection.observeDisplay(.herdrEventMsg(.init(connection_id: "local",
@@ -105,7 +107,7 @@ struct PaneDisplayTests {
             case .terminalResize:
                 let params = try convert(rpc.params, to: ThyraRPC.TerminalResizeParams.self)
                 trace.append("\(params.cols ?? 0)x\(params.rows ?? 0)")
-                if [.lostDisplay, .handoff, .retake].contains(outcome), params.cols == 99 {
+                if [.lostDisplay, .handoff, .retake].contains(outcome), params.cols == 99, taken {
                     try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: "collaboration.display",
                         data: convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [pin]))))
                 }
@@ -122,9 +124,10 @@ struct PaneDisplayTests {
                 try await exercise
                 var expected = ["presence", "join", "presence"]
                 if outcome != .pinned {
-                    expected += ["take", "focus"]
+                    // A take first hands the bridge this screen's viewport.
+                    expected += ["99x32", "take", "focus"]
                     if outcome != .skippedFocus && outcome != .sameGrid { expected.append("99x32") }
-                    if outcome == .retake { expected += ["presence", "take", "focus"] }
+                    if outcome == .retake { expected += ["presence", "84x30", "take", "focus"] }
                     if [.accepted, .retake, .handoff, .sameGrid, .concurrentRelease, .quietReturn].contains(outcome) {
                         expected.append("84x30")
                     }

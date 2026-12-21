@@ -192,6 +192,15 @@ extension ThyraConnection {
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && (!pinned || explicit) ? .take : .join
                 let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: explicit ? nil : true, pane_id: pane)
                 report(.init(action == .take ? "display.take" : "display.join", explicit ? "control" : "interaction", size: display.sizes[viewer]), to: viewer)
+                // A following viewer sends no resizes. Hand the bridge this
+                // screen's viewport first (it records and skips it), so taking
+                // the display moves the grid once, to this screen.
+                if action == .take, let size = display.sizes[viewer] {
+                    _ = try? await call(.terminalResize,
+                        ThyraRPC.TerminalResizeParams(cols: size.columns, rows: size.rows, terminal_id: terminal),
+                        as: ThyraRPC.TerminalResizeResult.self, in: scope)
+                    guard current() else { return }
+                }
                 let result = try await call(.terminalDisplay, params, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
                 display.registered = true
                 guard revision == display.revision else { return }

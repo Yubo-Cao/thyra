@@ -22,6 +22,18 @@ private final class StageWire {
         calls.filter { $0.method == method.rawValue }
     }
 
+    /// Resizes that can move a grid: leaves out the viewport a take hands
+    /// the bridge first, which it records and skips.
+    var gridResizes: [ThyraRPC.RpcRequest] {
+        let display = [ThyraRPC.Method.terminalDisplay, .terminalResize, .terminalFocus].map(\.rawValue)
+        return calls.enumerated().compactMap { index, call in
+            guard call.method == ThyraRPC.Method.terminalResize.rawValue else { return nil }
+            let next = calls[(index + 1)...].first { display.contains($0.method) }
+            let handoff = next?.method == ThyraRPC.Method.terminalDisplay.rawValue && next?.params?["action"] == .string("take")
+            return handoff ? nil : call
+        }
+    }
+
     var layout: ThyraRPC.PaneLayout {
         let area = ThyraRPC.Rect(x: 0, y: 0, width: 100, height: 100)
         var splits = [ThyraRPC.LayoutSplit(id: "top", direction: .down, ratio: ratio, rect: area)]
@@ -201,7 +213,7 @@ final class StageLoopbackTests: XCTestCase {
             XCTAssertTrue(stage.follows)
             XCTAssertTrue(wire.calls(.terminalDisplay).isEmpty)
             XCTAssertTrue(wire.calls(.terminalFocus).isEmpty)
-            XCTAssertTrue(wire.calls(.terminalResize).isEmpty)
+            XCTAssertTrue(wire.gridResizes.isEmpty)
             XCTAssertEqual(wire.calls(.terminalAttach).dropFirst().map { $0.params?["preserve_size"] }, [.bool(true), .bool(true)])
         }
     }
@@ -218,9 +230,9 @@ final class StageLoopbackTests: XCTestCase {
             try await wire.close("a")
             try await wire.wait { a.ended && stage.current?.stage == nil && stage.current?.controlsPane == true }
             try await survivor.setMinimumFrameInterval(milliseconds: 0)
-            XCTAssertTrue(wire.calls(.terminalResize).isEmpty)
+            XCTAssertTrue(wire.gridResizes.isEmpty)
             await survivor.resize(.init(columns: 65, rows: 60))
-            XCTAssertEqual(wire.calls(.terminalResize).map { $0.params?["rows"] }, [.number(60)])
+            XCTAssertEqual(wire.gridResizes.map { $0.params?["rows"] }, [.number(60)])
             wire.ids = []
             try await wire.close("b")
             try await wire.wait { closure != nil }
@@ -272,7 +284,7 @@ final class StageLoopbackTests: XCTestCase {
                     XCTAssertEqual(key.keys.first?.fn, 12)
                 }
                 XCTAssertEqual(wire.calls(.terminalFocus).map { $0.params?["terminal_id"] }, [.string("t-b")])
-                XCTAssertTrue(wire.calls(.terminalResize).isEmpty)
+                XCTAssertTrue(wire.gridResizes.isEmpty)
             }
         }
     }
