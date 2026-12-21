@@ -71,6 +71,11 @@ final class PaneViewport: UIScrollView {
         if canvas.layer.position.y != y { canvas.layer.position.y = y }
     }
 
+    /// A cover in grid coordinates, scaled and panned with the grid.
+    func hostOverlay(_ overlay: UIView, above view: UIView) {
+        canvas.insertSubview(overlay, aboveSubview: view)
+    }
+
     /// One continuous drag can cross either end of an oversized shared pane.
     /// Leave horizontal scrolling to UIKit and pass only vertical overflow on.
     func panVertically(_ points: CGFloat) -> CGFloat {

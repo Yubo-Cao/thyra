@@ -46,9 +46,18 @@
             }
         }
         var inspectorTest = ProcessInfo.processInfo.arguments.contains("--inspector-test")
+        /// A full-screen app like Claude Code: a transcript band over a pinned
+        /// prompt box, on the alternate screen with mouse reporting. A wheel
+        /// scrolls the transcript three lines after a simulated round trip.
+        nonisolated static let appScroll = ProcessInfo.processInfo.arguments.contains("--app-scroll")
+        var appTop = 120
         func start(size: TerminalSize) async throws {
             output.yield(.status(nil))
-            if composerTest { paint(size) }
+            if Self.appScroll {
+                // A renderer waits for a complete repaint before any delta.
+                lastSize = size
+                repaint()
+            } else if composerTest { paint(size) }
             else if inspectorTest {
                 output.yield(.output(Data("Sources/App.swift:12:5  Guide.pdf\r\n".utf8)))
             } else {
@@ -57,6 +66,7 @@
         }
         func repaint() {
             output.yield(.reset)
+            if Self.appScroll { paintApp(); return }
             output.yield(.output(Data((history.joined(separator: "\r\n") + "\r\n$ " + input).utf8)))
         }
 
@@ -86,7 +96,36 @@
             }
         }
         func resize(_ size: TerminalSize) async {
-            if composerTest { paint(size) }
+            if Self.appScroll {
+                // A renderer waits for a complete repaint before any delta.
+                lastSize = size
+                repaint()
+            } else if composerTest { paint(size) }
+        }
+
+        func scroll(lines: Int, target: TerminalScrollTarget) async {
+            guard Self.appScroll, lines != 0 else { return }
+            try? await Task.sleep(for: .milliseconds(90))
+            appTop = max(0, appTop - lines * 3)
+            paintApp()
+        }
+
+        private func paintApp() {
+            let size = lastSize ?? .default
+            let band = max(4, size.rows - 4)
+            let width = max(8, size.columns - 1)
+            var screen = "\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h\u{1b}[?25l"
+            for row in 0..<band {
+                let n = appTop + row
+                let text = n % 4 == 3 ? "" : n % 2 == 0 ? "\u{1b}[1m\u{25cf} line \(n)\u{1b}[0m" : "  line \(n) of the transcript"
+                screen += "\u{1b}[\(row + 1);1H\u{1b}[2K" + text
+            }
+            let rule = String(repeating: "\u{2500}", count: width)
+            screen += "\u{1b}[\(band + 1);1H\u{1b}[2K" + rule
+            screen += "\u{1b}[\(band + 2);1H\u{1b}[2K\u{276f} " + input
+            screen += "\u{1b}[\(band + 3);1H\u{1b}[2K" + rule
+            screen += "\u{1b}[\(band + 4);1H\u{1b}[2K  ? for shortcuts"
+            output.yield(.output(Data(screen.utf8)))
         }
 
         private func paint(_ size: TerminalSize) {

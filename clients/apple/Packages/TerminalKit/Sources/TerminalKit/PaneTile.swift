@@ -736,8 +736,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         return (position <= 0, position >= 1)
     }
 
-    public func cancelScroll() {
-        gestures?.cancelScroll()
+    public func cancelScroll() { cancelScroll(keepGlide: false) }
+
+    func cancelScroll(keepGlide: Bool) {
+        gestures?.cancelScroll(keepGlide: keepGlide)
         connection?.cancelScroll()
     }
 
@@ -979,6 +981,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public func bell(source: TerminalView) { receive(.bell) }
     public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
         guard source === grid else { return }
+        gestures?.frameChanged()
         grid?.reconcilePrediction()
         scheduleScreenSummary()
     }

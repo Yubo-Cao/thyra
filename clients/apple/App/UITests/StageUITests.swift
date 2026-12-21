@@ -158,6 +158,47 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(delivered("history "), String(describing: element("pane.grid").value))
     }
 
+    /// A full-screen app (Claude Code) scrolls its own transcript band and
+    /// redraws a round trip later. The band glides to each redraw.
+    func testFullScreenAppScrollGlides() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let settings = #"{"appearance":{"fontSize":13,"cursorBlinks":false},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
+        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll",
+                               "--software-keyboard", "--test-window-style", "--settings-json", settings]
+        app.launch()
+        XCTAssertTrue(active.waitForExistence(timeout: 20), app.debugDescription)
+        // The app hides the cursor on its footer row.
+        XCTAssertTrue(delivered("? for shortcuts"), app.debugDescription)
+        let probe = element("app.scrolls")
+        XCTAssertTrue(probe.waitForExistence(timeout: 5))
+        func state() -> (shifts: Int, top: Int, covers: Int) {
+            let parts = (probe.value as? String ?? "").split(separator: "|").compactMap { Int($0) }
+            return parts.count == 3 ? (parts[0], parts[1], parts[2]) : (0, -1, -1)
+        }
+        XCTAssertEqual(state().top, 120)
+        let start = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.2))
+        let end = start.withOffset(.init(dx: 0, dy: surface.frame.height * 0.35))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        shot("app-scroll")
+        // The app scrolled into older lines and its redraws glided.
+        let deadline = Date().addingTimeInterval(6)
+        while state().shifts == 0 || state().covers != 0, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        let final = state()
+        XCTAssertLessThan(final.top, 120, String(describing: probe.value))
+        XCTAssertGreaterThan(final.shifts, 0, String(describing: probe.value))
+        // The cover is gone once the glide lands, leaving the live grid.
+        XCTAssertEqual(final.covers, 0, String(describing: probe.value))
+        XCTAssertTrue(delivered("? for shortcuts"))
+        // A flick toward newer lines coasts; capture its glides for review.
+        let flick = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.6))
+        flick.press(forDuration: 0.02, thenDragTo: flick.withOffset(.init(dx: 0, dy: -surface.frame.height * 0.2)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
+        for frame in 0..<4 { shot("app-scroll-coast-\(frame)") }
+    }
+
     func testThreePaneReflow() {
         XCUIDevice.shared.orientation = .portrait
         launch("three")

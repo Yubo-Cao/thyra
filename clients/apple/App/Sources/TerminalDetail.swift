@@ -401,6 +401,16 @@ private struct TerminalPage: View {
             if ProcessInfo.processInfo.arguments.contains("--composer-probe") {
                 ComposerProbe(tab: tab)
             }
+            if FakeSession.appScroll {
+                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                    // Glided scrolls | the app's top transcript line | covered grids.
+                    let top = (tab.voiceTarget.session.backend as? FakeSession)?.appTop ?? -1
+                    let value = "\(TerminalDiagnostics.bandShifts)|\(top)|\(TerminalDiagnostics.bandCovers)"
+                    Text(value).font(.caption2).opacity(0.02)
+                        .accessibilityIdentifier("app.scrolls")
+                        .accessibilityValue(value)
+                }.allowsHitTesting(false)
+            }
             #endif
         }
         .overlay {

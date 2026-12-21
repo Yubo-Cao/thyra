@@ -18,6 +18,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var dragMode = Terminal.MouseMode.off
     private let clock = FrameClock()
     private var motion = PaneScroll()
+    /// A full-screen app's own scrolling band glides between its redraws.
+    private lazy var band = TuiBandScroller(grid: grid)
     private var target = TerminalScrollTarget.history
     /// The engine's own scrollback moves: no round trip, no position events.
     private var local = false
@@ -82,7 +84,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         // pan centroid or cancel the scroll and start another gesture.
         if gestureRecognizer === scroll && tracking && scroll.numberOfTouches >= 2 { return false }
         if (gestureRecognizer === scroll || gestureRecognizer === primaryTap) && !tracking && motion.active {
-            grid.host?.cancelScroll()
+            // A touch stops momentum. An app's band glide lands on its own.
+            grid.host?.cancelScroll(keepGlide: true)
         }
         if gestureRecognizer === primaryTap {
             // SwiftTerm forwards even an unfocused tap to a mouse-tracking
@@ -321,16 +324,23 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         underlines.removeAll()
         anchor = nil
         motion = PaneScroll()
+        band.reset()
     }
 
-    func cancelScroll() {
+    /// `keepGlide` leaves a full-screen app's band gliding to its redraw;
+    /// input, resizing and leaving the pane show the live screen at once.
+    func cancelScroll(keepGlide: Bool = false) {
         tracking = false
         local = false
         localOffset = 0
         motion.cancel()
         grid.host?.viewport?.scrolling = false
         grid.host?.viewport?.presentScroll(0)
+        if keepGlide { band.track(fraction: 0) } else { band.reset() }
     }
+
+    /// The engine drew new content.
+    func frameChanged() { band.frameChanged() }
 
     func receive(_ position: TerminalScrollPosition?) {
         motion.receive(position)
@@ -384,12 +394,19 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             localOffset = (fraction > 0 && ends.top) || (fraction < 0 && ends.bottom) ? 0 : fraction
             return
         }
-        let history = target == .history || grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
+        let state = grid.terminalInputStateSnapshot()
+        // A full-screen app (mouse reporting or the alternate screen) scrolls
+        // its own band and redraws after the round trip. Its redraws glide.
+        let app = state?.isAlternateBuffer == true || (state?.mouseMode ?? .off) != Terminal.MouseMode.off
+        let history = !app && (target == .history || state?.mouseMode == Terminal.MouseMode.off)
         let lines = motion.travel(excess / viewport.rowHeight, history: history, now: now)
-        if lines != 0 { grid.host?.scrollHistory(lines, target: target) }
+        guard lines != 0 else { return }
+        if app { band.noteWheel(lines, roundTripMs: grid.host?.measuredLinkRTTMs) }
+        grid.host?.scrollHistory(lines, target: target)
     }
 
     private func present(in viewport: PaneViewport) {
+        if band.active { band.track(fraction: motion.fraction) }
         if local {
             let settling = !tracking && !motion.moving && localOffset != 0
             viewport.scrolling = tracking || motion.moving || settling
