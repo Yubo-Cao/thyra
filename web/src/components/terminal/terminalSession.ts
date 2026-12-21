@@ -322,10 +322,16 @@ export function applyTerminalFollowScale(
   if (!follow) {
     if (!container.classList.contains("is-following")) return 1;
     container.classList.remove("is-following");
+    delete container.dataset.letterbox;
     for (const name of ["scale", "x", "y", "width", "height"])
       style.removeProperty(`--terminal-follow-${name}`);
     return 1;
   }
+  // The followed grid is not what this screen would fit: offer to fit it.
+  const fits = measureTerminalFit(term, container);
+  if (fits && (fits.cols !== term.cols || fits.rows !== term.rows))
+    container.dataset.letterbox = "";
+  else delete container.dataset.letterbox;
   const element = term.element;
   const screen = term.screenSize();
   let scale = live;
@@ -359,6 +365,39 @@ export function applyTerminalFollowScale(
   style.setProperty("--terminal-follow-width", `${width}px`);
   style.setProperty("--terminal-follow-height", `${height}px`);
   return scale;
+}
+
+/**
+ * The grid `fit()` would give the terminal in `container`, without applying
+ * it: a following view keeps the shared grid until this device takes it.
+ */
+export function measureTerminalFit(
+  term: TerminalEngine,
+  container: HTMLElement,
+): TerminalSize | null {
+  if (container.clientWidth <= 0 || container.clientHeight <= 0) return null;
+  const px = (value: string) => Number.parseFloat(value) || 0;
+  // Fractional, as `fit()` measures the screen inside it.
+  const box = getComputedStyle(container);
+  const width = px(box.width) || container.clientWidth;
+  const height = px(box.height) || container.clientHeight;
+  const style = getComputedStyle(term.element);
+  const cell = term.cellSize();
+  if (cell.width <= 0 || cell.height <= 0) return null;
+  return {
+    cols: Math.max(
+      2,
+      Math.floor(
+        (width - px(style.paddingLeft) - px(style.paddingRight)) / cell.width,
+      ),
+    ),
+    rows: Math.max(
+      1,
+      Math.floor(
+        (height - px(style.paddingTop) - px(style.paddingBottom)) / cell.height,
+      ),
+    ),
+  };
 }
 
 /** Mutable state a terminal view and its terminal session share across renders. */

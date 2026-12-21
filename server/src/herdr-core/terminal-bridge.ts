@@ -51,6 +51,11 @@ const ACK_TIMEOUT_MS = 10_000;
 const RESTREAM_RETRIES = [500, 2_000, 5_000];
 /** Wheel notches or cursor keys one scroll request may send, as before herdr-core. */
 const ALTERNATE_SCROLL_MAX_LINES = 8;
+/**
+ * How long after a SIZE_CONTROL marker to decide who sizes the terminal:
+ * one change reaches each of this bridge's streams as its own marker.
+ */
+const CONTROL_CHECK_MS = 30;
 
 export type HostRgb = { r: number; g: number; b: number };
 export interface ParsedHostTheme {
@@ -158,6 +163,10 @@ interface ViewerAttachment {
   observe: boolean;
   /** Never sizes without a display claim (View, `preserve_size`, negotiated). */
   passive: boolean;
+  /** `herdr-core` last said (SIZE_CONTROL) that this viewer's size counts. */
+  coreLeads: boolean;
+  /** It stopped counting since the last control check. */
+  lostLead?: boolean;
   /** Attach order: without a display owner the latest eligible viewer sizes. */
   order: number;
   /** Main-screen history lines each full paint seeds the viewer's scrollback with. */
@@ -295,8 +304,15 @@ export function createHerdrCoreTerminalBridge(args: {
   const streamLanes = new WeakMap<HcTerminalStream, StreamCredit>();
   /** The viewer whose viewport sizes each terminal. */
   const sizers = new Map<string, ViewerAttachment>();
-  /** The grid last applied to each terminal through this bridge. */
+  /**
+   * Each terminal's grid: the one this bridge applied, or the size
+   * `herdr-core` reports when another of its viewers sizes the terminal.
+   */
   const grids = new Map<string, { cols: number; rows: number }>();
+  /** The size `herdr-core` last reported for each terminal. */
+  const coreSizes = new Map<string, { cols: number; rows: number }>();
+  /** Pending checks for which viewer `herdr-core` follows. */
+  const controlChecks = new Map<string, ReturnType<typeof setTimeout>>();
   let attachOrder = 0;
   let disposed = false;
 
@@ -312,6 +328,21 @@ export function createHerdrCoreTerminalBridge(args: {
 
   const attachmentsOf = (terminalId: string) =>
     [...allAttachments].filter((entry) => entry.terminalId === terminalId);
+
+  /** The terminal's current grid in `herdr-core`, or null if unknown. */
+  const terminalGrid = async (terminalId: string) => {
+    const facts = (await args.client
+      .call("terminal.get", { terminal: terminalId })
+      .catch(() => null)) as { cols?: unknown; rows?: unknown } | null;
+    const cols = facts?.cols;
+    const rows = facts?.rows;
+    return typeof cols === "number" &&
+      typeof rows === "number" &&
+      cols > 0 &&
+      rows > 0
+      ? { cols, rows }
+      : null;
+  };
 
   /**
    * Whether this viewer may size its terminal. A display owner decides for
@@ -343,23 +374,120 @@ export function createHerdrCoreTerminalBridge(args: {
     };
   }
 
+  /**
+   * Keep a follower stream's size at the grid without making it the viewer
+   * `herdr-core` follows: its later keystrokes then never move the grid.
+   */
+  function holdSize(entry: ViewerAttachment, cols: number, rows: number) {
+    if (entry.observe || (entry.hcCols === cols && entry.hcRows === rows))
+      return;
+    entry.hcCols = cols;
+    entry.hcRows = rows;
+    entry.stream?.sendFacts({ size: { cols, rows } });
+  }
+
   /** Apply a grid on the sizer, then keep every follower stream at it. */
   function applyGrid(terminalId: string, cols: number, rows: number) {
     grids.set(terminalId, { cols, rows });
     const sizer = sizers.get(terminalId);
-    const entries = attachmentsOf(terminalId);
-    const ordered = sizer
-      ? [sizer, ...entries.filter((entry) => entry !== sizer)]
-      : entries;
-    for (const entry of ordered) {
-      if (entry.observe) continue;
+    // The sizer resizes first, so a follower that typed last no longer
+    // leads when its own size changes below.
+    if (sizer && !sizer.observe) {
+      sizer.cols = cols;
+      sizer.rows = rows;
+      if (sizer.hcCols !== cols || sizer.hcRows !== rows) {
+        sizer.hcCols = cols;
+        sizer.hcRows = rows;
+        sizer.stream.sendResize(cols, rows);
+      }
+    }
+    for (const entry of attachmentsOf(terminalId)) {
+      if (entry === sizer || entry.observe) continue;
       entry.cols = cols;
       entry.rows = rows;
-      if (entry.hcCols === cols && entry.hcRows === rows) continue;
-      entry.hcCols = cols;
-      entry.hcRows = rows;
-      entry.stream.sendResize(cols, rows);
+      holdSize(entry, cols, rows);
     }
+  }
+
+  /**
+   * `herdr-core` reported a viewer's SIZE_CONTROL. Followers' frames carry
+   * the terminal's real size, and a check runs once the burst is read: the
+   * markers of one change reach each of this bridge's streams in turn.
+   */
+  function noteSizeControl(
+    entry: ViewerAttachment,
+    size: { cols: number; rows: number; leads: boolean },
+    initial: boolean,
+  ) {
+    if (!initial && entry.coreLeads && !size.leads) entry.lostLead = true;
+    entry.coreLeads = size.leads;
+    if (size.cols <= 0 || size.rows <= 0) return;
+    const terminalId = entry.terminalId;
+    coreSizes.set(terminalId, { cols: size.cols, rows: size.rows });
+    // A cold viewer learns the terminal's grid from its first marker.
+    if (initial && !grids.has(terminalId))
+      grids.set(terminalId, { cols: size.cols, rows: size.rows });
+    if (sizers.get(terminalId) !== entry && !entry.observe) {
+      if (entry.cols !== size.cols || entry.rows !== size.rows) {
+        // Output queued before the marker belongs to the old grid.
+        flushOutbox(entry);
+        entry.cols = size.cols;
+        entry.rows = size.rows;
+        announce(entry);
+      }
+    }
+    if (initial) return;
+    clearTimeout(controlChecks.get(terminalId));
+    controlChecks.set(
+      terminalId,
+      setTimeout(() => {
+        controlChecks.delete(terminalId);
+        checkControl(terminalId);
+      }, CONTROL_CHECK_MS),
+    );
+  }
+
+  /**
+   * Another `herdr-core` viewer (herdr-app, another bridge) took the
+   * terminal by typing, focusing or resizing there: none of this bridge's
+   * streams leads and the grid moved or a stream lost the lead. Every page
+   * here follows that grid, and no display owner here sizes it again until
+   * a page takes control.
+   */
+  function checkControl(terminalId: string) {
+    if (disposed) return;
+    const entries = attachmentsOf(terminalId);
+    const lost = entries.some((entry) => entry.lostLead);
+    for (const entry of entries) entry.lostLead = false;
+    const size = coreSizes.get(terminalId);
+    if (!entries.length || !size || entries.some((entry) => entry.coreLeads))
+      return;
+    const grid = grids.get(terminalId);
+    const moved = !grid || grid.cols !== size.cols || grid.rows !== size.rows;
+    if (!lost && !moved) return;
+    args.logger.debug("another viewer sizes the terminal", {
+      terminal: terminalId,
+      cols: size.cols,
+      rows: size.rows,
+    });
+    sizers.delete(terminalId);
+    grids.set(terminalId, { ...size });
+    const panes = new Set<string>();
+    for (const entry of entries) {
+      // A page without display claims must not take it straight back.
+      entry.passive = true;
+      if (!entry.observe) {
+        flushOutbox(entry);
+        entry.cols = size.cols;
+        entry.rows = size.rows;
+        holdSize(entry, size.cols, size.rows);
+      }
+      if (entry.paneId) panes.add(entry.paneId);
+    }
+    const display = args.displayOwnership;
+    for (const paneId of panes)
+      if (display?.owner(paneId)) display.forgetPane(paneId);
+    settle(terminalId);
   }
 
   /**
@@ -501,7 +629,12 @@ export function createHerdrCoreTerminalBridge(args: {
       // without one (or after an explicit View release).
       if (handOff) reconcile(entry.terminalId);
     }
-    if (!attachmentsOf(entry.terminalId).length) grids.delete(entry.terminalId);
+    if (!attachmentsOf(entry.terminalId).length) {
+      grids.delete(entry.terminalId);
+      coreSizes.delete(entry.terminalId);
+      clearTimeout(controlChecks.get(entry.terminalId));
+      controlChecks.delete(entry.terminalId);
+    }
     if (notifyClosedReason) {
       sendJson(
         entry.ws,
@@ -736,6 +869,8 @@ export function createHerdrCoreTerminalBridge(args: {
   async function openStream(entry: ViewerAttachment, resumed: boolean) {
     const generation = ++entry.streamGeneration;
     let firstPaint = true;
+    // Markers before the attach reply describe the new stream's start.
+    let bound = false;
     const lane = new StreamCredit();
     const current = () => entry.streamGeneration === generation;
     const own = await args.client.attachTerminal(entry.terminalId, {
@@ -748,8 +883,11 @@ export function createHerdrCoreTerminalBridge(args: {
       resizeNotifications: true,
       ...(entry.displayFacts ? { display: entry.displayFacts } : {}),
       handlers: {
-        // The bridge arbitrates sizing between its viewers itself.
-        onSizeControl: () => undefined,
+        // The bridge arbitrates sizing between its viewers itself, and
+        // follows the grid when a viewer elsewhere takes the terminal.
+        onSizeControl: (size) => {
+          if (current()) noteSizeControl(entry, size, !bound);
+        },
         onResize: (size) => {
           // Only observers receive RESIZE; it reports the terminal's size.
           if (!current()) return;
@@ -793,6 +931,7 @@ export function createHerdrCoreTerminalBridge(args: {
         },
       },
     });
+    bound = true;
     lane.bind(own);
     streamLanes.set(own, lane);
     return own;
@@ -817,6 +956,11 @@ export function createHerdrCoreTerminalBridge(args: {
         const stale = streamLanes.get(previous);
         if (stale) entry.credit.forget(stale);
         previous.close();
+        // The replacement joined while the old stream still led. Lead again
+        // at the same size, or a viewer elsewhere could take the grid
+        // without this bridge hearing of it.
+        if (sizers.get(entry.terminalId) === entry && !entry.observe)
+          next.sendResize(entry.hcCols, entry.hcRows);
       })
       .catch((error) => {
         args.logger.warn("terminal restream failed", {
@@ -946,6 +1090,7 @@ export function createHerdrCoreTerminalBridge(args: {
       follow: true,
       observe,
       passive: managed || preserveSize,
+      coreLeads: false,
       order: ++attachOrder,
       historyLines,
       ...(display ? { displayFacts: display } : {}),
@@ -963,24 +1108,33 @@ export function createHerdrCoreTerminalBridge(args: {
       missedWhilePaused: false,
       adaptive: params.adaptive === true,
     };
+    let leads = mayLead(entry);
+    // Attaching never moves the grid: a page returning to a pane it sized
+    // (a tab switch, a reconnect) resumes only at the grid it left. Elsewhere
+    // the grid has moved since (another device, or this window's size), so
+    // the pane is no longer sized here until the page takes control again.
+    // A pin keeps sizing here; an explicit take (native clients) still moves it.
+    if (
+      leads &&
+      intent !== "take" &&
+      paneId &&
+      displayOwnership?.owner(paneId) &&
+      !displayOwnership.pinned(paneId)
+    ) {
+      const grid = grids.get(terminalId) ?? (await terminalGrid(terminalId));
+      if (disposed || !requestIsCurrent()) return;
+      if (grid && (grid.cols !== cols || grid.rows !== rows)) {
+        displayOwnership.forgetPane(paneId);
+        entry.passive = true;
+        leads = false;
+      }
+    }
+    entry.follow = !leads;
     // The sizer's first paint already has its grid. A follower attaches as
     // `resumed` at the shared grid, so attaching or typing never moves it.
-    const leads = mayLead(entry);
-    entry.follow = !leads;
-    if (!leads && !grids.has(terminalId)) {
-      // A cold follower starts from the terminal's current grid, which its
-      // first frame must already report.
-      const facts = (await args.client
-        .call("terminal.get", { terminal: terminalId })
-        .catch(() => null)) as { cols?: unknown; rows?: unknown } | null;
-      const known = (value: unknown) =>
-        typeof value === "number" && value > 0 ? value : null;
-      const knownCols = known(facts?.cols);
-      const knownRows = known(facts?.rows);
-      if (knownCols && knownRows && !grids.has(terminalId))
-        grids.set(terminalId, { cols: knownCols, rows: knownRows });
-      if (disposed || !requestIsCurrent()) return;
-    }
+    // A cold follower asks for its own viewport: `herdr-core` applies it
+    // only to a terminal nobody has sized yet, and its SIZE_CONTROL marker
+    // reports the grid before the first paint either way.
     const grid = grids.get(terminalId);
     if (!leads && grid) {
       entry.cols = entry.hcCols = grid.cols;
@@ -994,17 +1148,23 @@ export function createHerdrCoreTerminalBridge(args: {
     }
 
     entry.stream = stream;
-    if (!leads && !grids.has(terminalId)) {
-      // A cold follower starts from the terminal's current grid.
-      grids.set(terminalId, {
-        cols: stream.terminal.cols || entry.hcCols,
-        rows: stream.terminal.rows || entry.hcRows,
-      });
-    }
-    const current = grids.get(terminalId);
-    if (!leads && current) {
-      entry.cols = current.cols;
-      entry.rows = current.rows;
+    if (!leads) {
+      if (
+        !grids.has(terminalId) &&
+        stream.terminal.cols &&
+        stream.terminal.rows
+      )
+        grids.set(terminalId, {
+          cols: stream.terminal.cols,
+          rows: stream.terminal.rows,
+        });
+      const current = grids.get(terminalId);
+      if (current) {
+        entry.cols = current.cols;
+        entry.rows = current.rows;
+        // Typing here must not hand this stream's own viewport to the grid.
+        holdSize(entry, current.cols, current.rows);
+      }
     }
     if (retainMic) {
       entry.releaseMic = retainMic();
@@ -1607,6 +1767,9 @@ export function createHerdrCoreTerminalBridge(args: {
     allAttachments.clear();
     sizers.clear();
     grids.clear();
+    coreSizes.clear();
+    for (const timer of controlChecks.values()) clearTimeout(timer);
+    controlChecks.clear();
   }
 
   return {

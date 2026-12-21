@@ -33,16 +33,12 @@ import {
 } from "./paneControl";
 import { store, useStoreSelector } from "./store";
 
-// Survives React unmounts on tab switches, scoped to this page's lifetime.
-const opened = new Set<string>();
-
 export const DEFAULT_VIEW_KEY = "terminalViewByDefault";
 
 export function usePaneControl(
   client: ConnectionClient,
   paneId: string | undefined,
   container: HTMLElement | null,
-  active: boolean,
   online: boolean,
   attachEpoch: number,
 ) {
@@ -129,9 +125,20 @@ export function usePaneControl(
   const assertInputAllowed = useCallback(() => {
     assertPaneInputAllowed(accessRef.current);
   }, []);
+  // Set by the terminal view: the grid this device's viewport fits now.
+  const viewport = useRef<
+    (() => { terminal_id: string; cols: number; rows: number } | null) | null
+  >(null);
   const display = useCallback(
     async (action: TerminalDisplayParams["action"], automatic = false) => {
       if (!paneId || !client.isCurrent()) return;
+      // A following page sends no resizes. Hand the bridge the viewport
+      // first, so taking the display moves the grid once, to this screen.
+      const size =
+        action === "take" || action === "pin" ? viewport.current?.() : null;
+      if (size)
+        await client.call("terminal.resize", size).catch(() => undefined);
+      if (!client.isCurrent()) return;
       const params: TerminalDisplayParams = {
         pane_id: paneId,
         action,
@@ -162,14 +169,6 @@ export function usePaneControl(
     [display, foreground],
   );
 
-  const activePane = useRef(active);
-  activePane.current = active;
-  const attachIntent = useRef<() => "take" | "join">(() => "join");
-  attachIntent.current = () => {
-    if (!activePane.current || opened.has(key)) return "join";
-    opened.add(key);
-    return "take";
-  };
   useEffect(() => {
     if (paneId && online && !access.readOnly)
       void updateCollaborationPresence(client, store.get()).catch(() => {});
@@ -214,10 +213,7 @@ export function usePaneControl(
             await display("release");
           } else {
             await display(action);
-            if (current()) {
-              save(false);
-              opened.add(key);
-            }
+            if (current()) save(false);
           }
           return;
         } else {
@@ -266,7 +262,6 @@ export function usePaneControl(
         () => accessRef.current,
         () => localScroll.current,
         () => void changeRef.current("claim"),
-        () => attachIntent.current(),
       ),
     [client],
   );
@@ -274,6 +269,7 @@ export function usePaneControl(
     access,
     client: guardedClient,
     localScroll,
+    viewport,
     assertInputAllowed,
     busy,
     error,

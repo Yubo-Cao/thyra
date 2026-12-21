@@ -568,49 +568,31 @@ test("CONTROL waits for the display event and can take on activity without an in
   ).toBe(false);
 });
 
-test("pane activity takes once per gesture and ignores automatic focus, layout and modifiers", async () => {
+test("only input takes a pane: viewing, clicking, focusing and layout never do", async () => {
   const pane = new EventTarget();
-  let automatic = true;
   let takes = 0;
   const take = displayInteraction(async () => {
     takes++;
   });
-  const stop = listenForPaneActivity(
-    pane,
-    take,
-    () => automatic,
-    (e) => e.key === "Shift",
-  );
-  const focus = () =>
-    Object.assign(new Event("focusin"), { relatedTarget: pane });
-  pane.dispatchEvent(focus());
-  pane.dispatchEvent(new Event("resize"));
+  const stop = listenForPaneActivity(pane, take, (e) => e.key === "Shift");
+  for (const name of ["focusin", "pointerdown", "click", "resize", "scroll"])
+    pane.dispatchEvent(Object.assign(new Event(name), { relatedTarget: pane }));
   pane.dispatchEvent(Object.assign(new Event("keydown"), { key: "Shift" }));
   expect(takes).toBe(0);
-  automatic = false;
-  pane.dispatchEvent(new Event("focusin"));
-  expect(takes).toBe(0);
-  for (const name of [
-    "focusin",
-    "pointerdown",
-    "click",
-    "keydown",
-    "paste",
-    "beforeinput",
-    "compositionstart",
-  ]) {
+  for (const name of ["keydown", "paste", "beforeinput", "compositionstart"]) {
     const before = takes;
-    pane.dispatchEvent(name === "focusin" ? focus() : new Event(name));
-    pane.dispatchEvent(focus());
+    pane.dispatchEvent(new Event(name));
+    // One gesture's keydown and beforeinput take once.
+    pane.dispatchEvent(new Event("beforeinput"));
     expect(takes).toBe(before + 1);
     await Bun.sleep(0);
   }
   stop();
-  pane.dispatchEvent(new Event("click"));
-  expect(takes).toBe(7);
+  pane.dispatchEvent(new Event("keydown"));
+  expect(takes).toBe(4);
 });
 
-test("Control attaches at its measured grid and only joins on return, View never opts in", async () => {
+test("opening a pane never takes it: Control joins its own claim, View never opts in", async () => {
   const calls: unknown[] = [];
   const base: ConnectionClient = {
     connectionId: "local",
@@ -624,17 +606,8 @@ test("Control attaches at its measured grid and only joins on return, View never
     },
   };
   let view = false;
-  let opened = false;
-  const client = paneControlClient(
-    base,
-    () => paneControlState(null, "p1", "phone", false, 0, { viewing: view }),
-    undefined,
-    undefined,
-    () => {
-      if (opened) return "join";
-      opened = true;
-      return "take";
-    },
+  const client = paneControlClient(base, () =>
+    paneControlState(null, "p1", "phone", false, 0, { viewing: view }),
   );
   const grid = { terminal_id: "t1", cols: 82, rows: 67 };
   await client.call("terminal.attach", grid);
@@ -642,7 +615,7 @@ test("Control attaches at its measured grid and only joins on return, View never
   view = true;
   await client.call("terminal.attach", grid);
   expect(calls).toEqual([
-    { ...grid, display: "take", preserve_size: false },
+    { ...grid, display: "join", preserve_size: false },
     { ...grid, display: "join", preserve_size: false },
     { ...grid, preserve_size: true },
   ]);

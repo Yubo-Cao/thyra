@@ -55,6 +55,24 @@ const view = (page: Page) =>
 const take = (page: Page) =>
   page.getByRole("button", { name: "Take control", exact: true }).click();
 
+// What each page sent and shows, printed when a step fails.
+const pages: Array<{
+  page: Page;
+  sent: string[];
+  grid: () => string;
+  width: number;
+}> = [];
+async function report() {
+  for (const { page, sent, grid, width } of pages) {
+    if (page.isClosed()) continue;
+    const status = await page
+      .locator(".pane-control-status")
+      .allInnerTexts()
+      .catch(() => []);
+    console.error({ width, grid: grid(), status, sent: sent.slice(-40) });
+  }
+}
+
 async function open(
   browser: Browser,
   url: string,
@@ -123,7 +141,9 @@ async function open(
     console.error(await page.locator("body").innerText(), sent);
     throw error;
   }
-  return { page, sent, first, grid: () => grid, close: () => context.close() };
+  const opened = { page, sent, first, grid: () => grid, width };
+  pages.push(opened);
+  return { ...opened, close: () => context.close() };
 }
 
 try {
@@ -166,13 +186,33 @@ try {
     ],
     executablePath: process.env.CHROMIUM_PATH || undefined,
   });
+  const settled = (page: Page) =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  const sizing = (sent: string[]) =>
+    sent.filter((m) => ["terminal.resize", "take", "pin"].includes(m));
   const desktop = await open(browser, url, 1400);
-  await controlled(desktop.page);
+  // Opening a pane never takes it. The new terminal had no size yet, so the
+  // first viewer's viewport became its grid.
+  await status(desktop.page)
+    .filter({ hasText: "Viewing at the current size" })
+    .waitFor();
   await until("desktop grid", () => parseInt(desktop.grid(), 10) > 105);
+  // Clicking into it does not take it either; typing does.
+  await desktop.page.locator(".terminal-view").click();
+  await settled(desktop.page);
+  assert.deepEqual(sizing(desktop.sent), []);
+  await desktop.page.keyboard.type("a");
+  await controlled(desktop.page);
+  const wide = desktop.grid();
   const phone = await open(browser, url, 410, true, desktop.page);
   await following(phone.page);
   await until("shared desktop grid", () => desktop.grid() === phone.grid());
-  const wide = desktop.grid();
+  assert.equal(phone.grid(), wide);
   await phone.page.setViewportSize({ width: 410, height: 510 });
   await phone.page.locator(".terminal-view").click();
   await phone.page.keyboard.type("x");
@@ -217,18 +257,30 @@ try {
   await controlled(desktop.page);
   await until("desktop handoff", () => desktop.grid() === wide);
   await phone.close();
+  // A Control page that opens the pane only watches it, scaled, until it
+  // types there; the grid does not fit it, so it offers to fit it.
   const other = await open(browser, url, 410, false, desktop.page);
+  await following(other.page);
+  await settled(other.page);
+  assert.equal(other.grid(), wide);
+  assert.equal(desktop.grid(), wide);
+  assert.deepEqual(sizing(other.sent), []);
+  await other.page.locator(".terminal-fit-chip").waitFor();
+  await other.page.locator(".terminal-view").click();
+  await settled(other.page);
+  assert.deepEqual(sizing(other.sent), []);
+  await other.page.keyboard.type("z");
   await controlled(other.page);
   await following(desktop.page);
   await until(
-    "open takeover",
-    () => desktop.grid() !== wide && desktop.grid() === other.grid(),
+    "typing takeover",
+    () => other.grid() !== wide && desktop.grid() === other.grid(),
   );
-  assert.equal(other.first, other.grid());
-  assert(
-    !other.sent.includes("take") && !other.sent.includes("terminal.resize"),
-  );
-  await other.page.locator(".terminal-view").click();
+  // One take, one resize: the viewport goes out just before the take, and
+  // the refit once it lands has nothing new to send.
+  await other.page.waitForTimeout(300);
+  assert.deepEqual(sizing(other.sent), ["terminal.resize", "take"]);
+  assert.equal(await other.page.locator(".terminal-fit-chip").count(), 0);
   const owned = other.grid();
   desktop.sent.length = 0;
   // Opening voice UI and moving the keyboard must not reclaim a followed pane.
@@ -247,38 +299,60 @@ try {
   await voiceNotice.waitFor({ state: "hidden" });
   await desktop.page.setViewportSize({ width: 1400, height: 610 });
   await desktop.page.setViewportSize({ width: 1400, height: 800 });
-  await desktop.page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
-  assert.equal(other.grid(), owned);
-  assert(
-    !desktop.sent.includes("take") && !desktop.sent.includes("terminal.resize"),
-  );
+  await settled(desktop.page);
+  // Nor does a click into the followed screen; the fit chip does.
   await desktop.page.locator(".terminal-view").click();
+  await settled(desktop.page);
+  assert.equal(other.grid(), owned);
+  assert.deepEqual(sizing(desktop.sent), []);
+  await desktop.page.locator(".terminal-fit-chip").click();
   await controlled(desktop.page);
-  await until("focus takeover", () => desktop.grid() === wide);
+  await until("fit takeover", () => desktop.grid() === wide);
   await other.page.keyboard.type("z");
   await controlled(other.page);
   await until("typing takeover", () => desktop.grid() === owned);
   desktop.sent.length = 0;
   await other.close();
   await following(desktop.page);
-  await desktop.page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+  await settled(desktop.page);
   assert.equal(desktop.grid(), owned);
-  assert(
-    !desktop.sent.includes("take") && !desktop.sent.includes("terminal.resize"),
-  );
+  assert.deepEqual(sizing(desktop.sent), []);
   await desktop.page.locator(".terminal-view").click();
+  await desktop.page.keyboard.type("q");
   await controlled(desktop.page);
   await until("active desktop", () => desktop.grid() === wide);
+  // herdr-app elsewhere types into the terminal: this page follows it and
+  // its display claim ends, until it types again.
+  const elsewhere = new HerdrCoreAdapter({
+    target: { kind: "socket", socketPath: hc.socketPath },
+  });
+  try {
+    const terminalId: string = (await elsewhere.call("pane.list")).panes[0]
+      .terminal_id;
+    const stream = await elsewhere.client.attachTerminal(terminalId, {
+      cols: 90,
+      rows: 20,
+      sizeControl: true,
+    });
+    stream.sendData("echo ELSEWHERE\r");
+    desktop.sent.length = 0;
+    await until("elsewhere grid", () => desktop.grid() === "90x20");
+    await status(desktop.page)
+      .filter({ hasText: "Viewing at the current size" })
+      .waitFor();
+    await desktop.page.locator(".terminal-fit-chip").waitFor();
+    await desktop.page.setViewportSize({ width: 1300, height: 800 });
+    await desktop.page.setViewportSize({ width: 1400, height: 800 });
+    await settled(desktop.page);
+    assert.deepEqual(sizing(desktop.sent), []);
+    stream.close();
+  } finally {
+    elsewhere.close();
+  }
+  await desktop.page.locator(".terminal-view").click();
+  await desktop.page.keyboard.type("w");
+  await controlled(desktop.page);
+  await until("typed back", () => desktop.grid() === wide);
   // Exercise the shared display menu, including pinning and withdrawing
   // while following. With both clients in View, the last grid stays put.
   const displayOption = async (page: Page, name: string) => {
@@ -335,6 +409,9 @@ try {
   await controlled(desktop.page);
   await until("restore desktop", () => desktop.grid() === wide);
   console.log("Pane control passed", { wide, narrow });
+} catch (error) {
+  await report();
+  throw error;
 } finally {
   await browser?.close();
   for (const child of children.reverse()) {

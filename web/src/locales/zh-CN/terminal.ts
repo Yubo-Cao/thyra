@@ -320,6 +320,10 @@ export default {
   "Another device": "其他设备",
   "Viewing at the current size": "按当前尺寸查看",
   "Controlled here": "本机控制中",
+  "Fit here": "适配此屏",
+  "Fit the terminal to this screen": "将终端尺寸调整为适配此屏幕",
+  "Sized by {device}. Fit the terminal to this screen.":
+    "尺寸由 {device} 决定。将终端尺寸调整为适配此屏幕。",
   "Viewing - sized by {device}": "查看中 · 尺寸由 {device} 决定",
   "View mode": "查看模式",
   "View without resizing. You can still type.":

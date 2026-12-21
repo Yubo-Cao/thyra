@@ -1025,14 +1025,34 @@ without display claims, the first eligible viewer sizes the stream until it
 leaves. A change of viewer at unchanged dimensions replays the new follow
 flag even on a quiet terminal.
 
-A fresh Control open sends the measured grid and `display: "take"` in
-`terminal.attach`. The bridge checks edit access, resolves the terminal's
-pane, respects device pins and applies its size before replaying a frame.
-The reply includes `controls_display`. Returning to an open tab or reconnecting
-uses `display: "join"`, which can resume ownership but cannot take a vacant
-pane or displace another active viewer. Focus, taps, typing, paste and mic use
-can take control with automatic `terminal.display`. Layout and visibility
-changes never request a transfer. Explicit **Take control** overrides a pin.
+Viewing never resizes a terminal. Every pane of the visible tab stays
+attached, and opening, switching to or previewing a tab or pane (and a
+non-focused split, or a phone looking at a pane it is not typing in) follows
+the terminal's real grid, scaled down or letterboxed to fit. The web client
+attaches in Control mode with the measured grid and `display: "join"`, which
+only resumes this device's own claim and never takes a vacant pane or
+displaces another viewer. A terminal nobody has sized yet (a new split)
+takes the first viewer's viewport. A pane is taken only by interaction on
+this device: typing, keys, paste, IME and mic use take control with
+automatic `terminal.display`, and **Take control** or the **Fit here** chip
+on a letterboxed view take it explicitly. A take first sends the page's
+viewport with `terminal.resize` (recorded as the follower's viewport and
+skipped), so the grid moves once. Focus, clicks, layout and visibility
+changes never request a transfer. Explicit takes override a pin. Native
+clients may still send `display: "take"` on an explicit open.
+
+Attaching never moves the grid either: a returning owner (a tab switch, a
+reconnect) resumes control only at the grid it left. When the grid differs,
+because its window changed size or another device sized the terminal
+meanwhile, the bridge forgets the unpinned claim and the page follows until
+it is used again. A pin keeps sizing on its device.
+
+The bridge reads `herdr-core`'s SIZE_CONTROL markers on every stream. When
+another `herdr-core` viewer (herdr-app, another bridge) takes the terminal by
+typing, focusing or resizing there, so that none of this bridge's streams
+leads and the grid moved or one lost the lead, every page here follows the
+real grid and the pane's display claim, pin included, is dropped. Pages
+without display claims become passive so they cannot take it straight back.
 
 Detaching a terminal or losing presence keeps its owner. On socket close the
 bridge retains the private device identity for ten minutes (set
@@ -1047,7 +1067,7 @@ Records live in connection runtime memory. A change broadcasts `collaboration.di
 
 View clients attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller. Authorized viewers can still type without taking geometry.
 
-`herdr-core` applies a writable viewer's resize at once and reapplies that viewer's size when it types or focuses. The bridge therefore attaches followers as `resumed` at the shared grid and keeps every follower stream at the owner's grid, so follower input never moves it. Frames report that grid. A resync (`terminal.stream` `resync` or a binary ack) reattaches the viewer's stream at the same size and sends its styled first paint as the new full base.
+`herdr-core` applies a writable viewer's resize at once and reapplies that viewer's size when it types or focuses. The bridge therefore attaches followers as `resumed` at the shared grid (a cold follower at its own viewport, which `herdr-core` applies only to a terminal nobody has sized) and keeps every follower stream's size at the grid with a FACTS `size`, which does not make it the viewer `herdr-core` follows, so follower input never moves it. Frames report that grid. A resync (`terminal.stream` `resync` or a binary ack) reattaches the viewer's stream at the same size and sends its styled first paint as the new full base.
 
 Mirrors receive live frames with `follow: true` and scale the shared grid to
 fit. Pinch zoom magnifies and pans the mirror locally. A sizing page refits

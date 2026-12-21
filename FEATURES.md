@@ -434,9 +434,9 @@ that another fetch could change.
   account's picture, and direct local use keeps one on the server.
 - **Watch on one device, type on another.**
   **Input** turns keyboard, mouse and microphone input on or off independently of sizing. On a phone, enabling input opens the keyboard. Start the microphone separately when you want to speak.
-  In Control mode (the default), opening, focusing or typing into a terminal makes it fit that window. Its header shows **Controlled here**.
+  Looking never resizes: opening, switching to or previewing a terminal shows it at its current size, scaled down to fit, and every split of the tab stays live. In Control mode (the default), typing, pasting or speaking into a terminal makes it fit that window; its header then shows **Controlled here**, and it refits as the window or the phone keyboard changes. A letterboxed view offers **Fit here** in its corner.
   Choose **View mode** from the display menu or press **Controlled here** on a phone to keep the desktop size, or on the desktop to follow the phone. You can still type if you have input access. The shared screen scales to fit and supports pinch zoom and pan.
-  **Take control** switches back. Switching tabs, hiding a page or disconnecting keeps the current grid. A [returning device](docs/ARCHITECTURE.md#display-owner-and-input-owner) can resume it. Choosing View hands control to the last active Control viewer still attached, if any.
+  **Take control** switches back. Switching tabs, hiding a page or disconnecting keeps the current grid. A [returning device](docs/ARCHITECTURE.md#display-owner-and-input-owner) resumes it only at the size it left. Typing in herdr-app or on another device takes it there, and this window follows until it is used again. Choosing View hands control to the last active Control viewer still attached, if any.
   Set **Open terminals in View mode** under **Configuration / Behavior** for this browser or in Windows terminal settings. A pane choice in a browser tab survives reloads.
   **Resize here** in the display menu pins the size across sleep and reloads until you unpin, switch that page to View, or explicitly take control elsewhere.
   When typing from a second device, the lines button switches the live view to a text preview that uses no terminal frames.

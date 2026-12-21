@@ -129,7 +129,7 @@ export function paneControlState(
   };
 }
 
-/** A focus or keystroke may take the display, never a layout event. */
+/** A keystroke may take the display, never a view, focus or layout event. */
 export function shouldTakeDisplay(access: PaneControlState) {
   return access.canSetDisplay && !access.viewing && !access.display?.mine;
 }
@@ -148,31 +148,19 @@ export function displayInteraction(take: () => Promise<void>) {
   };
 }
 
+/**
+ * Typing, IME, paste and keys sent to the pane take its display: looking at,
+ * clicking or focusing a pane does not, so viewing never resizes it.
+ */
 export function listenForPaneActivity(
   target: EventTarget,
   take: () => void,
-  automaticFocus: () => boolean,
   ignoreKey: (event: KeyboardEvent) => boolean,
 ) {
   const listeners = new AbortController();
   const options = { capture: true, signal: listeners.signal };
-  for (const event of [
-    "pointerdown",
-    "click",
-    "beforeinput",
-    "compositionstart",
-    "paste",
-  ])
+  for (const event of ["beforeinput", "compositionstart", "paste"])
     target.addEventListener(event, take, options);
-  target.addEventListener(
-    "focusin",
-    (event) => {
-      // Window activation and focus restoration after a dismissed overlay
-      // arrive without a source element. A tap is handled independently.
-      if ((event as FocusEvent).relatedTarget && !automaticFocus()) take();
-    },
-    options,
-  );
   target.addEventListener(
     "keydown",
     (event) => {
@@ -217,7 +205,6 @@ export function paneControlClient(
   localScroll: () => ((params: Record<string, unknown>) => void) | null = () =>
     null,
   claimInput?: () => void,
-  attachIntent?: () => "take" | "join",
 ): ConnectionClient {
   return {
     connectionId: client.connectionId,
@@ -260,16 +247,16 @@ export function paneControlClient(
         return client.call(method, { ...params, source: "history" }, timeout);
       }
       if (method === "terminal.attach") {
-        const display =
+        // Opening a pane never takes its display: Control only resumes this
+        // device's own claim (at the grid it left), View never opts in.
+        const join =
           access.canSetDisplay &&
           !access.viewing &&
-          !globalThis.document?.hidden
-            ? attachIntent?.()
-            : undefined;
+          !globalThis.document?.hidden;
         return client.call(
           method,
-          display
-            ? { ...params, display, preserve_size: false }
+          join
+            ? { ...params, display: "join", preserve_size: false }
             : { ...params, preserve_size: !maySize },
           timeout,
         );

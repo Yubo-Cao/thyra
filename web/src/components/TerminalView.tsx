@@ -6,8 +6,9 @@ import { createPortal } from "react-dom";
 import { t } from "../i18n";
 import { promptDraftImageUrl } from "../workspaceFileUrl";
 import { shortcutMatches } from "../shortcutPreferences";
+import type { Pane } from "../types";
 import type { TerminalEngine, TerminalTheme } from "../terminalEngine";
-import { ArrowDownToLine, Keyboard } from "lucide-react";
+import { ArrowDownToLine, Keyboard, Scaling } from "lucide-react";
 import { listenForPaneActivity } from "../paneControl";
 import { usePaneControl } from "../usePaneControl";
 import { paneDisplayName } from "../paneIdentity";
@@ -107,6 +108,7 @@ import { usePaneSwipe } from "./terminal/paneSwipe";
 import { setTerminalZoom } from "../touchGestures";
 import {
   focusTerminalEndpoint,
+  measureTerminalFit,
   syncTerminalDisplay,
   type TerminalTouchLinkState,
   type TerminalViewSetters,
@@ -200,6 +202,7 @@ export function TerminalView({
   onComposerOpenChange,
   onOpenWorkspaceFile,
   agentView,
+  closingPane,
 }: {
   paneId?: string;
   terminalTheme: TerminalTheme;
@@ -213,6 +216,11 @@ export function TerminalView({
   onOpenWorkspaceFile?: (request: TerminalWorkspaceFileRequest) => void;
   /** Set for a pane with an agent session: its header offers the switch. */
   agentView?: AgentPaneView;
+  /**
+   * The pane as it was when it closed, while the stage animates it away:
+   * the view keeps its last screen instead of switching to the empty state.
+   */
+  closingPane?: Pane;
 }) {
   const s = useStoreSelector(
     useShallow((state) => ({
@@ -259,11 +267,13 @@ export function TerminalView({
     s.layout?.panes.some((p) => p.pane_id === s.selectedPaneId)
       ? s.selectedPaneId
       : null;
-  const pane = paneId
-    ? (s.panes.find((p) => p.pane_id === paneId) ?? null)
-    : (s.panes.find((p) => p.pane_id === selectedPaneInLayout) ??
-      s.panes.find((p) => p.pane_id === s.layout?.focused_pane_id) ??
-      null);
+  const pane = closingPane
+    ? closingPane
+    : paneId
+      ? (s.panes.find((p) => p.pane_id === paneId) ?? null)
+      : (s.panes.find((p) => p.pane_id === selectedPaneInLayout) ??
+        s.panes.find((p) => p.pane_id === s.layout?.focused_pane_id) ??
+        null);
   const activePaneId =
     selectedPaneInLayout ?? s.layout?.focused_pane_id ?? null;
   const isActivePane = !!pane && (!paneId || pane.pane_id === activePaneId);
@@ -272,7 +282,6 @@ export function TerminalView({
     baseConnectionClient,
     pane?.pane_id,
     container,
-    isActivePane,
     s.status === "connected" && !s.connectionPaused,
     s.terminalAttachEpoch,
   );
@@ -503,6 +512,21 @@ export function TerminalView({
     if (control.error && control.access.viewOnly && refs.inputActive.current)
       closeTerminalInput();
   }, [closeTerminalInput, control.access.viewOnly, control.error, refs]);
+  // What a take sends first: the grid this viewport fits, never applied
+  // locally while the pane follows another device.
+  control.viewport.current = () => {
+    const term = refs.term.current;
+    const terminalId = refs.attachedTerminal.current;
+    const size =
+      term && container && terminalId
+        ? measureTerminalFit(term, container)
+        : null;
+    if (!size || !terminalId) return null;
+    // The bridge keeps it as this viewer's viewport: the refit once the
+    // take lands has nothing new to send.
+    refs.resizeSync.current?.markAttached(size);
+    return { terminal_id: terminalId, ...size };
+  };
   const { canResize, display } = control.access;
   refs.controlMode.current =
     control.access.canSetDisplay && !control.access.viewing;
@@ -529,9 +553,9 @@ export function TerminalView({
   // control here. Only the person's own keys, IME and paste count: the
   // terminal's automatic replies to the application do not.
   const takeOverOnInput = control.takeOverOnInput;
-  // The docked composer belongs to the pane too: focusing it opens the
-  // software keyboard, which must refit this device's grid, not scale a
-  // mirror of another device's.
+  // The docked composer belongs to the pane too: typing there takes the
+  // display, so the software keyboard it opens refits this device's grid
+  // rather than scaling a mirror of another device's.
   const [composerRoot, setComposerRoot] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     const roots = [container?.parentElement, composerRoot].filter(
@@ -541,7 +565,6 @@ export function TerminalView({
       listenForPaneActivity(
         root,
         takeOverOnInput,
-        () => refs.automaticFocus.current || !document.hasFocus(),
         (event) =>
           MODIFIER_KEYS.has(event.key) ||
           shortcutMatches(event, "terminal.remoteMic") ||
@@ -1051,6 +1074,29 @@ export function TerminalView({
             className="terminal-view"
             data-preview={framesPaused ? "text" : undefined}
           />
+          {/* Shown by CSS while the followed grid does not fit this screen. */}
+          {following &&
+          !framesPaused &&
+          control.access.canSetDisplay &&
+          !control.access.viewing ? (
+            <Button
+              className="terminal-fit-chip"
+              variant="secondary"
+              data-tooltip={
+                control.access.display?.name
+                  ? t("Sized by {device}. Fit the terminal to this screen.", {
+                      device: control.access.display.name,
+                    })
+                  : t("Fit the terminal to this screen")
+              }
+              disabled={control.busy}
+              onMouseDown={keepFocus}
+              onClick={() => void control.takeControl()}
+            >
+              <Scaling size={12} aria-hidden="true" />
+              {t("Fit here")}
+            </Button>
+          ) : null}
           {pane &&
           promptAgent === "unknown" &&
           localEditors &&
