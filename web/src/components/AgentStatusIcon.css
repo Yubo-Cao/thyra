@@ -26,6 +26,12 @@
   background: var(--red);
 }
 
+/* Background work after the turn: a calm hollow ring, not working's amber. */
+.agent-status-icon-dot.is-background {
+  background: var(--shell-panel);
+  border-color: var(--muted);
+}
+
 .agent-status-icon-dot.is-done {
   background: var(--blue);
 }

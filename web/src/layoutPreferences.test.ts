@@ -8,7 +8,7 @@ import {
 const defaults = parseLayoutPreferences(null);
 
 describe("layout preferences", () => {
-  test("keeps independent sidebar orders and tolerates invalid storage", () => {
+  test("tolerates invalid storage and drops retired fields", () => {
     for (const raw of [
       null,
       "bad json",
@@ -16,22 +16,12 @@ describe("layout preferences", () => {
       "[]",
       "42",
       '{"mode":"invalid","mobileBreakpoint":"900"}',
+      // The sidebar no longer has a separate Agents list to order.
+      '{"mobileSidebarOrder":"workspaces-first","desktopSidebarOrder":"agents-first"}',
     ]) {
       expect(parseLayoutPreferences(raw)).toEqual(defaults);
     }
-    expect(defaults.mobileSidebarOrder).toBe("agents-first");
-    expect(defaults.desktopSidebarOrder).toBe("workspaces-first");
-    expect(
-      parseLayoutPreferences(
-        JSON.stringify({
-          mobileSidebarOrder: "workspaces-first",
-          desktopSidebarOrder: "agents-first",
-        }),
-      ),
-    ).toMatchObject({
-      mobileSidebarOrder: "workspaces-first",
-      desktopSidebarOrder: "agents-first",
-    });
+    expect(defaults).toEqual({ mode: "auto", mobileBreakpoint: 768 });
   });
 
   test("uses an inclusive customizable breakpoint for unfolded phones", () => {

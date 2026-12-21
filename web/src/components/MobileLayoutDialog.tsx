@@ -7,7 +7,6 @@ import {
   type LayoutMode,
   MOBILE_BREAKPOINT_MAX,
   MOBILE_BREAKPOINT_MIN,
-  type SidebarOrder,
   updateLayoutPreferences,
   useLayoutPreferences,
 } from "../layoutPreferences";
@@ -17,10 +16,6 @@ const DISPLAY_MODE_OPTIONS = [
   { value: "auto", label: msg("Automatic") },
   { value: "mobile", label: msg("Mobile") },
   { value: "desktop", label: msg("Desktop") },
-];
-const SIDEBAR_ORDER_OPTIONS = [
-  { value: "agents-first", label: msg("Agents on top") },
-  { value: "workspaces-first", label: msg("Workspaces on top") },
 ];
 const translateOptions = (options: { value: string; label: string }[]) =>
   options.map((option) => ({ ...option, label: t(option.label) }));
@@ -40,9 +35,7 @@ export function MobileLayoutDialog({
         if (!next) onClose();
       }}
       title={t("Layout Preferences")}
-      description={t(
-        "Choose display mode, mobile breakpoint, and sidebar order.",
-      )}
+      description={t("Choose display mode and mobile breakpoint.")}
       closeLabel={t("Close Layout Preferences")}
       className="mobile-layout-dialog"
       footer={
@@ -110,29 +103,6 @@ export function MobileLayoutDialog({
             }}
           />
         </label>
-        {(["mobile", "desktop"] as const).map((view) => (
-          <label className="layout-preference" key={view}>
-            <span>
-              {view === "mobile" ? t("Mobile sidebar") : t("Desktop sidebar")}
-            </span>
-            <Select
-              aria-label={
-                view === "mobile" ? t("Mobile sidebar") : t("Desktop sidebar")
-              }
-              align="end"
-              value={preferences[`${view}SidebarOrder`]}
-              options={translateOptions(SIDEBAR_ORDER_OPTIONS)}
-              onChange={(order) =>
-                updateLayoutPreferences({
-                  [`${view}SidebarOrder`]: order as SidebarOrder,
-                })
-              }
-            />
-          </label>
-        ))}
-        <p className="muted">
-          {t("Sidebar order applies when Agents is set to Separate.")}
-        </p>
       </div>
     </Dialog>
   );

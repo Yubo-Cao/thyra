@@ -61,7 +61,8 @@ export class TaskCompletionTracker {
       const previousStatus = tracker.byId.get(pane.pane_id);
       if (
         tracker.ready &&
-        previousStatus === "working" &&
+        // Background work is still the task: it finishes when that does.
+        (previousStatus === "working" || previousStatus === "background") &&
         (nextStatus === "done" ||
           nextStatus === "idle" ||
           nextStatus === "blocked")

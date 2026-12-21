@@ -14,6 +14,8 @@ export function agentClass(status?: string): string {
   switch ((status ?? "unknown").toLowerCase()) {
     case "working":
       return "app-badge badge-working";
+    case "background":
+      return "app-badge badge-background";
     case "done":
       return "app-badge badge-done";
     case "blocked":

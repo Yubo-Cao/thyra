@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { GitStatusSummary, Workspace } from "./types";
-import {
-  showWorkspaceBranchBadge,
-  workspaceDisplayName,
-} from "./workspaceTreeBadges";
+import { workspaceDisplayName, workspaceGitTail } from "./workspaceTreeBadges";
 
 function workspace({
   label,
@@ -43,45 +40,49 @@ function workspace({
   };
 }
 
-describe("workspace tree badges", () => {
-  test("hides a redundant branch badge for matching linked worktree names", () => {
+describe("workspace git tail", () => {
+  test("names the repository only when the workspace name does not", () => {
     expect(
-      showWorkspaceBranchBadge(
-        workspace({ label: "feature", branch: "feature" }),
+      workspaceGitTail(
+        workspace({ label: "site", branch: "main", linked: false }),
       ),
-    ).toBe(false);
+    ).toBe("repo");
+    expect(
+      workspaceGitTail(
+        workspace({ label: "Repo ", branch: "main", linked: false }),
+      ),
+    ).toBe("");
+    // A worktree listed under its checkout already sits under the repo.
+    expect(
+      workspaceGitTail(workspace({ label: "spike", branch: "spike" }), true),
+    ).toBe("");
   });
 
-  test("normalizes incidental whitespace before comparing names", () => {
+  test("names the branch unless it is main, master, or the name", () => {
     expect(
-      showWorkspaceBranchBadge(
+      workspaceGitTail(workspace({ label: "api", branch: "spike" }), true),
+    ).toBe("spike");
+    expect(
+      workspaceGitTail(workspace({ label: "api", branch: "master" }), true),
+    ).toBe("");
+    expect(
+      workspaceGitTail(
         workspace({ label: "feature ", branch: " feature" }),
+        true,
       ),
-    ).toBe(false);
-  });
-
-  test("keeps branch badges when the visible name differs", () => {
+    ).toBe("");
     expect(
-      showWorkspaceBranchBadge(
-        workspace({ label: "Feature workspace", branch: "feature" }),
+      workspaceGitTail(
+        workspace({ label: "site", branch: "spike", linked: false }),
       ),
-    ).toBe(true);
-  });
-
-  test("keeps branch badges for main checkouts and missing branch names", () => {
-    expect(
-      showWorkspaceBranchBadge(
-        workspace({ label: "main", branch: "main", linked: false }),
-      ),
-    ).toBe(true);
-    expect(showWorkspaceBranchBadge(workspace({ label: "feature" }))).toBe(
-      true,
-    );
+    ).toBe("repo · spike");
+    expect(workspaceGitTail(workspace({ label: "api" }), true)).toBe("");
   });
 
   test("falls back to the workspace id for the visible name", () => {
     const target = workspace({ label: "", branch: "w1" });
     expect(workspaceDisplayName(target)).toBe("w1");
-    expect(showWorkspaceBranchBadge(target)).toBe(false);
+    expect(workspaceGitTail(target, true)).toBe("");
+    expect(workspaceGitTail({ ...target, worktree: undefined })).toBe("");
   });
 });

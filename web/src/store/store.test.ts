@@ -722,6 +722,13 @@ describe("connection-partitioned store state", () => {
     ]);
     tracker.reset("alpha");
     expect(tracker.update("alpha", [pane("alpha", "done")])).toEqual([]);
+    // Background work after the turn is still the task: it completes when
+    // that work does, not when the turn ends.
+    expect(tracker.update("alpha", [pane("alpha", "working")])).toEqual([]);
+    expect(tracker.update("alpha", [pane("alpha", "background")])).toEqual([]);
+    expect(tracker.update("alpha", [pane("alpha", "done")])).toEqual([
+      pane("alpha", "done"),
+    ]);
   });
 
   test("carries runtime identity in browser and toast activation targets", () => {

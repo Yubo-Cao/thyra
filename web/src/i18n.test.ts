@@ -54,7 +54,8 @@ describe("interface translation", () => {
       for (const [status, label] of [
         ["Working", "工作中"],
         ["Idle", "空闲"],
-        ["Blocked", "已阻塞"],
+        ["Blocked", "需要你"],
+        ["Background", "后台运行"],
         ["Done", "完成"],
         ["Error", "错误"],
         ["Unknown", "未知"],

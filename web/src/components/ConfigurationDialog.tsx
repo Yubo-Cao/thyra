@@ -401,7 +401,7 @@ export function ConfigurationDialog({
       <DetailRow
         icon={<LayoutDashboard size={15} />}
         title={t("Layout")}
-        description={t("Display mode, mobile breakpoint, and sidebar order")}
+        description={t("Display mode and mobile breakpoint")}
         onClick={(event) => openDetail(event, "layout")}
       />
     </>

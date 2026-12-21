@@ -28,30 +28,42 @@ export function treeKeyboardAction(
 
 export function workspaceTreeItemIsTabStop({
   workspaceFocused,
-  directTabActive,
+  activeChildShown,
   collapsed,
   hiddenDescendantActive,
 }: {
   workspaceFocused: boolean;
-  directTabActive: boolean;
+  activeChildShown: boolean;
   collapsed: boolean;
   hiddenDescendantActive: boolean;
 }): boolean {
   if (collapsed) {
-    return workspaceFocused || directTabActive || hiddenDescendantActive;
+    return workspaceFocused || activeChildShown || hiddenDescendantActive;
   }
-  return workspaceFocused && !directTabActive;
+  return workspaceFocused && !activeChildShown;
+}
+
+/** The tree's rows in document order, as arrow keys walk them. */
+function treeItems(current: HTMLElement): HTMLElement[] {
+  const tree = current.closest<HTMLElement>("[role='tree']");
+  if (!tree) return [];
+  return Array.from(
+    tree.querySelectorAll<HTMLElement>("[role='treeitem']"),
+  ).filter((item) => item.getAttribute("aria-hidden") !== "true");
+}
+
+function moveTreeFocus(current: HTMLElement, target: HTMLElement) {
+  current.tabIndex = -1;
+  target.tabIndex = 0;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "nearest" });
 }
 
 export function focusTreeItem(
   current: HTMLElement,
   action: "next" | "previous" | "first" | "last",
 ): boolean {
-  const tree = current.closest<HTMLElement>("[role='tree']");
-  if (!tree) return false;
-  const items = Array.from(
-    tree.querySelectorAll<HTMLElement>("[role='treeitem']"),
-  ).filter((item) => item.getAttribute("aria-hidden") !== "true");
+  const items = treeItems(current);
   const index = items.indexOf(current);
   if (index < 0 || items.length === 0) return false;
   let targetIndex = index;
@@ -71,10 +83,35 @@ export function focusTreeItem(
   }
   const target = items[targetIndex];
   if (!target || target === current) return false;
-  current.tabIndex = -1;
-  target.tabIndex = 0;
-  target.focus({ preventScroll: true });
-  target.scrollIntoView({ block: "nearest" });
+  moveTreeFocus(current, target);
+  return true;
+}
+
+/** The nearest earlier item one level up, or -1 at the top level. */
+export function parentTreeItemIndex(
+  levels: readonly number[],
+  index: number,
+): number {
+  const level = levels[index];
+  if (level === undefined) return -1;
+  for (let candidate = index - 1; candidate >= 0; candidate--) {
+    if ((levels[candidate] ?? level) < level) return candidate;
+  }
+  return -1;
+}
+
+/** Move focus to the row that holds `current` (ArrowLeft on a leaf). */
+export function focusTreeParent(current: HTMLElement): boolean {
+  const items = treeItems(current);
+  const parent =
+    items[
+      parentTreeItemIndex(
+        items.map((item) => Number(item.getAttribute("aria-level")) || 1),
+        items.indexOf(current),
+      )
+    ];
+  if (!parent) return false;
+  moveTreeFocus(current, parent);
   return true;
 }
 

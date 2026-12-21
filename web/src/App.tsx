@@ -88,7 +88,7 @@ export default function App() {
     })),
   );
   const connectionClient = useConnectionClient();
-  const { mobile, preferences: layoutPreferences } = useLayoutPreferences();
+  const { mobile } = useLayoutPreferences();
   // Startup work the terminal and switchers do not need waits for this.
   const startupReady = useStartupSettled();
   const resourceUiKey = connectionClientScopeKey(
@@ -317,12 +317,6 @@ export default function App() {
         <div id={SIDEBAR_ID} ref={shell.sidebarRef} className="sidebar">
           <div className="sidebar-content">
             <WorkspaceTree
-              hidden={shell.sidebarHidden && !mobile}
-              agentsFirst={
-                (mobile
-                  ? layoutPreferences.mobileSidebarOrder
-                  : layoutPreferences.desktopSidebarOrder) === "agents-first"
-              }
               key={`${resourceUiKey}:workspaces`}
               onSelect={(workspace) =>
                 inspector.keepForWorkspace(workspace.workspace_id)
@@ -333,10 +327,10 @@ export default function App() {
               onOpenEditor={(workspace) =>
                 inspector.openEditor(workspace.workspace_id)
               }
-              onSelectAgent={(pane) =>
+              onSelectSession={(pane) =>
                 inspector.keepForWorkspace(pane.workspace_id, pane)
               }
-              onOpenEditorForAgent={inspector.openForPane}
+              onOpenEditorForSession={inspector.openForPane}
             />
           </div>
         </div>

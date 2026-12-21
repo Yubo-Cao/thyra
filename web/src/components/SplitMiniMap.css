@@ -54,6 +54,13 @@
   background: var(--red);
 }
 
+.split-minimap-status.is-background {
+  background: var(--shell-panel);
+  box-shadow:
+    inset 0 0 0 1.5px var(--muted),
+    0 0 0 1px var(--shell-panel);
+}
+
 .split-minimap-status.is-done {
   background: var(--blue);
 }

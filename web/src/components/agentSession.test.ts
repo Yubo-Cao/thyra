@@ -59,5 +59,26 @@ describe("agent session presentation", () => {
     expect(shouldShowAgentStatusLabel("working")).toBe(true);
     expect(shouldShowAgentStatusLabel("blocked")).toBe(true);
     expect(shouldShowAgentStatusLabel("done")).toBe(true);
+    expect(agentStateKind("background")).toBe("background");
+    expect(shouldShowAgentStatusLabel("background")).toBe(true);
+  });
+
+  test("background work ranks below working and above idle in a tab", () => {
+    const panes = [
+      { agent: "claude", agent_status: "idle", focused: false, tab_id: "t1" },
+      {
+        agent: "claude",
+        agent_status: "background",
+        focused: false,
+        tab_id: "t1",
+      },
+    ];
+    expect(summarizeTabAgents(panes, "t1")?.status).toBe("background");
+    expect(
+      summarizeTabAgents(
+        [...panes, { ...panes[0]!, agent_status: "working" }],
+        "t1",
+      )?.status,
+    ).toBe("working");
   });
 });

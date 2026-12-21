@@ -23,7 +23,7 @@
   overflow: hidden;
 }
 
-/* Use a single navigation rhythm across workspaces and agent rows. */
+/* Use a single navigation rhythm across workspace and session rows. */
 :where(html:not([data-layout="mobile"])) .sidebar {
   --ui-row-height: 32px;
   background: color-mix(in srgb, var(--shell-panel) 94%, var(--text) 6%);
@@ -36,22 +36,20 @@
   text-transform: none;
 }
 
-:where(html:not([data-layout="mobile"]))
-  .sidebar
-  :is(.workspace-tree-content, .agents-list) {
+:where(html:not([data-layout="mobile"])) .sidebar .workspace-tree-content {
   margin-inline: 6px;
 }
 
 :where(html:not([data-layout="mobile"]))
   .sidebar
-  :is(.tree-row.is-focused, .tab-row.is-current, .agent-row.is-selected) {
+  :is(.tree-row.is-focused, .tree-row.session-row.is-selected) {
   box-shadow: inset 3px 0 var(--accent);
   background: var(--accent-soft);
 }
 
 :where(html:not([data-layout="mobile"]))
   .sidebar
-  .tree-row.is-focused.has-active-tab {
+  .tree-row.is-focused.has-active-child {
   background: transparent;
   box-shadow: none;
 }

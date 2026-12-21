@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { treeKeyboardAction, workspaceTreeItemIsTabStop } from "./treeKeyboard";
+import {
+  parentTreeItemIndex,
+  treeKeyboardAction,
+  workspaceTreeItemIsTabStop,
+} from "./treeKeyboard";
 
 describe("tree row keyboard actions", () => {
   test("recognizes activation, navigation, and context-menu keys", () => {
@@ -16,7 +20,7 @@ describe("tree row keyboard actions", () => {
     expect(
       workspaceTreeItemIsTabStop({
         workspaceFocused: false,
-        directTabActive: false,
+        activeChildShown: false,
         collapsed: true,
         hiddenDescendantActive: true,
       }),
@@ -24,7 +28,7 @@ describe("tree row keyboard actions", () => {
     expect(
       workspaceTreeItemIsTabStop({
         workspaceFocused: true,
-        directTabActive: true,
+        activeChildShown: true,
         collapsed: false,
         hiddenDescendantActive: false,
       }),
@@ -32,10 +36,20 @@ describe("tree row keyboard actions", () => {
     expect(
       workspaceTreeItemIsTabStop({
         workspaceFocused: true,
-        directTabActive: false,
+        activeChildShown: false,
         collapsed: false,
         hiddenDescendantActive: false,
       }),
     ).toBe(true);
+  });
+
+  test("finds the row one level up for ArrowLeft", () => {
+    // workspace, tab heading, session, session, workspace, session
+    const levels = [1, 2, 3, 3, 1, 2];
+    expect(parentTreeItemIndex(levels, 3)).toBe(1);
+    expect(parentTreeItemIndex(levels, 1)).toBe(0);
+    expect(parentTreeItemIndex(levels, 5)).toBe(4);
+    expect(parentTreeItemIndex(levels, 4)).toBe(-1);
+    expect(parentTreeItemIndex(levels, 9)).toBe(-1);
   });
 });

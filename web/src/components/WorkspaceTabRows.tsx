@@ -1,32 +1,31 @@
-import { Columns2, SquareTerminal } from "lucide-react";
 import { memo, useRef, useState } from "react";
 import { agentStatusText } from "../agentOrder";
 import { workspaceCan } from "../capabilities";
 import { t } from "../i18n";
 import { store, useStoreSelector } from "../store";
 import { hoverTerminal } from "../terminalHover";
-import { mostUrgentAgentStatus, tabName, terminalTitle } from "../tabIdentity";
+import { tabName, terminalTitle } from "../tabIdentity";
 import type { Pane, Tab } from "../types";
+import { tabSessionCountShown } from "../workspaceTreeSessions";
 import { AgentStatusIcon } from "./AgentStatusIcon";
-import { paneHasAgent, shouldShowAgentStatusLabel } from "./agentSession";
+import { paneHasAgent } from "./agentSession";
 import { TextInputDialog } from "./ModalDialogs";
-import { PanePresence } from "./PanePresence";
 import { requestCloseTab } from "./TabBar";
 import {
   focusTreeItem,
+  focusTreeParent,
   keyboardContextMenuPoint,
   treeKeyboardAction,
 } from "./treeKeyboard";
-import { TREE_DEPTH_INDENT, treeInset } from "./treeIndent";
+import { treeInset } from "./treeIndent";
 import { useLongPress } from "./useLongPress";
-import { agentStatusTone } from "./WorkspaceAgentRows";
 import { ContextMenu } from "./ui/ContextMenu";
 import { Token } from "./ui/Token";
 
 const MAX_AGENT_ICONS = 3;
 
 /**
- * The agents in a tab or workspace as their icons, each with its status dot,
+ * The agents of a folded workspace as their icons, each with its status dot,
  * the way the tab strip and the iOS home list show them.
  */
 export function AgentIconStack({ panes }: { panes: readonly Pane[] }) {
@@ -63,22 +62,25 @@ export interface TabMenuState {
 }
 
 /**
- * One tab under its workspace: its agents (or a terminal glyph), its name, a
- * split mark when it holds several terminals, and the most urgent status.
- * Memoized: handlers keep their identity across renders.
+ * A tab's heading in the workspace tree: its name in small muted text and,
+ * when the tab is split, how many sessions it holds. The sessions follow
+ * as their own rows. Memoized: handlers keep their identity across renders.
  */
-export const TabRow = memo(function TabRow({
+export const TabHeadingRow = memo(function TabHeadingRow({
   tab,
-  panes,
-  depth,
+  sessionCount,
+  inset,
+  level,
   current,
   onSelect,
   onOpenMenu,
 }: {
   tab: Tab;
-  /** The terminals of this tab. */
-  panes: readonly Pane[];
-  depth: number;
+  sessionCount: number;
+  /** Left padding in px, before the UI scale. */
+  inset: number;
+  /** aria-level of the row. */
+  level: number;
   current: boolean;
   onSelect: (tab: Tab) => void;
   onOpenMenu: (tab: Tab, x: number, y: number) => void;
@@ -86,35 +88,22 @@ export const TabRow = memo(function TabRow({
   const openMenu = (x: number, y: number) => onOpenMenu(tab, x, y);
   const longPress = useLongPress(openMenu);
   const name = tabName(tab);
-  const agents = panes.filter(paneHasAgent);
-  const status = mostUrgentAgentStatus(agents);
-  const splits = Math.max(panes.length, tab.pane_count);
+  const counted = tabSessionCountShown(sessionCount);
+  const sessions = t("{count} sessions", { count: sessionCount });
   const select = () => {
     void store.focusTab(tab.tab_id);
     onSelect(tab);
   };
-  const statusText = status ? agentStatusText(status) : "";
   return (
     <div
-      className={`tree-row tab-row ${current ? "is-current" : ""}`}
-      style={{ paddingLeft: treeInset(18 + depth * TREE_DEPTH_INDENT) }}
+      className={`tree-row tab-heading-row ${current ? "is-current" : ""}`}
+      style={{ paddingLeft: treeInset(inset) }}
       role="treeitem"
       data-tab-id={tab.tab_id}
-      aria-level={depth + 1}
-      aria-selected={current}
-      aria-label={[
-        name,
-        splits > 1 ? t("{count} splits", { count: splits }) : "",
-        ...agents.map((pane) =>
-          t("{agent}, status {status}", {
-            agent: pane.agent ?? "",
-            status: agentStatusText(pane.agent_status),
-          }),
-        ),
-      ]
-        .filter(Boolean)
-        .join(", ")}
-      tabIndex={current ? 0 : -1}
+      aria-level={level}
+      aria-current={current ? "page" : undefined}
+      aria-label={counted ? `${name}, ${sessions}` : name}
+      tabIndex={-1}
       onPointerEnter={(event) => hoverTerminal(event, { tabId: tab.tab_id })}
       onClick={(event) => {
         if (longPress.consumeClick(event)) return;
@@ -132,11 +121,10 @@ export const TabRow = memo(function TabRow({
           action === "last"
         ) {
           focusTreeItem(event.currentTarget, action);
-        } else if (action === "expand" || action === "collapse") {
-          focusTreeItem(
-            event.currentTarget,
-            action === "expand" ? "next" : "previous",
-          );
+        } else if (action === "expand") {
+          focusTreeItem(event.currentTarget, "next");
+        } else if (action === "collapse") {
+          focusTreeParent(event.currentTarget);
         } else if (action === "activate") {
           event.stopPropagation();
           select();
@@ -151,29 +139,14 @@ export const TabRow = memo(function TabRow({
         event.preventDefault();
         openMenu(event.clientX, event.clientY);
       }}
-      title={
-        splits > 1
-          ? `${name} · ${t("{count} splits", { count: splits })}`
-          : name
-      }
+      title={counted ? `${name} · ${sessions}` : name}
     >
-      <span className="tab-row-icons">
-        {agents.length > 0 ? (
-          <AgentIconStack panes={agents} />
-        ) : (
-          <SquareTerminal size={14} aria-hidden="true" />
-        )}
-      </span>
-      <span className="tab-row-label">{name}</span>
-      {splits > 1 ? (
-        <Columns2 className="tab-row-split" size={12} aria-hidden="true" />
-      ) : null}
-      {status && shouldShowAgentStatusLabel(status) ? (
-        <Token tone={agentStatusTone(status)} className="agent-row-status">
-          {statusText}
+      <span className="tab-heading-label">{name}</span>
+      {counted ? (
+        <Token className="tab-heading-count" aria-hidden="true">
+          {sessionCount}
         </Token>
       ) : null}
-      <PanePresence paneIds={panes.map((pane) => pane.pane_id)} />
     </div>
   );
 });

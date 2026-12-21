@@ -8,15 +8,22 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 
 - Create, rename, pin, switch, and close workspaces/tabs. Linked Git worktrees
   group under their repository; pins and collapsed groups stay in this browser.
-- A workspace holds tabs, and a tab is a split tree of terminals. In the
-  sidebar a workspace with several tabs expands to them: each tab row shows its
-  name, the icons of its agents with their status, a split mark when it holds
-  several terminals, and the most urgent agent status. A workspace with one
-  tab shows that tab's agents on its own row. Right-click or long-press a tab
-  row to rename or close the tab.
+- A workspace holds tabs, and a tab is a split tree of terminals. The sidebar
+  lists every workspace with its tabs and, under them, each terminal (a
+  session) by its own name: the name you gave it, the title its agent or
+  program set (an agent's current task), else its folder. A session shows its
+  agent's icon and status (Working, Background, Needs you, Done, Error) and
+  who is looking at it. As in herdr-app, a tab gets a small heading when it
+  has a name, several terminals (with their count), or sibling tabs; a
+  workspace's only, unnamed, unsplit tab shows its session directly under the
+  workspace. Select a session to show its tab with that terminal focused, or a
+  heading to show the tab. Right-click or long-press a heading to rename or
+  close the tab, or a session to open, watch, rename, or close the terminal.
+  **+** on a workspace opens a new tab there. A collapsed workspace shows its
+  tab count and its agents' icons.
 - Switching back to a terminal shows its last screen while live output catches
-  up. Hover over a tab, workspace, or agent with the mouse to prepare a
-  read-only preview. Hovering leaves focus, input, and pane size unchanged.
+  up. Hover over a workspace, tab heading, or session with the mouse to prepare
+  a read-only preview. Hovering leaves focus, input, and pane size unchanged.
 - Double-click a tab or a pane header to rename it in place: the name turns
   into a text field, Enter or clicking away saves, Escape cancels. An empty
   pane name clears it.
@@ -263,17 +270,12 @@ host user and is available to instance admins on local connections.
 
 ## Agent Awareness
 
-- See recognized agents and working/blocked/done/idle/error status; focus
-  their terminals from the sidebar, switcher, command menu, or notifications.
-- The sidebar's **Agents** list, below the workspaces (or above them, per
-  layout), shows every agent terminal across workspaces: its icon and status,
-  its title (the name you gave the terminal, the title the agent set, or its
-  folder), and where it lives as *workspace / tab*. Selecting one shows that
-  tab with the terminal focused. Pane headers show a click-to-copy pane ID.
-- The Agents list supports attention-first, workspace/manual ordering,
-  grouping, and dragging in ungrouped manual mode. Idle recency uses
-  session-file activity, falling back to Herdr state changes. Preferences are
-  browser-local; manual order is per connection.
+- See recognized agents and working/background/blocked/done/idle/error status;
+  focus their terminals from the sidebar's workspace tree, switcher, command
+  menu, or notifications. *Background* means the agent's turn ended while
+  shells or helpers it started still run; its task completes when they do.
+- Find an agent across workspaces with `Alt+K` ([Tab and Agent
+  Search](#tab-and-agent-search)).
 - **Menu > Configuration > Integrations** installs, updates, or uninstalls
   Herdr's bundled integrations with confirmation, not agent applications.
   Changes affect the connected server user across sessions, including SSH.

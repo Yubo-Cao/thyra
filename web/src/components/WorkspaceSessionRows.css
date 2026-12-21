@@ -1,0 +1,98 @@
+/* A session under its tab: icon column, its own name, then its status,
+   presence and watch marks. The tree row supplies height and indent. */
+.session-row {
+  gap: 8px;
+  padding-right: 10px;
+  cursor: pointer;
+}
+
+.tree-row.session-row.is-selected {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.session-row-icon {
+  width: 18px;
+  flex: 0 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.session-row-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row.is-selected > .session-row-label {
+  color: var(--text-strong);
+}
+
+.session-row-status {
+  flex: 0 0 auto;
+}
+
+/* Background work after the turn: an outlined, muted pill (as herdr-app's
+   Thyra layout draws it), so it never reads as working. */
+.session-row-status.is-background {
+  --chip-bg: transparent;
+  --chip-fg: var(--muted);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 45%, transparent);
+}
+
+.session-row-watched {
+  flex: none;
+  color: var(--accent);
+}
+
+/* Keep mobile styling in sync with the saved layout and URL override. */
+:where(html[data-layout="mobile"]) {
+  /* MobileTabSheet: the phone's tab switcher, a bottom-sheet Dialog of
+     touch-sized rows. Kept here so its lazy chunk ships no stylesheet. */
+  .mobile-tab-sheet.ui-dialog {
+    max-height: min(62dvh, 430px);
+  }
+
+  .mobile-tab-sheet-list {
+    display: grid;
+    gap: 4px;
+  }
+
+  .mobile-tab-sheet-list > div {
+    display: flex;
+    gap: 4px;
+  }
+
+  .mobile-tab-sheet-list .button {
+    --button-height: 40px;
+  }
+
+  .mobile-tab-sheet-focus {
+    --button-bg: var(--bg);
+    --button-fg: var(--text);
+    min-width: 0;
+    justify-content: flex-start;
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .mobile-tab-sheet-focus[aria-current="true"] {
+    --button-bg: var(--accent-soft);
+    --button-fg: var(--text-strong);
+  }
+
+  .mobile-tab-sheet-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-tab-sheet-focus .ui-avatar-group {
+    margin-inline-start: auto;
+  }
+}

@@ -158,11 +158,8 @@ export default {
   Automatic: "自动",
   Mobile: "移动端",
   Desktop: "桌面端",
-  "Agents on top": "Agent 在上",
-  "Workspaces on top": "工作区在上",
   "Layout Preferences": "布局偏好",
-  "Choose display mode, mobile breakpoint, and sidebar order.":
-    "选择显示模式、移动端断点和侧边栏顺序。",
+  "Choose display mode and mobile breakpoint.": "选择显示模式和移动端断点。",
   "Close Layout Preferences": "关闭布局偏好",
   "Display mode": "显示模式",
   "Using mobile layout (URL override).": "正在使用移动端布局（URL 覆盖）。",
@@ -172,10 +169,6 @@ export default {
   "Bookmark with ?layout=mobile or ?layout=desktop to force a layout.":
     "使用 ?layout=mobile 或 ?layout=desktop 添加书签可强制使用某种布局。",
   "Mobile up to (px)": "移动端最大宽度（px）",
-  "Mobile sidebar": "移动端侧边栏",
-  "Desktop sidebar": "桌面端侧边栏",
-  "Sidebar order applies when Agents is set to Separate.":
-    "当 Agent 设置为“分开”时，侧边栏顺序生效。",
   "Changes are saved in this browser.": "更改保存在此浏览器中。",
   Done: "完成",
 

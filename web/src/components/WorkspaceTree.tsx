@@ -1,7 +1,7 @@
 import { hoverTerminal } from "../terminalHover";
-import { useHostCapable } from "../capabilities";
+import { useHostCapable, workspaceCan } from "../capabilities";
 import { thyraLocalStorage, thyraStorageEventKey } from "../browserStorage";
-import { store, useStoreSelector } from "../store";
+import { store, useEndpointCreationReason, useStoreSelector } from "../store";
 import type { GitStatusSummary, Pane, Tab, Workspace } from "../types";
 import { t } from "../i18n";
 import {
@@ -20,20 +20,11 @@ import {
 } from "react";
 import { useLongPress } from "./useLongPress";
 import type { ContextMenuState } from "./ContextMenu";
-import { LazyThemedSelect } from "./LazyThemedSelect";
 import { Latched } from "./LazyBoundary";
 import { createWorkspaceDialog } from "./lazyPanels";
 import { lazyPanel } from "../lazyWithReload";
 import { buildWorkspaceHierarchy, worktreeCreationSource } from "../worktree";
-import {
-  ArrowDownWideNarrow,
-  ChevronDown,
-  ChevronRight,
-  GitBranch,
-  Layers,
-  Pin,
-  Plus,
-} from "lucide-react";
+import { ChevronDown, ChevronRight, GitBranch, Pin, Plus } from "lucide-react";
 import { LazyWorktreeLifecycleDialog as WorktreeLifecycleDialog } from "./LazyWorktreeLifecycleDialog";
 import {
   WORKSPACE_PINS_STORAGE_KEY,
@@ -49,39 +40,23 @@ import {
   serializeCollapsedWorktreeGroups,
   setWorktreeGroupCollapsed,
 } from "../workspaceTreeCollapse";
-import {
-  showWorkspaceBranchBadge,
-  workspaceDisplayName,
-} from "../workspaceTreeBadges";
+import { workspaceDisplayName, workspaceGitTail } from "../workspaceTreeBadges";
+import { workspaceTreeEntries } from "../workspaceTreeSessions";
 import { pruneClosedWorkspacePreferenceKeys } from "../workspacePreferences";
 import { connectionStorageKey } from "../connectionStorage";
-import {
-  AGENT_ORDER_STORAGE_KEY,
-  agentPaneOrderSelector,
-  moveAgentPane,
-  selectPanesWithoutActivity,
-  groupOrderedAgentPanes,
-  AGENT_LIST_PREFERENCES_STORAGE_KEY,
-  parseAgentListPreferences,
-  type AgentSort,
-  type AgentGrouping,
-  parseAgentOrder,
-  serializeAgentOrder,
-} from "../agentOrder";
+import { selectPanesWithoutActivity } from "../agentOrder";
 import { useConnectionClient } from "../useConnectionClient";
 import { activePaneIdForSnapshot } from "../paneJump";
 import {
-  AgentContextMenu,
-  type AgentMenuState,
-  AgentRow,
-  type AgentRowDragHandlers,
-} from "./WorkspaceAgentRows";
-import { paneHasAgent } from "./agentSession";
+  SessionContextMenu,
+  type SessionMenuState,
+  SessionRow,
+} from "./WorkspaceSessionRows";
 import {
   AgentIconStack,
   TabContextMenu,
   type TabMenuState,
-  TabRow,
+  TabHeadingRow,
 } from "./WorkspaceTabRows";
 import {
   focusTreeItem,
@@ -91,7 +66,6 @@ import {
 } from "./treeKeyboard";
 import { TREE_DEPTH_INDENT, treeInset } from "./treeIndent";
 import { terminalTitle } from "../tabIdentity";
-import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { Token } from "./ui/Token";
 import "./WorkspaceTree.css";
@@ -99,10 +73,13 @@ import { useShallow } from "zustand/react/shallow";
 
 const EMPTY_PANES: Pane[] = [];
 const EMPTY_TABS: Tab[] = [];
-const EMPTY_AGENT_PANES: Pane[] = [];
-const EMPTY_AGENT_PANE_IDS: string[] = [];
-const EMPTY_AGENT_GROUPS: { key: string; label: string; panes: Pane[] }[] = [];
-const selectNoAgentPaneIds = () => EMPTY_AGENT_PANE_IDS;
+
+// Where rows start, in px before the UI scale. A workspace's label sits
+// after its 16px disclosure column; tab headings line up with that label and
+// sessions step in a little further, whether or not their tab has a heading.
+const WORKSPACE_INSET = 8;
+const TAB_HEADING_INSET = 30;
+const SESSION_INSET = 36;
 
 function stringArraysEqual(left: readonly string[], right: readonly string[]) {
   return (
@@ -120,10 +97,6 @@ function useStableCallback<Args extends unknown[], Result>(
     latest.current = callback;
   });
   return useCallback((...args: Args) => latest.current(...args), []);
-}
-
-function gitChangedCount(status: GitStatusSummary) {
-  return status.staged + status.unstaged + status.untracked + status.conflicted;
 }
 
 function gitStatusTitle(status?: GitStatusSummary) {
@@ -149,49 +122,33 @@ function gitStatusTitle(status?: GitStatusSummary) {
   return parts.join(" · ");
 }
 
-function GitStatusBadges({
+/**
+ * A workspace's git tail after its name (repository and branch, only where
+ * unusual, then commits ahead/behind), or "git?" when status failed. The
+ * row's tooltip has the full status.
+ */
+function GitTail({
   status,
-  showBranch = true,
+  tail,
 }: {
   status?: GitStatusSummary;
-  showBranch?: boolean;
+  tail: string;
 }) {
-  if (!status) return null;
-  if (status.error) {
+  if (status?.error) {
     return (
       <Token code tone="danger" title={gitStatusTitle(status)}>
         git?
       </Token>
     );
   }
-
-  const changed = gitChangedCount(status);
-  const branch = status.branch || "git";
-  const hasVisibleBadge =
-    showBranch || changed > 0 || status.ahead > 0 || status.behind > 0;
-  if (!hasVisibleBadge) return null;
+  const ahead = status?.ahead ?? 0;
+  const behind = status?.behind ?? 0;
+  if (!tail && !ahead && !behind) return null;
   return (
-    <span className="git-status" title={gitStatusTitle(status)}>
-      {showBranch ? (
-        <Token code className="git-branch">
-          {branch}
-        </Token>
-      ) : null}
-      {changed > 0 ? (
-        <Token code tone="warning">
-          Δ{changed}
-        </Token>
-      ) : null}
-      {status.ahead > 0 ? (
-        <Token code tone="accent">
-          ↑{status.ahead}
-        </Token>
-      ) : null}
-      {status.behind > 0 ? (
-        <Token code tone="accent">
-          ↓{status.behind}
-        </Token>
-      ) : null}
+    <span className="git-tail" title={gitStatusTitle(status)}>
+      {tail ? <span className="git-tail-where">{tail}</span> : null}
+      {ahead > 0 ? <span>↑{ahead}</span> : null}
+      {behind > 0 ? <span>↓{behind}</span> : null}
     </span>
   );
 }
@@ -209,32 +166,30 @@ const ConfirmDialog = confirmDialogPanel.Component;
 const CreateWorkspaceDialog = createWorkspaceDialog.Component;
 
 /**
- * The sidebar: workspaces, each holding its tabs, and below them (or above,
- * per the layout preference) every agent terminal across workspaces.
+ * The sidebar's workspace tree: every workspace, its tabs (a heading per
+ * tab, by herdr-app's rules), and under them each terminal by its own name
+ * with its agent's icon and status. Selecting a session shows its tab with
+ * that terminal focused; selecting a heading shows the tab.
  */
 export function WorkspaceTree({
-  hidden = false,
-  agentsFirst = false,
   onSelect,
   onSelectTab,
   onOpenEditor,
-  onSelectAgent,
-  onOpenEditorForAgent,
+  onSelectSession,
+  onOpenEditorForSession,
 }: {
-  hidden?: boolean;
-  agentsFirst?: boolean;
   onSelect?: (workspace: Workspace) => void;
   onSelectTab?: (tab: Tab) => void;
   onOpenEditor?: (workspace: Workspace) => void;
-  onSelectAgent?: (pane: Pane) => void;
-  onOpenEditorForAgent?: (pane: Pane) => void;
+  onSelectSession?: (pane: Pane) => void;
+  onOpenEditorForSession?: (pane: Pane) => void;
 }) {
   const s = useStoreSelector(
     useShallow((state) => ({
       activeConnectionId: state.activeConnectionId,
       connectionGeneration: state.connectionGeneration,
       layout: state.layout,
-      // Activity timestamps reach this tree only through the agent order.
+      // Activity timestamps would re-render every row and are not shown.
       panes: selectPanesWithoutActivity(state),
       refreshed: state.lastRefresh !== 0,
       error: state.error,
@@ -246,13 +201,9 @@ export function WorkspaceTree({
   );
   const connectionClient = useConnectionClient();
   const host = useHostCapable();
-  const agentOrderStorageKey = connectionStorageKey(
-    s.activeConnectionId,
-    AGENT_ORDER_STORAGE_KEY,
-  );
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
-  const [agentMenu, setAgentMenu] = useState<AgentMenuState | null>(null);
+  const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null);
   const [pendingClosePane, setPendingClosePane] = useState<Pane | null>(null);
   // The confirmation keeps naming the terminal while it animates closed.
   const lastClosePaneRef = useRef<Pane | null>(null);
@@ -265,27 +216,6 @@ export function WorkspaceTree({
     workspaceId: string;
     position: "before" | "after";
   } | null>(null);
-  const [draggedAgentPaneId, setDraggedAgentPaneId] = useState<string | null>(
-    null,
-  );
-  const [agentDropTarget, setAgentDropTarget] = useState<{
-    paneId: string;
-    position: "before" | "after";
-  } | null>(null);
-  const [agentListPreferences, setAgentListPreferences] = useState(() =>
-    parseAgentListPreferences(
-      thyraLocalStorage.getItem(AGENT_LIST_PREFERENCES_STORAGE_KEY),
-    ),
-  );
-  const [collapsedAgentGroups, setCollapsedAgentGroups] = useState<Set<string>>(
-    new Set(),
-  );
-  const manualAgentOrder =
-    agentListPreferences.sort === "manual" &&
-    agentListPreferences.grouping === "none";
-  const [agentPaneOrder, setAgentPaneOrder] = useState<string[]>(() =>
-    parseAgentOrder(thyraLocalStorage.getItem(agentOrderStorageKey)),
-  );
   const [createOpen, setCreateOpen] = useState(false);
   const [lifecycleWorkspaceId, setLifecycleWorkspaceId] = useState<
     string | null
@@ -336,60 +266,15 @@ export function WorkspaceTree({
     }
     return grouped;
   }, [s.panes]);
-  // The order is selected on its own so that activity which leaves it
-  // unchanged re-renders neither this tree nor its rows. Skip sorting and
-  // grouping while the sidebar is hidden.
-  const showAgents = !hidden;
-  const selectAgentPaneOrder = useMemo(
-    () =>
-      showAgents
-        ? agentPaneOrderSelector(agentPaneOrder, agentListPreferences.sort)
-        : selectNoAgentPaneIds,
-    [agentListPreferences.sort, agentPaneOrder, showAgents],
-  );
-  const agentPaneIds = useStoreSelector(selectAgentPaneOrder);
-  const agentPanes = useMemo(() => {
-    if (!showAgents || agentPaneIds.length === 0) return EMPTY_AGENT_PANES;
-    const panesById = new Map(s.panes.map((pane) => [pane.pane_id, pane]));
-    return agentPaneIds.flatMap((paneId) => panesById.get(paneId) ?? []);
-  }, [agentPaneIds, s.panes, showAgents]);
-
-  const agentGroups = useMemo(() => {
-    if (!showAgents || agentPanes.length === 0) return EMPTY_AGENT_GROUPS;
-    return groupOrderedAgentPanes(
-      agentPanes,
-      agentListPreferences.grouping,
-      new Map(
-        s.workspaces.map((workspace) => [
-          workspace.workspace_id,
-          workspaceDisplayName(workspace),
-        ]),
-      ),
-    );
-  }, [agentListPreferences.grouping, agentPanes, s.workspaces, showAgents]);
-  useEffect(() => {
-    thyraLocalStorage.setItem(
-      AGENT_LIST_PREFERENCES_STORAGE_KEY,
-      JSON.stringify(agentListPreferences),
-    );
-  }, [agentListPreferences]);
 
   useEffect(() => {
     setMenu(null);
     setTabMenu(null);
-    setAgentMenu(null);
+    setSessionMenu(null);
     setPendingClosePane(null);
     setDraggedWorkspaceId(null);
     setWorkspaceDropTarget(null);
-    setDraggedAgentPaneId(null);
-    setAgentDropTarget(null);
   }, [connectionClient]);
-  useEffect(() => {
-    thyraLocalStorage.setItem(
-      agentOrderStorageKey,
-      serializeAgentOrder(agentPaneOrder),
-    );
-  }, [agentOrderStorageKey, agentPaneOrder]);
   useEffect(() => {
     thyraLocalStorage.setItem(
       pinsStorageKey,
@@ -423,15 +308,11 @@ export function WorkspaceTree({
         setCollapsedWorktreeGroupKeys(
           parseCollapsedWorktreeGroups(event.newValue),
         );
-      } else if (key === AGENT_LIST_PREFERENCES_STORAGE_KEY) {
-        setAgentListPreferences(parseAgentListPreferences(event.newValue));
-      } else if (key === agentOrderStorageKey) {
-        setAgentPaneOrder(parseAgentOrder(event.newValue));
       }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [agentOrderStorageKey, collapsedGroupsStorageKey, pinsStorageKey]);
+  }, [collapsedGroupsStorageKey, pinsStorageKey]);
 
   const updatePinnedWorkspace = (workspace: Workspace, pinned: boolean) => {
     setPinnedWorkspaceKeys((current) =>
@@ -459,17 +340,12 @@ export function WorkspaceTree({
     setDraggedWorkspaceId(null);
     setWorkspaceDropTarget(null);
   }, []);
-  const clearAgentDrag = useCallback(() => {
-    setDraggedAgentPaneId(null);
-    setAgentDropTarget(null);
-  }, []);
   const workspaceDropPosition = (e: React.DragEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
   };
   const onWorkspaceDragStart = useStableCallback(
     (workspace: Workspace, e: React.DragEvent<HTMLDivElement>) => {
-      clearAgentDrag();
       setDraggedWorkspaceId(workspace.workspace_id);
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("text/plain", workspace.workspace_id);
@@ -518,45 +394,6 @@ export function WorkspaceTree({
       void store.moveWorkspace(draggedId, insertIndex);
     },
   );
-  const onAgentDragStart = useStableCallback(
-    (pane: Pane, e: React.DragEvent<HTMLDivElement>) => {
-      clearWorkspaceDrag();
-      setDraggedAgentPaneId(pane.pane_id);
-      e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", pane.pane_id);
-    },
-  );
-  const onAgentDragOver = useStableCallback(
-    (pane: Pane, e: React.DragEvent<HTMLDivElement>) => {
-      if (!draggedAgentPaneId || draggedAgentPaneId === pane.pane_id) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "move";
-      const position = workspaceDropPosition(e);
-      setAgentDropTarget((current) =>
-        current?.paneId === pane.pane_id && current.position === position
-          ? current
-          : { paneId: pane.pane_id, position },
-      );
-    },
-  );
-  const onAgentDrop = useStableCallback(
-    (pane: Pane, e: React.DragEvent<HTMLDivElement>) => {
-      if (!draggedAgentPaneId) return;
-      e.preventDefault();
-      const draggedPaneId = draggedAgentPaneId;
-      const position = workspaceDropPosition(e);
-      clearAgentDrag();
-      if (draggedPaneId === pane.pane_id) return;
-      setAgentPaneOrder(
-        moveAgentPane(
-          agentPanes.map((candidate) => candidate.pane_id),
-          draggedPaneId,
-          pane.pane_id,
-          position,
-        ),
-      );
-    },
-  );
   // Rows are memoized: everything handed to them keeps its identity, and the
   // row an event came from arrives as an argument instead of a closure.
   const workspaceDrag = useMemo<WorkspaceDragHandlers>(
@@ -573,32 +410,45 @@ export function WorkspaceTree({
       onWorkspaceDrop,
     ],
   );
-  const agentDrag = useMemo<AgentRowDragHandlers>(
-    () => ({
-      onDragStart: onAgentDragStart,
-      onDragOver: onAgentDragOver,
-      onDrop: onAgentDrop,
-      onDragEnd: clearAgentDrag,
-    }),
-    [clearAgentDrag, onAgentDragOver, onAgentDragStart, onAgentDrop],
-  );
   const selectWorkspace = useStableCallback((workspace: Workspace) =>
     onSelect?.(workspace),
   );
   const selectTab = useStableCallback((tab: Tab) => onSelectTab?.(tab));
-  const selectAgent = useStableCallback((pane: Pane) => onSelectAgent?.(pane));
+  const selectSession = useStableCallback((pane: Pane) =>
+    onSelectSession?.(pane),
+  );
   const openTabMenu = useCallback(
     (tab: Tab, x: number, y: number) => setTabMenu({ tab, x, y }),
     [],
   );
-  const openAgentMenu = useCallback(
-    (pane: Pane, x: number, y: number) => setAgentMenu({ pane, x, y }),
+  const openSessionMenu = useCallback(
+    (pane: Pane, x: number, y: number) => setSessionMenu({ pane, x, y }),
     [],
   );
   const openWorkspaceMenu = useCallback(
     (workspace: Workspace, x: number, y: number) =>
       setMenu({ workspace, x, y }),
     [],
+  );
+  const handlers = useMemo<WorkspaceRowHandlers>(
+    () => ({
+      onCollapsedChange: updateCollapsedWorktreeGroup,
+      onSelect: selectWorkspace,
+      onSelectTab: selectTab,
+      onSelectSession: selectSession,
+      onContextMenu: openWorkspaceMenu,
+      onTabContextMenu: openTabMenu,
+      onSessionContextMenu: openSessionMenu,
+    }),
+    [
+      openSessionMenu,
+      openTabMenu,
+      openWorkspaceMenu,
+      selectSession,
+      selectTab,
+      selectWorkspace,
+      updateCollapsedWorktreeGroup,
+    ],
   );
   const { topLevel, childrenByParent } = useMemo(
     () => buildWorkspaceHierarchy(s.workspaces, pinnedWorkspaceSet),
@@ -608,11 +458,7 @@ export function WorkspaceTree({
   if (s.workspaces.length === 0) {
     return (
       <>
-        <div
-          key="workspaces"
-          className="panel tree workspace-tree-panel"
-          tabIndex={-1}
-        >
+        <div className="panel tree workspace-tree-panel" tabIndex={-1}>
           <div className="panel-head">
             <h2>{t("Workspaces")}</h2>
             {host ? (
@@ -648,210 +494,61 @@ export function WorkspaceTree({
     (workspace) => workspace.focused && workspace.worktree,
   );
 
-  const workspacePanel = (
-    <div
-      key="workspaces"
-      className="panel tree workspace-tree-panel"
-      tabIndex={-1}
-    >
-      <div className="panel-head">
-        <h2>{t("Workspaces")}</h2>
-        {/* Creating workspaces and worktrees are instance-admin actions. */}
-        {host ? (
-          <div className="panel-actions">
-            {focusedRepoWorkspace ? (
-              <IconButton
-                label={t("Open worktree lifecycle")}
-                tooltip={t("Worktree lifecycle")}
-                icon={<GitBranch size={14} />}
-                onClick={() =>
-                  setLifecycleWorkspaceId(focusedRepoWorkspace.workspace_id)
-                }
-              />
-            ) : null}
-            <IconButton
-              label={t("New workspace")}
-              icon={<Plus size={16} />}
-              onClick={() => setCreateOpen(true)}
-            />
-          </div>
-        ) : null}
-      </div>
-      <div
-        className="workspace-tree-content"
-        role="tree"
-        aria-label={t("Workspaces and tabs")}
-      >
-        {topLevel.map((w) => (
-          <WorkspaceRow
-            key={w.workspace_id}
-            w={w}
-            depth={0}
-            childrenByParent={childrenByParent}
-            tabsByWorkspace={tabsByWorkspace}
-            panesByTab={panesByTab}
-            pinnedWorkspaceKeys={pinnedWorkspaceSet}
-            collapsedWorktreeGroupKeys={collapsedWorktreeGroupSet}
-            onCollapsedChange={updateCollapsedWorktreeGroup}
-            onSelect={selectWorkspace}
-            onSelectTab={selectTab}
-            onTabContextMenu={openTabMenu}
-            onContextMenu={openWorkspaceMenu}
-            // Reordering changes every user's list: instance admins only.
-            workspaceDrag={host ? workspaceDrag : undefined}
-            isDragging={host && draggedWorkspaceId === w.workspace_id}
-            dropPosition={
-              host && workspaceDropTarget?.workspaceId === w.workspace_id
-                ? workspaceDropTarget.position
-                : null
-            }
-          />
-        ))}
-      </div>
-    </div>
-  );
-  const agentSortLabels: Record<AgentSort, string> = {
-    attention: t("Attention first"),
-    workspace: t("Workspace order"),
-    manual: t("Manual order"),
-  };
-  const agentGroupingLabels: Record<AgentGrouping, string> = {
-    none: t("No grouping"),
-    status: t("Status"),
-    workspace: t("Workspace"),
-    agent: t("Agent type"),
-  };
-  const agentsPanel = showAgents ? (
-    <div key="agents" className="panel agents-panel">
-      <div className="panel-head">
-        <h2>{t("Agents")}</h2>
-        <div className="panel-actions agent-list-controls">
-          <LazyThemedSelect
-            className="agent-list-control"
-            icon={<ArrowDownWideNarrow size={15} aria-hidden="true" />}
-            align="end"
-            aria-label={t("Agent sort order")}
-            title={t("Sort agents: {order}", {
-              order: agentSortLabels[agentListPreferences.sort],
-            })}
-            value={agentListPreferences.sort}
-            options={[
-              { value: "attention", label: agentSortLabels.attention },
-              { value: "workspace", label: agentSortLabels.workspace },
-              { value: "manual", label: agentSortLabels.manual },
-            ]}
-            onChange={(sort) => {
-              clearAgentDrag();
-              setAgentListPreferences((current) => ({
-                ...current,
-                sort: sort as AgentSort,
-              }));
-            }}
-          />
-          <LazyThemedSelect
-            className={`agent-list-control ${agentListPreferences.grouping !== "none" ? "is-active" : ""}`}
-            icon={<Layers size={15} aria-hidden="true" />}
-            align="end"
-            aria-label={t("Agent grouping")}
-            title={t("Group agents: {grouping}", {
-              grouping: agentGroupingLabels[agentListPreferences.grouping],
-            })}
-            value={agentListPreferences.grouping}
-            options={[
-              { value: "none", label: agentGroupingLabels.none },
-              { value: "status", label: agentGroupingLabels.status },
-              { value: "workspace", label: agentGroupingLabels.workspace },
-              { value: "agent", label: agentGroupingLabels.agent },
-            ]}
-            onChange={(grouping) => {
-              clearAgentDrag();
-              setAgentListPreferences((current) => ({
-                ...current,
-                grouping: grouping as AgentGrouping,
-              }));
-            }}
-          />
-        </div>
-      </div>
-      <div className="agents-list">
-        {agentPanes.length > 0 ? (
-          agentGroups.map((group) => {
-            const groupKey = `${agentListPreferences.grouping}:${group.key}`;
-            const collapsed = collapsedAgentGroups.has(groupKey);
-            return (
-              <div key={groupKey} className="agent-list-group">
-                {agentListPreferences.grouping !== "none" ? (
-                  <Button
-                    fullWidth
-                    className="agent-group-toggle"
-                    aria-expanded={!collapsed}
-                    onClick={() =>
-                      setCollapsedAgentGroups((current) => {
-                        const next = new Set(current);
-                        if (next.has(groupKey)) next.delete(groupKey);
-                        else next.add(groupKey);
-                        return next;
-                      })
-                    }
-                  >
-                    {collapsed ? (
-                      <ChevronRight size={13} />
-                    ) : (
-                      <ChevronDown size={13} />
-                    )}
-                    <span>{group.label}</span>
-                    <Token>{group.panes.length}</Token>
-                  </Button>
-                ) : null}
-                {(!collapsed || agentListPreferences.grouping === "none") &&
-                  group.panes.map((pane) => {
-                    const workspace = s.workspaces.find(
-                      (candidate) =>
-                        candidate.workspace_id === pane.workspace_id,
-                    );
-                    return (
-                      <AgentRow
-                        key={pane.pane_id}
-                        pane={pane}
-                        selected={
-                          pane.pane_id === activePaneId ||
-                          (!activePaneId && pane.focused)
-                        }
-                        workspaceLabel={
-                          workspace
-                            ? workspaceDisplayName(workspace)
-                            : pane.workspace_id
-                        }
-                        onSelect={selectAgent}
-                        onOpenMenu={openAgentMenu}
-                        drag={manualAgentOrder ? agentDrag : undefined}
-                        isDragging={
-                          manualAgentOrder &&
-                          draggedAgentPaneId === pane.pane_id
-                        }
-                        dropPosition={
-                          manualAgentOrder &&
-                          agentDropTarget?.paneId === pane.pane_id
-                            ? agentDropTarget.position
-                            : null
-                        }
-                      />
-                    );
-                  })}
-              </div>
-            );
-          })
-        ) : (
-          <p className="agents-empty muted">{t("No agents.")}</p>
-        )}
-      </div>
-    </div>
-  ) : null;
-
   return (
     <>
-      {agentsFirst ? agentsPanel : workspacePanel}
-      {agentsFirst ? workspacePanel : agentsPanel}
+      <div className="panel tree workspace-tree-panel" tabIndex={-1}>
+        <div className="panel-head">
+          <h2>{t("Workspaces")}</h2>
+          {/* Creating workspaces and worktrees are instance-admin actions. */}
+          {host ? (
+            <div className="panel-actions">
+              {focusedRepoWorkspace ? (
+                <IconButton
+                  label={t("Open worktree lifecycle")}
+                  tooltip={t("Worktree lifecycle")}
+                  icon={<GitBranch size={14} />}
+                  onClick={() =>
+                    setLifecycleWorkspaceId(focusedRepoWorkspace.workspace_id)
+                  }
+                />
+              ) : null}
+              <IconButton
+                label={t("New workspace")}
+                icon={<Plus size={16} />}
+                onClick={() => setCreateOpen(true)}
+              />
+            </div>
+          ) : null}
+        </div>
+        <div
+          className="workspace-tree-content"
+          role="tree"
+          aria-label={t("Workspaces, tabs and sessions")}
+        >
+          {topLevel.map((w) => (
+            <WorkspaceRow
+              key={w.workspace_id}
+              w={w}
+              depth={0}
+              childrenByParent={childrenByParent}
+              tabsByWorkspace={tabsByWorkspace}
+              panesByTab={panesByTab}
+              activePaneId={activePaneId}
+              pinnedWorkspaceKeys={pinnedWorkspaceSet}
+              collapsedWorktreeGroupKeys={collapsedWorktreeGroupSet}
+              handlers={handlers}
+              // Reordering changes every user's list: instance admins only.
+              workspaceDrag={host ? workspaceDrag : undefined}
+              isDragging={host && draggedWorkspaceId === w.workspace_id}
+              dropPosition={
+                host && workspaceDropTarget?.workspaceId === w.workspace_id
+                  ? workspaceDropTarget.position
+                  : null
+              }
+            />
+          ))}
+        </div>
+      </div>
       <Latched open={!!menu}>
         <ContextMenu
           state={menu}
@@ -866,14 +563,14 @@ export function WorkspaceTree({
         onClose={() => setTabMenu(null)}
         onSelect={selectTab}
       />
-      <AgentContextMenu
-        state={agentMenu}
-        onClose={() => setAgentMenu(null)}
+      <SessionContextMenu
+        state={sessionMenu}
+        onClose={() => setSessionMenu(null)}
         onFocus={(pane) => {
           void store.focusPane(pane.pane_id);
-          onSelectAgent?.(pane);
+          onSelectSession?.(pane);
         }}
-        onOpenEditor={onOpenEditorForAgent}
+        onOpenEditor={onOpenEditorForSession}
         onClosePane={setPendingClosePane}
       />
       <Latched open={!!pendingClosePane}>
@@ -934,6 +631,17 @@ type WorkspaceDragHandlers = {
   onDragEnd: () => void;
 };
 
+/** What every row does on selection and menus, with stable identities. */
+type WorkspaceRowHandlers = {
+  onCollapsedChange: (workspace: Workspace, collapsed: boolean) => void;
+  onSelect: (workspace: Workspace) => void;
+  onSelectTab: (tab: Tab) => void;
+  onSelectSession: (pane: Pane) => void;
+  onContextMenu: (w: Workspace, x: number, y: number) => void;
+  onTabContextMenu: (tab: Tab, x: number, y: number) => void;
+  onSessionContextMenu: (pane: Pane, x: number, y: number) => void;
+};
+
 /** Whether a focused workspace hides under `workspace`'s worktree children. */
 function workspaceSubtreeIsFocused(
   workspace: Workspace,
@@ -945,10 +653,15 @@ function workspaceSubtreeIsFocused(
   );
 }
 
+/** The session row the browser has selected, as the tree marks it. */
+function sessionIsSelected(pane: Pane, activePaneId: string | null) {
+  return pane.pane_id === activePaneId || (!activePaneId && pane.focused);
+}
+
 /**
- * A workspace and, beneath it, its tabs and worktree workspaces. A workspace
- * with one tab is that tab: it lists no tab rows and shows the tab's agents
- * itself, as a collapsed workspace does.
+ * A workspace and, beneath it, its tab headings, its sessions, and its
+ * worktree workspaces. Folded, it shows its tab count and its agents' icons
+ * instead.
  */
 const WorkspaceRow = memo(function WorkspaceRowView({
   w,
@@ -956,13 +669,10 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   childrenByParent,
   tabsByWorkspace,
   panesByTab,
+  activePaneId,
   pinnedWorkspaceKeys,
   collapsedWorktreeGroupKeys,
-  onCollapsedChange,
-  onSelect,
-  onSelectTab,
-  onTabContextMenu,
-  onContextMenu,
+  handlers,
   workspaceDrag,
   isDragging = false,
   dropPosition = null,
@@ -972,13 +682,10 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   childrenByParent: Map<string, Workspace[]>;
   tabsByWorkspace: ReadonlyMap<string, Tab[]>;
   panesByTab: ReadonlyMap<string, Pane[]>;
+  activePaneId: string | null;
   pinnedWorkspaceKeys: ReadonlySet<string>;
   collapsedWorktreeGroupKeys: ReadonlySet<string>;
-  onCollapsedChange: (workspace: Workspace, collapsed: boolean) => void;
-  onSelect?: (workspace: Workspace) => void;
-  onSelectTab: (tab: Tab) => void;
-  onTabContextMenu: (tab: Tab, x: number, y: number) => void;
-  onContextMenu: (w: Workspace, x: number, y: number) => void;
+  handlers: WorkspaceRowHandlers;
   workspaceDrag?: WorkspaceDragHandlers;
   isDragging?: boolean;
   dropPosition?: "before" | "after" | null;
@@ -986,51 +693,59 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   const children = childrenByParent.get(w.workspace_id) ?? [];
   const tabs = tabsByWorkspace.get(w.workspace_id) ?? EMPTY_TABS;
   const tabCount = tabs.length;
-  const showTabRows = tabCount > 1;
+  const entries = useMemo(
+    () => workspaceTreeEntries(tabs, panesByTab),
+    [panesByTab, tabs],
+  );
   const isChild = depth > 0;
-  const hasChildren = children.length > 0;
-  const hasNestedItems = hasChildren || showTabRows;
+  const hasNestedItems = children.length > 0 || entries.length > 0;
   const collapsed =
     hasNestedItems && isWorktreeGroupCollapsed(collapsedWorktreeGroupKeys, w);
-  const tabRowsShown = showTabRows && !collapsed;
-  const activeTabShown =
-    tabRowsShown && w.focused && tabs.some((tab) => tab.focused);
+  const selectedSessionShown =
+    !collapsed &&
+    entries.some(
+      (entry) =>
+        entry.kind === "session" && sessionIsSelected(entry.pane, activePaneId),
+    );
   const hiddenDescendantActive = children.some((child) =>
     workspaceSubtreeIsFocused(child, childrenByParent),
   );
-  // Without tab rows the workspace row carries its agents.
-  const workspaceAgents = useMemo(
+  // Folded, the row stands in for its sessions: their agents ride on it.
+  const foldedAgents = useMemo(
     () =>
-      tabRowsShown
-        ? EMPTY_AGENT_PANES
-        : tabs.flatMap((tab) =>
-            (panesByTab.get(tab.tab_id) ?? EMPTY_PANES).filter(paneHasAgent),
-          ),
-    [panesByTab, tabRowsShown, tabs],
+      collapsed
+        ? tabs.flatMap((tab) => panesByTab.get(tab.tab_id) ?? EMPTY_PANES)
+        : EMPTY_PANES,
+    [collapsed, panesByTab, tabs],
   );
   const tabCountVisible = collapsed && tabCount > 1;
   const pinned = isWorkspacePinned(pinnedWorkspaceKeys, w);
+  const canCreateTab = workspaceCan(w, "edit");
+  const createReason = useEndpointCreationReason("tab.create", w.workspace_id);
   const openMenu = (x: number, y: number) => {
-    onContextMenu(w, x, y);
+    handlers.onContextMenu(w, x, y);
   };
   const selectWorkspace = () => {
     store.focusWorkspace(w.workspace_id);
-    onSelect?.(w);
+    handlers.onSelect(w);
   };
+  const tabHeadingLevel = depth + 2;
 
   const longPress = useLongPress(openMenu);
 
   return (
     <>
       <div
-        className={`tree-row clickable-row ${w.focused ? "is-focused" : ""} ${
-          activeTabShown ? "has-active-tab" : ""
+        className={`tree-row workspace-row clickable-row ${w.focused ? "is-focused" : ""} ${
+          w.focused && selectedSessionShown ? "has-active-child" : ""
         } ${isChild ? "is-child" : ""} ${pinned ? "is-pinned" : ""} ${
           tabCountVisible ? "has-tab-count" : ""
         } ${isDragging ? "is-dragging" : ""} ${
           dropPosition ? `drop-${dropPosition}` : ""
         }`}
-        style={{ paddingLeft: treeInset(8 + depth * TREE_DEPTH_INDENT) }}
+        style={{
+          paddingLeft: treeInset(WORKSPACE_INSET + depth * TREE_DEPTH_INDENT),
+        }}
         role="treeitem"
         draggable={!!workspaceDrag}
         onDragStart={
@@ -1044,7 +759,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
         tabIndex={
           workspaceTreeItemIsTabStop({
             workspaceFocused: w.focused,
-            directTabActive: activeTabShown,
+            activeChildShown: selectedSessionShown,
             collapsed,
             hiddenDescendantActive,
           })
@@ -1078,7 +793,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
           if (action === "expand") {
             event.preventDefault();
             if (hasNestedItems && collapsed) {
-              onCollapsedChange(w, false);
+              handlers.onCollapsedChange(w, false);
             } else {
               focusTreeItem(event.currentTarget, "next");
             }
@@ -1087,7 +802,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
           if (action === "collapse") {
             event.preventDefault();
             if (hasNestedItems && !collapsed) {
-              onCollapsedChange(w, true);
+              handlers.onCollapsedChange(w, true);
             } else {
               focusTreeItem(event.currentTarget, "previous");
             }
@@ -1139,7 +854,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
-              onCollapsedChange(w, !collapsed);
+              handlers.onCollapsedChange(w, !collapsed);
             }}
           />
         ) : (
@@ -1166,28 +881,58 @@ const WorkspaceRow = memo(function WorkspaceRowView({
           />
         ) : null}
         {w.worktree ? (
-          <GitStatusBadges
+          <GitTail
             status={w.worktree.git_status}
-            showBranch={showWorkspaceBranchBadge(w)}
+            tail={workspaceGitTail(w, isChild && w.worktree.is_linked_worktree)}
           />
         ) : null}
-        <AgentIconStack panes={workspaceAgents} />
+        <AgentIconStack panes={foldedAgents} />
+        {canCreateTab ? (
+          <IconButton
+            className="workspace-new-tab"
+            tabIndex={-1}
+            label={t("New tab in {name}", { name: workspaceDisplayName(w) })}
+            tooltip={createReason ?? t("New tab")}
+            icon={<Plus size={14} aria-hidden="true" />}
+            disabled={!!createReason}
+            onPointerDown={(event) => event.stopPropagation()}
+            onPointerUp={(event) => event.stopPropagation()}
+            onPointerCancel={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              void store.createTab(w.workspace_id);
+              handlers.onSelect(w);
+            }}
+          />
+        ) : null}
       </div>
       {!collapsed ? (
         <>
-          {tabRowsShown
-            ? tabs.map((tab) => (
-                <TabRow
-                  key={tab.tab_id}
-                  tab={tab}
-                  panes={panesByTab.get(tab.tab_id) ?? EMPTY_PANES}
-                  depth={depth + 1}
-                  current={w.focused && tab.focused}
-                  onSelect={onSelectTab}
-                  onOpenMenu={onTabContextMenu}
-                />
-              ))
-            : null}
+          {entries.map((entry) =>
+            entry.kind === "tab" ? (
+              <TabHeadingRow
+                key={`tab:${entry.tab.tab_id}`}
+                tab={entry.tab}
+                sessionCount={entry.sessionCount}
+                inset={TAB_HEADING_INSET + depth * TREE_DEPTH_INDENT}
+                level={tabHeadingLevel}
+                current={w.focused && entry.tab.focused}
+                onSelect={handlers.onSelectTab}
+                onOpenMenu={handlers.onTabContextMenu}
+              />
+            ) : (
+              <SessionRow
+                key={entry.pane.pane_id}
+                pane={entry.pane}
+                inset={SESSION_INSET + depth * TREE_DEPTH_INDENT}
+                level={tabHeadingLevel + (entry.underHeading ? 1 : 0)}
+                selected={sessionIsSelected(entry.pane, activePaneId)}
+                onSelect={handlers.onSelectSession}
+                onOpenMenu={handlers.onSessionContextMenu}
+              />
+            ),
+          )}
           {children.map((child) => (
             <WorkspaceRow
               key={child.workspace_id}
@@ -1196,13 +941,10 @@ const WorkspaceRow = memo(function WorkspaceRowView({
               childrenByParent={childrenByParent}
               tabsByWorkspace={tabsByWorkspace}
               panesByTab={panesByTab}
+              activePaneId={activePaneId}
               pinnedWorkspaceKeys={pinnedWorkspaceKeys}
               collapsedWorktreeGroupKeys={collapsedWorktreeGroupKeys}
-              onCollapsedChange={onCollapsedChange}
-              onSelect={onSelect}
-              onSelectTab={onSelectTab}
-              onTabContextMenu={onTabContextMenu}
-              onContextMenu={onContextMenu}
+              handlers={handlers}
             />
           ))}
         </>

@@ -1,176 +1,41 @@
 import { describe, expect, test } from "bun:test";
 import {
-  moveAgentPane,
-  orderAgentPanes,
-  parseAgentOrder,
-  serializeAgentOrder,
-} from "./agentOrder";
-
-describe("agent panel ordering", () => {
-  test("parses only bounded unique pane ids", () => {
-    expect(
-      parseAgentOrder(
-        JSON.stringify(["p2", "p1", "p2", 42, "", "x".repeat(513)]),
-      ),
-    ).toEqual(["p2", "p1"]);
-    expect(parseAgentOrder("bad json")).toEqual([]);
-    expect(parseAgentOrder("{}" as string)).toEqual([]);
-    expect(JSON.parse(serializeAgentOrder(["p2", "p1"]))).toEqual(["p2", "p1"]);
-  });
-
-  test("applies stored order and appends new panes in source order", () => {
-    const panes = [{ pane_id: "p1" }, { pane_id: "p2" }, { pane_id: "p3" }];
-    expect(
-      orderAgentPanes(panes, ["closed", "p3", "p1"]).map(
-        (pane) => pane.pane_id,
-      ),
-    ).toEqual(["p3", "p1", "p2"]);
-  });
-
-  test("moves panes before and after a drop target", () => {
-    expect(moveAgentPane(["p1", "p2", "p3"], "p3", "p1", "before")).toEqual([
-      "p3",
-      "p1",
-      "p2",
-    ]);
-    expect(moveAgentPane(["p1", "p2", "p3"], "p1", "p2", "after")).toEqual([
-      "p2",
-      "p1",
-      "p3",
-    ]);
-    expect(moveAgentPane(["p1", "p2"], "missing", "p1", "after")).toEqual([
-      "p1",
-      "p2",
-    ]);
-  });
-});
-
-import {
-  groupOrderedAgentPanes,
-  parseAgentListPreferences,
-  sortAgentPanes,
+  agentAttentionPriority,
+  agentStatusText,
+  selectPanesWithoutActivity,
+  stablePanesWithoutActivity,
   withAgentActivity,
 } from "./agentOrder";
+import { mostUrgentAgentStatus } from "./tabIdentity";
+import type { Pane } from "./types";
 
-const agents = [
-  {
-    pane_id: "p1",
-    workspace_id: "w1",
-    agent: "Codex",
-    agent_status: "working",
-  },
-  {
-    pane_id: "p2",
-    workspace_id: "w2",
-    agent: "Claude",
-    agent_status: "blocked",
-  },
-  { pane_id: "p3", workspace_id: "w1", agent: "codex", agent_status: "done" },
-  {
-    pane_id: "p4",
-    workspace_id: "w2",
-    agent: "Codex",
-    agent_status: "BLOCKED",
-  },
-  { pane_id: "p5", workspace_id: "w1", agent: "Claude", agent_status: "idle" },
-  {
-    pane_id: "p6",
-    workspace_id: "w1",
-    agent: "Claude",
-    agent_status: "new-status",
-  },
-];
-
-describe("agent attention and grouping", () => {
-  test("prioritizes blocked and completed agents with stable manual tie-breaking", () => {
-    expect(
-      sortAgentPanes(agents, ["p4", "p1", "p2"], "attention").map(
-        (pane) => pane.pane_id,
-      ),
-    ).toEqual(["p4", "p2", "p3", "p1", "p5", "p6"]);
-    expect(agents.map((pane) => pane.pane_id)).toEqual([
-      "p1",
-      "p2",
-      "p3",
-      "p4",
-      "p5",
-      "p6",
-    ]);
-    expect(
-      sortAgentPanes(agents, ["p4", "p1"], "manual").map(
-        (pane) => pane.pane_id,
-      ),
-    ).toEqual(["p4", "p1", "p2", "p3", "p5", "p6"]);
-    expect(sortAgentPanes(agents, ["p4", "p1"], "workspace")).toEqual(agents);
-    const updated = agents.map((pane) =>
-      pane.pane_id === "p1" ? { ...pane, agent_status: "blocked" } : pane,
-    );
-    expect(sortAgentPanes(updated, [], "attention")[0].pane_id).toBe("p1");
-  });
-
-  test("groups statuses in attention order and preserves pane order within groups", () => {
-    const groups = groupOrderedAgentPanes(agents, "status", new Map());
-    expect(groups.map((group) => group.key)).toEqual([
+describe("agent attention", () => {
+  test("ranks what needs a look first, background work after done", () => {
+    const order = [
       "blocked",
+      "error",
       "done",
+      "background",
       "working",
       "idle",
       "unknown",
-    ]);
-    expect(groups[0].panes.map((pane) => pane.pane_id)).toEqual(["p2", "p4"]);
-  });
-
-  test("groups by workspace identity even when names are duplicated and normalizes agent types", () => {
-    const groups = groupOrderedAgentPanes(
-      agents,
-      "workspace",
-      new Map([
-        ["w1", "Project"],
-        ["w2", "Project"],
-      ]),
-    );
-    expect(groups).toHaveLength(2);
-    expect(groups.map((group) => group.label)).toEqual(["Project", "Project"]);
-    expect(
-      groupOrderedAgentPanes(agents, "agent", new Map()).map(
-        (group) => group.panes.length,
-      ),
-    ).toEqual([3, 3]);
-    expect(groupOrderedAgentPanes(agents, "none", new Map())[0].panes).toEqual(
-      agents,
-    );
-  });
-
-  test("validates saved sorting and grouping preferences", () => {
-    for (const raw of [null, "oops", "[]", '{"sort":"bad","grouping":"bad"}']) {
-      expect(parseAgentListPreferences(raw)).toEqual({
-        sort: "attention",
-        grouping: "none",
-      });
-    }
-    expect(
-      parseAgentListPreferences('{"sort":"manual","grouping":"workspace"}'),
-    ).toEqual({ sort: "manual", grouping: "workspace" });
-  });
-});
-
-describe("Herdr activity ordering", () => {
-  test("ranks only idle peers by latest state change, with stable ties", () => {
-    const panes = [
-      { pane_id: "old", agent_status: "idle", state_change_seq: 10 },
-      { pane_id: "new", agent_status: "idle", state_change_seq: 30 },
-      { pane_id: "working", agent_status: "working", state_change_seq: 1 },
-      { pane_id: "tie", agent_status: "IDLE", state_change_seq: 30 },
-      { pane_id: "missing", agent_status: "idle" },
-      { pane_id: "blocked", agent_status: "blocked", state_change_seq: 1 },
     ];
     expect(
-      sortAgentPanes(panes, ["old", "tie"], "attention").map((p) => p.pane_id),
-    ).toEqual(["blocked", "working", "tie", "new", "old", "missing"]);
+      [...order]
+        .reverse()
+        .sort((a, b) => agentAttentionPriority(a) - agentAttentionPriority(b)),
+    ).toEqual(order);
+    expect(agentAttentionPriority("BACKGROUND")).toBe(3);
+    expect(agentAttentionPriority("new-status")).toBe(order.length - 1);
     expect(
-      sortAgentPanes(panes, ["old", "tie"], "manual").map((p) => p.pane_id),
-    ).toEqual(["old", "tie", "new", "working", "missing", "blocked"]);
-    expect(sortAgentPanes(panes, [], "workspace")).toEqual(panes);
+      mostUrgentAgentStatus([
+        { agent_status: "working" },
+        { agent_status: "background" },
+        { agent_status: "idle" },
+      ]),
+    ).toBe("background");
+    expect(agentStatusText("background")).toBe("Background");
+    expect(agentStatusText("blocked")).toBe("Needs you");
   });
 });
 
@@ -215,18 +80,6 @@ describe("Herdr activity metadata", () => {
       const merged = withAgentActivity([pane], result)[0]!;
       expect(merged.state_change_seq).toBe(42);
       expect(merged.agent_status).toBe(paneStatus);
-      if (paneStatus === "idle") {
-        const older = {
-          ...activityPane,
-          pane_id: "older",
-          state_change_seq: 10,
-        };
-        expect(
-          sortAgentPanes([older, merged], [], "attention").map(
-            (pane) => pane.pane_id,
-          ),
-        ).toEqual(["p1", "older"]);
-      }
     }
   });
 
@@ -271,42 +124,7 @@ describe("Herdr activity metadata", () => {
   });
 });
 
-describe("session activity ordering", () => {
-  test("puts recently used idle agents above old agents with newer status sequences", () => {
-    const panes = [
-      {
-        ...activityPane,
-        pane_id: "stockpyl4",
-        state_change_seq: 482,
-        last_activity_at: 1000,
-      },
-      {
-        ...activityPane,
-        pane_id: "backend",
-        state_change_seq: 471,
-        last_activity_at: 2000,
-      },
-      {
-        ...activityPane,
-        pane_id: "superadmin",
-        state_change_seq: 474,
-        last_activity_at: 3000,
-      },
-      { ...activityPane, pane_id: "missing", state_change_seq: 999 },
-      {
-        ...activityPane,
-        pane_id: "working",
-        agent_status: "working",
-        last_activity_at: 500,
-      },
-    ];
-    expect(
-      sortAgentPanes(panes, [], "attention").map((p) => p.pane_id),
-    ).toEqual(["working", "superadmin", "backend", "stockpyl4", "missing"]);
-    expect(sortAgentPanes(panes, ["stockpyl4"], "manual")).toEqual(panes);
-    expect(sortAgentPanes(panes, [], "workspace")).toEqual(panes);
-  });
-
+describe("session activity metadata", () => {
   test("retains timestamps across Done/Idle acknowledgements even without a sequence", () => {
     const merged = withAgentActivity([activityPane], {
       agents: [
@@ -330,14 +148,6 @@ describe("session activity ordering", () => {
     }
   });
 });
-
-import {
-  agentPaneOrderSelector,
-  orderedAgentPaneIds,
-  selectPanesWithoutActivity,
-  stablePanesWithoutActivity,
-} from "./agentOrder";
-import type { Pane } from "./types";
 
 describe("activity-stable pane selection", () => {
   const pane = (pane_id: string, fields: Partial<Pane> = {}): Pane => ({
@@ -418,45 +228,5 @@ describe("activity-stable pane selection", () => {
     expect(
       selectPanesWithoutActivity({ panes: [pane("p1", { focused: true })] }),
     ).not.toBe(selected);
-  });
-
-  test("the agent order changes identity only when the order does", () => {
-    const workspaces = [
-      { workspace_id: "w1", number: 2 },
-      { workspace_id: "w0", number: 1 },
-    ];
-    const panes = [
-      pane("p1", { last_activity_at: 10 }),
-      pane("p2", { last_activity_at: 20 }),
-      pane("p3", { workspace_id: "w0", agent_status: "working" }),
-      pane("shell", { agent: undefined }),
-    ];
-    expect(orderedAgentPaneIds(panes, workspaces, [], "workspace")).toEqual([
-      "p3",
-      "p1",
-      "p2",
-    ]);
-    expect(orderedAgentPaneIds(panes, workspaces, ["p2"], "manual")).toEqual([
-      "p2",
-      "p3",
-      "p1",
-    ]);
-    const select = agentPaneOrderSelector([], "attention");
-    const order = select({ panes, workspaces });
-    expect(order).toEqual(["p3", "p2", "p1"]);
-    expect(select({ panes, workspaces })).toBe(order);
-    // Activity moved, but p2 is still the most recently active idle agent.
-    const ticked = panes.map((entry) =>
-      entry.pane_id === "p2" ? { ...entry, last_activity_at: 30 } : entry,
-    );
-    expect(select({ panes: ticked, workspaces })).toBe(order);
-    const overtaken = panes.map((entry) =>
-      entry.pane_id === "p1" ? { ...entry, last_activity_at: 40 } : entry,
-    );
-    expect(select({ panes: overtaken, workspaces })).toEqual([
-      "p3",
-      "p1",
-      "p2",
-    ]);
   });
 });

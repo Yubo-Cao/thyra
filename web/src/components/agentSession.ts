@@ -8,6 +8,7 @@ export function paneHasAgent<T extends Pick<Pane, "agent">>(
 
 export type AgentStateKind =
   | "working"
+  | "background"
   | "blocked"
   | "error"
   | "idle"
@@ -18,6 +19,9 @@ export function agentStateKind(status?: string): AgentStateKind {
   switch ((status ?? "unknown").toLowerCase()) {
     case "working":
       return "working";
+    // The turn ended while shells or helpers it started keep running.
+    case "background":
+      return "background";
     case "blocked":
       return "blocked";
     case "error":
@@ -37,9 +41,10 @@ export function shouldShowAgentStatusLabel(status?: string): boolean {
 }
 
 const AGENT_STATE_PRIORITY: Record<AgentStateKind, number> = {
-  blocked: 6,
-  error: 5,
-  working: 4,
+  blocked: 7,
+  error: 6,
+  working: 5,
+  background: 4,
   idle: 3,
   done: 2,
   unknown: 1,

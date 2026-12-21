@@ -8,19 +8,14 @@ export const MOBILE_BREAKPOINT_MIN = 320;
 export const MOBILE_BREAKPOINT_MAX = 2560;
 
 export type LayoutMode = "auto" | "mobile" | "desktop";
-export type SidebarOrder = "workspaces-first" | "agents-first";
 export type LayoutPreferences = {
   mode: LayoutMode;
   mobileBreakpoint: number;
-  mobileSidebarOrder: SidebarOrder;
-  desktopSidebarOrder: SidebarOrder;
 };
 
 const defaults: LayoutPreferences = {
   mode: "auto",
   mobileBreakpoint: MOBILE_BREAKPOINT_DEFAULT,
-  mobileSidebarOrder: "agents-first",
-  desktopSidebarOrder: "workspaces-first",
 };
 
 export function parseLayoutPreferences(raw: string | null): LayoutPreferences {
@@ -42,14 +37,6 @@ export function parseLayoutPreferences(raw: string | null): LayoutPreferences {
             Math.max(MOBILE_BREAKPOINT_MIN, Math.round(value.mobileBreakpoint)),
           )
         : MOBILE_BREAKPOINT_DEFAULT,
-    mobileSidebarOrder:
-      value.mobileSidebarOrder === "workspaces-first"
-        ? "workspaces-first"
-        : "agents-first",
-    desktopSidebarOrder:
-      value.desktopSidebarOrder === "agents-first"
-        ? "agents-first"
-        : "workspaces-first",
   };
 }
 

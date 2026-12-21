@@ -71,36 +71,35 @@
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.tree-row.is-focused.has-active-tab {
+/* The selected session below carries the highlight; the workspace keeps a
+   faint mark so the eye can follow it up. */
+.tree-row.is-focused.has-active-child {
   background: transparent;
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
-.tree-row > .git-status {
-  min-width: min-content;
+/* After the name, only what is unusual: "config · spike ↑2". The name and
+   the tail share the row; the tail ellipsizes first. */
+.git-tail {
+  min-width: 48px;
   flex: 0 1 auto;
-  display: inline-grid;
-  grid-auto-flow: column;
-  grid-auto-columns: max-content;
-  gap: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+  font-size: var(--ui-font-size-xs);
+  white-space: nowrap;
 }
 
-.tree-row > .git-status:has(.git-branch:not([hidden])) {
-  grid-template-columns: minmax(0, 1fr);
+.git-tail-where {
+  min-width: 0;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.tree-row > .git-status > .ui-token,
 .tree-row > .ui-token {
   padding-inline: 2px;
-}
-
-/* Only the branch ellipsizes; counts stay whole and the row tooltip has the
-   full branch name. */
-.tree-row .git-branch {
-  --chip-fg: var(--text);
-  min-width: 0;
-  max-width: 92px;
-  flex-shrink: 1;
 }
 
 .ws-label {
@@ -180,43 +179,62 @@
   margin: 0;
 }
 
-/* A tab under its workspace: agent icons (or a terminal glyph) in the
-   column where the workspace label starts, then the tab's name. */
-.tab-row {
-  gap: 8px;
+/* A tab's heading under its workspace: small muted text in the workspace
+   label's column, its session count at the end. Its sessions follow. */
+.tab-heading-row {
+  min-height: 24px;
+  gap: 6px;
+  padding-right: 10px;
+  color: color-mix(in srgb, var(--muted) 78%, transparent);
+  font-size: var(--ui-font-size-xs);
   cursor: pointer;
 }
 
-.tab-row.is-current {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
+.tab-heading-row:hover {
+  background: transparent;
+  color: var(--text);
 }
 
-.tab-row-icons {
-  min-width: 18px;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.tab-heading-row.is-current {
   color: var(--muted);
 }
 
-.tab-row-label {
+.tab-heading-label {
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
-  color: var(--text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tab-row.is-current > .tab-row-label {
-  color: var(--text-strong);
+.tab-heading-count {
+  flex: 0 0 auto;
 }
 
+/* The tab sheet's split mark (MobileTabSheet). */
 .tab-row-split {
   flex: 0 0 auto;
   color: var(--muted);
+}
+
+/* "+": a new tab in this workspace. Shown on the row the pointer or focus is
+   on, on the current workspace, and always where there is no hover. */
+.workspace-new-tab {
+  --button-height: 20px;
+  width: 20px;
+  flex: 0 0 20px;
+  opacity: 0;
+}
+
+.workspace-row:is(:hover, :focus-within, .is-focused) > .workspace-new-tab,
+.workspace-new-tab:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .workspace-new-tab {
+    opacity: 1;
+  }
 }
 
 /* Agent icons side by side, each with its status dot. */
@@ -233,30 +251,27 @@
   font-variant-numeric: tabular-nums;
 }
 
-.agent-row.drop-before::after,
-.agent-row.drop-after::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  height: 2px;
-  background: var(--accent);
-  pointer-events: none;
-}
-
-.agent-row.drop-before::after {
-  top: -1px;
-}
-
-.agent-row.drop-after::after {
-  bottom: -1px;
-}
-
 /* Keep mobile styling in sync with the saved layout and URL override. */
 :where(html[data-layout="mobile"]) {
   .panel.tree {
     border: none;
     border-bottom: 1px solid var(--border);
+  }
+
+  /* Touch-sized rows; headings stay a step smaller than what they head. */
+  .workspace-tree-content {
+    --ui-row-height: 38px;
+  }
+
+  .tab-heading-row {
+    min-height: 28px;
+  }
+
+  .workspace-new-tab {
+    --button-height: 28px;
+    width: 28px;
+    flex-basis: 28px;
+    opacity: 1;
   }
 }
 

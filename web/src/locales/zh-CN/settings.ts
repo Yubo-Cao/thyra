@@ -40,8 +40,7 @@ export default {
   "Terminal theme": "终端主题",
   "Dark: {dark} · Light: {light}": "深色：{dark} · 浅色：{light}",
   Layout: "布局",
-  "Display mode, mobile breakpoint, and sidebar order":
-    "显示模式、移动端断点和侧边栏顺序",
+  "Display mode and mobile breakpoint": "显示模式和移动端断点",
   "Preferences apply to this browser. Push delivery preferences apply to this device.":
     "偏好设置应用于此浏览器。推送偏好设置应用于此设备。",
   "Automatic update checks": "自动检查更新",
