@@ -25,7 +25,6 @@ import {
   serializeMobileTerminalSideShortcuts,
 } from "../mobileTerminalShortcuts";
 import {
-  isTerminalThemeBackground,
   parseTerminalThemeSelection,
   resolveTerminalTheme,
   serializeTerminalThemeSelection,
@@ -95,13 +94,7 @@ export function useAppearance(
     normalizeThemePreference(thyraLocalStorage.getItem(THEME_KEY)),
   );
   const [systemTheme, setSystemTheme] = useState(loadSystemTheme);
-  const [sessionTheme, setSessionTheme] = useState(loadSystemTheme);
-  const resolvedTheme: ResolvedTheme =
-    theme === "session"
-      ? sessionTheme
-      : theme === "system"
-        ? systemTheme
-        : theme;
+  const resolvedTheme: ResolvedTheme = theme === "system" ? systemTheme : theme;
   const [accentColor, setAccentColor] = useState<AccentColor>(() =>
     normalizeAccentColor(thyraLocalStorage.getItem(ACCENT_COLOR_KEY)),
   );
@@ -143,41 +136,6 @@ export function useAppearance(
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, []);
-  useEffect(() => {
-    if (theme !== "session" || !connected) return;
-    let cancelled = false;
-    let supported = true;
-    const refresh = () => {
-      if (!supported || document.visibilityState === "hidden") return;
-      void connectionClient
-        .call("session.appearance")
-        .then((result) => {
-          if (cancelled) return;
-          const appearance = result?.appearance;
-          // Herdr reports its foreground client's colors. When those are a
-          // Thyra theme, they are this page's own report or another
-          // device's, not the session's terminal: follow the system then.
-          if (isTerminalThemeBackground(result?.background))
-            setSessionTheme(systemTheme);
-          else if (appearance === "light" || appearance === "dark")
-            setSessionTheme(appearance);
-        })
-        .catch(() => {
-          supported = false;
-          if (!cancelled) setSessionTheme(systemTheme);
-        });
-    };
-    refresh();
-    // The session appearance changes rarely; poll it slowly and catch up as
-    // soon as the page returns to the foreground.
-    const timer = window.setInterval(refresh, 15_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [connected, connectionClient, systemTheme, theme]);
   // Report the terminal colors panes are drawn with as Herdr's host theme, so
   // apps that ask the terminal (Codex, Claude Code's auto theme) match the
   // page instead of assuming a dark terminal.

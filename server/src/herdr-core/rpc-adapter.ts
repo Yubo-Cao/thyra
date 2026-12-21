@@ -1337,7 +1337,8 @@ export class HerdrCoreAdapter extends EventEmitter {
         return await this.removeWorktree(params, timeoutMs);
 
       case "session.appearance":
-        return { appearance: "dark", backend: "herdr-core" };
+        // herdr-core has no session-wide appearance; clients follow the OS.
+        return { appearance: null, backend: "herdr-core" };
 
       case "integration.list":
         return { integrations: [] };

@@ -31,17 +31,17 @@ describe("appearance preferences", () => {
     expect(normalizeAccentColor("orange")).toBe("neutral");
   });
 
-  test("accepts supported theme preferences, including session and system", () => {
-    expect(normalizeThemePreference("session")).toBe("session");
+  test("accepts light, dark and system; the old session choice follows the OS", () => {
+    expect(normalizeThemePreference("session")).toBe("system");
     expect(normalizeThemePreference("dark")).toBe("dark");
     expect(normalizeThemePreference("light")).toBe("light");
     expect(normalizeThemePreference("system")).toBe("system");
   });
 
-  test("falls back to the session theme for missing or unknown values", () => {
-    expect(normalizeThemePreference(null)).toBe("session");
-    expect(normalizeThemePreference("")).toBe("session");
-    expect(normalizeThemePreference("auto")).toBe("session");
+  test("follows the OS for missing or unknown values", () => {
+    expect(normalizeThemePreference(null)).toBe("system");
+    expect(normalizeThemePreference("")).toBe("system");
+    expect(normalizeThemePreference("auto")).toBe("system");
   });
 
   test("resolves the system theme from the color-scheme media query", () => {

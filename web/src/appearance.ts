@@ -75,7 +75,6 @@ export function normalizeAccentColor(value: string | null): AccentColor {
 }
 
 export const THEME_OPTIONS = [
-  { value: "session", label: msg("Session") },
   { value: "dark", label: msg("Dark") },
   { value: "light", label: msg("Light") },
   { value: "system", label: msg("System") },
@@ -84,15 +83,16 @@ export const THEME_OPTIONS = [
 export type ThemePreference = (typeof THEME_OPTIONS)[number]["value"];
 export type ResolvedTheme = "dark" | "light";
 
+/**
+ * The saved theme. Anything else, including the old "session" choice (Herdr
+ * v0.x reported its own appearance; herdr-core has none), follows the OS.
+ */
 export function normalizeThemePreference(
   value: string | null,
 ): ThemePreference {
-  return value === "session" ||
-    value === "light" ||
-    value === "dark" ||
-    value === "system"
+  return value === "light" || value === "dark" || value === "system"
     ? value
-    : "session";
+    : "system";
 }
 
 export function resolveSystemTheme(
