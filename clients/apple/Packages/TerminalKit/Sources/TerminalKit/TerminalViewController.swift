@@ -58,11 +58,12 @@ open class TerminalViewController: UIViewController {
                 end.size.height = 0
             }
             let reduced = UIAccessibility.isReduceMotionEnabled
-            UIView.animate(.spring(duration: reduced ? 0.16 : 0.38, bounce: 0.06)) {
+            Self.reflow(duration: reduced ? 0.16 : Self.reflowDuration) {
                 if !reduced { snapshot.frame = end }
                 snapshot.alpha = 0
             } completion: { snapshot.removeFromSuperview() }
         }
+        tile.reflowing = false
         tile.leavePane()
         tile.willMove(toParent: nil)
         tile.view.removeFromSuperview()
@@ -92,7 +93,7 @@ open class TerminalViewController: UIViewController {
             tiles.removeAll()
             frames.removeAll()
             activeTile.staged = false
-            activeTile.viewport?.stageScale = nil
+            activeTile.stageScale = nil
             activeTile.header = nil
             activeTile.closesQuietly = false
             activeTile.activate = {}
@@ -128,7 +129,7 @@ open class TerminalViewController: UIViewController {
             tile.staged = true
             tile.showPane(source)
             mount(tile)
-            tile.viewport?.stageScale = scale
+            tile.stageScale = scale
             tile.paneOverlayHeight = 30
             configure(id, tile)
         }
@@ -154,22 +155,53 @@ open class TerminalViewController: UIViewController {
         if !tiles.isEmpty && hardwareKeyboard { focusKeyboard() }
     }
 
+    /// Siblings grow into a closed pane's space along an ease-out cubic.
+    static let reflowDuration = 0.2
+
+    static func reflow(duration: TimeInterval, _ changes: @escaping @MainActor () -> Void,
+                       completion: @escaping @MainActor () -> Void) {
+        let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.33, y: 1), controlPoint2: CGPoint(x: 0.68, y: 1))
+        let animator = UIViewPropertyAnimator(duration: duration, timingParameters: timing)
+        animator.addAnimations { MainActor.assumeIsolated { changes() } }
+        animator.addCompletion { _ in MainActor.assumeIsolated { completion() } }
+        animator.startAnimation()
+    }
+
+    /// Animate the frames, holding each grid at its size until they settle:
+    /// one refit at the end instead of one per step. Reduce Motion lays out
+    /// at once.
+    private func reflow(_ tiles: [PaneTile], _ layout: @escaping @MainActor () -> Void) {
+        guard reflow && !UIAccessibility.isReduceMotionEnabled else { layout(); return }
+        reflowGeneration += 1
+        let generation = reflowGeneration
+        for tile in tiles {
+            tile.reflowing = true
+            reflowingTiles.append(tile)
+        }
+        Self.reflow(duration: Self.reflowDuration, layout) { [weak self] in
+            guard let self, reflowGeneration == generation else { return }
+            for tile in reflowingTiles { tile.reflowing = false }
+            reflowingTiles.removeAll()
+        }
+    }
+    private var reflowGeneration = 0
+    private var reflowingTiles: [PaneTile] = []
+
     open override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         guard !tiles.isEmpty else {
             canvas.frame = view.bounds
-            if reflow && !UIAccessibility.isReduceMotionEnabled {
-                UIView.animate(.spring(duration: 0.4, bounce: 0.06)) {
-                    self.activeTile.view.frame = self.canvas.bounds
-                    self.activeTile.view.layoutIfNeeded()
-                }
-            } else { activeTile.view.frame = canvas.bounds }
+            let tile = activeTile
+            reflow([tile]) {
+                tile.view.frame = self.canvas.bounds
+                tile.view.layoutIfNeeded()
+            }
             reflow = false
             return
         }
         let bounds = view.safeAreaLayoutGuide.layoutFrame
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let layout = {
+        let layout: @MainActor () -> Void = {
             self.canvas.frame = bounds
             for (id, tile) in self.tiles {
                 guard let rect = self.frames[id] else { continue }
@@ -188,9 +220,7 @@ open class TerminalViewController: UIViewController {
                 self.canvas.frame.origin.y -= max(0, cursor - keyboard.minY + 4)
             }
         }
-        if reflow && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(.spring(duration: 0.4, bounce: 0.06), changes: layout)
-        } else { layout() }
+        reflow(Array(tiles.values), layout)
         reflow = false
     }
 

@@ -41,8 +41,22 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
                 grid?.cancelPredictions()
                 cancelScroll()
             }
-            viewport?.remoteSize = remotePaneSize
+            if !reflowing { viewport?.remoteSize = remotePaneSize }
         }
+    }
+    /// Siblings are growing into a closed pane's space. Keep this grid and
+    /// its fit as they are, then refit once when the frames settle.
+    var reflowing = false {
+        didSet {
+            guard oldValue != reflowing, !reflowing else { return }
+            viewport?.remoteSize = remotePaneSize
+            viewport?.stageScale = stageScale
+            viewIfLoaded?.setNeedsLayout()
+        }
+    }
+    /// The split stage's shared follow scale.
+    var stageScale: CGFloat? {
+        didSet { if !reflowing { viewport?.stageScale = stageScale } }
     }
     /// Keep the first line reachable beneath floating pane controls.
     public var paneOverlayHeight: CGFloat = 0 {
@@ -322,6 +336,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         if session.descriptor.kind == .thyra {
             viewport = PaneViewport(grid: grid)
             viewport?.remoteSize = remotePaneSize
+            viewport?.stageScale = stageScale
             viewport?.alpha = active ? 1 : 0.88
             viewport?.overlayHeight = paneOverlayHeight
         }
@@ -513,7 +528,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             }
             return
         }
-        guard viewport == nil || !holdPaneSize else { return }
+        guard viewport == nil || !holdPaneSize, !reflowing else { return }
         func matches(_ previous: TerminalSize?) -> Bool {
             if viewport == nil { return size == previous }
             return size.columns == previous?.columns && size.rows == previous?.rows
