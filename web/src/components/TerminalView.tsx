@@ -11,7 +11,7 @@ import type { TerminalEngine, TerminalTheme } from "../terminalEngine";
 import { ArrowDownToLine, Keyboard, Scaling } from "lucide-react";
 import { listenForPaneActivity } from "../paneControl";
 import { usePaneControl } from "../usePaneControl";
-import { paneDisplayName } from "../paneIdentity";
+import { terminalTitle } from "../tabIdentity";
 import { Button } from "./ui/Button";
 import { IconButton } from "./ui/IconButton";
 import { keyboardOverlayOpen } from "./ui/overlayState";
@@ -368,15 +368,8 @@ export function TerminalView({
   const canClosePane = !!pane && paneCanClose(s.panes, pane.pane_id);
   const splitTab =
     !!pane && s.panes.filter((item) => item.tab_id === pane.tab_id).length > 1;
-  const paneTab = pane
-    ? s.tabs.find((tab) => tab.tab_id === pane.tab_id)
-    : undefined;
-  const paneName = pane
-    ? paneDisplayName(pane, {
-        tabLabel: paneTab?.label,
-        tabPaneCount: paneTab?.pane_count,
-      })
-    : t("Terminal");
+  // The name the sidebar lists this session under.
+  const paneName = pane ? terminalTitle(pane) : t("Terminal");
   const paneZoomed =
     s.layout?.zoomed === true && s.layout.focused_pane_id === pane?.pane_id;
   const composerInput = useRef<HTMLTextAreaElement | null>(null);

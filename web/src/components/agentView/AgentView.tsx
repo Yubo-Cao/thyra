@@ -27,7 +27,7 @@ import { agentSessionTransport } from "../../agentSessions";
 import { useHostCapable, useWorkspaceCan } from "../../capabilities";
 import { t } from "../../i18n";
 import { useLayoutPreferences } from "../../layoutPreferences";
-import { paneDisplayName } from "../../paneIdentity";
+import { terminalTitle } from "../../tabIdentity";
 import { paneCanClose } from "../../paneJump";
 import { noteTerminalOutput } from "../../startupGate";
 import { store, useStoreSelector } from "../../store";
@@ -185,7 +185,6 @@ export function AgentView({
     useShallow((state) => {
       const panes = selectPanesWithoutActivity(state);
       const pane = panes.find((item) => item.pane_id === paneId);
-      const tab = state.tabs.find((item) => item.tab_id === pane?.tab_id);
       const selected =
         state.selectedPaneId &&
         state.layout?.panes.some(
@@ -195,8 +194,6 @@ export function AgentView({
           : state.layout?.focused_pane_id;
       return {
         pane,
-        tabLabel: tab?.label,
-        tabPaneCount: tab?.pane_count,
         active: selected === paneId,
         zoomed:
           state.layout?.zoomed === true &&
@@ -476,10 +473,7 @@ export function AgentView({
           agent: info?.kind ?? pane.agent,
           agent_status: info ? PANE_STATUS[info.status] : pane.agent_status,
         }}
-        paneName={paneDisplayName(pane, {
-          tabLabel: s.tabLabel,
-          tabPaneCount: s.tabPaneCount,
-        })}
+        paneName={terminalTitle(pane)}
         placement={toolbar}
         splitTab={s.splitTab}
         readOnly={!canEdit}
