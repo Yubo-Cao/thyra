@@ -1087,7 +1087,7 @@ attached; their automatic releases have no effect and their `pin` is a `take`.
 
 Records live in connection runtime memory. A change broadcasts `collaboration.display` immediately. The event, display RPC results and presence snapshots carry `display_owners` (pane, participant and timestamp; `pinned` is always false). Resolve the participant through the snapshot's device list. Private device keys stay on the bridge.
 
-Clients that cannot take control attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller. 
+Clients that cannot take control attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller.
 
 `herdr-core` applies a writable viewer's resize at once and reapplies that viewer's size when it types or focuses. The bridge therefore attaches followers as `resumed` at the shared grid (a cold follower at its own viewport, which `herdr-core` applies only to a terminal nobody has sized) and keeps every follower stream's size at the grid with a FACTS `size`, which does not make it the viewer `herdr-core` follows, so follower input never moves it. Frames report that grid. A resync (`terminal.stream` `resync` or a binary ack) reattaches the viewer's stream at the same size and sends its styled first paint as the new full base.
 
