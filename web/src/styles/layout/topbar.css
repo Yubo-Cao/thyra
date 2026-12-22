@@ -1,75 +1,26 @@
+/* The phone's top bar over the workspace list (app/TopBar.tsx). The desktop
+   has no top bar: its tab row holds the app actions (TabBar.css). */
 .topbar {
-  position: relative;
+  /* Anchor the opaque header for iOS standalone scroll-edge handling. */
+  position: sticky;
+  top: 0;
   z-index: 120;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
-  height: var(--ui-bar-height);
-  padding: 0 6px 0 12px;
+  gap: 8px;
+  min-height: calc(40px + env(safe-area-inset-top, 0px));
+  padding: calc(6px + env(safe-area-inset-top, 0px))
+    calc(10px + env(safe-area-inset-right, 0px)) 6px
+    calc(10px + env(safe-area-inset-left, 0px));
   border-bottom: 1px solid var(--shell-border);
   background: var(--shell-topbar);
   box-shadow: inset 0 2px 0 var(--shell-topbar-mark);
 }
 
-:where(html:not([data-layout="mobile"])) .topbar:has(.sidebar-toggle) {
-  padding-left: 6px;
-}
-
-/* Desktop title bar. Keep the search target centered as presence changes,
-   and give the connection switcher the space on narrower windows. */
-.topbar-search {
+/* The terminal and Inspector views run to the top edge. */
+.topbar[hidden] {
   display: none;
-}
-
-:where(html:not([data-layout="mobile"])) .topbar {
-  height: 42px;
-  flex: 0 0 42px;
-  padding-right: 8px;
-  --ui-control-height: 30px;
-}
-
-@media (min-width: 1120px) {
-  .topbar:has(.topbar-search) {
-    grid-template-columns: minmax(0, 1fr) min(25vw, 360px) minmax(0, 1fr);
-  }
-
-  .topbar .topbar-search {
-    display: flex;
-    gap: 8px;
-    padding-inline: 10px;
-    justify-content: flex-start;
-    background: color-mix(in srgb, var(--text) 6%, transparent);
-    color: var(--muted);
-    border-bottom: 1px solid var(--border);
-  }
-
-  .topbar .topbar-search:is(:hover, :focus-visible) {
-    background: var(--field-bg-hover);
-    color: var(--text-strong);
-    border-bottom-color: var(--accent);
-  }
-
-  .topbar-search kbd {
-    margin-left: auto;
-    font: inherit;
-    font-size: var(--ui-font-size-xs);
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-}
-
-.topbar-brand-group {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  flex: 0 1 auto;
-  gap: 6px;
-}
-
-.sidebar-toggle {
-  flex: 0 0 auto;
 }
 
 .topbar-start,
@@ -77,7 +28,7 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
 
 .topbar-start {
@@ -86,20 +37,7 @@
 
 .topbar-actions {
   justify-self: end;
-}
-
-.topbar-command-group {
-  display: flex;
-  align-items: center;
   gap: 4px;
-}
-
-:where(html:not([data-layout="mobile"])) .topbar-brand-group::after {
-  content: "";
-  height: 16px;
-  width: 1px;
-  background: var(--shell-border);
-  margin-left: 6px;
 }
 
 .brand {
@@ -107,36 +45,26 @@
   display: inline-flex;
   align-items: center;
   flex: 0 1 auto;
-  gap: 8px;
-  font-size: var(--ui-font-size);
+  gap: 6px;
+  overflow: hidden;
+  font-size: 13px;
   font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .brand-title {
   color: var(--text-strong);
 }
 
-.brand-version {
-  display: inline-flex;
-  align-items: center;
-  height: var(--ui-token-height);
-  padding: 0 6px;
-  background: color-mix(in srgb, var(--text) 7%, transparent);
-  color: var(--muted);
-  font-family: var(--mono-font);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-}
-
 .logo {
   width: 20px;
   height: 20px;
   display: block;
+  flex: 0 0 auto;
 }
 
-/* ui/ ghost buttons take the topbar's control tones. */
+/* ui/ ghost buttons take the top bar's control tones. */
 @layer thyra {
   .topbar .button--ghost {
     --button-fg: var(--topbar-control-text);
@@ -147,15 +75,14 @@
       --button-fg: var(--text-strong);
     }
   }
-  .topbar
-    .button--ghost:is(.is-active, [aria-expanded="true"]):not(.sidebar-toggle) {
+  .topbar .button--ghost:is(.is-active, [aria-expanded="true"]) {
     --button-bg: var(--topbar-control-active-bg);
     --button-fg: var(--text-strong);
   }
 }
 
-/* A topbar menu whose content chunk is still downloading. */
-.topbar .button[aria-busy="true"] {
+/* A menu whose content chunk is still downloading. */
+:is(.topbar, .tabbar) .button[aria-busy="true"] {
   cursor: progress;
 }
 
@@ -167,75 +94,6 @@
   height: 7px;
   border: 0;
   background: var(--red);
-}
-
-.app.zen .topbar {
-  position: absolute;
-  inset: 0 0 auto 0;
-  transform: translateY(calc(-100% + 6px));
-  transition: transform 0.15s ease;
-}
-
-.app.zen .topbar:hover,
-.app.zen .topbar:focus-within {
-  transform: none;
-}
-
-/* The zen island tab is a wider pull handle for the hidden topbar: hovering
-   it or tabbing onto it slides the topbar down. */
-.app.zen:has(.zen-island:hover) .topbar,
-.app.zen:has(.zen-island:focus-within) .topbar {
-  transform: none;
-}
-
-/* A popover opened from the keyboard must not measure a sliding anchor, and
-   its trigger must stay visible while the pointer moves to the portal. */
-.app.zen .topbar:has([data-state="open"]) {
-  transform: none;
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app.zen .topbar {
-    transition: none;
-  }
-}
-
-/* Keep mobile styling in sync with the saved layout and URL override. */
-:where(html[data-layout="mobile"]) {
-  .topbar {
-    /* Anchor the opaque header for iOS standalone scroll-edge handling. */
-    position: sticky;
-    top: 0;
-    grid-template-columns: minmax(0, 1fr) auto;
-    min-height: calc(40px + env(safe-area-inset-top, 0px));
-    padding: calc(6px + env(safe-area-inset-top, 0px))
-      calc(10px + env(safe-area-inset-right, 0px)) 6px
-      calc(10px + env(safe-area-inset-left, 0px));
-    gap: 8px;
-  }
-
-  .brand {
-    min-width: 0;
-    overflow: hidden;
-    gap: 6px;
-    font-size: 13px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .brand-version {
-    display: none;
-  }
-
-  .topbar-start,
-  .topbar-actions {
-    gap: 8px;
-  }
-
-  .sidebar-toggle {
-    display: none;
-  }
 }
 
 @media (max-width: 360px) {

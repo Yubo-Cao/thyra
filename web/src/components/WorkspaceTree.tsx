@@ -11,6 +11,7 @@ import {
 } from "../terminalComposer";
 import {
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -172,12 +173,15 @@ const CreateWorkspaceDialog = createWorkspaceDialog.Component;
  * that terminal focused; selecting a heading shows the tab.
  */
 export function WorkspaceTree({
+  heading,
   onSelect,
   onSelectTab,
   onOpenEditor,
   onSelectSession,
   onOpenEditorForSession,
 }: {
+  /** Leads the header in place of the "Workspaces" title. */
+  heading?: ReactNode;
   onSelect?: (workspace: Workspace) => void;
   onSelectTab?: (tab: Tab) => void;
   onOpenEditor?: (workspace: Workspace) => void;
@@ -460,7 +464,7 @@ export function WorkspaceTree({
       <>
         <div className="panel tree workspace-tree-panel" tabIndex={-1}>
           <div className="panel-head">
-            <h2>{t("Workspaces")}</h2>
+            {heading ?? <h2>{t("Workspaces")}</h2>}
             {host ? (
               <IconButton
                 label={t("New workspace")}
@@ -498,7 +502,7 @@ export function WorkspaceTree({
     <>
       <div className="panel tree workspace-tree-panel" tabIndex={-1}>
         <div className="panel-head">
-          <h2>{t("Workspaces")}</h2>
+          {heading ?? <h2>{t("Workspaces")}</h2>}
           {/* Creating workspaces and worktrees are instance-admin actions. */}
           {host ? (
             <div className="panel-actions">

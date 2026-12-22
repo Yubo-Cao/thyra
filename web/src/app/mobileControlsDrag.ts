@@ -110,7 +110,12 @@ function measureHome(
  * place is remembered on this device and stays on screen when the screen,
  * or the set of showing pieces, changes.
  */
-export function useMobileControlsDrag(enabled: boolean, collapsed: boolean) {
+export function useMobileControlsDrag(
+  enabled: boolean,
+  collapsed: boolean,
+  /** The shown view: only the workspace list has the top bar to stay under. */
+  view: string,
+) {
   /** Where the user left the controls; what shows is this, kept on screen. */
   const wanted = useRef<ControlsOffset | null>(null);
   const shown = useRef<ControlsOffset>(HOME);
@@ -125,7 +130,8 @@ export function useMobileControlsDrag(enabled: boolean, collapsed: boolean) {
     wanted.current ??= parseControlsOffset(
       thyraLocalStorage.getItem(STORAGE_KEY),
     );
-    // The top bar is drawn over the controls: they stay below it.
+    // The top bar is drawn over the controls: they stay below it. Views
+    // without it (the terminal) hide it, which measures as no height.
     const bar = frame.querySelector<HTMLElement>(".topbar");
     const next = clampControlsOffset(
       offset ?? wanted.current,
@@ -139,9 +145,10 @@ export function useMobileControlsDrag(enabled: boolean, collapsed: boolean) {
 
   useEffect(() => {
     if (!enabled) return;
-    // Also runs when the controls collapse or open: fewer or more pieces
-    // have to fit.
+    // Also runs when the controls collapse or open (fewer or more pieces
+    // have to fit) and when the view changes (the top bar comes and goes).
     void collapsed;
+    void view;
     place();
     const frame = document.querySelector<HTMLElement>(".app");
     const again = () => place();
@@ -155,7 +162,7 @@ export function useMobileControlsDrag(enabled: boolean, collapsed: boolean) {
       sizes.disconnect();
       window.removeEventListener("resize", again);
     };
-  }, [enabled, collapsed, place]);
+  }, [enabled, collapsed, view, place]);
 
   useEffect(() => {
     if (enabled) return;

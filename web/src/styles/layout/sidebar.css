@@ -36,6 +36,20 @@
   text-transform: none;
 }
 
+/* The desktop sidebar's header: the mark and the connection switcher, level
+   with the tab row. */
+.sidebar-brand {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+:where(html:not([data-layout="mobile"])) .sidebar .panel-head {
+  padding-left: 10px;
+}
+
 :where(html:not([data-layout="mobile"])) .sidebar .workspace-tree-content {
   margin-inline: 6px;
 }

@@ -13,13 +13,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.app.zen .tabbar {
-  display: none;
-}
-
 /* ===== tab bar (top of main) ===== */
 /* Editor-style tabs: the active tab opens onto the terminal surface below
-   instead of floating as a card inside the bar. */
+   instead of floating as a card inside the bar. On the desktop the bar is
+   the page's one top row: the sidebar toggle, the tabs (they scroll), the
+   active pane's toolbar, then the app actions and the Inspector toggle. */
 .tabbar {
   box-sizing: border-box;
   height: var(--ui-bar-height);
@@ -109,50 +107,42 @@
   margin: 0 4px;
 }
 
-.tabbar-spacer {
-  min-width: 12px;
-  flex: 1 1 auto;
-}
-
-.tabbar-utilities {
-  position: sticky;
-  right: 0;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 0 6px;
-  background: var(--shell-panel);
-}
-
-/* Open panels read like pressed toggles (the buttons keep aria-expanded). */
-.tabbar-utilities .button[aria-expanded="true"] {
-  --button-bg: var(--accent-soft);
-  --button-bg-hover: var(--accent-soft-hover);
-  --button-fg: var(--accent);
-}
-
-/* The active pane's toolbar (PaneToolbar.css). */
-.tabbar-pane {
-  flex: 0 0 auto;
-  align-self: center;
-  min-width: 0;
-  padding-left: 6px;
-}
-
-.tabbar-pane:empty {
-  display: none;
-}
-
-/* Match the compact title-bar strip on the desktop client. */
+/* Desktop: one compact row on the title-bar tone. The tabs take the room
+   the controls leave and scroll past it; a row too narrow for even a little
+   of them wraps the controls onto a second line. */
 :where(html:not([data-layout="mobile"])) {
   .tabbar {
     container: tabbar / inline-size;
-    padding: 4px 6px 0;
-    gap: 2px;
+    position: relative;
+    z-index: 120;
+    height: auto;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    gap: 0 2px;
+    padding: 0 6px;
+    overflow: visible;
     background: var(--shell-topbar);
+    box-shadow: inset 0 2px 0 var(--shell-topbar-mark);
+  }
+  .tabbar > * {
+    flex: 0 0 auto;
+    align-self: center;
+  }
+  .tabbar > .tabbar-tabs {
+    min-width: 0;
+    height: calc(var(--ui-bar-height) - 1px);
+    flex: 1 1 160px;
+    align-self: stretch;
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    padding-top: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .tabbar-tab {
+    min-width: 96px;
+    flex: 0 1 auto;
     border-right: 0;
     padding-inline: 10px 6px;
     margin-bottom: 0;
@@ -164,8 +154,103 @@
   .tabbar-tab.is-active .tabbar-name {
     font-weight: 600;
   }
-  .tabbar-utilities {
-    background: var(--shell-topbar);
+  /* New tab stays at hand at the end of a strip that scrolls. */
+  .tabbar-tabs > .tabbar-add {
+    --button-bg: var(--shell-topbar);
+    position: sticky;
+    right: 0;
+    box-shadow: -4px 0 0 var(--shell-topbar);
+  }
+  .tabbar > .sidebar-toggle {
+    margin-right: 2px;
+  }
+  /* The active pane's toolbar (PaneToolbar.css). */
+  .tabbar-pane {
+    min-width: 0;
+    margin-left: auto;
+  }
+  .tabbar-pane:empty {
+    display: none;
+  }
+}
+
+/* The app actions, then the Inspector toggle; a divider sets them apart
+   from the pane's own controls. */
+.tabbar-actions,
+.tabbar-utilities {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tabbar-actions {
+  padding-left: 6px;
+}
+
+.tabbar-utilities:not(:empty) {
+  padding-left: 2px;
+}
+
+.tabbar-pane:not(:empty) + .tabbar-actions::before {
+  content: "";
+  width: 1px;
+  height: 16px;
+  margin-right: 4px;
+  background: var(--shell-border);
+}
+
+/* Open panels and menus read like pressed toggles (the buttons keep
+   aria-expanded). */
+:is(.tabbar-actions, .tabbar-utilities) .button[aria-expanded="true"] {
+  --button-bg: var(--accent-soft);
+  --button-bg-hover: var(--accent-soft-hover);
+  --button-fg: var(--accent);
+}
+
+.tabbar-inspector {
+  gap: 4px;
+}
+
+/* ui/ ghost buttons take the title bar's control tones. */
+@layer thyra {
+  :where(html:not([data-layout="mobile"])) .tabbar .button--ghost {
+    --button-fg: var(--topbar-control-text);
+    --button-bg-hover: var(--topbar-control-hover-bg);
+  }
+  @media (hover: hover) {
+    :where(html:not([data-layout="mobile"])) .tabbar .button--ghost:hover {
+      --button-fg: var(--text-strong);
+    }
+  }
+}
+
+/* Zen mode leaves only the terminal on screen. The row hides above the top
+   edge, leaving a thin strip: pointing at it or at the Exit Zen tab hanging
+   over it (app.css), or tabbing into either, slides the row down, so every
+   control stays reachable without leaving Zen. */
+.app.zen .tabbar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  transform: translateY(calc(-100% + 6px));
+  transition: transform 0.15s ease;
+}
+
+.app.zen .tabbar:is(:hover, :focus-within),
+.app.zen:has(.zen-island:is(:hover, :focus-within)) .tabbar {
+  transform: none;
+}
+
+/* A popover opened from the keyboard must not measure a sliding anchor, and
+   its trigger must stay visible while the pointer moves to the portal. */
+.app.zen .tabbar:has([data-state="open"], .config-menu .is-active) {
+  transform: none;
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app.zen .tabbar {
+    transition: none;
   }
 }
 
@@ -187,9 +272,5 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .tabbar-utilities {
-    display: none;
   }
 }

@@ -9,7 +9,7 @@ import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { PaneJumpOverlay, usePaneJump } from "./app/paneJump";
 import { useStartupSettled } from "./startupGate";
 import { Button } from "./components/ui/Button";
-import { TopBar } from "./app/TopBar";
+import { AppActions, SidebarBrand, SidebarToggle, TopBar } from "./app/TopBar";
 import { TabBar, tabName } from "./components/TabBar";
 import { WorkspaceTree } from "./components/WorkspaceTree";
 import {
@@ -160,6 +160,7 @@ export default function App() {
     useAgentPaneView(s.activeConnectionId, activePaneId) === "agent";
   const mobileControls = useMobileControls(
     mobile,
+    mobileView,
     focusedWorkspace,
     s.activeConnectionId,
     s.connectionGeneration,
@@ -218,6 +219,20 @@ export default function App() {
     toggleSidebar: shell.toggleSidebar,
   });
 
+  const appActions = {
+    mobile,
+    sidebarHidden: shell.sidebarHidden,
+    onToggleSidebar: shell.toggleSidebar,
+    onSearchPanes: s.panes.length ? paneJump.openSearch : undefined,
+    resourceUiKey,
+    startupReady,
+    configuration,
+    zenMode,
+    onZenModeChange: applyZenMode,
+    inspector,
+    onOpenProjectLauncher: () => setProjectLauncherOpen(true),
+  };
+
   return (
     <div
       className={`app ${shell.sidebarHidden && !mobile ? "sidebar-hidden" : ""} ${
@@ -226,19 +241,10 @@ export default function App() {
         mobileControls.readOnly ? "read-only" : ""
       }`}
     >
-      <TopBar
-        mobile={mobile}
-        sidebarHidden={shell.sidebarHidden}
-        onToggleSidebar={shell.toggleSidebar}
-        onSearchPanes={s.panes.length ? paneJump.openSearch : undefined}
-        resourceUiKey={resourceUiKey}
-        startupReady={startupReady}
-        configuration={configuration}
-        zenMode={zenMode}
-        onZenModeChange={applyZenMode}
-        inspector={inspector}
-        onOpenProjectLauncher={() => setProjectLauncherOpen(true)}
-      />
+      {/* The desktop's app actions end its tab row instead. */}
+      {mobile ? (
+        <TopBar {...appActions} hidden={mobileView !== "workspaces"} />
+      ) : null}
       {zenMode && !mobile ? (
         <Button
           className="zen-island"
@@ -318,6 +324,7 @@ export default function App() {
           <div className="sidebar-content">
             <WorkspaceTree
               key={`${resourceUiKey}:workspaces`}
+              heading={mobile ? undefined : <SidebarBrand />}
               onSelect={(workspace) =>
                 inspector.keepForWorkspace(workspace.workspace_id)
               }
@@ -351,10 +358,19 @@ export default function App() {
         />
         <main className="main">
           <TabBar
-            key={`${resourceUiKey}:tabs`}
+            resourceKey={`${resourceUiKey}:tabs`}
             mobile={mobile}
             inspectorOpen={inspector.state?.open === true}
             onToggleInspector={inspector.toggle}
+            leading={
+              mobile ? null : (
+                <SidebarToggle
+                  sidebarHidden={shell.sidebarHidden}
+                  onToggleSidebar={shell.toggleSidebar}
+                />
+              )
+            }
+            trailing={mobile ? null : <AppActions {...appActions} />}
           />
           <div className="workspace-surfaces">
             <WorkspaceStage

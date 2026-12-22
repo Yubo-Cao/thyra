@@ -1,17 +1,15 @@
 import { Globe, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
 import { openAgentBrowser, useAgentBrowserConnection } from "../agentBrowser";
 import { MessageBoard } from "../components/MessageBoard";
-import { Button } from "../components/ui/Button";
 import { IconButton } from "../components/ui/IconButton";
 import { t } from "../i18n";
 import { Suspense } from "react";
-import packageJson from "../../package.json";
 import { CommandMenu } from "../components/CommandMenu";
 import { ConfigMenu } from "../components/ConfigMenu";
 import type { ConfigurationProps } from "../components/ConfigurationDialog";
 import { LazyConnectionSwitcher } from "../components/ConnectionSwitcherTrigger";
 import { lazyWithReload } from "../lazyWithReload";
-import { shortcutLabel, shortcutTitle } from "../shortcutPreferences";
+import { shortcutTitle } from "../shortcutPreferences";
 import { SIDEBAR_ID } from "./shellLayout";
 import type { WorkspaceInspector } from "./useWorkspaceInspector";
 
@@ -21,20 +19,66 @@ const LazyCollaborationBar = lazyWithReload("collaboration-bar", () =>
   })),
 );
 
-/** Brand, connection and collaboration status, command and settings menus. */
-export function TopBar({
-  mobile,
+function Logo() {
+  return (
+    <img
+      className="logo"
+      src="/thyra-mark-48.png"
+      srcSet="/thyra-mark-48.png 2x, /thyra-mark-72.png 3x"
+      width={24}
+      height={24}
+      alt=""
+    />
+  );
+}
+
+/** Shows or hides the desktop sidebar; leads the desktop tab row. */
+export function SidebarToggle({
   sidebarHidden,
   onToggleSidebar,
-  onSearchPanes,
-  resourceUiKey,
-  startupReady,
-  configuration,
-  zenMode,
-  onZenModeChange,
-  inspector,
-  onOpenProjectLauncher,
 }: {
+  sidebarHidden: boolean;
+  onToggleSidebar: () => void;
+}) {
+  const label = sidebarHidden ? t("Show sidebar") : t("Hide sidebar");
+  return (
+    <IconButton
+      className="sidebar-toggle"
+      label={label}
+      tooltip={shortcutTitle(label, "sidebar.toggle")}
+      icon={
+        sidebarHidden ? (
+          <PanelLeftOpen size={16} aria-hidden="true" />
+        ) : (
+          <PanelLeftClose size={16} aria-hidden="true" />
+        )
+      }
+      aria-expanded={!sidebarHidden}
+      aria-controls={SIDEBAR_ID}
+      onClick={onToggleSidebar}
+    />
+  );
+}
+
+/** The desktop sidebar's header: the mark and the connection switcher. */
+export function SidebarBrand() {
+  return (
+    <div className="sidebar-brand">
+      <Logo />
+      <LazyConnectionSwitcher />
+    </div>
+  );
+}
+
+function Collaborators({ startupReady }: { startupReady: boolean }) {
+  return startupReady ? (
+    <Suspense fallback={null}>
+      <LazyCollaborationBar />
+    </Suspense>
+  ) : null;
+}
+
+type AppActionsProps = {
   mobile: boolean;
   sidebarHidden: boolean;
   onToggleSidebar: () => void;
@@ -47,95 +91,88 @@ export function TopBar({
   onZenModeChange: (zenMode: boolean) => void;
   inspector: Pick<WorkspaceInspector, "openEditor" | "openFile">;
   onOpenProjectLauncher: () => void;
-}) {
+};
+
+/**
+ * The app's own actions, as icons: who is connected (on the desktop), pane
+ * search (desktop), the agent browser, the message board, the command menu
+ * and the application menu. They end the desktop tab row and the phone's
+ * top bar.
+ */
+export function AppActions({
+  mobile,
+  sidebarHidden,
+  onToggleSidebar,
+  onSearchPanes,
+  resourceUiKey,
+  startupReady,
+  configuration,
+  zenMode,
+  onZenModeChange,
+  inspector,
+  onOpenProjectLauncher,
+}: AppActionsProps) {
   const browserConnection = useAgentBrowserConnection();
-  const sidebarToggleLabel = sidebarHidden
-    ? t("Show sidebar")
-    : t("Hide sidebar");
   return (
-    <header className="topbar">
-      <div className="topbar-start">
-        <div className="topbar-brand-group">
-          {!mobile ? (
-            <IconButton
-              className="sidebar-toggle"
-              label={sidebarToggleLabel}
-              tooltip={shortcutTitle(sidebarToggleLabel, "sidebar.toggle")}
-              icon={
-                sidebarHidden ? (
-                  <PanelLeftOpen size={16} aria-hidden="true" />
-                ) : (
-                  <PanelLeftClose size={16} aria-hidden="true" />
-                )
-              }
-              aria-expanded={!sidebarHidden}
-              aria-controls={SIDEBAR_ID}
-              onClick={onToggleSidebar}
-            />
-          ) : null}
-          <div className="brand">
-            <img
-              className="logo"
-              src="/thyra-mark-48.png"
-              srcSet="/thyra-mark-48.png 2x, /thyra-mark-72.png 3x"
-              width={24}
-              height={24}
-              alt=""
-            />
-            <span className="brand-title">Thyra</span>
-            <span className="brand-version">v{packageJson.version}</span>
-          </div>
-        </div>
-        <LazyConnectionSwitcher />
-        {startupReady ? (
-          <Suspense fallback={null}>
-            <LazyCollaborationBar />
-          </Suspense>
-        ) : null}
-      </div>
-      {!mobile && !zenMode ? (
-        <Button
-          className="topbar-search"
-          aria-label={t("Search tabs and agents")}
-          data-tooltip={shortcutTitle(
-            t("Search tabs and agents"),
-            "panes.search",
-          )}
+    <>
+      {!mobile ? <Collaborators startupReady={startupReady} /> : null}
+      {!mobile ? (
+        <IconButton
+          label={t("Search tabs and agents")}
+          tooltip={shortcutTitle(t("Search tabs and agents"), "panes.search")}
+          icon={<Search size={15} aria-hidden="true" />}
           onClick={onSearchPanes}
           disabled={!onSearchPanes}
-        >
-          <Search size={14} aria-hidden="true" />
-          <span>{t("Search tabs and agents")}</span>
-          <kbd aria-hidden="true">{shortcutLabel("panes.search")}</kbd>
-        </Button>
+        />
       ) : null}
-      <div className="topbar-actions">
-        <div className="topbar-command-group">
-          {browserConnection ? (
-            <IconButton
-              label={t("Open browser")}
-              icon={<Globe size={16} aria-hidden="true" />}
-              onClick={() =>
-                openAgentBrowser({ connectionId: browserConnection })
-              }
-            />
-          ) : null}
-          <MessageBoard onOpenFile={inspector.openFile} />
-          <CommandMenu
-            key={`${resourceUiKey}:commands`}
-            onOpenEditor={inspector.openEditor}
-            onOpenFile={inspector.openFile}
-            onOpenProjectLauncher={onOpenProjectLauncher}
-            sidebarHidden={sidebarHidden}
-            onToggleSidebar={mobile ? undefined : onToggleSidebar}
-          />
-          <ConfigMenu
-            key={`${resourceUiKey}:config`}
-            {...configuration}
-            zenMode={zenMode}
-            onZenModeChange={onZenModeChange}
-          />
+      {browserConnection ? (
+        <IconButton
+          label={t("Open browser")}
+          icon={<Globe size={16} aria-hidden="true" />}
+          onClick={() => openAgentBrowser({ connectionId: browserConnection })}
+        />
+      ) : null}
+      <MessageBoard onOpenFile={inspector.openFile} />
+      <CommandMenu
+        key={`${resourceUiKey}:commands`}
+        onOpenEditor={inspector.openEditor}
+        onOpenFile={inspector.openFile}
+        onOpenProjectLauncher={onOpenProjectLauncher}
+        sidebarHidden={sidebarHidden}
+        onToggleSidebar={mobile ? undefined : onToggleSidebar}
+      />
+      <ConfigMenu
+        key={`${resourceUiKey}:config`}
+        {...configuration}
+        zenMode={zenMode}
+        onZenModeChange={onZenModeChange}
+      />
+    </>
+  );
+}
+
+/**
+ * The phone's top bar over the workspace list: the brand, connection and
+ * collaboration status, and the app actions. The terminal and Inspector
+ * views hide it (CSS) and run to the top edge; it stays mounted so the
+ * message board keeps announcing new messages there.
+ */
+export function TopBar({
+  hidden,
+  ...props
+}: AppActionsProps & { hidden: boolean }) {
+  return (
+    <header className="topbar" hidden={hidden}>
+      <div className="topbar-start">
+        <div className="brand">
+          <Logo />
+          <span className="brand-title">Thyra</span>
         </div>
+        <LazyConnectionSwitcher />
+        <Collaborators startupReady={props.startupReady} />
+      </div>
+      <div className="topbar-actions">
+        <AppActions {...props} />
       </div>
     </header>
   );

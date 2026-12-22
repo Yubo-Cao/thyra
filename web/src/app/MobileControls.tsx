@@ -39,6 +39,7 @@ export function blurActiveInput(event: React.PointerEvent<HTMLButtonElement>) {
 /** Mobile-only chrome state: collapsed controls, the tab sheet, the composer. */
 export function useMobileControls(
   mobile: boolean,
+  mobileView: MobileView,
   focusedWorkspace: Workspace | undefined,
   activeConnectionId: string,
   connectionGeneration: number,
@@ -51,7 +52,7 @@ export function useMobileControls(
     );
   }, [activeConnectionId, connectionGeneration]);
   const [collapsed, setCollapsed] = useState(false);
-  const drag = useMobileControlsDrag(mobile, collapsed);
+  const drag = useMobileControlsDrag(mobile, collapsed, mobileView);
   const [tabSheetOpen, setTabSheetOpen] = useState(false);
   const composerScopeKey = JSON.stringify([
     activeConnectionId,

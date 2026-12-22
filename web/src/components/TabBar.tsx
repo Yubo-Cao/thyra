@@ -4,7 +4,13 @@ import { t } from "../i18n";
 import { agentStatusText, selectPanesWithoutActivity } from "../agentOrder";
 import { shortcutTitle, useShortcutPreferences } from "../shortcutPreferences";
 import { store, useStoreSelector, useEndpointCreationReason } from "../store";
-import { useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLongPress } from "./useLongPress";
 import { createPortal } from "react-dom";
 import { PanelRight, Plus, X } from "lucide-react";
@@ -61,19 +67,73 @@ export function requestClosePane(paneId: string) {
 }
 
 /**
- * Tab strip for the focused workspace, with create (+) and close (×) controls.
- * Desktop keeps the strip visible even with one tab, while mobile hides it when
- * there is no real tab choice to save vertical terminal space.
+ * The desktop page's one top row: `leading` (the sidebar toggle), the focused
+ * workspace's tabs with create (+) and close (x) controls, the active pane's
+ * toolbar slot (see paneToolbarSlot), then `trailing` (the app actions) and
+ * the Workspace Inspector toggle. It stays with its global buttons while no
+ * workspace is focused. The phone layout shows only the tabs, and only when
+ * there is a real tab choice, to save vertical terminal space.
  */
 export function TabBar({
   mobile = false,
+  resourceKey,
   inspectorOpen = false,
   onToggleInspector,
+  leading,
+  trailing,
 }: {
   mobile?: boolean;
+  /** Remounts the tabs (their menus and edits) when the connection changes. */
+  resourceKey?: string;
   inspectorOpen?: boolean;
   onToggleInspector?: () => void;
+  leading?: ReactNode;
+  trailing?: ReactNode;
 }) {
+  useShortcutPreferences();
+  const focusedWs = useStoreSelector((state) =>
+    state.workspaces.find((workspace) => workspace.focused),
+  );
+  if (mobile) return <TabStrip key={resourceKey} mobile />;
+  const gitStatus = focusedWs?.worktree?.git_status;
+  const changedCount = gitStatus
+    ? gitStatus.staged +
+      gitStatus.unstaged +
+      gitStatus.untracked +
+      gitStatus.conflicted
+    : 0;
+  const inspectorLabel = inspectorOpen
+    ? t("Close Workspace Inspector")
+    : t("Open Workspace Inspector");
+  return (
+    <div className="tabbar">
+      {leading}
+      <TabStrip key={resourceKey} />
+      <div className="tabbar-pane" ref={setPaneToolbarSlot} />
+      <div className="tabbar-actions">{trailing}</div>
+      <div className="tabbar-utilities">
+        {focusedWs ? (
+          <Button
+            className="tabbar-inspector"
+            icon={changedCount === 0}
+            aria-label={inspectorLabel}
+            aria-expanded={inspectorOpen}
+            data-tooltip={shortcutTitle(inspectorLabel, "inspector.toggle")}
+            onClick={onToggleInspector}
+          >
+            <PanelRight size={15} aria-hidden="true" />
+            {changedCount > 0 ? (
+              <span className="tabbar-change-count">{changedCount}</span>
+            ) : null}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The focused workspace's tabs, with the confirmation dialogs they open. */
+function TabStrip({ mobile = false }: { mobile?: boolean }) {
   useShortcutPreferences();
   const s = useStoreSelector(
     useShallow((state) => ({
@@ -125,13 +185,6 @@ export function TabBar({
     ).length,
   );
   const showTabStrip = !!focusedWs && (!mobile || tabs.length > 1);
-  const gitStatus = focusedWs?.worktree?.git_status;
-  const changedCount = gitStatus
-    ? gitStatus.staged +
-      gitStatus.unstaged +
-      gitStatus.untracked +
-      gitStatus.conflicted
-    : 0;
 
   useEffect(() => {
     const onRequestClose = (event: Event) => {
@@ -151,14 +204,30 @@ export function TabBar({
     };
   }, []);
 
+  // A crowded strip scrolls its focused tab into view (by hand: scrolling
+  // an element into view would also scroll the clipped app shell).
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  const activeTabId = tabs.find((tab) => tab.focused)?.tab_id;
+  useLayoutEffect(() => {
+    void activeTabId;
+    const strip = stripRef.current;
+    const tab = strip?.querySelector<HTMLElement>(".tabbar-tab.is-active");
+    if (!strip || !tab) return;
+    const bounds = strip.getBoundingClientRect();
+    const box = tab.getBoundingClientRect();
+    if (box.left < bounds.left) strip.scrollLeft -= bounds.left - box.left;
+    else if (box.right > bounds.right)
+      strip.scrollLeft += box.right - bounds.right;
+  }, [activeTabId]);
+
   // The menu keeps its last tab while it animates closed.
   const shownMenu = useRef(menu);
   if (menu) shownMenu.current = menu;
   const menuTab = shownMenu.current?.tab;
 
-  // Keep the bar's row while no workspace is focused (first load, empty
-  // server): the stage below must not jump when the tabs arrive.
-  if (!focusedWs) return mobile ? null : <div className="tabbar" />;
+  // The row keeps its place and its global buttons while no workspace is
+  // focused (first load, empty server); the tabs fill in when they arrive.
+  if (!focusedWs) return mobile ? null : <div className="tabbar-tabs" />;
 
   const overlays = (
     <>
@@ -246,7 +315,15 @@ export function TabBar({
   return (
     <>
       {showTabStrip ? (
-        <div className="tabbar">
+        <div
+          ref={stripRef}
+          className={mobile ? "tabbar" : "tabbar-tabs"}
+          // A mouse wheel scrolls a crowded strip sideways.
+          onWheel={(event) => {
+            if (Math.abs(event.deltaY) > Math.abs(event.deltaX))
+              event.currentTarget.scrollLeft += event.deltaY;
+          }}
+        >
           {tabs.map((tab) => {
             const name = tabName(tab);
             const agentSummary = summarizeTabAgents(s.panes, tab.tab_id);
@@ -353,28 +430,6 @@ export function TabBar({
             }}
             disabled={!!createReason}
           />
-          <span className="tabbar-spacer" />
-          {mobile ? null : (
-            <div className="tabbar-pane" ref={setPaneToolbarSlot} />
-          )}
-          <div className="tabbar-utilities">
-            <Button
-              aria-expanded={inspectorOpen}
-              title={shortcutTitle(
-                inspectorOpen
-                  ? t("Close Workspace Inspector")
-                  : t("Open Workspace Inspector"),
-                "inspector.toggle",
-              )}
-              onClick={onToggleInspector}
-            >
-              <PanelRight size={14} />
-              <span>{t("Inspector")}</span>
-              {changedCount > 0 ? (
-                <span className="tabbar-change-count">{changedCount}</span>
-              ) : null}
-            </Button>
-          </div>
         </div>
       ) : null}
       {createPortal(overlays, document.body)}

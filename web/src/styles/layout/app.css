@@ -118,27 +118,25 @@
   display: none;
 }
 
-/* Zen mode leaves only the terminal on screen. The topbar keeps a thin edge
-   so the connection switcher, command menu, and settings stay reachable with
-   the pointer without leaving Zen; the exit button lives at the left of the
-   pane toolbar, and the shortcut and the Appearance switch remain the
-   keyboard and menu paths back. */
+/* Zen mode leaves only the terminal on screen. The tab row keeps a thin
+   edge so the tabs, the pane's controls, the command menu, and settings stay
+   reachable with the pointer without leaving Zen (TabBar.css); the exit
+   tab, the shortcut, and the Appearance switch are the ways back. */
 .app.zen {
   position: relative;
 }
 
-/* Only the topbar's reveal edge is reserved; the terminal runs flush to every
-   other side, without its own border or corner radius. Split layouts keep
-   their pane borders so the focused pane stays identifiable. */
+/* Only the tab row's reveal edge is reserved; the terminal runs flush to
+   every other side, without its own border or corner radius. Split layouts
+   keep their dividers and the focused pane's accent edge. */
 .app.zen .body {
   padding-top: 6px;
 }
 
 /* Zen is easy to enter by accident through the shortcut, so a small tab
    hangs flush from the top edge center holding the exit button. The corner
-   spots stay free for content and pane toolbars; the tab doubles as a pull
-   handle for the hidden topbar (see topbar.css) and floats above the
-   revealed topbar, whose center column is empty. */
+   spots stay free for content; the tab doubles as a pull handle for the
+   hidden tab row and floats above it once revealed. */
 .zen-island {
   --button-bg: color-mix(in srgb, var(--panel) 90%, transparent);
   position: fixed;
@@ -720,6 +718,12 @@
   .main {
     padding: 0;
     gap: 0;
+  }
+
+  /* Only the workspace list has the top bar: the terminal and Inspector
+     views run to the top edge, below the status bar. */
+  .body:not(.mobile-view-workspaces) .main {
+    padding-top: env(safe-area-inset-top, 0px);
   }
 
   /* With the composer open the shell stacks its children vertically, so the
