@@ -432,13 +432,13 @@ export interface Methods {
   };
   /** Acknowledge frame_seq in seq or request a complete repaint with resync. May omit id when terminal_frame_ack_notify is true. */
   "terminal.frame_ack": { params: FrameAck; result: Ok };
-  /** Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release explicitly on View. Detach and disconnect keep the grid. Pin keeps the display on a device across disconnects.
+  /** Take control of a pane on input or an explicit request: its input claim and its size move to this page together. Join after reconnect without displacing the controller. Release gives control up. Detach and disconnect keep the grid. Pin is a deprecated alias of take.
    * @throws The device, pane or action is unavailable.
    */
   "terminal.display": {
     params: PaneId & {
       action: "pin" | "take" | "join" | "release";
-      /** Automatic takes respect pins. Legacy automatic releases are ignored. Omit for a deliberate override. */
+      /** Legacy: automatic releases are ignored; takes treat it as absent. */
       automatic?: boolean;
     };
     result: DisplayOwners;

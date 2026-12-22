@@ -35,7 +35,7 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   before layout, then attach with the measured grid and a passive join, which resumes only this device's
   own display claim. Otherwise the pane follows its real grid, scaled to fit. Typing, pasting, recording
   or Fit to Screen takes the display; from then on the pane refits normally, including when the keyboard
-  shows or hides, until another device takes it. See [display ownership](../../../docs/ARCHITECTURE.md#display-owner-and-input-owner).
+  shows or hides, until another device takes it. See [display ownership](../../../docs/ARCHITECTURE.md#one-controller-many-viewers).
   A parked renderer needs an independent base when rebound. Only the owner forwards grid changes.
   On iPhone the keyboard guide keeps the cursor visible locally. Commit one grid after the software
   keyboard settles and ignore accessory-only changes and hardware keyboard notifications.

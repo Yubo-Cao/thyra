@@ -408,3 +408,46 @@ test("dispatch resolves viewer links inside checkout and returns typed conflicts
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("taking a pane's display moves this person's protected claim to the page", async () => {
+  const h = harness();
+  const calls: unknown[][] = [];
+  h.collaboration.call = (async (method: string, params: unknown) => {
+    calls.push([method, params]);
+    return { ok: true, granted: true };
+  }) as unknown as typeof h.collaboration.call;
+  h.runtime.claims.get = (() => ({
+    participantId: "web-phone",
+    protectedUntil: Date.now() + 10_000,
+  })) as unknown as typeof h.runtime.claims.get;
+  const display = (action: string) =>
+    h.send({
+      id: action,
+      method: "terminal.display",
+      params: { pane_id: "w1:p1", action },
+      connection_id: "local",
+      connection_generation: 1,
+    });
+  await display("join");
+  expect(calls).toEqual([]);
+  await display("take");
+  expect(calls).toEqual([
+    [
+      "collaboration.release",
+      { participant_id: "web-phone", pane_id: "w1:p1" },
+    ],
+    [
+      "collaboration.claim",
+      {
+        participant_id: "web-1",
+        pane_id: "w1:p1",
+        protect_ms: 15_000,
+        takeover: true,
+      },
+    ],
+  ]);
+  expect(h.terminalRpcs.map(([, method]) => method)).toEqual([
+    "terminal.display",
+    "terminal.display",
+  ]);
+});

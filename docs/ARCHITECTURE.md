@@ -1023,18 +1023,22 @@ Focus changes skip that throttle: when a page's workspace, tab, pane, or visibil
 The bridge overlays the latest forwarded focus on every snapshot it sends, so a throttled snapshot never moves an avatar back.
 A closed socket leaves its participants at once instead of waiting for the 45-second lease, unless the page already reconnected on another socket.
 
-Pane claims are exclusive per pane. **Input** claims the pane with a 15-second
-takeover protection. The first write to an unclaimed pane also claims it.
-The bridge applies [single writer](#trust-boundary) checks to input and
-control operations. A different person's claim blocks edits, resizing and
-focus. Releasing input mutes keyboard, mouse, paste, composer and microphone
-input locally while preserving history scrolling and any display pin.
+### One controller, many viewers
 
-### Display owner and input owner
+A pane has one controller at a time. It alone types into the pane and sizes
+it; every other page is a viewer that follows its grid. Two records carry
+this, and the bridge moves them together: the input claim
+(`collaboration.claim`), which keeps other people out, and the display owner
+(`terminal.display`), whose viewport sizes the grid. Taking the display also
+claims input, from the same person's other pages even during protection. A
+controller that loses the display with no successor loses its claim. The
+first write to an unclaimed pane also claims it, and a claim starts with a
+15-second takeover protection against other people. The bridge applies
+[single writer](#trust-boundary) checks to input and control operations: a
+different person's claim blocks input, resizing and focus until **Take
+control** succeeds.
 
-The bridge shares one render stream per terminal. Its display owner sizes the
-pane independently of the input claim. The browser stores a default display
-mode locally and per-pane choices in tab session storage. For older clients
+The bridge shares one render stream per terminal. For older clients
 without display claims, the first eligible viewer sizes the stream until it
 leaves. A change of viewer at unchanged dimensions replays the new follow
 flag even on a quiet terminal.
@@ -1043,29 +1047,33 @@ Viewing never resizes a terminal. Every pane of the visible tab stays
 attached, and opening, switching to or previewing a tab or pane (and a
 non-focused split, or a phone looking at a pane it is not typing in) follows
 the terminal's real grid, scaled down or letterboxed to fit. The web client
-attaches in Control mode with the measured grid and `display: "join"`, which
+attaches with the measured grid and `display: "join"`, which
 only resumes this device's own claim and never takes a vacant pane or
 displaces another viewer. A terminal nobody has sized yet (a new split)
-takes the first viewer's viewport. A pane is taken only by interaction on
-this device: typing, keys, paste, IME and mic use take control with
-automatic `terminal.display`, and **Take control** or the **Fit here** chip
-on a letterboxed view take it explicitly. A take first sends the page's
+takes the first viewer's viewport. A pane is taken only by input that
+reaches its program: typing, keys, paste, IME, mic use, and mouse presses and
+scrolls while the program tracks the mouse or shows the alternate screen.
+Scrolling the main screen's local scrollback and drag-selecting through
+history are viewing. **Take control** or the **Fit here** chip on a
+letterboxed view take a pane without input. A take first sends the page's
 viewport with `terminal.resize` (recorded as the follower's viewport and
-skipped), so the grid moves once. Focus, clicks, layout and visibility
-changes never request a transfer. Explicit takes override a pin. Native
+skipped), so the grid moves once. Focus, layout and visibility
+changes never request a transfer. Native
 clients may still send `display: "take"` on an explicit open.
 
 Attaching never moves the grid either: a returning owner (a tab switch, a
 reconnect) resumes control only at the grid it left. When the grid differs,
 because its window changed size or another device sized the terminal
-meanwhile, the bridge forgets the unpinned claim and the page follows until
-it is used again. A pin keeps sizing on its device.
+meanwhile, the bridge forgets the claim and the page follows until it
+is used again.
 
 The bridge reads `herdr-core`'s SIZE_CONTROL markers on every stream. When
 another `herdr-core` viewer (herdr-app, another bridge) takes the terminal by
 typing, focusing or resizing there, so that none of this bridge's streams
 leads and the grid moved or one lost the lead, every page here follows the
-real grid and the pane's display claim, pin included, is dropped. Pages
+real grid and the pane's controller is dropped. While
+`herdr-core` has not yet confirmed a resize that hands the lead to this
+bridge's own viewer, the check waits. Pages
 without display claims become passive so they cannot take it straight back.
 
 Detaching a terminal or losing presence keeps its owner. On socket close the
@@ -1073,20 +1081,19 @@ bridge retains the private device identity for ten minutes (set
 `THYRA_DISPLAY_GRACE_MS` in milliseconds). A reconnect on that device can
 resume the same grid silently. Another eligible client can act immediately.
 Expiry clears the owner and leaves the grid untouched until new activity.
-A device pin survives expiry. Only an explicit **View** release offers control
-to the most recently active eligible controller still attached. Legacy
-automatic releases have no effect.
+An explicit `release` (older clients)
+offers control to the most recently active eligible controller still
+attached; their automatic releases have no effect and their `pin` is a `take`.
 
-Records live in connection runtime memory. A change broadcasts `collaboration.display` immediately. The event, display RPC results and presence snapshots carry `display_owners` (pane, participant, pin and timestamp). Resolve the participant through the snapshot's device list. Private device keys stay on the bridge.
+Records live in connection runtime memory. A change broadcasts `collaboration.display` immediately. The event, display RPC results and presence snapshots carry `display_owners` (pane, participant and timestamp; `pinned` is always false). Resolve the participant through the snapshot's device list. Private device keys stay on the bridge.
 
-View clients attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller. Authorized viewers can still type without taking geometry.
+Clients that cannot take control attach with `preserve_size: true`. A cold stream starts from the remembered grid or Herdr layout. The bridge skips follower resize and focus even without a controller. 
 
 `herdr-core` applies a writable viewer's resize at once and reapplies that viewer's size when it types or focuses. The bridge therefore attaches followers as `resumed` at the shared grid (a cold follower at its own viewport, which `herdr-core` applies only to a terminal nobody has sized) and keeps every follower stream's size at the grid with a FACTS `size`, which does not make it the viewer `herdr-core` follows, so follower input never moves it. Frames report that grid. A resync (`terminal.stream` `resync` or a binary ack) reattaches the viewer's stream at the same size and sends its styled first paint as the new full base.
 
 Mirrors receive live frames with `follow: true` and scale the shared grid to
 fit. Pinch zoom magnifies and pans the mirror locally. A sizing page refits
-once at the end of a pinch. The input owner on a mirror can switch to a text
-preview that pauses frames and polls `terminal.preview_text` for the last 60
+once at the end of a pinch. A desktop mirror can switch to a text preview that pauses frames and polls `terminal.preview_text` for the last 60
 lines every 1.5 seconds while visible. The bridge strips ANSI from Herdr's
 passive `pane.read` snapshot. On herdr-core it calls `terminal.read` with
 `scroll: false` when the core's hello lists `read_scroll`: the screen plus the
@@ -1094,17 +1101,13 @@ history the core holds, never input to a full-screen program. An older core is
 asked for its screen alone.
 
 Herdr selects a geometry controller per tab. Thyra shares one endpoint
-shell per terminal among all browsers. A pin on any visible pane pins the
-split tab. A pin outranks automatic claims on siblings. Explicit **Take
-control** clears pins on mutually visible siblings without taking ownership
-of those panes. Among equally ranked claims the latest display choice wins.
+shell per terminal among all browsers. The latest display claim in a split wins.
 Without a claim the latest live sizing viewport supplies the size.
 The bridge verifies shared tab membership on both surfaces and routes cursor
 focus through the sizing shell. Other shells mirror its full surface with
 shell-only resizes that leave input and focus untouched. A follower joining a
 known split starts at that surface. Each shell streams its actual pane crop.
-A sizing request blocked by a sibling's pin waits until that shell becomes the
-source. Activating a mirrored pane at its current grid needs no resize.
+Activating a mirrored pane at its current grid needs no resize.
 Herdr builds advertising the `input_geometry` endpoint capability accept `input_claims_geometry` in the hello and an `endpoint.input-geometry.v1` control (`{"claims_geometry": bool}`), ordered with pane input on the same socket.
 The bridge sends the control only when the value changes: `false` before input from a device that may not size the pane, `true` before the display owner's.
 Older Herdr ignores both, and such input moves Herdr's size owner to Thyra's shell as before.
@@ -1113,7 +1116,7 @@ The bridge first forwards `collaboration.*` calls to the Herdr control socket.
 Herdr versions without that API return an unknown-method response, which selects
 a bridge-local lease map with the same response shape. If a stock direct client
 or another bridge already controls the terminal, the browser falls back to
-observe mode and does not evict it until the user chooses **Input**.
+observe mode and does not evict it until the user takes control.
 
 Herdr lists every client-socket shell as a `tui:<client id>` participant, including the bridge's own endpoint shells (terminal sessions).
 Herdr does not tell a shell its id, so the bridge brackets each of its handshakes with `collaboration.list` calls and records the new `tui:` id; a window claims ids only when there are no more of them than its concurrent bridge handshakes, so a real client attaching at the same moment stays visible.
@@ -1323,7 +1326,7 @@ Routine host-level calls a member's page makes (`terminal.host_theme`) get a fix
 `writer` entries (`terminal.input`, `terminal.key`, `pane.send_*`, `pane.paste`, `terminal.focus`, `terminal.resize`, `terminal.display` except release) are refused while another principal's participant holds the pane; input to an unclaimed pane first claims it for the caller with 15 seconds of protection.
 `collaboration.claim` needs the editor role, protection is capped at 15 seconds, and a workspace owner's or admin's takeover first releases a protected claim.
 `terminal.scroll` from a caller who may not write stays in Herdr's history.
-The [display owner](#display-owner-and-input-owner) rules compose with these checks inside the terminal bridge: only a person who may control a pane can take or pin its display, and that person's own devices may split display and input between them.
+The [controller](#one-controller-many-viewers) rules compose with these checks inside the terminal bridge: only a person who may control a pane can take its display, and that person's own devices hand control to whichever one they use.
 
 **Listeners.** Each listener has a fixed kind (`server/src/http/listener.ts`) that is threaded into the request-access policy and tailnet login: the primary listener is `tailnet` (tailnet login on) or `local`, and `THYRA_PUBLIC_LISTEN` binds a `public` listener.
 No header changes a request's kind.

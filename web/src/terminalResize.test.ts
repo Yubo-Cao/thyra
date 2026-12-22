@@ -35,6 +35,7 @@ test("a live mirror stays fixed across input changes and refits once on display 
       mayResize: { current: true },
       ownsDisplay: { current: false },
       bridgeFollow: { current: false },
+      sharedGrid: { current: null },
       followShared: { current: false },
       resizeSync: { current: sync },
     },
@@ -55,13 +56,23 @@ test("a live mirror stays fixed across input changes and refits once on display 
   expect(changes).toEqual([true]);
   expect(term.cols).toBe(120);
   expect(sent).toEqual([]);
-  // A pin beats an older queued frame, and a later matching frame is quiet.
+  // Taking control beats an older queued frame, and a later matching frame is
+  // quiet.
   bindings.refs.ownsDisplay.current = true;
   syncTerminalDisplay(bindings);
   syncTerminalDisplay(bindings, frame);
   syncTerminalDisplay(bindings, { ...frame, follow: false });
   expect(changes).toEqual([true, false]);
   expect(sent).toEqual([100]);
+  // The next controller's only frame can come before the event that ends
+  // control here: the mirror still takes that frame's grid.
+  syncTerminalDisplay(bindings, { follow: true, width: 57, height: 43 });
+  expect(changes).toEqual([true, false]);
+  bindings.refs.ownsDisplay.current = false;
+  bindings.refs.mayResize.current = false;
+  syncTerminalDisplay(bindings);
+  expect(changes).toEqual([true, false, true]);
+  expect(term.cols).toBe(57);
   sync.dispose();
 });
 

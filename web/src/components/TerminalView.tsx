@@ -457,6 +457,7 @@ export function TerminalView({
     applyModifiers: modifiers.applyModifiers,
     applyKeyModifiers: modifiers.applyKeyModifiers,
     assertInputAllowed,
+    takeControlOnInput: control.takeOverOnInput,
     closeTerminalInput,
     openTerminalInput,
   });
@@ -526,9 +527,19 @@ export function TerminalView({
     refs.resizeSync.current?.markAttached(size);
     return { terminal_id: terminalId, ...size };
   };
+  // Only a full-screen or mouse-tracking program receives scrolls; a main
+  // screen's scrollback is this viewer's own.
+  control.programScrolls.current = () => {
+    const term = refs.term.current;
+    return (
+      !!term &&
+      (refs.presentation.current?.mouseReporting === true ||
+        term.modes.mouseTrackingMode !== "none" ||
+        term.buffer.active.type === "alternate")
+    );
+  };
   const { canResize, display } = control.access;
-  refs.controlMode.current =
-    control.access.canSetDisplay && !control.access.viewing;
+  refs.controlMode.current = !control.access.viewOnly;
   const ownsDisplay = display?.mine === true;
   useLayoutEffect(() => {
     refs.mayResize.current = canResize;
@@ -546,8 +557,7 @@ export function TerminalView({
 
   // A live mirror needs every frame for scrolling and input feedback.
   // Only an explicit text preview pauses the stream.
-  const inputOnly =
-    following && control.access.ownsInput && !control.access.viewOnly;
+  const canPreviewText = following && !control.access.viewOnly;
   // Typing here while this person's other window controls the pane moves
   // control here. Only the person's own keys, IME and paste count: the
   // terminal's automatic replies to the application do not.
@@ -578,7 +588,7 @@ export function TerminalView({
     loadTerminalPreviewMode,
   );
   const [inputEpoch, setInputEpoch] = useState(0);
-  const framesPaused = inputOnly && previewMode === "text";
+  const framesPaused = canPreviewText && previewMode === "text";
   useEffect(() => {
     if (refs.framesPaused.current === framesPaused) return;
     refs.framesPaused.current = framesPaused;
@@ -1045,7 +1055,7 @@ export function TerminalView({
         placement={closingPane ? undefined : toolbar}
         splitTab={splitTab}
         control={control}
-        onEnableInput={focusTerminalSoon}
+        onTakeControl={focusTerminalSoon}
         remoteMicButton={
           !voiceTyping.active && !voiceTypingDisabledReason ? (
             <TerminalRemoteMicButton
@@ -1061,7 +1071,7 @@ export function TerminalView({
         endpointAvailable={!!s.endpointAvailability[pane.terminal_id]}
         onClosePane={() => setClosePaneRequested(true)}
         previewMode={previewMode}
-        onPreviewModeChange={inputOnly ? changePreviewMode : undefined}
+        onPreviewModeChange={canPreviewText ? changePreviewMode : undefined}
         agentView={agentView}
         promptEditor={
           promptEditorAvailable
@@ -1083,17 +1093,20 @@ export function TerminalView({
           {/* Shown by CSS while the followed grid does not fit this screen. */}
           {following &&
           !framesPaused &&
-          control.access.canSetDisplay &&
-          !control.access.viewing ? (
+          !control.access.readOnly &&
+          control.access.protectedUntil <= Date.now() ? (
             <Button
               className="terminal-fit-chip"
               variant="secondary"
               data-tooltip={
                 control.access.display?.name
-                  ? t("Sized by {device}. Fit the terminal to this screen.", {
-                      device: control.access.display.name,
-                    })
-                  : t("Fit the terminal to this screen")
+                  ? t(
+                      "Controlled by {device}. Take control and fit the terminal to this screen.",
+                      {
+                        device: control.access.display.name,
+                      },
+                    )
+                  : t("Take control and fit the terminal to this screen")
               }
               disabled={control.busy}
               onMouseDown={keepFocus}

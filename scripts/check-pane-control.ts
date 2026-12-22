@@ -51,7 +51,7 @@ const controlled = (page: Page) =>
   status(page).filter({ hasText: "Controlled here" }).waitFor();
 const following = (page: Page) =>
   status(page)
-    .filter({ hasText: /^Viewing - sized by / })
+    .filter({ hasText: /^Viewing - controlled by / })
     .waitFor();
 const take = (page: Page) =>
   page.getByRole("button", { name: "Take control", exact: true }).click();
@@ -83,7 +83,6 @@ async function open(
   browser: Browser,
   url: string,
   width: number,
-  watch = false,
   samePerson?: Page,
 ) {
   const context = await browser.newContext({
@@ -103,10 +102,6 @@ async function open(
   });
   page.setDefaultTimeout(12000);
   page.on("pageerror", console.error);
-  if (watch)
-    await page.addInitScript(() =>
-      localStorage.setItem("thyra:terminalViewByDefault", "true"),
-    );
   const sent: string[] = [];
   let grid = "";
   let first = "";
@@ -205,7 +200,7 @@ try {
   // Opening a pane never takes it. The new terminal had no size yet, so the
   // first viewer's viewport became its grid.
   await status(desktop.page)
-    .filter({ hasText: "Viewing at the current size" })
+    .filter({ hasText: /^Viewing$/ })
     .waitFor();
   await until("desktop grid", () => parseInt(desktop.grid(), 10) > 105);
   // Clicking into it does not take it either; typing does.
@@ -215,7 +210,7 @@ try {
   await desktop.page.keyboard.type("a");
   await controlled(desktop.page);
   const wide = desktop.grid();
-  const phone = await open(browser, url, 410, false, desktop.page);
+  const phone = await open(browser, url, 410, desktop.page);
   await mirroring(phone.page);
   await until("shared desktop grid", () => desktop.grid() === phone.grid());
   assert.equal(phone.grid(), wide);
@@ -253,7 +248,7 @@ try {
   await phone.close();
   // A Control page that opens the pane only watches it, scaled, until it
   // types there; the grid does not fit it, so it offers to fit it.
-  const other = await open(browser, url, 410, false, desktop.page);
+  const other = await open(browser, url, 410, desktop.page);
   await mirroring(other.page);
   await settled(other.page);
   assert.equal(other.grid(), wide);
@@ -283,7 +278,7 @@ try {
     .first()
     .click();
   // The isolated bridge has no transcription provider. Wait for its
-  // response so voice UI cannot cover a later display-menu action.
+  // response so voice UI cannot cover a later action.
   const voiceNotice = desktop.page.locator(".ui-toast").filter({
     hasText: "Voice input is not configured",
   });
@@ -332,7 +327,7 @@ try {
     desktop.sent.length = 0;
     await until("elsewhere grid", () => desktop.grid() === "90x20");
     await status(desktop.page)
-      .filter({ hasText: "Viewing at the current size" })
+      .filter({ hasText: /^Viewing$/ })
       .waitFor();
     await desktop.page.locator(".terminal-fit-chip").waitFor();
     await desktop.page.setViewportSize({ width: 1300, height: 800 });
@@ -347,62 +342,52 @@ try {
   await desktop.page.keyboard.type("w");
   await controlled(desktop.page);
   await until("typed back", () => desktop.grid() === wide);
-  // Exercise the shared display menu, including pinning and withdrawing
-  // while following. With both clients in View, the last grid stays put.
-  const displayOption = async (page: Page, name: string) => {
-    await page.getByRole("button", { name: "Display options" }).click();
-    const option = page.getByRole("menuitemcheckbox", { name });
-    await option.press("Enter");
-    await option.waitFor({ state: "hidden" });
-  };
-  await displayOption(desktop.page, "Resize here");
-  await until("pin", () => desktop.sent.includes("pin"));
-  // The fit chip is an explicit take: it overrides the desktop's pin.
-  const mirror = await open(browser, url, 410, false, desktop.page);
+  // Scrolling and clicking: a phone moving through a shell's own scrollback
+  // only watches. In a full-screen program that tracks the mouse, the same
+  // gestures reach the program, so they take control like a key does.
+  const mirror = await open(browser, url, 410, desktop.page);
   await mirroring(mirror.page);
-  // The floating keyboard button covers the chip's corner on a phone.
-  await mirror.page.locator(".terminal-fit-chip").dispatchEvent("click");
+  const wheel = async (page: Page) => {
+    // The scaled grid fills only the top of a phone's view.
+    await page.locator(".terminal-view").hover({ position: { x: 100, y: 60 } });
+    await page.mouse.wheel(0, -200);
+  };
+  await wheel(mirror.page);
+  await mirror.page.waitForTimeout(300);
+  assert.deepEqual(sizing(mirror.sent), []);
+  assert.equal(desktop.grid(), wide);
+  await desktop.page.keyboard.press("Control+u");
+  await desktop.page.keyboard.type(
+    "printf '\\033[?1049h\\033[?1000h\\033[?1006h'; cat > /dev/null\n",
+  );
+  // The wheel is the program's once the page has its modes: until then the
+  // page scrolls locally, so repeat the gesture instead of guessing a delay.
+  assert.deepEqual(sizing(mirror.sent), []);
+  const deadline = Date.now() + 15000;
+  while (!mirror.sent.includes("take") && Date.now() < deadline) {
+    await wheel(mirror.page);
+    await mirror.page.waitForTimeout(250);
+  }
   await sizesHere(mirror.page);
   await following(desktop.page);
   await until(
-    "explicit pin override",
+    "scroll takeover",
     () => mirror.grid() !== wide && mirror.grid() === desktop.grid(),
   );
-  const fixed = mirror.grid();
-  desktop.sent.length = 0;
-  await displayOption(desktop.page, "View mode");
-  await until("withdraw follower", () => desktop.sent.includes("release"));
-  // A closed phone still holds the size it left, until a device takes it.
-  await mirror.close();
-  await following(desktop.page);
-  // Enable input independently and click inside the mirrored phone grid.
-  const input = desktop.page.getByRole("button", {
-    name: "Input",
-    exact: true,
-  });
-  if ((await input.getAttribute("aria-pressed")) !== "true")
-    await input.click();
-  await desktop.page
-    .locator('.pane-control button[aria-pressed="true"]')
-    .first()
-    .waitFor();
+  // Inside the phone's grid, which leaves most of this view empty.
   await desktop.page
     .locator(".terminal-view")
     .click({ position: { x: 90, y: 60 } });
-  await desktop.page
-    .locator(".terminal-engine-input:focus")
-    .waitFor({ state: "attached" });
-  await desktop.page.keyboard.type("v");
-  await until("View input while following", () =>
-    desktop.sent.some((m) => m === "terminal.input" || m === "terminal.key"),
-  );
-  assert(
-    !desktop.sent.includes("take") && !desktop.sent.includes("terminal.resize"),
-  );
-  assert.equal(desktop.grid(), fixed);
-  await take(desktop.page);
   await controlled(desktop.page);
-  await until("restore desktop", () => desktop.grid() === wide);
+  await until("click takeover", () => desktop.grid() === wide);
+  await mirroring(mirror.page);
+  // Neither the old split permissions nor their menu are offered.
+  for (const name of ["Input", "Display options"])
+    assert.equal(
+      await desktop.page.getByRole("button", { name, exact: true }).count(),
+      0,
+    );
+  await mirror.close();
   console.log("Pane control passed", { wide, narrow });
 } catch (error) {
   await report();

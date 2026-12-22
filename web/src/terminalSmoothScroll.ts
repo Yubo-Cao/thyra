@@ -1180,6 +1180,25 @@ export class TuiRegionSmoothScroll<Row = unknown> {
   }
 }
 
+/** Whether terminal input is only mouse reports (SGR or X10). */
+export function isMouseReport(data: string): boolean {
+  return /^(?:\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3})+$/.test(data);
+}
+
+/** Whether terminal input has a mouse press or wheel report, not mere motion. */
+export function isMousePressReport(data: string): boolean {
+  for (const match of data.matchAll(
+    /\x1b\[<(\d+);\d+;\d+([Mm])|\x1b\[M([\s\S])[\s\S]{2}/g,
+  )) {
+    if (match[2] === "m") continue;
+    const code = match[1] ? Number(match[1]) : match[3]!.charCodeAt(0) - 32;
+    // Bit 5 is motion; X10 releases report button 3.
+    if (code & 0x20 || (!match[1] && (code & 0xc3) === 3)) continue;
+    return true;
+  }
+  return false;
+}
+
 /**
  * Whether terminal input is only mouse wheel reports (SGR or X10), which a
  * full-screen app's scroll sends: they must not cancel its glide.

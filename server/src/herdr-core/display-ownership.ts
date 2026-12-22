@@ -19,7 +19,6 @@ type Pane = {
   // Insertion order is explicit activity order, independent of wall clocks.
   controllers: Map<string, Candidate>;
   owner: Candidate;
-  pinned: boolean;
   since: number;
   expiry?: ReturnType<typeof setTimeout>;
 };
@@ -40,6 +39,8 @@ export function createDisplayOwnership(
     now?: () => number;
     graceMs?: number;
     onChange?: (owners: DisplayOwner[]) => void;
+    /** A pane lost its owner with no successor. */
+    onVacate?: (paneId: string, participantId: string) => void;
   } = {},
 ) {
   const now = () => options.now?.() ?? Date.now();
@@ -52,7 +53,8 @@ export function createDisplayOwnership(
     return {
       pane_id: paneId,
       participant_id: pane.owner.participantId,
-      pinned: pane.pinned,
+      // Pins are gone; native clients still decode the field.
+      pinned: false,
       since_unix_ms: pane.since,
     };
   }
@@ -67,15 +69,18 @@ export function createDisplayOwnership(
   }
 
   function remove(id: string) {
-    clearTimeout(panes.get(id)?.expiry);
-    if (panes.delete(id)) changed(id);
+    const pane = panes.get(id);
+    if (!pane) return;
+    clearTimeout(pane.expiry);
+    panes.delete(id);
+    changed(id);
+    options.onVacate?.(id, pane.owner.participantId);
   }
 
   function claim(
     id: string,
     who: Controller,
-    pinned: boolean,
-    mode: "explicit" | "automatic" | "join" = "explicit",
+    mode: "take" | "join" = "take",
   ): DisplayOwner | null {
     const current = panes.get(id);
     const key = who.participantId;
@@ -89,11 +94,6 @@ export function createDisplayOwnership(
         (current.owner.socket || current.owner.deviceKey !== who.deviceKey)
       )
         return publicOwner(id, current);
-    }
-    if (current && mode !== "explicit") {
-      if (current.pinned && current.owner.deviceKey !== who.deviceKey)
-        return publicOwner(id, current);
-      pinned = current.pinned;
     }
     if (!current && panes.size >= MAX_OWNERS) {
       const oldest = panes.keys().next().value;
@@ -110,16 +110,10 @@ export function createDisplayOwnership(
     const pane: Pane = {
       controllers,
       owner: candidate,
-      pinned,
       since: current && (same || mode === "join") ? current.since : now(),
     };
     panes.set(id, pane);
-    if (
-      !same ||
-      current.pinned !== pinned ||
-      current.owner.socket !== who.socket
-    )
-      changed(id);
+    if (!same || current.owner.socket !== who.socket) changed(id);
     return publicOwner(id, pane);
   }
 
@@ -133,7 +127,6 @@ export function createDisplayOwnership(
         if (pane.owner !== candidate) continue;
         const { participantId, deviceKey, order } = candidate;
         pane.owner = { participantId, deviceKey, order };
-        if (pane.pinned) continue;
         pane.expiry = setTimeout(() => {
           if (panes.get(id) === pane) remove(id);
         }, graceMs);
@@ -159,15 +152,6 @@ export function createDisplayOwnership(
 
   return {
     active: () => panes.size > 0,
-    pinned: (id: string) => panes.get(id)?.pinned ?? false,
-    unpin(id: string) {
-      const pane = panes.get(id);
-      if (!pane?.pinned) return;
-      // Disconnected pins have no expiry. Do not leave a permanent owner.
-      if (!pane.controllers.has(pane.owner.participantId)) return remove(id);
-      pane.pinned = false;
-      changed(id);
-    },
     priority: (id: string) => panes.get(id)?.owner.order ?? 0,
     owner(id: string) {
       const pane = panes.get(id);
@@ -199,7 +183,6 @@ export function createDisplayOwnership(
       if (!next) remove(id);
       else {
         pane.owner = next;
-        pane.pinned = false;
         pane.since = now();
         changed(id);
       }

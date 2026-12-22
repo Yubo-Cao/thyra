@@ -66,7 +66,7 @@ type PaneToolbarProps = {
   splitTab: boolean;
   /** Terminal input and size control; the agent view has neither. */
   control?: ReturnType<typeof usePaneControl>;
-  onEnableInput?: () => void;
+  onTakeControl?: () => void;
   remoteMicButton?: ReactNode;
   voiceTyping?: TerminalVoiceTyping;
   voiceTypingDisabledReason?: string | null;
@@ -120,7 +120,7 @@ function PaneToolbarContent({
   placement,
   splitTab,
   control,
-  onEnableInput,
+  onTakeControl,
   remoteMicButton,
   voiceTyping,
   voiceTypingDisabledReason,
@@ -330,10 +330,10 @@ function PaneToolbarContent({
       ) : null}
       {access.readOnly ? (
         <Token tone="info" icon={<Eye size={11} />}>
-          {t("Viewing")}
+          {t("View only")}
         </Token>
       ) : control ? (
-        <PaneControls control={control} onEnableInput={onEnableInput} />
+        <PaneControls control={control} onTakeControl={onTakeControl} />
       ) : null}
       {onPreviewModeChange ? (
         <IconButton

@@ -158,6 +158,18 @@ export function createLegacyConnectionRuntime(args: {
         identity,
       );
     },
+    // One controller: when it loses the display to a viewer elsewhere (or
+    // gives it up), its input claim ends too.
+    onVacate: (pane_id, participant_id) => {
+      if (disposed) return;
+      const params = { pane_id, participant_id };
+      void collaboration
+        .call("collaboration.release", params)
+        .then((result) =>
+          claims.observeResult("collaboration.release", params, result),
+        )
+        .catch(() => undefined);
+    },
   });
   const presence = {
     ...presenceFocus,

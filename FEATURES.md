@@ -26,7 +26,7 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   a read-only preview. Hovering leaves focus, input, and pane size unchanged.
 - On the desktop the tab row is the page's only top bar: the sidebar toggle,
   the tabs, the focused pane's controls (its name first when the tab is
-  split, then input and display control, the agent/terminal switch, and the
+  split, then the take-control button, the agent/terminal switch, and the
   pane actions, folded into one **⋯** menu in narrow windows), then search,
   the browser, messages, the command menu, the application menu, and the
   Inspector toggle. The sidebar header holds the connection switcher; the
@@ -448,14 +448,13 @@ that another fetch could change.
   (**Upload picture**, **Remove picture**): signed-in people change their
   account's picture, and direct local use keeps one on the server.
 - **Watch on one device, type on another.**
-  On the desktop the focused pane's controls in the tab row are icons: the keyboard (**Input**), the size icon, and the display menu beside it; hover one for its state.
-  **Input** turns keyboard, mouse and microphone input on or off independently of sizing. Start the microphone separately when you want to speak.
-  Looking never resizes: opening, switching to or previewing a terminal shows it at its current size, scaled down to fit, and every split of the tab stays live. In Control mode (the default), typing, pasting or speaking into a terminal makes it fit that window; its size icon then reads **Controlled here**, and it refits as the window or the phone keyboard changes. A letterboxed view offers **Fit here** in its corner, on phones too.
-  Press the size icon or choose **View mode** from the display menu to keep the other device's size; on the desktop that lets a phone drive the size, and taking control on the desktop hands a phone's size back. You can still type if you have input access. The shared screen scales to fit and supports pinch zoom and pan.
-  **Take control** switches back. Switching tabs, hiding a page or disconnecting keeps the current grid. A [returning device](docs/ARCHITECTURE.md#display-owner-and-input-owner) resumes it only at the size it left. Typing in herdr-app or on another device takes it there, and this window follows until it is used again. Choosing View hands control to the last active Control viewer still attached, if any.
-  Set **Open terminals in View mode** under **Configuration / Behavior** for this browser or in Windows terminal settings. A pane choice in a browser tab survives reloads.
-  **Resize here** in the display menu pins the size across sleep and reloads until you unpin, switch that page to View, or explicitly take control elsewhere.
-  When typing from a second device, the lines button switches the live view to a text preview that uses no terminal frames.
+  A terminal has one controller, which types into it and sets its size, and any number of viewers, which follow.
+  Looking never resizes: opening, switching to, focusing or previewing a terminal, selecting its text and scrolling a shell's own history all show it at its current size, scaled down to fit, with every split of the tab live.
+  Whatever reaches the program takes control: typing, pasting, speaking, and clicks or scrolls in a program that receives them (Claude Code, vim). The terminal then fits that window and refits as the window or the phone keyboard changes, and the other devices follow.
+  To take control without typing, press the size icon in the tab row (its tooltip names the controller) or **Fit here** in the corner of a view that does not fit, on phones too.
+  Another person's terminal is view only until you take control, which they hold for at least 15 seconds after they take it.
+  Switching tabs, hiding a page or disconnecting keeps the current grid. A [returning device](docs/ARCHITECTURE.md#one-controller-many-viewers) resumes control only at the size it left. Typing in herdr-app takes control there, and this window follows until it is used again.
+  The shared screen supports pinch zoom and pan. While following on the desktop, the lines button switches the live view to a text preview that uses no terminal frames.
 - Choose light/dark/system appearance, accents, built-in terminal themes,
   and UI text size (80%–150%). Preferences stay in this browser.
 - The interface is available in English and Simplified Chinese. **Language**
@@ -473,7 +472,7 @@ that another fetch could change.
 **Direct local use of a loopback listener skips login.**
 Proxied and non-loopback access logs in with a passkey, except tailnet users recognized by Tailscale behind a local proxy, who get admin accounts.
 Configured [sign-in providers](docs/DEPLOYMENT.md#sign-in-providers) add **Continue with Google**, **Microsoft**, **GitHub**, your organization's OpenID Connect single sign-on, and emailed codes to the login page.
-Workspace owners share a workspace from its context menu (**Share workspace…**) as viewer, editor, or owner; viewers watch and browse history, and one writer at a time types into a pane (**Input**).
+Workspace owners share a workspace from its context menu (**Share workspace…**) as viewer, editor, or owner; viewers watch and browse history, and one person at a time controls a pane (**Take control**).
 The same dialog's **Links** create anonymous read-only links to the workspace or one pane (copied once, 1 hour to 7 days, optional use limit, revocable); guests see a **Read-only** badge with **Leave shared view** and never type.
 Someone already signed in who opens a link keeps their own account unless they choose **Open as guest**.
 Instance admins run accounts on the [admin page](docs/DEPLOYMENT.md#sign-in-providers), `/admin`: roles, invitations, sign-up, and each account's sign-in methods, where they bind several verified email addresses at once or a Tailscale login and remove any method.

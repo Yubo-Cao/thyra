@@ -12,6 +12,8 @@ import {
   detectScrollShiftFromHashes,
   detectTerminalScrollShift,
   detectTuiScrollRegionShift,
+  isMousePressReport,
+  isMouseReport,
   isMouseWheelReport,
   MAX_DT_MS,
   MIN_DT_MS,
@@ -1010,6 +1012,35 @@ describe("isMouseWheelReport", () => {
     expect(isMouseWheelReport("\x1b[<64;1;1Mx")).toBe(false);
     expect(isMouseWheelReport("a")).toBe(false);
     expect(isMouseWheelReport("")).toBe(false);
+  });
+});
+
+describe("isMouseReport", () => {
+  test("only whole mouse reports, never keys", () => {
+    for (const data of ["\x1b[<0;69;19M", "\x1b[<0;69;19m", "\x1b[M !!"])
+      expect(isMouseReport(data)).toBe(true);
+    for (const data of ["", "a", "\x1b[A", "\x1b[<0;1;1Mx"])
+      expect(isMouseReport(data)).toBe(false);
+  });
+});
+
+describe("isMousePressReport", () => {
+  test("presses and wheels, never releases, motion or keys", () => {
+    const x10 = (code: number) => `\x1b[M${String.fromCharCode(code + 32)}!!`;
+    for (const data of ["\x1b[<0;3;4M", "\x1b[<64;1;1M", x10(0), x10(65)])
+      expect(isMousePressReport(data)).toBe(true);
+    for (const data of [
+      "\x1b[<0;3;4m",
+      "\x1b[<35;3;4M",
+      "\x1b[<32;3;4M",
+      x10(3),
+      x10(35),
+      "a",
+      "\x1b[A",
+      "",
+    ])
+      expect(isMousePressReport(data)).toBe(false);
+    expect(isMousePressReport("\x1b[<35;1;1M\x1b[<0;1;1M")).toBe(true);
   });
 });
 

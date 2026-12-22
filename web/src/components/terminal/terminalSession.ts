@@ -300,6 +300,8 @@ function createTerminalRefs(initial: {
     mayResize: box(true),
     ownsDisplay: box(false),
     bridgeFollow: box(false),
+    /** The grid of the last frame, to follow it if control ends after it. */
+    sharedGrid: box<TerminalSize | null>(null),
     framesPaused: box(false),
   };
 }
@@ -1218,6 +1220,8 @@ export type TerminalViewInputs = {
   /** Applies (and consumes) latched mobile modifiers to a hardware key. */
   applyKeyModifiers: (key: TerminalKey) => TerminalKey;
   assertInputAllowed: () => void;
+  /** The user sent input: this page now controls the pane. */
+  takeControlOnInput: () => void;
   closeTerminalInput: (blurInput?: boolean) => void;
   openTerminalInput: (term: TerminalEngine, disableStdin: boolean) => void;
   container: HTMLDivElement | null;
@@ -1229,13 +1233,18 @@ export type TerminalSession = ReturnType<typeof openTerminalSession>;
 /**
  * Both presence events and frames can hand the display to a different
  * device. Reconcile them in one place, before presenting the next frame.
- * A claim to send input never changes the grid.
  */
 export function syncTerminalDisplay(
   { refs, ui, fitVisibleTerminal }: TerminalSessionBindings,
   frame?: { follow?: boolean; width: number; height: number },
 ) {
-  if (frame) refs.bridgeFollow.current = frame.follow === true;
+  if (frame) {
+    refs.bridgeFollow.current = frame.follow === true;
+    refs.sharedGrid.current =
+      frame.width > 0 && frame.height > 0
+        ? { cols: frame.width, rows: frame.height }
+        : null;
+  }
   const follow =
     !refs.mayResize.current ||
     (refs.bridgeFollow.current && !refs.ownsDisplay.current);
@@ -1265,7 +1274,10 @@ export function syncTerminalDisplay(
   } else if (changed || !frame) {
     // Freeze this grid even when the first shared frame has identical
     // dimensions. A late font load must not fit it to our own viewport.
-    term.resize(term.cols, term.rows);
+    // The new controller's frame may have come before the event that ended
+    // our control, and no other follows on a quiet terminal: use its grid.
+    const grid = changed ? refs.sharedGrid.current : null;
+    term.resize(grid?.cols ?? term.cols, grid?.rows ?? term.rows);
     fitVisibleTerminal();
   }
 }

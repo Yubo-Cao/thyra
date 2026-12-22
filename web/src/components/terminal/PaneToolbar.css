@@ -92,7 +92,7 @@
   }
 }
 
-/* The input claim, the take/view toggle, and the display menu. */
+/* The take-control button. */
 .pane-control {
   flex: 0 0 auto;
   display: flex;
@@ -100,7 +100,7 @@
   gap: 0;
 }
 
-/* Spoken when it changes; the take/view toggle's tooltip shows it. */
+/* Spoken when it changes; the button's tooltip shows it. */
 .pane-control-status {
   position: absolute;
   width: 1px;
@@ -108,10 +108,4 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-@layer thyra {
-  .pane-control .button--icon-only.pane-control-menu {
-    width: 16px;
-  }
 }

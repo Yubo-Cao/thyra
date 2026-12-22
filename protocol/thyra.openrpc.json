@@ -2116,7 +2116,7 @@
     },
     {
       "name": "terminal.display",
-      "description": "Take display ownership on explicit open, focus or typing in Control mode. Join after reconnect without displacing an owner. Release explicitly on View. Detach and disconnect keep the grid. Pin keeps the display on a device across disconnects.",
+      "description": "Take control of a pane on input or an explicit request: its input claim and its size move to this page together. Join after reconnect without displacing the controller. Release gives control up. Detach and disconnect keep the grid. Pin is a deprecated alias of take.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -2138,7 +2138,7 @@
           "name": "automatic",
           "schema": {
             "type": "boolean",
-            "description": "Automatic takes respect pins. Legacy automatic releases are ignored. Omit for a deliberate override."
+            "description": "Legacy: automatic releases are ignored; takes treat it as absent."
           },
           "required": false
         }
@@ -4574,14 +4574,14 @@
           },
           "pinned": {
             "type": "boolean",
-            "description": "\"Display on this device\": sticky for the device, not just this page."
+            "description": "Always false; kept for older clients."
           },
           "since_unix_ms": {
             "$ref": "#/components/schemas/Integer"
           }
         },
         "required": ["pane_id", "participant_id", "pinned", "since_unix_ms"],
-        "description": "The device whose viewport sizes a pane (see docs/ARCHITECTURE.md). Kept by the bridge; other devices type and preview without resizing the pane."
+        "description": "The page that controls a pane: it types into it and its viewport sizes it (see docs/ARCHITECTURE.md). Kept by the bridge; other pages follow."
       },
       "CollaborationSnapshot": {
         "type": "object",
@@ -7487,7 +7487,7 @@
           },
           "automatic": {
             "type": "boolean",
-            "description": "Automatic takes respect pins. Legacy automatic releases are ignored. Omit for a deliberate override."
+            "description": "Legacy: automatic releases are ignored; takes treat it as absent."
           },
           "pane_id": {
             "type": "string"

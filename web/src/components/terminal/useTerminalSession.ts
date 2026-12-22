@@ -53,6 +53,7 @@ export function useTerminalBindings(
   const { container, client, identity, refs, ui } = view;
   const { applyModifiers, applyKeyModifiers } = view;
   const { assertInputAllowed, closeTerminalInput, openTerminalInput } = view;
+  const { takeControlOnInput } = view;
   // One deferred focus attempt at a time: every frame asks for one.
   const focusPending = useRef(false);
   const focusTerminalSoon = useCallback(() => {
@@ -246,6 +247,7 @@ export function useTerminalBindings(
       applyModifiers,
       applyKeyModifiers,
       assertInputAllowed,
+      takeControlOnInput,
       closeTerminalInput,
       openTerminalInput,
       fitVisibleTerminal,
@@ -257,6 +259,7 @@ export function useTerminalBindings(
       applyKeyModifiers,
       applyModifiers,
       assertInputAllowed,
+      takeControlOnInput,
       closeTerminalInput,
       client,
       container,

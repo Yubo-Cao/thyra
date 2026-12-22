@@ -242,6 +242,40 @@ describe.skipIf(!hcBin)("herdr-core viewing and size control", () => {
     }
   }, 30_000);
 
+  test("a slow handoff between pages here is not a viewer elsewhere", async () => {
+    const h = await harness();
+    // On a busy host the new leader's marker trails the old leader's.
+    const { client } = h.adapter;
+    const attach = client.attachTerminal.bind(client);
+    client.attachTerminal = (id, options) =>
+      attach(id, {
+        ...options,
+        handlers: {
+          ...options.handlers,
+          onSizeControl: (size) => {
+            const tell = () => options.handlers?.onSizeControl?.(size);
+            if (size.leads) setTimeout(tell, 150);
+            else tell();
+          },
+        },
+      });
+    try {
+      await h.attach("laptop", 120, 40);
+      await h.take("laptop");
+      await h.shows("laptop", "120x40", false);
+      await Bun.sleep(250);
+      await h.attach("phone", 60, 20);
+      await h.take("phone");
+      await until("phone grid", async () => (await h.grid()) === "60x20");
+      await Bun.sleep(300);
+      expect(h.display.owner(h.paneId)?.participant_id).toBe("phone");
+      await h.shows("phone", "60x20", false);
+      await h.shows("laptop", "60x20");
+    } finally {
+      h.close();
+    }
+  }, 30_000);
+
   test("a returning owner resumes only at the grid it left", async () => {
     const h = await harness();
     try {

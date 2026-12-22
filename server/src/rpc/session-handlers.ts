@@ -82,6 +82,30 @@ function terminal(ctx: ConnectionRpcContext) {
 }
 
 /** `collaboration.*`: presence and single-writer pane control. */
+/** Ends another page's protected claim, for a caller allowed to override it. */
+export async function releaseProtectedClaim(
+  connection: Pick<
+    ConnectionRpcContext["connection"],
+    "claims" | "collaboration"
+  >,
+  paneId: string,
+  participantId: string,
+) {
+  const holder = connection.claims.get(paneId);
+  if (
+    !holder ||
+    holder.participantId === participantId ||
+    (holder.protectedUntil ?? 0) <= Date.now()
+  )
+    return;
+  const params = { participant_id: holder.participantId, pane_id: paneId };
+  connection.claims.observeResult(
+    "collaboration.release",
+    params,
+    await connection.collaboration.call("collaboration.release", params),
+  );
+}
+
 async function collaborate(ctx: ConnectionRpcContext) {
   const { ws, id, method, params, principal, authorization } = ctx;
   const { sendReply, sendError, roles, scope, connection } = ctx;
@@ -115,23 +139,11 @@ async function collaborate(ctx: ConnectionRpcContext) {
     ) {
       // Workspace owners and admins, and the holder's other windows, take
       // control during the protection.
-      const paneId = String(callParams.pane_id);
-      const holder = connection.claims.get(paneId);
-      if (
-        holder &&
-        holder.participantId !== participantId &&
-        (holder.protectedUntil ?? 0) > Date.now()
-      ) {
-        const releaseParams = {
-          participant_id: holder.participantId,
-          pane_id: paneId,
-        };
-        connection.claims.observeResult(
-          "collaboration.release",
-          releaseParams,
-          await collaboration.call("collaboration.release", releaseParams),
-        );
-      }
+      await releaseProtectedClaim(
+        connection,
+        String(callParams.pane_id),
+        participantId,
+      );
     }
     let raw: unknown;
     if (method === "collaboration.leave") {

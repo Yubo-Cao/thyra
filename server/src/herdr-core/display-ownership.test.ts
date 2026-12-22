@@ -26,22 +26,18 @@ describe("display ownership", () => {
     expect(display.permits(null, null)).toBe(true);
   });
 
-  test("a pinned device alone sizes the pane, across reloads", () => {
-    const { display, changes } = ownership();
-    display.claim("p1", ipad, true);
+  test("the controlling page alone sizes the pane", () => {
+    const { display } = ownership();
+    display.claim("p1", ipad);
     expect(display.active()).toBe(true);
     expect(display.permits("p1", phone)).toBe(false);
     expect(display.permits("p1", null)).toBe(false);
     expect(display.permits("p2", phone)).toBe(true);
     expect(display.permits("p1", ipad)).toBe(true);
-    // A reloaded page of the same device keeps the pin and becomes its face.
+    // Another page of the same device follows until it takes control.
     expect(display.permits("p1", ipadReloaded)).toBe(false);
-    expect(display.owner("p1")?.participant_id).toBe("web-ipad");
-    display.claim("p1", ipadReloaded, false, "automatic");
-    expect(display.permits("p1", ipadReloaded)).toBe(true);
-    expect(display.owner("p1")?.pinned).toBe(true);
+    display.claim("p1", ipadReloaded);
     expect(display.owner("p1")?.participant_id).toBe("web-ipad-2");
-    expect(changes).toHaveLength(2);
   });
 
   test("disconnect grace is device-scoped and expiry never promotes a passive viewer", () => {
@@ -49,29 +45,22 @@ describe("display ownership", () => {
     const display = createDisplayOwnership({ graceMs: 100 });
     try {
       const socket = {};
-      display.claim("p1", phone, false);
-      display.claim("p1", { ...ipad, socket }, false);
-      display.claim("p2", { ...ipad, socket }, true);
+      display.claim("p1", phone);
+      display.claim("p1", { ...ipad, socket });
       display.forgetSocket(socket);
       expect(display.permits("p1", ipad)).toBe(false);
       jest.advanceTimersByTime(99);
-      display.claim("p1", phone, false, "join");
+      display.claim("p1", phone, "join");
       expect(display.owner("p1")?.participant_id).toBe(ipad.participantId);
       const replacement = {};
-      display.claim(
-        "p1",
-        { ...ipadReloaded, socket: replacement },
-        false,
-        "join",
-      );
+      display.claim("p1", { ...ipadReloaded, socket: replacement }, "join");
       jest.advanceTimersByTime(100);
       expect(display.permits("p1", ipadReloaded, replacement)).toBe(true);
       display.forgetSocket(replacement);
       jest.advanceTimersByTime(100);
       expect(display.owner("p1")).toBeNull();
-      expect(display.claim("p1", ipad, false, "join")).toBeNull();
-      expect(display.owner("p2")?.pinned).toBe(true);
-      display.claim("p1", phone, false, "automatic");
+      expect(display.claim("p1", ipad, "join")).toBeNull();
+      display.claim("p1", phone);
       expect(display.permits("p1", phone)).toBe(true);
     } finally {
       display.clear();
@@ -79,21 +68,11 @@ describe("display ownership", () => {
     }
   });
 
-  test("overriding a disconnected pin leaves no permanent owner", () => {
-    const { display } = ownership();
-    const socket = {};
-    display.claim("p1", { ...ipad, socket }, true);
-    display.forgetSocket(socket);
-    expect(display.pinned("p1")).toBe(true);
-    display.unpin("p1");
-    expect(display.owner("p1")).toBeNull();
-  });
-
-  test("taking the display replaces the pinned device", () => {
+  test("taking control replaces the controller", () => {
     const { display, advance } = ownership();
-    display.claim("p1", ipad, true);
+    display.claim("p1", ipad);
     advance(500);
-    const taken = display.claim("p1", phone, false);
+    const taken = display.claim("p1", phone);
     expect(taken).toEqual({
       pane_id: "p1",
       participant_id: "web-phone",
@@ -106,7 +85,7 @@ describe("display ownership", () => {
 
   test("only the owning device may release", () => {
     const { display } = ownership();
-    display.claim("p1", ipad, true);
+    display.claim("p1", ipad);
     expect(display.release("p1", phone)).toBe(false);
     expect(display.release("p1", ipadReloaded)).toBe(false);
     expect(display.release("p1", ipad)).toBe(true);
@@ -116,7 +95,7 @@ describe("display ownership", () => {
 
   test("snapshots carry the public owner list without device keys", () => {
     const { display } = ownership();
-    display.claim("p1", ipad, true);
+    display.claim("p1", ipad);
     const annotated: unknown = display.annotate({
       participants: [],
       pane_claims: [],
@@ -128,7 +107,7 @@ describe("display ownership", () => {
         {
           pane_id: "p1",
           participant_id: "web-ipad",
-          pinned: true,
+          pinned: false,
           since_unix_ms: 1_000,
         },
       ],
@@ -138,19 +117,33 @@ describe("display ownership", () => {
     expect(display.annotate({ other: true })).toEqual({ other: true });
   });
 
+  test("reports an owner that leaves no successor, never a handoff", () => {
+    const vacated: string[][] = [];
+    const display = createDisplayOwnership({
+      onVacate: (...args) => vacated.push(args),
+    });
+    display.claim("p1", ipad);
+    display.claim("p1", phone);
+    display.release("p1", phone);
+    expect(vacated).toEqual([]);
+    display.forgetPane("p1");
+    display.forgetPane("p1");
+    expect(vacated).toEqual([["p1", ipad.participantId]]);
+  });
+
   test("repeating the same claim does not re-announce it", () => {
     const { display, changes } = ownership();
-    display.claim("p1", ipad, true);
-    display.claim("p1", ipad, true);
+    display.claim("p1", ipad);
+    display.claim("p1", ipad);
     expect(changes).toHaveLength(1);
   });
 
   test("last active page wins within a device and release promotes in activity order", () => {
     const { display } = ownership();
-    display.claim("p1", ipad, false);
-    display.claim("p1", phone, false);
-    display.claim("p1", ipad, false);
-    display.claim("p1", ipadReloaded, false);
+    display.claim("p1", ipad);
+    display.claim("p1", phone);
+    display.claim("p1", ipad);
+    display.claim("p1", ipadReloaded);
     expect(display.permits("p1", ipad)).toBe(false);
     expect(display.release("p1", ipad)).toBe(false);
     display.release("p1", ipadReloaded);
@@ -159,32 +152,13 @@ describe("display ownership", () => {
     expect(display.owner("p1")).toBeNull();
   });
 
-  test("pins survive background, reconnect and automatic takes until explicit override", () => {
-    const { display } = ownership();
-    display.claim("p1", ipad, true);
-    display.release("p1", ipad, true);
-    display.claim("p1", phone, false, "automatic");
-    expect(display.owner("p1")?.pinned).toBe(true);
-    display.claim("p1", ipadReloaded, false, "automatic");
-    expect(display.owner("p1")?.participant_id).toBe(
-      ipadReloaded.participantId,
-    );
-    display.claim("p1", phone, false);
-    display.claim("p1", ipadReloaded, false, "join");
-    expect(display.owner("p1")?.participant_id).toBe(phone.participantId);
-    display.release("p1", phone);
-    expect(display.owner("p1")?.participant_id).toBe(
-      ipadReloaded.participantId,
-    );
-  });
-
   test("late close and legacy automatic release never hand off", () => {
     const { display } = ownership();
     const socket = {};
-    display.claim("p1", ipad, false);
-    display.claim("p1", { ...phone, socket }, false);
+    display.claim("p1", ipad);
+    display.claim("p1", { ...phone, socket });
     const replacement = { ...phone, socket: {} };
-    display.claim("p1", replacement, false, "join");
+    display.claim("p1", replacement, "join");
     display.forgetSocket(socket);
     display.release("p1", replacement, true);
     expect(display.permits("p1", phone, replacement.socket)).toBe(true);
@@ -192,9 +166,9 @@ describe("display ownership", () => {
 
   test("passive joins never outrank explicit activity", () => {
     const { display } = ownership();
-    display.claim("p1", ipad, false);
-    display.claim("p1", phone, false);
-    display.claim("p1", ipadReloaded, false, "join");
+    display.claim("p1", ipad);
+    display.claim("p1", phone);
+    display.claim("p1", ipadReloaded, "join");
     display.release("p1", phone);
     expect(display.owner("p1")?.participant_id).toBe(ipad.participantId);
     display.forgetPane("p1");
@@ -203,12 +177,12 @@ describe("display ownership", () => {
 
   test("passive reconnect and handoff preserve split geometry order", () => {
     const { display } = ownership();
-    display.claim("left", ipad, false);
+    display.claim("left", ipad);
     const first = display.priority("left");
-    display.claim("right", phone, false);
-    display.claim("left", phone, false);
+    display.claim("right", phone);
+    display.claim("left", phone);
     expect(display.priority("left")).toBeGreaterThan(display.priority("right"));
-    display.claim("left", ipad, false, "join");
+    display.claim("left", ipad, "join");
     display.release("left", phone);
     expect(display.priority("left")).toBe(first);
     expect(display.priority("right")).toBeGreaterThan(first);

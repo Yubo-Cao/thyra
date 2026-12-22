@@ -31,7 +31,7 @@ Every terminal streams over an endpoint.
 | Navigation | Workspace/tab selection is browser-local across reconnects, not reload/runtime replacement. Same-tab pane focus, topology, and terminal sizes remain shared; size follows Herdr's last-interacting client. |
 | Creation | Requires a connected source terminal, except first-workspace bootstrap. Preserves `terminal.new_cwd` (`follow`, `home`, `current`, fixed path); explicit cwd wins. Shared pane focus means `follow` is not browser-isolated. |
 | Input | Hardware keys reach endpoint panes as semantic keys that Herdr encodes for the pane's Kitty keyboard / modifyOtherKeys mode; bare modifier presses are not reported. Pixel mouse is unsupported. |
-| Input from a non-displaying device | Keeping Herdr's size owner while another device [displays the pane](./ARCHITECTURE.md#display-owner-and-input-owner) needs a Herdr build advertising the `input_geometry` endpoint capability. Without it, such input makes Thyra's shell Herdr's size owner, which matters only when a native Herdr TUI views the same tab; Thyra's own resize rules apply either way. |
+| Input from a non-displaying device | Keeping Herdr's size owner while another device [displays the pane](./ARCHITECTURE.md#one-controller-many-viewers) needs a Herdr build advertising the `input_geometry` endpoint capability. Without it, such input makes Thyra's shell Herdr's size owner, which matters only when a native Herdr TUI views the same tab; Thyra's own resize rules apply either way. |
 
 **OSC 52 clipboard writes:** only the browser with input in the last 30 seconds
 matching the receiving endpoint session receives them, never passive viewers.

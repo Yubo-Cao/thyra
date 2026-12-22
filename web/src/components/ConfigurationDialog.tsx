@@ -21,7 +21,6 @@ import {
   Bell,
   ChevronRight,
   Download,
-  Eye,
   Hand,
   Keyboard,
   Languages,
@@ -91,8 +90,6 @@ import { AccountSettings } from "./AccountSettings";
 import { AgentIntegrationsSettings } from "./AgentIntegrationsSettings";
 import { useInstanceAdmin } from "../principal";
 import { MobileTerminalShortcutsDialog } from "./MobileTerminalShortcutsDialog";
-import { DEFAULT_VIEW_KEY } from "../usePaneControl";
-import { thyraLocalStorage } from "../browserStorage";
 import { TerminalTransportSettings } from "./TerminalTransportSettings";
 import { ProjectLauncherSettings } from "./ProjectLauncherSettings";
 import { ConfigurationLoadingDialog } from "./ConfigurationLoadingDialog";
@@ -202,9 +199,6 @@ export function ConfigurationDialog({
     visibleTabs.includes(initialTab) ? initialTab : "Appearance",
   );
   const voiceCleanup = useVoiceCleanupMode();
-  const [view, setView] = useState(
-    () => thyraLocalStorage.getItem(DEFAULT_VIEW_KEY) === "true",
-  );
   const promptEditorEnabled = usePromptEditorEnabled();
   const shellMode = useShellEditorMode();
   const predictiveEchoMode = usePredictiveEchoMode();
@@ -425,22 +419,6 @@ export function ConfigurationDialog({
           aria-label={t("Automatic update checks")}
           checked={s.automaticUpdateChecksEnabled}
           onChange={(checked) => store.setAutomaticUpdateChecksEnabled(checked)}
-        />
-      </PreferenceRow>
-      <PreferenceRow
-        icon={<Eye size={15} />}
-        title={t("Open terminals in View mode")}
-        description={t(
-          "On this browser, follow the current size until you take control. You can still type.",
-        )}
-      >
-        <Switch
-          aria-label={t("Open terminals in View mode")}
-          checked={view}
-          onChange={(checked) => {
-            thyraLocalStorage.setItem(DEFAULT_VIEW_KEY, String(checked));
-            setView(checked);
-          }}
         />
       </PreferenceRow>
       <PreferenceRow

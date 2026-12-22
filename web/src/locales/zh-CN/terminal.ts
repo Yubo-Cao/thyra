@@ -48,24 +48,11 @@ export default {
   "Rename terminal": "重命名终端",
   "No history": "无历史记录",
   "Pane control": "窗格控制",
-  Viewing: "只读",
+  Viewing: "查看中",
   Layout: "布局",
   Input: "输入",
-  "Resize here": "按此设备调整",
-  "Stop sending input from this window": "停止从此窗口发送输入",
-  "Move input from {owner} to this window and keep the pane size":
-    "将输入从 {owner} 切换到此窗口，保持窗格尺寸",
-  "Send keyboard, mouse and microphone input without resizing":
-    "发送键盘、鼠标和麦克风输入，保持窗格尺寸",
-  "Enable input before resizing another collaborator's pane":
-    "此窗格由其他协作者控制，请先启用输入再调整尺寸",
-  "Move sizing from {device} to this device and keep the current input":
-    "从 {device} 切换为按此设备调整，保留当前输入设备",
-  "Keep this pane sized for this device without changing input":
-    "让窗格尺寸跟随此设备，保留当前输入设备",
   "Show the screen preview": "显示屏幕预览",
   "Show the last lines as text": "以文本显示最后几行",
-  "Stop keeping this pane sized for this device": "不再按此设备保持窗格尺寸",
   "Last lines of the pane": "窗格的最后几行",
   "View only": "只读",
   "Pane actions": "窗格操作",
@@ -316,22 +303,16 @@ export default {
   "Restore defaults": "恢复默认",
   "Save shortcuts": "保存快捷键",
   // Single-writer pane control
-  "Take control": "接管尺寸",
-  "Display options": "显示选项",
-  "Another device": "其他设备",
-  "Viewing at the current size": "按当前尺寸查看",
+  "Take control": "接管控制",
   "Controlled here": "本机控制中",
   "Fit here": "适配此屏",
-  "Fit the terminal to this screen": "将终端尺寸调整为适配此屏幕",
-  "Sized by {device}. Fit the terminal to this screen.":
-    "尺寸由 {device} 决定。将终端尺寸调整为适配此屏幕。",
-  "Viewing - sized by {device}": "查看中 · 尺寸由 {device} 决定",
-  "View mode": "查看模式",
-  "View without resizing. You can still type.":
-    "查看时不改变终端尺寸，仍可输入。",
-  "Open terminals in View mode": "默认以查看模式打开终端",
-  "On this browser, follow the current size until you take control. You can still type.":
-    "此浏览器在接管前会跟随现有终端尺寸，仍可输入。",
+  "Take control and fit the terminal to this screen":
+    "接管控制，并让终端适配此屏幕",
+  "Controlled by {device}. Take control and fit the terminal to this screen.":
+    "由 {device} 控制。接管控制，并让终端适配此屏幕。",
+  "Viewing - controlled by {device}": "查看中 · 由 {device} 控制",
+  "This device types into the pane and sizes it":
+    "由此设备输入，并决定窗格尺寸",
   "Another collaborator has protected control": "另一位协作者已锁定控制",
   "Another collaborator controls this pane. Try again when its protection ends.":
     "另一位协作者正在控制此窗格。请在其保护期结束后重试。",

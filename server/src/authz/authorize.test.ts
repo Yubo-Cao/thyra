@@ -552,6 +552,22 @@ describe("authorize", () => {
         autoClaim: false,
       },
     );
+    // One controller: taking the display moves the input claim along, from
+    // the person's other pages too.
+    for (const [action, deps, autoClaim] of [
+      ["take", undefined, true],
+      ["pin", undefined, true],
+      ["join", undefined, false],
+      ["take", ownPages, true],
+    ] as const)
+      expect(
+        await request(
+          "editor",
+          "terminal.display",
+          { ...W1_PARAMS, action },
+          deps,
+        ),
+      ).toMatchObject({ allowed: true, autoClaim });
     // Loading a shell editor on every mounted split leaves input free.
     for (const method of [
       "shell.subscribe",

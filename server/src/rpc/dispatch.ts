@@ -31,6 +31,7 @@ import {
   passThroughToHerdr,
   sessionRpcMethods,
   sessionRpcPrefixes,
+  releaseProtectedClaim,
 } from "./session-handlers";
 import {
   fileManagerRpcHandler,
@@ -356,13 +357,23 @@ export function createRpcDispatcher(services: RpcServices) {
       participantId &&
       route.scope === "connection"
     ) {
-      // Input to an unclaimed pane claims it: one writer at a time.
+      // Input to an unclaimed pane claims it, and taking a pane's display
+      // moves this person's claim along: one controller at a time.
+      const takes = method === "terminal.display";
       const claimParams = {
         participant_id: participantId,
         pane_id: authorization.paneId,
         protect_ms: TAKEOVER_PROTECTION_MS,
+        ...(takes ? { takeover: true } : {}),
       };
       try {
+        // Authorization refused other people's claims already.
+        if (takes)
+          await releaseProtectedClaim(
+            route.runtime,
+            authorization.paneId,
+            participantId,
+          );
         const claimed = await route.runtime.collaboration.call(
           "collaboration.claim",
           claimParams,

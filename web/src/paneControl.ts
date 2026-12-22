@@ -2,34 +2,33 @@ import { t } from "./i18n";
 import type { ConnectionClient } from "./api";
 import { type CollaborationSnapshot, collaborationNow } from "./collaboration";
 
-/** The device that sizes the pane, as this page sees it. */
+/** The device that controls (and sizes) the pane, as this page sees it. */
 export type PaneDisplayOwner = {
   participantId: string;
-  /** This page currently drives the display, including an inherited pin. */
   mine: boolean;
-  pinned: boolean;
   /** "Person (device)", or null when the owner has no live page. */
   name: string | null;
   /** The owner has a visible page (it is displaying the pane now). */
   active: boolean;
 };
 
+/**
+ * A pane has one controller, which types into it and sizes it, and any
+ * number of viewers, which follow its grid. Input here makes this page the
+ * controller; looking never does.
+ */
 export type PaneControlState = {
-  /** Input is off locally, this is a viewer, or a different person holds the claim. */
+  /** This is a viewer role, or a different person controls the pane. */
   viewOnly: boolean;
-  /** Display preference, independent of the input claim. */
-  viewing: boolean;
   /** The caller is a viewer of this workspace and cannot take control. */
   readOnly: boolean;
   ownsInput: boolean;
-  /** Permission to move the display, independent of locally muted input. */
-  canSetDisplay: boolean;
-  /** The bridge may additionally tell an unpinned page to follow the stream. */
+  /** This page controls the pane; the bridge may still tell it to follow. */
   canResize: boolean;
   ownerName: string | null;
   /** On this browser's clock; 0 when taking control is not held off. */
   protectedUntil: number;
-  /** Set while the pane has a display owner; only it sizes the pane. */
+  /** Set while the pane has a controller; only it sizes the pane. */
   display: PaneDisplayOwner | null;
 };
 
@@ -66,7 +65,6 @@ function displayOwnerState(
   return {
     participantId: owner.participant_id,
     mine: participantId === owner.participant_id,
-    pinned: owner.pinned,
     name: participantLabel(snapshot, owner.participant_id),
     active: ownerParticipant?.activity === "active",
   };
@@ -77,10 +75,8 @@ export function paneControlState(
   snapshot: CollaborationSnapshot | null,
   paneId: string | undefined,
   participantId: string,
-  viewOnly: boolean,
   now = Date.now(),
   options: {
-    viewing?: boolean;
     readOnly?: boolean;
     overridesProtection?: boolean;
     personId?: string | null;
@@ -104,14 +100,12 @@ export function paneControlState(
     !!options.personId && owner?.person_id === options.personId;
   const heldByOther = !!claim && !ownsInput && !samePerson;
   const readOnly = options.readOnly === true;
-  const canSetDisplay = !readOnly && !heldByOther;
+  const viewOnly = readOnly || heldByOther;
   return {
-    viewing: options.viewing === true,
-    viewOnly: viewOnly || !canSetDisplay,
+    viewOnly,
     readOnly,
     ownsInput,
-    canSetDisplay,
-    canResize: canSetDisplay && !options.viewing && display?.mine === true,
+    canResize: !viewOnly && display?.mine === true,
     ownerName: claim
       ? (participantLabel(snapshot, claim.participant_id) ??
         t("Another collaborator"))
@@ -129,13 +123,13 @@ export function paneControlState(
   };
 }
 
-/** A keystroke may take the display, never a view, focus or layout event. */
-export function shouldTakeDisplay(access: PaneControlState) {
-  return access.canSetDisplay && !access.viewing && !access.display?.mine;
+/** Input takes control of a pane another page of this person holds, or none. */
+export function shouldTakeControl(access: PaneControlState) {
+  return !access.viewOnly && !access.display?.mine;
 }
 
-/** One pointer gesture can also focus the terminal and start input. */
-export function displayInteraction(take: () => Promise<void>) {
+/** One gesture can report several inputs: take control once. */
+export function controlInteraction(take: () => Promise<void>) {
   let pending = false;
   return () => {
     if (pending) return;
@@ -149,8 +143,10 @@ export function displayInteraction(take: () => Promise<void>) {
 }
 
 /**
- * Typing, IME, paste and keys sent to the pane take its display: looking at,
- * clicking or focusing a pane does not, so viewing never resizes it.
+ * Typing, IME, paste and keys sent to the pane take control of it: looking
+ * at or focusing a pane does not, so viewing never resizes it. Clicks and
+ * scrolls count only once they reach the program (isMousePressReport and
+ * paneControlClient).
  */
 export function listenForPaneActivity(
   target: EventTarget,
@@ -187,13 +183,13 @@ const paneInput = new Set([
 export function assertPaneInputAllowed(access: PaneControlState) {
   if (access.viewOnly)
     throw new Error(
-      t("This terminal is view only. Enable input to type here."),
+      t("This terminal is view only. Take control to type here."),
     );
 }
 
-// A viewing preference for this Thyra pane, not an authentication boundary.
-// Keep every input path (IME, shortcuts, paste and composer) on one gate.
-// The bridge enforces display ownership itself; skipping here saves RPCs.
+// Not an authentication boundary: the bridge enforces control itself, and
+// skipping here saves RPCs. Keep every input path (IME, shortcuts, paste and
+// composer) on one gate.
 export function paneControlClient(
   client: ConnectionClient,
   read: () => PaneControlState,
@@ -204,7 +200,10 @@ export function paneControlClient(
    */
   localScroll: () => ((params: Record<string, unknown>) => void) | null = () =>
     null,
-  claimInput?: () => void,
+  /** Makes this page the pane's controller, unless it already is. */
+  takeControl?: () => void,
+  /** Whether the program, not the local scrollback, receives scrolls now. */
+  programScrolls: () => boolean = () => false,
 ): ConnectionClient {
   return {
     connectionId: client.connectionId,
@@ -227,10 +226,9 @@ export function paneControlClient(
         (method === "shell.subscribe" && params?.enabled !== false)
       ) {
         assertPaneInputAllowed(access);
-        // The bridge claims an idle pane on the first write. When our other
-        // window holds it, move only the input claim on actual user input.
-        if (input && !access.ownsInput && access.ownerName !== null)
-          claimInput?.();
+        // terminal.input also carries the terminal's automatic replies, so
+        // the user's own keys and clicks take control where they happen.
+        if (input && method !== "terminal.input") takeControl?.();
       }
       const maySize = access.canResize && !globalThis.document?.hidden;
       if (
@@ -246,13 +244,16 @@ export function paneControlClient(
       if (access.viewOnly && method === "terminal.scroll") {
         return client.call(method, { ...params, source: "history" }, timeout);
       }
+      if (
+        method === "terminal.scroll" &&
+        params?.source !== "history" &&
+        programScrolls()
+      )
+        takeControl?.();
       if (method === "terminal.attach") {
-        // Opening a pane never takes its display: Control only resumes this
-        // device's own claim (at the grid it left), View never opts in.
-        const join =
-          access.canSetDisplay &&
-          !access.viewing &&
-          !globalThis.document?.hidden;
+        // Opening a pane never takes control: it only resumes this device's
+        // own claim, at the grid it left.
+        const join = !access.viewOnly && !globalThis.document?.hidden;
         return client.call(
           method,
           join

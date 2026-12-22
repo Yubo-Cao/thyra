@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  shouldTakeDisplay,
-  displayInteraction,
+  shouldTakeControl,
+  controlInteraction,
   listenForPaneActivity,
   paneControlClient,
   paneControlState,
@@ -36,24 +36,21 @@ const snapshot: CollaborationSnapshot = {
   ],
   lease_ttl_ms: 400,
 };
-test("control is pane-specific, exclusive, expires, and does not grant input in view-only mode", () => {
-  // One writer: another person's claim blocks input and resizing here.
-  expect(paneControlState(snapshot, "p1", "bob", false, 200)).toMatchObject({
+test("control is pane-specific, exclusive and expires", () => {
+  // One controller: another person's claim blocks input and sizing here.
+  expect(paneControlState(snapshot, "p1", "bob", 200)).toMatchObject({
     viewOnly: true,
     ownsInput: false,
     canResize: false,
     ownerName: "Alice",
     protectedUntil: 250,
   });
-  expect(
-    paneControlState(snapshot, "p2", "bob", false, 200).canSetDisplay,
-  ).toBe(true);
-  expect(paneControlState(snapshot, "p1", "alice", true, 200)).toMatchObject({
+  expect(paneControlState(snapshot, "p2", "bob", 200).viewOnly).toBe(false);
+  expect(paneControlState(snapshot, "p1", "alice", 200)).toMatchObject({
     ownsInput: true,
-    canResize: false,
-    viewOnly: true,
+    viewOnly: false,
   });
-  expect(paneControlState(snapshot, "p1", "bob", false, 501)).toMatchObject({
+  expect(paneControlState(snapshot, "p1", "bob", 501)).toMatchObject({
     viewOnly: false,
     ownerName: null,
     canResize: false,
@@ -67,51 +64,44 @@ test("claims expire by the server's clock, not a browser clock that is off", () 
     server_now_unix_ms: 300,
     clock_offset_ms: -10_000,
   };
-  const live = paneControlState(ahead, "p1", "bob", false, 10_300);
+  const live = paneControlState(ahead, "p1", "bob", 10_300);
   expect(live.viewOnly).toBe(true);
   expect(live.ownerName).toBe("Alice");
   // Protection ended at 250 on the server: 10_250 here, already past.
   expect(live.protectedUntil).toBe(10_250);
-  expect(
-    paneControlState(ahead, "p1", "bob", false, 10_501).ownerName,
-  ).toBeNull();
+  expect(paneControlState(ahead, "p1", "bob", 10_501).ownerName).toBeNull();
   // A browser 10 s behind must not keep an expired claim alive.
   const behind = {
     ...snapshot,
     server_now_unix_ms: 600,
     clock_offset_ms: 10_000,
   };
-  expect(
-    paneControlState(behind, "p1", "bob", false, -9_400).ownerName,
-  ).toBeNull();
+  expect(paneControlState(behind, "p1", "bob", -9_400).ownerName).toBeNull();
   // An older server sends no time: the browser's clock is all there is.
-  expect(paneControlState(snapshot, "p1", "bob", false, 499).viewOnly).toBe(
-    true,
-  );
+  expect(paneControlState(snapshot, "p1", "bob", 499).viewOnly).toBe(true);
 });
-test("the same person's other page may type and the bridge decides the unpinned size; viewers never write", () => {
+test("the same person's other page may type; viewers never write", () => {
   const annotated: CollaborationSnapshot = {
     ...snapshot,
     participants: [{ ...snapshot.participants[0], person_id: "person-a" }],
   };
   expect(
-    paneControlState(annotated, "p1", "alice-phone", false, 200, {
+    paneControlState(annotated, "p1", "alice-phone", 200, {
       personId: "person-a",
     }),
   ).toMatchObject({
     viewOnly: false,
-    canSetDisplay: true,
     canResize: false,
     readOnly: false,
     // Its protection is against other people: this window may take over.
     protectedUntil: 0,
   });
   expect(
-    paneControlState(snapshot, "p2", "bob", false, 200, { readOnly: true }),
+    paneControlState(snapshot, "p2", "bob", 200, { readOnly: true }),
   ).toMatchObject({ viewOnly: true, canResize: false, readOnly: true });
   // Workspace owners may take control during another's protection.
   expect(
-    paneControlState(snapshot, "p1", "bob", false, 200, {
+    paneControlState(snapshot, "p1", "bob", 200, {
       overridesProtection: true,
     }).protectedUntil,
   ).toBe(0);
@@ -124,7 +114,7 @@ test("names the owner's device so another device of the same person is clear", (
     ],
     devices: { "d-phone": { name: "iPhone" } },
   };
-  expect(paneControlState(annotated, "p1", "bob", false, 200).ownerName).toBe(
+  expect(paneControlState(annotated, "p1", "bob", 200).ownerName).toBe(
     "Alice (iPhone)",
   );
 });
@@ -146,7 +136,7 @@ test("the pane gate forwards compact frame acks even in view mode", () => {
         throw new Error("unexpected RPC");
       },
     },
-    () => paneControlState(snapshot, "p1", "bob", true, 200),
+    () => paneControlState(snapshot, "p1", "bob", 200),
   );
   acknowledgeTerminalFrame(client, "terminal", 45);
   expect(sent[0]?.[0]).toBe(2);
@@ -165,14 +155,12 @@ test("one live gate blocks keys, IME, paste/composer and resizing while preservi
     },
   };
   let access: PaneControlState = {
-    viewing: false,
     viewOnly: true,
     readOnly: false,
     ownsInput: false,
     canResize: false,
     ownerName: "Alice",
     protectedUntil: 0,
-    canSetDisplay: false,
     display: null,
   };
   const client = paneControlClient(base, () => access);
@@ -231,14 +219,12 @@ test("read-only viewers browse history locally instead of moving Herdr's shared 
   const client = paneControlClient(
     base,
     () => ({
-      viewing: false,
       viewOnly: true,
       readOnly: true,
       ownsInput: false,
       canResize: false,
       ownerName: null,
       protectedUntil: 0,
-      canSetDisplay: false,
       display: null,
     }),
     () => (params) => local.push(params),
@@ -269,7 +255,7 @@ const participant = (
 });
 const displayed = (
   claimHolder: string,
-  owner: { participant_id: string; pinned: boolean },
+  owner: { participant_id: string },
   ipadActivity: "active" | "away" = "active",
 ): CollaborationSnapshot => ({
   ...snapshot,
@@ -286,154 +272,95 @@ const displayed = (
       protected_until_unix_ms: undefined,
     },
   ],
-  display_owners: [{ pane_id: "p1", since_unix_ms: 1, ...owner }],
+  display_owners: [
+    { pane_id: "p1", since_unix_ms: 1, pinned: false, ...owner },
+  ],
 });
 
-test("a device typing into a pane another device displays is input-only", () => {
-  // The iPad pinned the pane and the phone took input control.
-  const state = displayed("phone", { participant_id: "ipad", pinned: true });
-  expect(paneControlState(state, "p1", "phone", false, 200)).toMatchObject({
-    ownsInput: true,
-    canResize: false,
-    display: { mine: false, pinned: true, name: "ipad (iPad)", active: true },
-  });
-  // The iPad keeps sizing the pane without holding the claim, because the
-  // claim holder is the same person.
+test("one page controls a pane; the person's other pages follow", () => {
   const same = { personId: "person-a" };
-  expect(paneControlState(state, "p1", "ipad", false, 200, same)).toMatchObject(
-    {
-      ownsInput: false,
-      canResize: true,
-      display: { mine: true },
-    },
-  );
-  // Another tab on the same device follows until the bridge moves the pin.
-  expect(
-    paneControlState(state, "p1", "ipad-reloaded", false, 200, same),
-  ).toMatchObject({
+  const taken = displayed("phone", { participant_id: "phone" });
+  expect(paneControlState(taken, "p1", "phone", 200)).toMatchObject({
+    ownsInput: true,
+    canResize: true,
+    display: { mine: true },
+  });
+  // The iPad follows, and its input would take control.
+  const ipad = paneControlState(taken, "p1", "ipad", 200, same);
+  expect(ipad).toMatchObject({
+    viewOnly: false,
     canResize: false,
-    canSetDisplay: true,
-    display: { mine: false },
+    display: { mine: false, name: "phone (iPhone)" },
   });
-  const moved = displayed("phone", {
-    participant_id: "ipad-reloaded",
-    pinned: true,
-  });
+  expect(shouldTakeControl(ipad)).toBe(true);
+  // Another person's claim leaves a stale display owner nothing to size.
+  const stale = displayed("phone", { participant_id: "ipad" });
   expect(
-    paneControlState(moved, "p1", "ipad-reloaded", false, 200, same).canResize,
-  ).toBe(true);
-  // Another person's claim leaves a display owner nothing to size.
-  expect(
-    paneControlState(state, "p1", "ipad", false, 200, { personId: "person-b" })
+    paneControlState(stale, "p1", "ipad", 200, { personId: "person-b" })
       .canResize,
-  ).toBe(false);
-  // Turning input off locally does not surrender display ownership.
-  expect(paneControlState(state, "p1", "ipad", true, 200, same)).toMatchObject({
-    viewOnly: true,
-    canResize: true,
-  });
-});
-
-test("a page with both input and display can type and resize", () => {
-  const taken = displayed("phone", { participant_id: "phone", pinned: false });
-  expect(paneControlState(taken, "p1", "phone", false, 200)).toMatchObject({
-    canResize: true,
-  });
-  expect(paneControlState(taken, "p1", "ipad", false, 200)).toMatchObject({
-    canResize: false,
-    display: { mine: false, pinned: false },
-  });
-  // An unpinned display is this page's alone, not its device's.
-  expect(
-    paneControlState(taken, "p1", "ipad-reloaded", false, 200).display?.mine,
   ).toBe(false);
 });
 
 test("reports whether the displaying device is active", () => {
-  const away = displayed(
-    "phone",
-    { participant_id: "ipad", pinned: true },
-    "away",
-  );
-  expect(paneControlState(away, "p1", "phone", false, 200).display).toEqual({
+  const away = displayed("phone", { participant_id: "ipad" }, "away");
+  expect(paneControlState(away, "p1", "phone", 200).display).toEqual({
     participantId: "ipad",
     mine: false,
-    pinned: true,
     name: "ipad (iPad)",
     active: false,
   });
 });
 
-test("a device that does not display the pane never resizes or focuses it", async () => {
-  const calls: string[] = [];
-  const base: ConnectionClient = {
-    connectionId: "local",
-    generation: 1,
-    serverRuntimeGeneration: 1,
-    isCurrent: () => true,
-    acceptsServerGeneration: () => true,
-    call: async (method) => {
-      calls.push(method);
-      return { ok: true };
+/** A gated client for one page, and what it sent and took. */
+function gated(access: () => PaneControlState, scrolls = () => true) {
+  const calls: [string, Record<string, unknown> | undefined][] = [];
+  let takes = 0;
+  const client = paneControlClient(
+    {
+      connectionId: "local",
+      generation: 1,
+      serverRuntimeGeneration: 1,
+      isCurrent: () => true,
+      acceptsServerGeneration: () => true,
+      call: async (method, params) => {
+        calls.push([method, params]);
+        return { ok: true };
+      },
     },
-  };
+    access,
+    undefined,
+    () => takes++,
+    scrolls,
+  );
+  return { client, calls, takes: () => takes };
+}
+
+test("a follower never resizes or focuses the pane", async () => {
   const state = paneControlState(
-    displayed("phone", { participant_id: "ipad", pinned: true }),
+    displayed("ipad", { participant_id: "ipad" }),
     "p1",
     "phone",
-    false,
     200,
+    { personId: "person-a" },
   );
-  const client = paneControlClient(base, () => state);
+  const { client, calls, takes } = gated(() => state);
   await client.call("terminal.resize", { cols: 45, rows: 30 });
   await client.call("terminal.focus", { terminal_id: "t1" });
-  await client.call("terminal.input", { data: "eA==" });
-  await client.call("pane.send_input", { text: "hi" });
-  expect(calls).toEqual(["terminal.input", "pane.send_input"]);
-});
-test("all user input follows one claim path without moving the display", async () => {
-  const calls: string[] = [];
-  let claims = 0;
-  const base: ConnectionClient = {
-    connectionId: "local",
-    generation: 1,
-    serverRuntimeGeneration: 1,
-    isCurrent: () => true,
-    acceptsServerGeneration: () => true,
-    call: async (method) => {
-      calls.push(method);
-      return { ok: true };
-    },
-  };
-  const snapshot = displayed("ipad", { participant_id: "ipad", pinned: true });
-  const state = (id: string, pane = "p1") =>
-    paneControlState(snapshot, pane, id, false, 200, { personId: "person-a" });
-  let access = state("phone");
-  const client = paneControlClient(
-    base,
-    () => access,
-    undefined,
-    () => claims++,
-  );
-  for (const method of [
-    "terminal.focus",
-    "terminal.resize",
+  await client.call("terminal.attach");
+  await client.call("shell.subscribe");
+  await client.call("shell.history");
+  expect(calls.map(([method]) => method)).toEqual([
     "terminal.attach",
-    "terminal.scroll",
-    "shell.subscribe",
-    "shell.history",
-  ]) {
-    await client.call(method);
-  }
-  expect(calls).toEqual([
-    "terminal.attach",
-    "terminal.scroll",
     "shell.subscribe",
     "shell.history",
   ]);
-  expect(claims).toBe(0);
+  expect(takes()).toBe(0);
+});
+
+test("everything the user sends to the program takes control", async () => {
+  const state = paneControlState(null, "p1", "phone", 200);
+  const { client, takes } = gated(() => state);
   const input = [
-    "terminal.input",
     "terminal.key",
     "terminal.remote_mic",
     "shell.submit",
@@ -441,41 +368,35 @@ test("all user input follows one claim path without moving the display", async (
     "pane.send_text",
   ];
   for (const method of input) await client.call(method);
-  expect(claims).toBe(input.length);
-  expect(calls.slice(-input.length)).toEqual(input);
-  access = state("ipad");
-  await client.call("terminal.input");
-  access = state("phone", "idle");
-  await client.call("terminal.input");
-  expect(claims).toBe(input.length);
-  expect(calls).not.toContain("terminal.display");
+  expect(takes()).toBe(input.length);
+  // It also carries the terminal's automatic replies: the view decides.
+  await client.call("terminal.input", { data: "eA==" });
+  expect(takes()).toBe(input.length);
 });
 
-test("muting input keeps the independent display pin live", async () => {
-  const calls: string[] = [];
-  const base: ConnectionClient = {
-    connectionId: "local",
-    generation: 1,
-    serverRuntimeGeneration: 1,
-    isCurrent: () => true,
-    acceptsServerGeneration: () => true,
-    call: async (method) => {
-      calls.push(method);
-      return { ok: true };
-    },
-  };
-  const access = paneControlState(
-    displayed("phone", { participant_id: "ipad", pinned: true }),
-    "p1",
-    "ipad",
-    true,
-    200,
-    { personId: "person-a" },
+test("scrolling takes control only when the program receives it", async () => {
+  const state = paneControlState(null, "p1", "phone", 200);
+  let fullScreen = false;
+  const { client, takes } = gated(
+    () => state,
+    () => fullScreen,
   );
-  const client = paneControlClient(base, () => access);
-  await expect(client.call("terminal.key")).rejects.toThrow("view only");
-  await client.call("terminal.resize");
-  expect(calls).toEqual(["terminal.resize"]);
+  const scroll = (source: string) =>
+    client.call("terminal.scroll", { direction: "up", source });
+  // The main screen's scrollback is this viewer's own.
+  await scroll("wheel");
+  expect(takes()).toBe(0);
+  fullScreen = true;
+  await scroll("history");
+  expect(takes()).toBe(0);
+  await scroll("wheel");
+  await scroll("page-key");
+  expect(takes()).toBe(2);
+  // Another person controls the pane: scrolling never takes it from them.
+  const held = gated(() => paneControlState(snapshot, "p1", "bob", 200));
+  await held.client.call("terminal.scroll", { source: "wheel" });
+  expect(held.takes()).toBe(0);
+  expect(held.calls).toEqual([["terminal.scroll", { source: "history" }]]);
 });
 
 test("the gated client keeps the bridge's capabilities and one-way messages", () => {
@@ -516,62 +437,23 @@ test("the gated client keeps the bridge's capabilities and one-way messages", ()
   expect(wrapped.transportEpoch?.()).toBe(0);
 });
 
-test("VIEW keeps input while suppressing geometry, even before release is acknowledged", async () => {
-  const snapshot = displayed("phone", {
-    participant_id: "phone",
-    pinned: false,
-  });
-  const view = paneControlState(snapshot, "p1", "phone", false, 200, {
-    viewing: true,
-  });
-  expect(view).toMatchObject({
-    canResize: false,
-    viewOnly: false,
-    ownsInput: true,
-  });
-  expect(shouldTakeDisplay(view)).toBe(false);
-  const calls: unknown[] = [];
-  const client = paneControlClient(
-    {
-      connectionId: "local",
-      generation: 1,
-      serverRuntimeGeneration: 1,
-      isCurrent: () => true,
-      acceptsServerGeneration: () => true,
-      call: async (method, params) => {
-        calls.push([method, params]);
-        return { ok: true };
-      },
-    },
-    () => view,
-  );
-  await client.call("terminal.attach");
-  await client.call("terminal.focus");
-  await client.call("terminal.resize");
-  await client.call("terminal.input", { data: "eA==" });
-  expect(calls).toEqual([
-    ["terminal.attach", { preserve_size: true }],
-    ["terminal.input", { data: "eA==" }],
-  ]);
-});
-
-test("CONTROL waits for the display event and can take on activity without an input claim", () => {
-  const state = paneControlState(null, "p1", "phone", false);
+test("a page waits for the display event before it sizes, and input may take a free pane", () => {
+  const state = paneControlState(null, "p1", "phone");
   expect(state.canResize).toBe(false);
-  expect(shouldTakeDisplay(state)).toBe(true);
-  const other = displayed("phone", { participant_id: "ipad", pinned: false });
+  expect(shouldTakeControl(state)).toBe(true);
+  const other = displayed("phone", { participant_id: "ipad" });
+  expect(shouldTakeControl(paneControlState(other, "p1", "phone", 200))).toBe(
+    true,
+  );
   expect(
-    shouldTakeDisplay(paneControlState(other, "p1", "phone", false, 200)),
-  ).toBe(true);
-  expect(
-    shouldTakeDisplay(paneControlState(other, "p1", "stranger", false, 200)),
+    shouldTakeControl(paneControlState(other, "p1", "stranger", 200)),
   ).toBe(false);
 });
 
 test("only input takes a pane: viewing, clicking, focusing and layout never do", async () => {
   const pane = new EventTarget();
   let takes = 0;
-  const take = displayInteraction(async () => {
+  const take = controlInteraction(async () => {
     takes++;
   });
   const stop = listenForPaneActivity(pane, take, (e) => e.key === "Shift");
@@ -592,31 +474,18 @@ test("only input takes a pane: viewing, clicking, focusing and layout never do",
   expect(takes).toBe(4);
 });
 
-test("opening a pane never takes it: Control joins its own claim, View never opts in", async () => {
-  const calls: unknown[] = [];
-  const base: ConnectionClient = {
-    connectionId: "local",
-    generation: 1,
-    serverRuntimeGeneration: 1,
-    isCurrent: () => true,
-    acceptsServerGeneration: () => true,
-    call: async (_, params) => {
-      calls.push(params);
-      return { ok: true };
-    },
-  };
-  let view = false;
-  const client = paneControlClient(base, () =>
-    paneControlState(null, "p1", "phone", false, 0, { viewing: view }),
+test("opening a pane only joins this device's own claim", async () => {
+  let held = false;
+  const { client, calls, takes } = gated(() =>
+    paneControlState(held ? snapshot : null, "p1", "phone", 200),
   );
   const grid = { terminal_id: "t1", cols: 82, rows: 67 };
   await client.call("terminal.attach", grid);
+  held = true;
   await client.call("terminal.attach", grid);
-  view = true;
-  await client.call("terminal.attach", grid);
-  expect(calls).toEqual([
-    { ...grid, display: "join", preserve_size: false },
+  expect(calls.map(([, params]) => params)).toEqual([
     { ...grid, display: "join", preserve_size: false },
     { ...grid, preserve_size: true },
   ]);
+  expect(takes()).toBe(0);
 });

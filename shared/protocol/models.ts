@@ -486,13 +486,13 @@ export type CollaborationPaneClaim = {
 };
 
 /**
- * The device whose viewport sizes a pane (see docs/ARCHITECTURE.md). Kept by
- * the bridge; other devices type and preview without resizing the pane.
+ * The page that controls a pane: it types into it and its viewport sizes it
+ * (see docs/ARCHITECTURE.md). Kept by the bridge; other pages follow.
  */
 export type CollaborationDisplayOwner = {
   pane_id: string;
   participant_id: string;
-  /** "Display on this device": sticky for the device, not just this page. */
+  /** Always false; kept for older clients. */
   pinned: boolean;
   since_unix_ms: Integer;
 };

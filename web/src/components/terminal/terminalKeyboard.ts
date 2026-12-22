@@ -12,7 +12,11 @@ import {
 } from "../../terminalImageUpload";
 import { clipboardImageFiles } from "../../terminalComposer";
 import { terminalShortcutKey } from "../../terminalKeys";
-import { isMouseWheelReport } from "../../terminalSmoothScroll";
+import {
+  isMousePressReport,
+  isMouseReport,
+  isMouseWheelReport,
+} from "../../terminalSmoothScroll";
 import type { TerminalKey } from "../../../../shared/terminalKey";
 import type { TerminalModifiedInput } from "../../terminalModifiers";
 import { installTerminalKeyEvents } from "./terminalKeyEvents";
@@ -96,9 +100,13 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   };
   const data = term.onData((data) => {
     if (images.pending && (data === "\r" || data === "\n")) return;
+    // Until its first modes apply, the engine may report a click to a
+    // program that never asked for the mouse: a shell would print it.
+    if (presentation.mouseReporting !== true && isMouseReport(data)) return;
     session.echo.reset();
     if (!isMouseWheelReport(data)) session.invalidateLinks();
     if (session.replayingWheel && session.acceptsEndpointInput()) {
+      if (isMousePressReport(data)) session.takeControlOnInput();
       queueTerminalInput(
         client,
         inputEncoder.encode(data),
@@ -114,6 +122,8 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     }
     const terminalId = desiredTerminal.current;
     if (!terminalId) return;
+    // A click or scroll the program receives is input like a key is.
+    if (isMousePressReport(data)) session.takeControlOnInput();
     sendInput(applyModifiers(data), terminalId);
   });
 

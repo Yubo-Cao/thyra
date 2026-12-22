@@ -56,6 +56,8 @@ const ALTERNATE_SCROLL_MAX_LINES = 8;
  * one change reaches each of this bridge's streams as its own marker.
  */
 const CONTROL_CHECK_MS = 30;
+/** How long `herdr-core` may take to confirm the viewer this bridge made lead. */
+const LEAD_CONFIRM_MS = 5_000;
 
 export type HostRgb = { r: number; g: number; b: number };
 export interface ParsedHostTheme {
@@ -167,6 +169,8 @@ interface ViewerAttachment {
   coreLeads: boolean;
   /** It stopped counting since the last control check. */
   lostLead?: boolean;
+  /** Asked to lead (a RESIZE) at this time, not confirmed by a marker yet. */
+  leadAskedAt?: number;
   /** Attach order: without a display owner the latest eligible viewer sizes. */
   order: number;
   /** Main-screen history lines each full paint seeds the viewer's scrollback with. */
@@ -398,6 +402,7 @@ export function createHerdrCoreTerminalBridge(args: {
       if (sizer.hcCols !== cols || sizer.hcRows !== rows) {
         sizer.hcCols = cols;
         sizer.hcRows = rows;
+        sizer.leadAskedAt = performance.now();
         sizer.stream.sendResize(cols, rows);
       }
     }
@@ -421,6 +426,7 @@ export function createHerdrCoreTerminalBridge(args: {
   ) {
     if (!initial && entry.coreLeads && !size.leads) entry.lostLead = true;
     entry.coreLeads = size.leads;
+    if (size.leads) entry.leadAskedAt = undefined;
     if (size.cols <= 0 || size.rows <= 0) return;
     const terminalId = entry.terminalId;
     coreSizes.set(terminalId, { cols: size.cols, rows: size.rows });
@@ -436,7 +442,10 @@ export function createHerdrCoreTerminalBridge(args: {
         announce(entry);
       }
     }
-    if (initial) return;
+    if (!initial) scheduleControlCheck(terminalId);
+  }
+
+  function scheduleControlCheck(terminalId: string) {
     clearTimeout(controlChecks.get(terminalId));
     controlChecks.set(
       terminalId,
@@ -457,6 +466,16 @@ export function createHerdrCoreTerminalBridge(args: {
   function checkControl(terminalId: string) {
     if (disposed) return;
     const entries = attachmentsOf(terminalId);
+    // A handoff between this bridge's own viewers: the old leader's marker
+    // can arrive well before the new one's on a busy host.
+    const askedAt = sizers.get(terminalId)?.leadAskedAt;
+    if (
+      askedAt !== undefined &&
+      performance.now() - askedAt < LEAD_CONFIRM_MS
+    ) {
+      scheduleControlCheck(terminalId);
+      return;
+    }
     const lost = entries.some((entry) => entry.lostLead);
     for (const entry of entries) entry.lostLead = false;
     const size = coreSizes.get(terminalId);
@@ -1050,8 +1069,8 @@ export function createHerdrCoreTerminalBridge(args: {
     );
     if (!requestIsCurrent()) return;
 
-    // A fresh Control open takes the display (respecting pins); a return or
-    // reconnect only resumes this device's own claim.
+    // `take` makes this page the controller; `join` (a return or reconnect)
+    // only resumes this device's own claim.
     const who = identityOf(ws);
     if (
       intent &&
@@ -1061,12 +1080,7 @@ export function createHerdrCoreTerminalBridge(args: {
       who &&
       paneId
     ) {
-      displayOwnership.claim(
-        paneId,
-        controller(ws, who, paneId),
-        false,
-        intent === "take" ? "automatic" : "join",
-      );
+      displayOwnership.claim(paneId, controller(ws, who, paneId), intent);
     }
     const managed = !!intent || !!(paneId && displayOwnership?.owner(paneId));
 
@@ -1113,13 +1127,12 @@ export function createHerdrCoreTerminalBridge(args: {
     // (a tab switch, a reconnect) resumes only at the grid it left. Elsewhere
     // the grid has moved since (another device, or this window's size), so
     // the pane is no longer sized here until the page takes control again.
-    // A pin keeps sizing here; an explicit take (native clients) still moves it.
+    // An explicit take (native clients) still moves it.
     if (
       leads &&
       intent !== "take" &&
       paneId &&
-      displayOwnership?.owner(paneId) &&
-      !displayOwnership.pinned(paneId)
+      displayOwnership?.owner(paneId)
     ) {
       const grid = grids.get(terminalId) ?? (await terminalGrid(terminalId));
       if (disposed || !requestIsCurrent()) return;
@@ -1370,8 +1383,8 @@ export function createHerdrCoreTerminalBridge(args: {
         }
 
         case "terminal.display": {
-          // Pin a pane to this device's screen, take its display here or
-          // give it back. The owner's viewport alone sizes the pane.
+          // Take the pane's display here or give it back. The owner's
+          // viewport alone sizes the pane.
           const display = args.displayOwnership;
           const who = identityOf(ws);
           if (!display || !who)
@@ -1394,12 +1407,8 @@ export function createHerdrCoreTerminalBridge(args: {
             display.claim(
               paneId,
               controller(ws, who, paneId),
-              action === "pin",
-              action === "join"
-                ? "join"
-                : action === "take" && params.automatic
-                  ? "automatic"
-                  : "explicit",
+              // Older clients still ask to pin: that is a take.
+              action === "join" ? "join" : "take",
             );
           } else if (action === "release") {
             // Legacy automatic releases have no effect.

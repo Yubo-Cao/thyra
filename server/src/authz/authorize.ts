@@ -399,16 +399,24 @@ export async function authorize(
       return deny(
         `${method}: another collaborator controls this pane; take control first`,
       );
+    const claim =
+      connectionId && paneId ? deps.claimOf(connectionId, paneId) : null;
+    // A pane has one controller: the page that takes its display also takes
+    // its input, from this person's other pages too.
+    const takesDisplay =
+      method === "terminal.display" &&
+      (params.action === "take" || params.action === "pin");
     return {
       allowed: true,
       entry,
       params,
       ...(paneId ? { paneId } : {}),
       autoClaim:
-        entry.writer === "input" &&
         !!paneId &&
         !!connectionId &&
-        !deps.claimOf(connectionId, paneId),
+        (takesDisplay
+          ? claim?.participantId !== participantId
+          : entry.writer === "input" && !claim),
     };
   }
   return { allowed: true, entry, params, ...(paneId ? { paneId } : {}) };

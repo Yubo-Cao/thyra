@@ -8,8 +8,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ConnectionClient } from "./api";
-import type { TerminalDisplayParams } from "../../shared/protocol/generated";
-import { thyraLocalStorage, thyraSessionStorage } from "./browserStorage";
 import {
   collaborationNow,
   collaborationProfile,
@@ -25,15 +23,13 @@ import {
 } from "./collaboration";
 import { workspaceCan } from "./capabilities";
 import {
-  shouldTakeDisplay,
-  displayInteraction,
+  shouldTakeControl,
+  controlInteraction,
   assertPaneInputAllowed,
   paneControlClient,
   paneControlState,
 } from "./paneControl";
 import { store, useStoreSelector } from "./store";
-
-export const DEFAULT_VIEW_KEY = "terminalViewByDefault";
 
 export function usePaneControl(
   client: ConnectionClient,
@@ -43,16 +39,6 @@ export function usePaneControl(
   attachEpoch: number,
 ) {
   const [snapshot, setSnapshot] = useState<CollaborationSnapshot | null>(null);
-  const [mutedInputScope, setMutedInputScope] = useState<string | null>(null);
-  const key = `paneMode:${client.connectionId}:${paneId}`;
-  const [choice, setChoice] = useState<{ key: string; viewing: boolean }>();
-  const viewing = useMemo(() => {
-    if (choice?.key === key) return choice.viewing;
-    const saved = thyraSessionStorage.getItem(key);
-    return saved === null
-      ? thyraLocalStorage.getItem(DEFAULT_VIEW_KEY) === "true"
-      : saved === "view";
-  }, [choice, key]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -99,23 +85,15 @@ export function usePaneControl(
     );
     return () => clearTimeout(timer);
   }, [snapshot, paneId, now]);
-  const access = paneControlState(
-    snapshot,
-    paneId,
-    participantId,
-    mutedInputScope === scope,
-    Date.now(),
-    {
-      viewing,
-      readOnly: !!workspace && !workspaceCan(workspace, "edit"),
-      overridesProtection: workspaceCan(workspace, "manage"),
-      personId:
-        identity?.person_id ??
-        snapshot?.participants.find((p) => p.participant_id === participantId)
-          ?.person_id ??
-        null,
-    },
-  );
+  const access = paneControlState(snapshot, paneId, participantId, Date.now(), {
+    readOnly: !!workspace && !workspaceCan(workspace, "edit"),
+    overridesProtection: workspaceCan(workspace, "manage"),
+    personId:
+      identity?.person_id ??
+      snapshot?.participants.find((p) => p.participant_id === participantId)
+        ?.person_id ??
+      null,
+  });
   const accessRef = useRef(access);
   accessRef.current = access;
   // Set by the terminal view: opens local history for a read-only viewer.
@@ -125,31 +103,27 @@ export function usePaneControl(
   const assertInputAllowed = useCallback(() => {
     assertPaneInputAllowed(accessRef.current);
   }, []);
+  // Set by the terminal view: whether the program receives scrolls now.
+  const programScrolls = useRef<(() => boolean) | null>(null);
   // Set by the terminal view: the grid this device's viewport fits now.
   const viewport = useRef<
     (() => { terminal_id: string; cols: number; rows: number } | null) | null
   >(null);
-  const display = useCallback(
-    async (action: TerminalDisplayParams["action"], automatic = false) => {
-      if (!paneId || !client.isCurrent()) return;
-      // A following page sends no resizes. Hand the bridge the viewport
-      // first, so taking the display moves the grid once, to this screen.
-      const size =
-        action === "take" || action === "pin" ? viewport.current?.() : null;
-      if (size)
-        await client.call("terminal.resize", size).catch(() => undefined);
-      if (!client.isCurrent()) return;
-      const params: TerminalDisplayParams = {
-        pane_id: paneId,
-        action,
-        ...(automatic ? { automatic } : {}),
-      };
-      const result = await client.call("terminal.display", params);
-      const owners = parseDisplayOwners(result?.display_owners);
-      if (owners && client.isCurrent()) publishDisplayOwners(client, owners);
-    },
-    [client, paneId],
-  );
+  const take = useCallback(async () => {
+    if (!paneId || !client.isCurrent()) return;
+    // A following page sends no resizes. Hand the bridge the viewport
+    // first, so taking control moves the grid once, to this screen.
+    const size = viewport.current?.();
+    if (size) await client.call("terminal.resize", size).catch(() => undefined);
+    if (!client.isCurrent()) return;
+    // The bridge moves the input claim along with the display.
+    const result = await client.call("terminal.display", {
+      pane_id: paneId,
+      action: "take",
+    });
+    const owners = parseDisplayOwners(result?.display_owners);
+    if (owners && client.isCurrent()) publishDisplayOwners(client, owners);
+  }, [client, paneId]);
 
   const foreground = useCallback(
     () =>
@@ -162,11 +136,10 @@ export function usePaneControl(
 
   const takeOverOnInput = useMemo(
     () =>
-      displayInteraction(async () => {
-        if (foreground() && shouldTakeDisplay(accessRef.current))
-          await display("take", true);
+      controlInteraction(async () => {
+        if (foreground() && shouldTakeControl(accessRef.current)) await take();
       }),
-    [display, foreground],
+    [take, foreground],
   );
 
   useEffect(() => {
@@ -174,94 +147,66 @@ export function usePaneControl(
       void updateCollaborationPresence(client, store.get()).catch(() => {});
   }, [client, online, paneId, attachEpoch, access.readOnly]);
 
-  // Share the in-flight guard between the buttons and a burst of queued
-  // input. Keep the guarded client stable so claim updates never recreate
-  // the renderer or detach a live terminal.
+  // Keep the guarded client stable so claim updates never recreate the
+  // renderer or detach a live terminal.
   const pending = useRef<string | null>(null);
-  const change = useCallback(
-    async (action: "claim" | "release" | "take" | "view" | "pin") => {
-      const current = () =>
-        currentScope.current === scope && client.isCurrent();
-      const access = accessRef.current;
-      if (!paneId || pending.current === scope || !current() || access.readOnly)
-        return;
-      const sizing = action === "pin" || action === "take" || action === "view";
-      if (
-        sizing &&
-        action !== "view" &&
-        (!access.canSetDisplay || !foreground())
-      )
-        return;
-      if (action === "claim" && access.protectedUntil > Date.now()) return;
-      pending.current = scope;
-      setBusy(true);
-      setError("");
-      if (action === "release") {
-        // Stop queued input immediately. The device can still size the pane.
-        accessRef.current = { ...access, viewOnly: true };
-        setMutedInputScope(scope);
-      }
-      try {
-        if (sizing) {
-          const save = (viewing: boolean) => {
-            thyraSessionStorage.setItem(key, viewing ? "view" : "control");
-            setChoice({ key, viewing });
-          };
-          if (action === "view") {
-            accessRef.current = { ...access, viewing: true, canResize: false };
-            save(true);
-            await display("release");
-          } else {
-            await display(action);
-            if (current()) save(false);
-          }
-          return;
-        } else {
-          await updateCollaborationPresence(client, store.get());
-          if (!current()) return;
-          const claiming = action === "claim";
-          const result = await client.call(
-            claiming ? "collaboration.claim" : "collaboration.release",
-            {
-              pane_id: paneId,
-              participant_id: participantId,
-              ...(claiming ? { takeover: true, protect_ms: 15_000 } : {}),
-            },
+  const takeControl = useCallback(async () => {
+    const current = () => currentScope.current === scope && client.isCurrent();
+    const access = accessRef.current;
+    if (
+      !paneId ||
+      pending.current === scope ||
+      !current() ||
+      access.readOnly ||
+      access.protectedUntil > Date.now() ||
+      !foreground()
+    )
+      return;
+    pending.current = scope;
+    setBusy(true);
+    setError("");
+    try {
+      if (access.viewOnly) {
+        // Another person controls the pane: ask for it first.
+        await updateCollaborationPresence(client, store.get());
+        if (!current()) return;
+        const result = await client.call("collaboration.claim", {
+          pane_id: paneId,
+          participant_id: participantId,
+          takeover: true,
+          protect_ms: 15_000,
+        });
+        if (!current()) return;
+        if (result?.granted !== true)
+          throw new Error(
+            t(
+              "Another collaborator controls this pane. Try again when its protection ends.",
+            ),
           );
-          if (!current()) return;
-          if (claiming && result?.granted !== true)
-            throw new Error(
-              t(
-                "Another collaborator controls this pane. Try again when its protection ends.",
-              ),
-            );
-          if (claiming) setMutedInputScope(null);
-        }
-        const latest = parseSnapshot(await client.call("collaboration.list"));
-        if (current() && latest) publishCollaborationSnapshot(client, latest);
-      } catch (failure) {
-        if (current())
-          setError(
-            failure instanceof Error ? failure.message : String(failure),
-          );
-      } finally {
-        if (pending.current === scope) {
-          pending.current = null;
-          if (currentScope.current === scope) setBusy(false);
-        }
       }
-    },
-    [client, paneId, participantId, scope, display, foreground, key],
-  );
-  const changeRef = useRef(change);
-  changeRef.current = change;
+      await take();
+      const latest = parseSnapshot(await client.call("collaboration.list"));
+      if (current() && latest) publishCollaborationSnapshot(client, latest);
+    } catch (failure) {
+      if (current())
+        setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      if (pending.current === scope) {
+        pending.current = null;
+        if (currentScope.current === scope) setBusy(false);
+      }
+    }
+  }, [client, paneId, participantId, scope, take, foreground]);
+  const takeOverRef = useRef(takeOverOnInput);
+  takeOverRef.current = takeOverOnInput;
   const guardedClient = useMemo(
     () =>
       paneControlClient(
         client,
         () => accessRef.current,
         () => localScroll.current,
-        () => void changeRef.current("claim"),
+        () => takeOverRef.current(),
+        () => programScrolls.current?.() === true,
       ),
     [client],
   );
@@ -269,16 +214,12 @@ export function usePaneControl(
     access,
     client: guardedClient,
     localScroll,
+    programScrolls,
     viewport,
     assertInputAllowed,
     busy,
     error,
-    toggleInput: () =>
-      change(access.ownsInput && !access.viewOnly ? "release" : "claim"),
     takeOverOnInput,
-    takeControl: () => change("take"),
-    watch: () => change("view"),
-    toggleDisplayPin: () =>
-      change(access.display?.mine && access.display.pinned ? "take" : "pin"),
+    takeControl,
   };
 }
