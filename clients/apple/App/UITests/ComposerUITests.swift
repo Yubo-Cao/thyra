@@ -15,10 +15,10 @@ final class ComposerUITests: XCTestCase {
 
     private var live = false
 
-    private func launch(_ mode: String, port: UInt16? = nil, modeOnAttach: String = "control") {
+    private func launch(_ mode: String, port: UInt16? = nil) {
         let origin = port.map { "http://127.0.0.1:\($0)" } ?? "https://example.invalid"
         app.launchArguments = ["--software-keyboard", "--composer-probe", "-debug.checkForUpdates", "NO", "--settings-json",
-            #"{"defaultPaneMode":"\#(modeOnAttach)","promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
+            #"{"promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
         live = port != nil
         if live {
             app.launchArguments.append("--composer-live-probe")
@@ -182,7 +182,7 @@ final class ComposerUITests: XCTestCase {
               let port = env["THYRAKIT_COMPOSER_PORT"].flatMap(UInt16.init), port != 8787, port != 8788 else {
             throw XCTSkip("Requires the isolated delivery harness")
         }
-        launch("automatic", port: port, modeOnAttach: "view")
+        launch("automatic", port: port)
         let take = app.buttons["pane.takeControl"]
         XCTAssertTrue(take.waitForExistence(timeout: 12))
         align()

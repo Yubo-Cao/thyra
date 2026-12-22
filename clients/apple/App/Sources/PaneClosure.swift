@@ -316,7 +316,7 @@ extension AppEnvironment {
         do {
             var descriptor = routingDescriptor(tab)
             descriptor.target = descriptor.target ?? tab.terminalID ?? tab.session.descriptor.target
-            let next = OpenTerminal(try registry.makeSession(for: descriptor), id: tab.id, paneMode: tab.paneMode,
+            let next = OpenTerminal(try registry.makeSession(for: descriptor), id: tab.id,
                                     settings: settings, restored: true, paneID: tab.paneID)
             next.owner = self
             #if DEBUG

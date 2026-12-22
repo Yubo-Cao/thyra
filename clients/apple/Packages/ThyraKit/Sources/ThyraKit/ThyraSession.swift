@@ -738,6 +738,22 @@ public actor ThyraSession: TerminalSession {
             report(.init("session.status", "terminal.input", error: error))
             output.yield(.status(error.localizedDescription))
         }
+        // A click is input too. It goes out first: its cell belongs to the
+        // grid on screen, before this device's size applies.
+        if Self.isMousePress(data) { await focusForTyping() }
+    }
+
+    /// An SGR or X10 mouse press or wheel report, not a release or motion.
+    static func isMousePress(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 6, bytes[0] == 0x1b, bytes[1] == 0x5b else { return false }
+        if bytes[2] == 0x4d {
+            let code = Int(bytes[3]) - 32
+            return code >= 0 && code & 0x20 == 0 && code & 0xc3 != 3
+        }
+        guard bytes[2] == 0x3c, bytes.last == 0x4d,
+              let code = Int(String(decoding: bytes[3...].prefix { $0 != 0x3b }, as: UTF8.self)) else { return false }
+        return code & 0x20 == 0
     }
 
     public func send(key: SessionKit.TerminalKey) async {
@@ -782,6 +798,9 @@ public actor ThyraSession: TerminalSession {
                 lines: Int(min(lines.magnitude, 1000)), column: cell?.column, row: cell?.row,
                 source: cell == nil ? .history : .wheel, terminal_id: terminal)
             _ = try await connection.call(.terminalScroll, params, as: ThyraRPC.TerminalScrollResult.self, in: context)
+            // The engine keeps the main screen's scrollback itself, so a
+            // wheel that gets here went to the program: that is input.
+            if cell != nil { await focusForTyping() }
         } catch {
             report(.init("session.status", "terminal.scroll", error: error))
             output.yield(.status(error.localizedDescription))

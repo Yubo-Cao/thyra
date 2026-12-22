@@ -105,7 +105,6 @@ struct TerminalDetail: View {
                 Text(current.status ?? (
                     current.takingControl || current.voiceTarget.takingControl ? "Taking control…"
                         : (current.stage.map { !$0.follows } ?? current.controlsPane) ? "Controlled here"
-                        : current.voiceTarget.pinnedElsewhere || current.pinnedElsewhere ? "Pinned elsewhere"
                         : current.session.backend is ThyraSession ? "Viewing" : "Connected"
                 ))
                     .fontWeight(.medium).layoutPriority(1)
@@ -352,14 +351,10 @@ struct PaneModeActions: View {
             Section(follows ? "Viewing" : "Controlled here") {
                 if follows {
                     Button("Fit to This Screen", systemImage: "arrow.up.left.and.arrow.down.right") {
-                        tab.chooseMode(.control)
+                        tab.focusPane(explicit: true)
                         if model.selected != tab.id || !model.showTerminal { model.select(tab.id) }
                     }
                 }
-                Toggle("View Mode", isOn: Binding(
-                    get: { tab.paneMode == .view },
-                    set: { tab.chooseMode($0 ? .view : .control) }
-                ))
             }
         }
     }
@@ -458,18 +453,18 @@ private struct TerminalPage: View {
                 let target = tab.voiceTarget
                 // A watched pane renders at its real grid, scaled to fit. Offer
                 // Fit to Screen when taking the grid would change its size.
-                if target.pane != nil && (tab.stage?.follows ?? !target.controlsPane) && !target.awaitingControl && !target.ended
+                if target.pane != nil && (tab.stage?.follows ?? !target.controlsPane) && !target.ended
                     && target.status == nil && target.recorder.phase == .idle
-                    && (tab.stage != nil || target.fitChangesGrid || target.takingControl || target.pinnedElsewhere) {
+                    && (tab.stage != nil || target.fitChangesGrid || target.takingControl) {
                     HStack(spacing: 10) {
                         if target.takingControl || tab.takingControl {
                             ProgressView().controlSize(.small)
                             Text("Fitting to screen")
                                 .font(.caption).fixedSize(horizontal: false, vertical: true)
                         } else {
-                            Text(target.pinnedElsewhere || tab.pinnedElsewhere ? "Pinned elsewhere" : "Viewing")
+                            Text("Viewing")
                                 .font(.caption).fixedSize(horizontal: false, vertical: true)
-                            Button("Fit to Screen") { target.chooseMode(.control) }
+                            Button("Fit to Screen") { target.focusPane(explicit: true) }
                                 .font(.subheadline.weight(.semibold))
                                 .accessibilityIdentifier("pane.takeControl")
                         }
@@ -648,7 +643,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             if let target { model?.openTerminalLink(url, in: target) }
         }
         surface.hapticBell = model.settings.value.hapticBell
-        surface.isFollowingPane = !target.controlsPane && !target.awaitingControl
+        surface.isFollowingPane = !target.controlsPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
         }
@@ -740,7 +735,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         #endif
         if let pane = target.session.backend as? ThyraSession {
             if tab.stage == nil { controller.remotePaneSize = target.remotePaneSize }
-            controller.paneOverlayHeight = tab.stage != nil ? 30 : (target.controlsPane || target.awaitingControl ? 0 : bannerHeight)
+            controller.paneOverlayHeight = tab.stage != nil ? 30 : (target.controlsPane ? 0 : bannerHeight)
             controller.onTerminalTap = {}
             if tab.stage == nil {
                 controller.onLocalGrid = { [weak target] grid in

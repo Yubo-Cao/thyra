@@ -112,7 +112,7 @@ final class TabStage {
         for pane in row.panes where members[pane.paneID] == nil && !removed.contains(pane.paneID) {
             do {
                 let backend = try model.registry.makeSession(for: .pane(pane, server: server))
-                let tab = OpenTerminal(backend, id: id, paneMode: lead.paneMode,
+                let tab = OpenTerminal(backend, id: id,
                     settings: model.settings, restored: true, paneID: pane.paneID)
                 tab.owner = model
                 model.rememberWorkspace(tab)
@@ -240,7 +240,7 @@ final class TabStage {
             await stage.start(lead, host: host, size: request)
             guard stage.presenter == host, stage.current === lead else { return }
             let before = await pane?.displayActivity()
-            if take, lead.paneMode == .control {
+            if take {
                 await pane?.focus()
             }
             if let from {
@@ -295,7 +295,7 @@ final class TabStage {
 
     func takeControl(explicit: Bool) async {
         guard let host = presenter, let projection, let lead = current,
-              let request = projection.requests[active], lead.paneMode == .control else { return }
+              let request = projection.requests[active] else { return }
         let task = enqueue { stage in
             guard stage.presenter == host, stage.current === lead, let pane = lead.pane else { return }
             await pane.setSurface(projection.surface, members: Set(stage.members.keys))
@@ -340,7 +340,7 @@ final class TabStage {
     @discardableResult
     func memberClosed(paneID: String) -> Bool {
         guard let dead = members[paneID], members.count > 1 else { return false }
-        let retake = sizingLead == paneID && dead.presented && dead.paneMode == .control
+        let retake = sizingLead == paneID && dead.presented
         removed.insert(paneID)
         if let controller = model?.paneController, model?.current?.stage === self {
             controller.closeQuietly(dead.session)

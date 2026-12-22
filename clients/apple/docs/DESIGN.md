@@ -30,12 +30,12 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   (Thyra) receive keys through `terminal.key` so Ctrl+/ arrives as Ctrl+/; others get `KeyEncoder` bytes.
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
   enabled bracketed paste.
-- The view measures its local `TerminalSize` independently of the remote frame. A Thyra pane opens in
-  Control by default, but opening, switching to or previewing a pane never resizes it: warm the transport
+- The view measures its local `TerminalSize` independently of the remote frame. Opening,
+  switching to or previewing a Thyra pane never resizes it: warm the transport
   before layout, then attach with the measured grid and a passive join, which resumes only this device's
-  own display claim. Otherwise the pane follows its real grid, scaled to fit. Typing, pasting, recording
-  or Fit to Screen takes the display; from then on the pane refits normally, including when the keyboard
-  shows or hides, until another device takes it. See [display ownership](../../../docs/ARCHITECTURE.md#one-controller-many-viewers).
+  own display claim. Otherwise the pane follows its real grid, scaled to fit. Typing, pasting, recording,
+  a click or wheel the program receives, or Fit to Screen takes control; from then on the pane refits normally, including when the keyboard
+  shows or hides, until another device takes it. See [one controller](../../../docs/ARCHITECTURE.md#one-controller-many-viewers).
   A parked renderer needs an independent base when rebound. Only the owner forwards grid changes.
   On iPhone the keyboard guide keeps the cursor visible locally. Commit one grid after the software
   keyboard settles and ignore accessory-only changes and hardware keyboard notifications.
@@ -45,15 +45,14 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
 - A split tab has one local lead. Attach it with the projected pane grid and whole-tab surface before
   attaching preserve-size followers. Activation adopts the new lead's current frame and moves focus;
   it keeps the display only if this device already sized the tab. Only container or font changes resize
-  the stage. The software keyboard translates it locally. Losing the display puts the whole stage in View.
+  the stage. The software keyboard translates it locally. Losing the display makes the whole stage follow.
   Fit to Screen applies to the tab. When a split closes, its siblings grow into the space along an
   ease-out cubic (200 ms, no motion with Reduce Motion) and each grid refits once when they settle.
 - The automatic theme follows the window appearance. The default colors and ANSI palette match the web
   client. Report them with `terminal.host_theme` before attachment and on changes. The server associates
   the theme with the socket and Herdr answers color queries for the foreground viewer.
-- View keeps a preserve-size attachment and permits typing. Pan and pinch operate on the remote grid.
-  Set the default in Settings or change an open pane from Session Actions or its tab menu. Switching to
-  View explicitly releases the display. Switching tabs or backgrounding parks the stream.
+- A pane has one controller; every other device follows its grid and can pan and pinch it. There is no
+  mode to choose. Switching tabs or backgrounding parks the stream.
 - Drag vertically to pan a shared pane. At either edge, the same drag sends a wheel at the touched cell.
   A two-finger vertical drag goes directly to history. Pinch adjusts the font. History motion is presented
   in device pixels between whole-row repaints and reconciled with the position after each frame. A
@@ -67,7 +66,7 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   The shortcut prefix plus an arrow activates a neighboring pane. Narrow portrait phones stack a
   left/right pair. A mini-map switches panes when the split is too dense to show at once.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs, without taking
-  the display. With focus, a tap can also send a mouse click. Starting a recording in Control takes the display. Microphone warmup and late transcript delivery leave it alone.
+  the display. With focus, a tap can also send a mouse click, which takes control. Starting a recording takes the display. Microphone warmup and late transcript delivery leave it alone.
 
 ## Extension points
 

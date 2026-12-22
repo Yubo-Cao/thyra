@@ -261,3 +261,12 @@ extension SessionTests {
         try await host.value
     }
 }
+
+@Test func onlyMousePressesAndWheelsCountAsInput() {
+    for press in ["\u{1b}[<0;69;19M", "\u{1b}[<64;1;1M", "\u{1b}[M !!"] {
+        #expect(ThyraSession.isMousePress(Data(press.utf8)))
+    }
+    for other in ["", "a", "\u{1b}[A", "\u{1b}[I", "\u{1b}[<0;69;19m", "\u{1b}[<35;1;1M", "\u{1b}[M#!!", "\u{1b}[?1;2c"] {
+        #expect(!ThyraSession.isMousePress(Data(other.utf8)))
+    }
+}

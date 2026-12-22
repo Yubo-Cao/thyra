@@ -124,7 +124,7 @@ final class StageBridgeTests: XCTestCase {
             XCTAssertFalse(calls.contains { $0.params?["action"] == .string("take") })
             stage.activate(a.paneID)
             // Fit to Screen takes the tab. Activating a sibling then keeps it.
-            model.current?.chooseMode(.control)
+            model.current?.focusPane(explicit: true)
             try await wait("fitted") { !stage.follows }
             let fitted = calls.count
             let before = stage.members.mapValues(\.remotePaneSize)
@@ -163,7 +163,7 @@ final class StageBridgeTests: XCTestCase {
             XCTAssertEqual(stage.active, b.paneID)
             XCTAssertTrue(stage.follows)
             let takeover = calls.count
-            model.current?.chooseMode(.control)
+            model.current?.focusPane(explicit: true)
             try await wait("explicit control across a pinned sibling") { !stage.follows }
             let claims = calls.dropFirst(takeover).filter {
                 $0.method == "terminal.display" && $0.params?["action"] == .string("take")

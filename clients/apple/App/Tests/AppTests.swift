@@ -456,30 +456,16 @@ private actor ViewportRecorder: TerminalSession {
     #expect(throws: DecodingError.self) { try decode(#"{"microphone":{"uid":"","name":"Missing"}}"#) }
 }
 
-@Test func paneModeDefaultsToControlAndPersists() throws {
-    #expect(try decode("{}").defaultPaneMode == .control)
-    let view = try decode(#"{"defaultPaneMode":"view"}"#)
-    #expect(view.defaultPaneMode == .view)
-    #expect(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(view)) == view)
+@Test func settingsAndArchivesFromViewModeStillDecode() throws {
+    let old = try decode(#"{"defaultPaneMode":"view","hapticBell":false}"#)
+    #expect(!old.hapticBell)
+    let id = UUID()
+    let descriptor = String(decoding: try JSONEncoder().encode(
+        SessionDescriptor(kind: .thyra, target: "t", title: "Pane")), as: UTF8.self)
+    let archive = try JSONDecoder().decode(WindowArchive.self, from: Data(
+        #"{"tabs":[{"descriptor":\#(descriptor),"id":"\#(id)","paneMode":"view"}]}"#.utf8))
+    #expect(archive.tabs.map(\.id) == [id])
 }
-
-#if DEBUG
-    @MainActor @Test func restoredPaneKeepsItsModeWhenTheDefaultChanges() throws {
-        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
-        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        let store = SettingsStore(file: file, seed: Data(#"{"servers":[],"defaultPaneMode":"view"}"#.utf8))
-        let first = AppEnvironment(settings: store, fake: true)
-        first.open(.init(kind: .thyra, target: "t", title: "Pane"))
-        let tab = try #require(first.current)
-        #expect(tab.paneMode == .view)
-        tab.chooseMode(.control)
-        let archive = try JSONDecoder().decode(WindowArchive.self, from: JSONEncoder().encode(first.archive))
-        let restored = AppEnvironment(settings: store, fake: true)
-        restored.restore(archive)
-        #expect(restored.current?.paneMode == .control)
-        #expect(store.value.defaultPaneMode == .view)
-    }
-#endif
 
 @Test func viewerThemeEncodesSRGBAndAllANSIIndices() throws {
     let light = TerminalTheme.resolve("auto", dark: false).hostTheme

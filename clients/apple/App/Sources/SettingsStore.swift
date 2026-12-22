@@ -66,7 +66,6 @@ struct AppSettings: Codable, Equatable {
 
     var keybindings = AppCommand.bindings
     var prefix = "ctrl+opt+cmd"
-    var defaultPaneMode = ThyraSession.DisplayMode.control
     var showSessionTabs = false
     var keepAwake = true
     var hapticBell = true
@@ -80,7 +79,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case serverSeedVersion, softKeysVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
-        case defaultPaneMode, microphone, showSessionTabs
+        case microphone, showSessionTabs
         case promptComposer, predictiveEcho, lowBandwidthMode, voiceInputMode, connectionIndicator
     }
     private enum LegacyKey: CodingKey { case useHeadsetMicrophone }
@@ -131,7 +130,6 @@ struct AppSettings: Codable, Equatable {
         if keybindings["search"] == "cmd+k" && keybindings["clear"] == "cmd+k" {
             keybindings["search"] = AppCommand.bindings["search"]
         }
-        defaultPaneMode = try values.decodeIfPresent(ThyraSession.DisplayMode.self, forKey: .defaultPaneMode) ?? .control
         hapticBell = try values.decodeIfPresent(Bool.self, forKey: .hapticBell) ?? hapticBell
         promptComposer = try values.decodeIfPresent(PromptComposerMode.self, forKey: .promptComposer) ?? promptComposer
         predictiveEcho = try values.decodeIfPresent(PredictiveEchoMode.self, forKey: .predictiveEcho) ?? predictiveEcho

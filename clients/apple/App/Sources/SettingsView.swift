@@ -43,19 +43,6 @@ struct SettingsView: View {
                 }))
                 Toggle("Option as Meta", isOn: appearance(\.optionIsMeta))
             }
-            Section {
-                Picker("Open Panes In", selection: Binding(
-                    get: { store.value.defaultPaneMode },
-                    set: { mode in store.edit { $0.defaultPaneMode = mode } }
-                )) {
-                    Text("Control").tag(ThyraSession.DisplayMode.control)
-                    Text("View").tag(ThyraSession.DisplayMode.view)
-                }
-            } header: {
-                Text("Thyra Panes")
-            } footer: {
-                Text("Control sizes new panes to this window. View keeps the other device's size, even when you type.")
-            }
             NotificationSettings(model: model)
             Section("Host Microphone") {
                 NavigationLink {

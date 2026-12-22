@@ -169,22 +169,20 @@ private struct OfflineServer: ThyraServerSource {
     let fake = TestMicrophone()
     let microphone = VoiceCapture(testSession: fake)
     let provider = ThyraSessionProvider(source: OfflineServer())
-    for mode in [ThyraSession.DisplayMode.control, .view] {
-        let pane = try provider.makeSession(for: .init(kind: .thyra, profileID: UUID(), target: "test", title: "Pane"))
-        let tab = OpenTerminal(pane, paneMode: mode, recorder: PaneRecorder(microphone: microphone))
-        let recorder = tab.recorder
-        await recorder.warm(tab)
-        recorder.sceneChanged(.inactive)
-        recorder.sceneChanged(.background)
-        recorder.sceneChanged(.active)
-        await recorder.warm(tab)
-        recorder.routeChanged(.newDeviceAvailable)
-        recorder.routeChanged(.oldDeviceUnavailable)
-        recorder.engineChanged()
-        recorder.interrupt()
-        recorder.cancel()
-        recorder.disconnect()
-    }
+    let pane = try provider.makeSession(for: .init(kind: .thyra, profileID: UUID(), target: "test", title: "Pane"))
+    let tab = OpenTerminal(pane, recorder: PaneRecorder(microphone: microphone))
+    let recorder = tab.recorder
+    await recorder.warm(tab)
+    recorder.sceneChanged(.inactive)
+    recorder.sceneChanged(.background)
+    recorder.sceneChanged(.active)
+    await recorder.warm(tab)
+    recorder.routeChanged(.newDeviceAvailable)
+    recorder.routeChanged(.oldDeviceUnavailable)
+    recorder.engineChanged()
+    recorder.interrupt()
+    recorder.cancel()
+    recorder.disconnect()
     #expect(fake.history.isEmpty)
 }
 

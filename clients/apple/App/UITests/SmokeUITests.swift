@@ -464,25 +464,22 @@ final class SmokeUITests: XCTestCase {
         if phone { XCTAssertTrue(app.keyboards.firstMatch.exists) }
     }
 
-    func testViewModeAndTakeControl() throws {
+    func testViewThenTakeControl() throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init)
         else { throw XCTSkip("Requires a disposable loopback Thyra and herdr") }
         let app = XCUIApplication()
-        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}],"defaultPaneMode":"view"}"#
+        let settings = #"{"appearance":{"cursorBlinks":false},"servers":[{"name":"Isolated","origin":"http://127.0.0.1:\#(port)"}]}"#
         app.launchArguments = ["-debug.checkForUpdates", "NO", "--settings-json", settings]
         app.launch()
         openWorkspace(app)
         let take = app.buttons["pane.takeControl"]
         XCTAssertTrue(take.waitForExistence(timeout: 8))
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "View Mode"
+        shot.name = "Viewing"
         shot.lifetime = .keepAlways
         add(shot)
         take.tap()
         XCTAssertTrue(app.staticTexts["Controlled here"].waitForExistence(timeout: 8))
-        app.buttons["Session Actions"].tap()
-        app.descendants(matching: .any)["View Mode"].firstMatch.tap()
-        XCTAssertTrue(take.waitForExistence(timeout: 8))
     }
 
     func testPaneMicrophone() async throws {

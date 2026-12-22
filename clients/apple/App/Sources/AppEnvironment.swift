@@ -39,7 +39,6 @@ struct WindowArchive: Codable, Equatable {
     struct Entry: Codable, Equatable {
         var descriptor: SessionDescriptor
         var id: UUID
-        var paneMode: ThyraSession.DisplayMode?
         var paneID: String?
     }
     var tabs: [Entry]
@@ -65,7 +64,6 @@ final class OpenTerminal: Identifiable {
     var title: String
     var status: String?
     var ended = false
-    private(set) var paneMode: ThyraSession.DisplayMode
     private(set) var controlsPane = false
     private(set) var remotePaneSize: TerminalSize?
     /// The grid this screen would size the pane to.
@@ -107,19 +105,16 @@ final class OpenTerminal: Identifiable {
     }
     var agent: String?
     @ObservationIgnored var binding: PaneBinding?
-    private(set) var awaitingControl = false
     private(set) var takingControl = false
-    private(set) var pinnedElsewhere = false
     @ObservationIgnored private var focusRevision = 0
     @ObservationIgnored var controller: UIViewController?
 
-    init(_ backend: any TerminalSession, id: UUID = UUID(), paneMode: ThyraSession.DisplayMode = .control,
+    init(_ backend: any TerminalSession, id: UUID = UUID(),
          settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false, paneID: String? = nil) {
         self.paneID = paneID
         terminalID = backend.descriptor.target
         self.settings = settings ?? recorder?.settings
         self.recorder = recorder ?? PaneRecorder(settings: settings)
-        self.paneMode = paneMode
         self.id = id
         let window = WindowSession(backend, restored: restored, paneID: paneID)
         session = window
@@ -160,12 +155,8 @@ final class OpenTerminal: Identifiable {
                 }
                 await pane.setControlHandler { [weak self] controls in
                     guard let self else { return }
-                    controlsPane = controls && presenter != nil && self.paneMode == .control
-                    if controlsPane { pinnedElsewhere = false }
+                    controlsPane = controls && presenter != nil
                     self.stage?.ownershipChanged(self)
-                }
-                await pane.setPinnedHandler { [weak self] pinned in
-                    self?.pinnedElsewhere = pinned
                 }
             }
         }
@@ -197,7 +188,6 @@ final class OpenTerminal: Identifiable {
         gone = true
         ended = true
         controlsPane = false
-        awaitingControl = false
         status = "Pane closed"
     }
 
@@ -238,24 +228,9 @@ final class OpenTerminal: Identifiable {
         applyPresentation()
     }
 
-    func chooseMode(_ mode: ThyraSession.DisplayMode) {
-        if mode == paneMode {
-            if mode == .control { focusPane(explicit: true) }
-            return
-        }
-        paneMode = mode
-        if let stage {
-            for sibling in stage.members.values where sibling !== self {
-                sibling.paneMode = mode
-                sibling.applyPresentation()
-            }
-        }
-        applyPresentation(explicit: mode == .control)
-    }
-
     func focusPane(explicit: Bool = false) {
         let active = stage?.current ?? self
-        guard !active.ended, active.presenter != nil, active.paneMode == .control,
+        guard !active.ended, active.presenter != nil,
               stage?.follows ?? !active.controlsPane, let pane = active.pane else { return }
         active.focusRevision += 1
         let revision = active.focusRevision
@@ -272,21 +247,17 @@ final class OpenTerminal: Identifiable {
         }
     }
 
-    /// Presenting a pane follows its current grid. Only an explicit switch
-    /// to Control waits for this device to take it.
-    private func applyPresentation(explicit: Bool = false) {
+    /// Presenting a pane follows its current grid and never takes control.
+    private func applyPresentation() {
         let visible = presenter != nil
-        if !visible || paneMode == .view {
+        if !visible {
             controlsPane = false
             takingControl = false
-            pinnedElsewhere = false
         }
-        awaitingControl = explicit && visible && paneMode == .control && !controlsPane
         presentationRevision += 1
         let revision = presentationRevision
-        presentationTask = Task { [weak self, session, paneMode] in
-            await session.present(visible, mode: paneMode, revision: revision)
-            if self?.presentationRevision == revision { self?.awaitingControl = false }
+        presentationTask = Task { [session] in
+            await session.present(visible, revision: revision)
         }
     }
 
@@ -344,7 +315,6 @@ actor WindowSession: TerminalSession {
     private var closed = false
     private var ready = false
     private var presented = false
-    private var mode = ThyraSession.DisplayMode.control
     private var presentationRevision = 0
     private let restored: Bool
     private let initialPaneID: String?
@@ -365,7 +335,7 @@ actor WindowSession: TerminalSession {
         let starting = startup ?? Task {
             if let pane = backend as? ThyraSession {
                 ready = true
-                await pane.preparePresentation(active: presented, mode: mode, restored: restored, paneID: initialPaneID)
+                await pane.preparePresentation(active: presented, mode: .control, restored: restored, paneID: initialPaneID)
             }
             try await Logger.start(backend, size: size)
         }
@@ -416,12 +386,11 @@ actor WindowSession: TerminalSession {
         self.size = size
         await backend.resize(size)
     }
-    func present(_ visible: Bool, mode: ThyraSession.DisplayMode, revision: Int) async {
+    func present(_ visible: Bool, revision: Int) async {
         guard !closed, revision > presentationRevision else { return }
         presentationRevision = revision
         presented = visible
-        self.mode = mode
-        if ready, let pane = backend as? ThyraSession { await pane.setActive(visible, mode: mode) }
+        if ready, let pane = backend as? ThyraSession { await pane.setActive(visible) }
     }
     func foreground() async {
         if ready, !(backend is ThyraSession), let size { await backend.resize(size) }
@@ -598,7 +567,7 @@ final class AppEnvironment {
     var archive: WindowArchive {
         WindowArchive(tabs: tabs.filter { !$0.gone }.map {
             .init(descriptor: $0.archiveDescriptor, id: $0.id,
-                  paneMode: $0.session.descriptor.kind == .thyra ? $0.paneMode : nil, paneID: $0.paneID)
+                  paneID: $0.paneID)
         }, selected: current?.gone == true ? nil : selected)
     }
 
@@ -677,7 +646,7 @@ final class AppEnvironment {
         syncShareBridge()
     }
     func open(_ descriptor: SessionDescriptor, id: UUID = UUID(), prepare: Bool = true,
-              paneMode: ThyraSession.DisplayMode? = nil, paneID: String? = nil) {
+              paneID: String? = nil) {
         do {
             let identity = descriptor.kind == .thyra
                 ? paneID ?? destinations.first { $0.contains(descriptor) }?.panes.first { $0.id == descriptor.target }?.paneID
@@ -690,7 +659,6 @@ final class AppEnvironment {
                 return
             }
             let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
-                                   paneMode: paneMode ?? settings.value.defaultPaneMode,
                                    settings: settings, restored: !prepare, paneID: identity)
             tab.owner = self
             tabs.append(tab)
@@ -761,7 +729,7 @@ final class AppEnvironment {
                let primary = AppSettings.seededServers.first, settings.value.servers.contains(primary) {
                 descriptor.profileID = primary.id
             }
-            open(descriptor, id: entry.id, prepare: false, paneMode: entry.paneMode, paneID: entry.paneID)
+            open(descriptor, id: entry.id, prepare: false, paneID: entry.paneID)
         }
         if let selected = archive.selected { select(selected) }
         else { selected = nil; showTerminal = false }
