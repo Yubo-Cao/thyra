@@ -1,4 +1,4 @@
-import { ChevronsUpDown, Keyboard } from "lucide-react";
+import { Command } from "lucide-react";
 import {
   type ButtonHTMLAttributes,
   forwardRef,
@@ -44,14 +44,13 @@ export const CommandMenuTrigger = forwardRef<
   return (
     <Button
       ref={ref}
+      icon
       className={`command-trigger ${active ? "is-active" : ""}${className ? ` ${className}` : ""}`}
       aria-label={t("Open command menu")}
       data-tooltip={shortcutTitle(t("Open command menu"), "command.menu")}
       {...props}
     >
-      <Keyboard size={15} aria-hidden="true" />
-      <span>{t("Actions")}</span>
-      <ChevronsUpDown size={14} aria-hidden="true" />
+      <Command size={15} aria-hidden="true" />
     </Button>
   );
 });

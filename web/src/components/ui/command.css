@@ -144,10 +144,6 @@
 
 /* Keep mobile styling in sync with the saved layout and URL override. */
 :where(html[data-layout="mobile"]) {
-  .command-trigger span {
-    display: none;
-  }
-
   .command-popover .ui-popover-dialog {
     width: calc(100vw - 16px);
   }

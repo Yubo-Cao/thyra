@@ -1,5 +1,5 @@
 .message-board-trigger {
-  gap: 6px;
+  gap: 4px;
 }
 .message-board-toolbar,
 .message-board-heading,
@@ -56,9 +56,4 @@
 .message-board-error {
   color: var(--danger-text);
   overflow-wrap: anywhere;
-}
-@media (max-width: 600px) {
-  .message-board-trigger-label {
-    display: none;
-  }
 }

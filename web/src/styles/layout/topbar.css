@@ -136,39 +136,6 @@
   display: block;
 }
 
-.topbar-button {
-  height: var(--ui-control-height);
-  padding: 0 8px;
-  border-color: transparent;
-  background: transparent;
-  color: var(--topbar-control-text);
-  font-size: var(--ui-font-size-sm);
-}
-
-.topbar-button:hover,
-.topbar-button.is-active {
-  background: var(--topbar-control-hover-bg);
-  color: var(--text-strong);
-}
-
-.topbar-command-group .topbar-button {
-  border-color: transparent;
-}
-
-.topbar-command-group .topbar-button:hover {
-  border-color: transparent;
-}
-
-.topbar-command-group .topbar-button.is-active {
-  background: var(--topbar-control-active-bg);
-}
-
-.config-menu {
-  position: relative;
-  flex: 0 0 auto;
-  margin-left: auto;
-}
-
 /* ui/ ghost buttons take the topbar's control tones. */
 @layer thyra {
   .topbar .button--ghost {
@@ -188,7 +155,7 @@
 }
 
 /* A topbar menu whose content chunk is still downloading. */
-.topbar :is(.topbar-button, .button)[aria-busy="true"] {
+.topbar .button[aria-busy="true"] {
   cursor: progress;
 }
 
@@ -259,11 +226,6 @@
 
   .brand-version {
     display: none;
-  }
-
-  .topbar-button {
-    height: 28px;
-    padding: 0 9px;
   }
 
   .topbar-start,

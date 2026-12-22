@@ -1,3 +1,9 @@
+/* The application menu's trigger anchors its dropdown. */
+.config-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
 .config-dropdown {
   position: absolute;
   z-index: 140;

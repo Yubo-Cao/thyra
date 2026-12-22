@@ -198,11 +198,12 @@ function MessageBoardController({ onOpenFile }: MessageBoardProps) {
     <>
       <Button
         className="message-board-trigger"
+        icon={unread === 0}
         aria-label={t("Agent messages ({count} unread)", { count: unread })}
+        data-tooltip={t("Messages")}
         onClick={show}
       >
         <Mail size={16} aria-hidden="true" />
-        <span className="message-board-trigger-label">{t("Messages")}</span>
         {unread > 0 ? (
           <Token tone="accent">{unread > 99 ? "99+" : unread}</Token>
         ) : null}

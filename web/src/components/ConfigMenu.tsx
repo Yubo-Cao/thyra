@@ -1,3 +1,4 @@
+import { Menu as MenuIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { lazyPanel } from "../lazyWithReload";
@@ -7,6 +8,7 @@ import type {
   ConfigurationTab,
 } from "./ConfigurationDialog";
 import { LazyBoundary, usePanelReady } from "./LazyBoundary";
+import { Button } from "./ui/Button";
 
 export const CONFIG_MENU_ID = "thyra-config-menu";
 
@@ -88,9 +90,10 @@ export function ConfigMenu({
   return (
     <>
       <div className="config-menu" ref={ref}>
-        <button
+        <Button
           ref={triggerRef}
-          className={`topbar-button menu-button ${open ? "is-active" : ""}`}
+          icon
+          className={`menu-button ${open ? "is-active" : ""}`}
           onPointerEnter={preloadMenu}
           onClick={() => {
             preloadMenu();
@@ -99,14 +102,17 @@ export function ConfigMenu({
             setOpen((value) => !value);
           }}
           aria-label={updateAvailable ? t("Menu, update available") : t("Menu")}
+          data-tooltip={
+            updateAvailable ? t("Menu, update available") : t("Menu")
+          }
           aria-controls={open && !pending ? CONFIG_MENU_ID : undefined}
           aria-expanded={open}
           aria-haspopup="dialog"
           aria-busy={pending || undefined}
         >
-          {t("Menu")}
+          <MenuIcon size={16} aria-hidden="true" />
           {updateAvailable ? <span className="menu-update-dot" /> : null}
-        </button>
+        </Button>
         {open && dropdownLoaded ? (
           <LazyBoundary>
             <Dropdown
