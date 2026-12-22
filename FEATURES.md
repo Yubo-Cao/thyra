@@ -24,16 +24,24 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 - Switching back to a terminal shows its last screen while live output catches
   up. Hover over a workspace, tab heading, or session with the mouse to prepare
   a read-only preview. Hovering leaves focus, input, and pane size unchanged.
-- Double-click a tab or a pane header to rename it in place: the name turns
-  into a text field, Enter or clicking away saves, Escape cancels. An empty
-  pane name clears it.
+- On the desktop the tab row is the page's only top bar: the sidebar toggle,
+  the tabs, the focused pane's controls (its name first when the tab is
+  split, then input and display control, the agent/terminal switch, and the
+  pane actions, folded into one **⋯** menu in narrow windows), then search,
+  the browser, messages, the command menu, the application menu, and the
+  Inspector toggle. The sidebar header holds the connection switcher; the
+  version is in the application menu. Side by side, the focused split has an
+  accent edge along its top.
+- Double-click a tab, or the focused split's name in the tab row, to rename it
+  in place: the name turns into a text field, Enter or clicking away saves,
+  Escape cancels. An empty pane name clears it.
 - Split a tab right/down, resize, focus neighboring splits, zoom, or close
   splits. Layout changes animate: a closed split fades out while its
   neighbours grow into its space, and terminals refit once the motion ends.
-- In a split tab, drag a pane by its header onto another pane: the centre
-  swaps the two, an edge moves the pane to that side of the target. With a
-  mouse or pen just drag; on a touch screen long-press the header first (a
-  tap still focuses). Escape cancels. Editors and up only; not while zoomed
+- In a split tab, drag the focused pane by its name in the tab row onto
+  another pane: the centre swaps the two, an edge moves the pane to that side
+  of the target. With a mouse or pen just drag; on a touch screen long-press
+  the name first (a tap still focuses). Escape cancels. Editors and up only; not while zoomed
   or while a narrow view shows one split at a time.
 - On phones, and in windows too narrow for a tab's splits side by side, the tab
   shows one split at a time under a mini-map of its layout: the active split
@@ -41,10 +49,11 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   terminal.
 - Search workspaces, worktrees, files, tabs, splits, and agents in the command
   menu. Enter a relative/absolute path to open a file.
-- Collapse or expand the desktop sidebar with the top-bar button, command menu,
-  or `Cmd+B` / `Ctrl+Alt+B`; collapsed state and width stay in this browser.
-- Desktop **Zen mode** hides app chrome. Hover the top edge to reveal controls
-  or use **Exit Zen**; the sidebar restores its previous state on exit.
+- Collapse or expand the desktop sidebar with the button at the start of the
+  tab row, the command menu, or `Cmd+B` / `Ctrl+Alt+B`; collapsed state and
+  width stay in this browser.
+- Desktop **Zen mode** hides app chrome. Hover the top edge to reveal the tab
+  row or use **Exit Zen**; the sidebar restores its previous state on exit.
 
 Every connection uses **Local navigation** per browser/connection: switching
 workspaces or tabs never moves other clients. Reconnect preserves selections; reload
@@ -67,7 +76,7 @@ holding the opening modifiers (and Shift when cycling backwards).
 
 ### Tab and Agent Search
 
-Press `Alt+K` or choose **Search tabs and agents** in the wide desktop title bar
+Press `Alt+K` or choose **Search tabs and agents** (the magnifier in the desktop tab row)
 to search **every** open tab, including tabs you have never visited, and the
 agents inside split tabs, listed under their tab; choosing an agent shows its
 tab with that terminal focused. Filter on workspace, tab, folder, agent
@@ -164,7 +173,7 @@ While the agent asks for a choice (a permission prompt, a question form, a picke
 - With an empty draft, Enter, Esc, `Ctrl+C`, Up/Down, Tab/Shift+Tab, `Ctrl+R`, `Ctrl+L`, and Page Up/Down go to the agent (interrupt, history, mode switching, menus); while it asks for a choice and its box still shows, digits, y/n and Left/Right go too.
 - The editor starts as a plain text field and becomes a live-preview Markdown editor (CodeMirror): bold, italic, `code`, headings, bullets, links, `![alt](path)` images and fenced code (highlighted) render as you type, and their markers show only on the lines being edited, as in Typora or Obsidian; what is sent is the exact text typed. It keeps multiple cursors (`Cmd/Ctrl+D`, Alt+click, Shift+Alt+drag, `Ctrl+Shift+L`) and find (`Cmd/Ctrl+F`). It is prefetched after the first output on a link the browser reports as fast 4G, otherwise downloaded on the first click or keystroke in the editor, then cached; Data Saver and 2G links keep the plain field; tablets such as iPads get it too, and phones keep the mobile composer.
   `Cmd/Ctrl+Click` opens a link, and image paths (Markdown or bare) render, resolved from the pane's directory. A pasted image uploads and shows as a picture (six rows tall; click for full size) in place of an `[Image #N]` placeholder, numbered per pane as Claude Code numbers them; Codex's `[image N …]` form works too, and sending replaces each placeholder with the uploaded path. The browser remembers each pane's last 30 pastes, so a placeholder in a recalled or copied prompt finds its image again; numbers the pane never pasted stand for its latest pastes, in order.
-- `Ctrl+Alt+P` or the pane header button shows or hides it for the pane, and `Ctrl+Alt+I` moves focus between the terminal and the editor; clicking the terminal types into the terminal.
+- `Ctrl+Alt+P` or the pane's button in the tab row shows or hides it for the pane, and `Ctrl+Alt+I` moves focus between the terminal and the editor; clicking the terminal types into the terminal.
   Drafts stay in memory, shared with the mobile composer, and viewers without control see no editor.
 - On a touch-first device the editor takes focus only when tapped, and a send button stands in for the shortcut; once a hardware keyboard is detected (a shortcut, a navigation key, or a key press outside a text field), it focuses itself as on a desktop.
 
@@ -184,7 +193,7 @@ The editor appears only at an available shell prompt while you hold input contro
 ## Agent View
 
 A pane whose Claude Code or Codex runs as an agent session shows an application view in place of the agent's terminal UI: the transcript, the requests it waits on, and a prompt box.
-The switch in the pane header changes that pane between the agent view and its terminal; the agent view is the default, and the choice lasts for the page.
+The switch among the pane's controls in the desktop tab row changes that pane between the agent view and its terminal; the agent view is the default, and the choice lasts for the page.
 The view appears only where the bridge runs agent sessions, and its code loads with the first pane that shows one.
 
 - **Transcript.** Prompts and replies as Markdown, replies while they stream: text keeps its shape as it arrives (an open code fence, bold run or table is drawn as it will end up), code blocks have a copy button, and an image in a reply stays a link.
@@ -228,7 +237,7 @@ The view appears only where the bridge runs agent sessions, and its code loads w
   A prompt takes up to 10 images, which reach the agent as image input in the order they appear, and it may consist of images alone.
   Under the plain field the placeholders show as text and the pictures stay in the strip.
 - **Session line.** Under the box: the mode, the model and the reasoning effort (menus when the agent offers choices, usable before the first prompt; a change holds from the next turn), how much of the context window is in use, and a button that compacts the conversation, as typing `/compact` does.
-  The pane header shows the session's state: starting, working, needs approval, or ended.
+  The pane's controls in the tab row show the session's state: starting, working, needs approval, or ended.
 - **Viewers** follow the transcript and see open requests, without the prompt box, the answer buttons, the prompt buttons, or the list of earlier conversations.
   A session whose agent has exited stays readable, with its error shown and the box disabled.
 - **Phones.** The prompt box sits above the keyboard, answers are full-width buttons, and pane swipes and the floating controls work as over a terminal; the terminal composer and shortcut grid stay with the terminal view.
@@ -305,7 +314,7 @@ See [agent setup](docs/DEPLOYMENT.md#agent-message-board) for MCP and remote API
 
 ### Agent Browser
 
-When agents drive a headed Chromium on the Thyra host, the globe button in an agent pane's header (on phones, in the floating controls; or **Open agent browser** in the command menu) shows that browser live, including extension popups and system dialogs such as a password manager or Duo.
+When agents drive a headed Chromium on the Thyra host, the globe button among an agent pane's controls in the tab row (on phones, in the floating controls; or **Open agent browser** in the command menu) shows that browser live, including extension popups and system dialogs such as a password manager or Duo.
 Opening it brings the pane's tab forward: the one the agent handed over for review, else its newest; with several tabs, the picker in the header switches between them.
 On a desktop the remote screen follows the view's size; on a phone it scales to fit, taps click, and the keyboard button types into the page.
 When an agent hands a tab over for review, admins get a notice and, with **Agent needs input** enabled, a notification; **Open browser** opens the view.
@@ -357,7 +366,7 @@ that another fetch could change.
   Three fingers take the gesture over from iOS's three-finger undo/redo while a text field is focused, though iOS may still show its own edit banner.
   Four-finger mode on an iPad requires turning off **Settings > Multitasking & Gestures > Gestures** (four- and five-finger app switching), which otherwise receives the swipe.
 - The floating controls (workspaces, launcher, tabs, composer, view switcher) start in the lower right corner; drag any of their buttons to move them out of the way.
-  They move together, stay on screen below the top bar, and return to the corner when dropped next to it.
+  They move together, stay on screen below the workspace list's top bar, and return to the corner when dropped next to it.
   The place is remembered in this browser; the **✕** button still folds them down to one button, which can be dragged the same way.
 - The default grid holds latching **Ctrl**/**Alt**/**Shift**, Ctrl+C/D/R, Esc,
   Tab, Enter, arrows, and PgUp/PgDn.
@@ -365,10 +374,15 @@ that another fetch could change.
   typed or tapped (Ctrl then `c` sends Ctrl+C, Shift then Tab sends Shift+Tab);
   double-tap to lock one on, tap again to release.
 - Customize the floating `2×8` grid and up to four side buttons under
-  **Configuration > Behavior > Mobile terminal shortcuts**. The Tabs sheet and
-  pane controls work when the tab strip is hidden.
-- **Voice typing** is always one tap away: the microphone in the pane header
-  (desktop) or the floating microphone beside **Open device keyboard** (phones
+  **Configuration > Behavior > Mobile terminal shortcuts**. The Tabs sheet
+  works when the tab strip is hidden.
+- On a phone only the workspace list has the top bar (connection, people,
+  browser, messages, command menu, application menu); the terminal and
+  Inspector views run to the top edge, under the tab strip when the workspace
+  has several tabs. Splitting, zooming and closing are in the command menu,
+  and watching, renaming and closing a terminal in its menu in the list.
+- **Voice typing** is always one tap away: the microphone among the pane's
+  controls in the tab row (desktop) or the floating microphone beside **Open device keyboard** (phones
   and tablets) dictates without opening the composer. Recognized text collects
   in a preview; **Insert** tidies it and types it into the pane, **Send** also
   presses Enter, and tapping the microphone again equals **Insert**. On a
@@ -424,19 +438,20 @@ that another fetch could change.
   input-required/completed alerts. **Background push** works without an active
   page; **Active page only** does not. Delivery is best-effort.
   [Web Push setup and revocation](docs/DEPLOYMENT.md#web-push-notifications).
-- **Watch** an agent (bell in its pane header, or **Watch** in its sidebar
+- **Watch** an agent (bell among its controls in the tab row, or **Watch** in its sidebar
   menu) to hear a chime when it finishes (rising) or needs input (repeated),
   plus its toast, even while it is in view or task notifications are off.
   Watched agents show a bell in the sidebar; the choice is kept per browser.
-- The avatars in the top bar show who is connected; their popover lists each
+- The avatars in the desktop tab row (the phone's top bar) show who is connected; their popover lists each
   person with their picture and devices, and pane rows and tabs show the
   avatars of the people looking at them. Set your own name and picture there
   (**Upload picture**, **Remove picture**): signed-in people change their
   account's picture, and direct local use keeps one on the server.
 - **Watch on one device, type on another.**
-  **Input** turns keyboard, mouse and microphone input on or off independently of sizing. On a phone, enabling input opens the keyboard. Start the microphone separately when you want to speak.
-  Looking never resizes: opening, switching to or previewing a terminal shows it at its current size, scaled down to fit, and every split of the tab stays live. In Control mode (the default), typing, pasting or speaking into a terminal makes it fit that window; its header then shows **Controlled here**, and it refits as the window or the phone keyboard changes. A letterboxed view offers **Fit here** in its corner.
-  Choose **View mode** from the display menu or press **Controlled here** on a phone to keep the desktop size, or on the desktop to follow the phone. You can still type if you have input access. The shared screen scales to fit and supports pinch zoom and pan.
+  On the desktop the focused pane's controls in the tab row are icons: the keyboard (**Input**), the size icon, and the display menu beside it; hover one for its state.
+  **Input** turns keyboard, mouse and microphone input on or off independently of sizing. Start the microphone separately when you want to speak.
+  Looking never resizes: opening, switching to or previewing a terminal shows it at its current size, scaled down to fit, and every split of the tab stays live. In Control mode (the default), typing, pasting or speaking into a terminal makes it fit that window; its size icon then reads **Controlled here**, and it refits as the window or the phone keyboard changes. A letterboxed view offers **Fit here** in its corner, on phones too.
+  Press the size icon or choose **View mode** from the display menu to keep the other device's size; on the desktop that lets a phone drive the size, and taking control on the desktop hands a phone's size back. You can still type if you have input access. The shared screen scales to fit and supports pinch zoom and pan.
   **Take control** switches back. Switching tabs, hiding a page or disconnecting keeps the current grid. A [returning device](docs/ARCHITECTURE.md#display-owner-and-input-owner) resumes it only at the size it left. Typing in herdr-app or on another device takes it there, and this window follows until it is used again. Choosing View hands control to the last active Control viewer still attached, if any.
   Set **Open terminals in View mode** under **Configuration / Behavior** for this browser or in Windows terminal settings. A pane choice in a browser tab survives reloads.
   **Resize here** in the display menu pins the size across sleep and reloads until you unpin, switch that page to View, or explicitly take control elsewhere.

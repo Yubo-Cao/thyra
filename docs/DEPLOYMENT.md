@@ -807,7 +807,7 @@ The loopback port takes no token, so keep it off shared multi-user hosts.
 
 ## Voice input
 
-The microphone in each pane header (the floating microphone on touch devices) types dictation into the terminal, and the composer's microphone dictates into its draft.
+The microphone among the focused pane's controls in the tab row (the floating microphone on touch devices) types dictation into the terminal, and the composer's microphone dictates into its draft.
 The bridge transcribes each speech segment with the first configured provider and falls back to the next configured one when a provider fails, so a cloud outage or exhausted quota degrades to local recognition instead of failing.
 With no provider, the button reports that voice input is unavailable.
 Keys stay in the service environment (`~/.config/thyra/thyra.env`) and never reach the browser.
