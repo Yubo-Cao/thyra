@@ -3,6 +3,8 @@ export default {
   // Pane view switch and launcher
   "Pane view": "窗格视图",
   "Agent view": "Agent 视图",
+  "Show the agent view": "显示 Agent 视图",
+  "Show the terminal": "显示终端",
   "Loading agent view": "正在加载 Agent 视图",
   "Open Claude and Codex in": "Claude 和 Codex 打开方式",
   "Cursor always opens in a terminal.": "Cursor 始终在终端中打开。",

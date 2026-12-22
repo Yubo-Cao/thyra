@@ -24,13 +24,16 @@ import {
   GitBranch,
   Globe,
   Maximize2,
+  MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
   PanelTop,
   SplitSquareHorizontal,
   SplitSquareVertical,
+  SquareTerminal,
   X,
 } from "lucide-react";
+import { setAgentPaneView, useAgentPaneView } from "../agentSessions";
 import { store, useStoreSelector } from "../store";
 import {
   clearTerminalComposerDrafts,
@@ -324,6 +327,10 @@ export function CommandCombobox({
     s.panes.find((p) => p.tab_id === activeTab?.tab_id && p.focused) ??
     s.panes.find((p) => p.tab_id === activeTab?.tab_id);
   const browserAvailable = useAgentBrowserAvailable(s.activeConnectionId);
+  const activePaneView = useAgentPaneView(
+    s.activeConnectionId,
+    activePane?.pane_id,
+  );
   const agents = useMemo(
     () =>
       s.panes
@@ -558,6 +565,27 @@ export function CommandCombobox({
         title: msg("Open browser"),
         keywords: ["browser", "chromium", "vnc", "all tabs"],
         run: () => openAgentBrowser({ connectionId: s.activeConnectionId }),
+      });
+    }
+    // The pane's agent view switch, also where the phone has no pane toolbar.
+    if (activePane && activePaneView) {
+      const next = activePaneView === "agent" ? "terminal" : "agent";
+      currentActions.push({
+        key: "current-pane-view",
+        icon:
+          next === "terminal" ? (
+            <SquareTerminal size={15} />
+          ) : (
+            <MessageSquareText size={15} />
+          ),
+        title:
+          next === "terminal"
+            ? msg("Show the terminal")
+            : msg("Show the agent view"),
+        detail: terminalTitle(activePane),
+        keywords: ["agent view", "terminal", "switch view", "pane view"],
+        run: () =>
+          setAgentPaneView(s.activeConnectionId, activePane.pane_id, next),
       });
     }
     if (activePane) {
