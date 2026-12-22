@@ -5,7 +5,11 @@ import { Menu } from "../ui/Menu";
 import { Button } from "../ui/Button";
 import { keepFocus } from "../ui/keepFocus";
 
-/** The input claim and the display pin can be held separately or together. */
+/**
+ * The input claim and the display pin can be held separately or together.
+ * Icons only: the input toggle, the take/view toggle (its status is its
+ * tooltip, and announced), and the display menu.
+ */
 export function PaneControls({
   control,
   onEnableInput,
@@ -50,9 +54,10 @@ export function PaneControls({
   return (
     <div className="pane-control" role="group" aria-label={t("Pane control")}>
       <Button
+        icon
         aria-label={t("Input")}
         aria-pressed={input}
-        data-tooltip={inputHint}
+        data-tooltip={`${t("Input")} · ${inputHint}`}
         disabled={busy || locked}
         onMouseDown={keepFocus}
         onClick={() => {
@@ -61,16 +66,14 @@ export function PaneControls({
         }}
       >
         <Keyboard size={14} />
-        <span>{t("Input")}</span>
       </Button>
       <Button
+        icon
         aria-label={action}
         aria-pressed={here}
-        data-tooltip={
-          here
-            ? t("View without resizing. You can still type.")
-            : status + " · " + action
-        }
+        data-tooltip={`${status} · ${
+          here ? t("View without resizing. You can still type.") : action
+        }`}
         disabled={busy || !access.canSetDisplay}
         onMouseDown={keepFocus}
         onClick={() => void (here ? control.watch() : control.takeControl())}
@@ -82,6 +85,7 @@ export function PaneControls({
         ) : (
           <Scaling size={14} />
         )}
+        {/* Spoken when the control moves; the tooltip shows it. */}
         <span className="pane-control-status" role="status">
           {status}
         </span>
@@ -91,8 +95,14 @@ export function PaneControls({
         header={{ title: status }}
         placement="bottom end"
         trigger={
-          <Button icon aria-label={t("Display options")} disabled={busy}>
-            <ChevronDown size={14} />
+          <Button
+            icon
+            className="pane-control-menu"
+            aria-label={t("Display options")}
+            data-tooltip={t("Display options")}
+            disabled={busy}
+          >
+            <ChevronDown size={12} />
           </Button>
         }
         items={[

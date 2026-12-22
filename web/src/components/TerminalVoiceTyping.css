@@ -37,13 +37,6 @@
   }
 }
 
-/* Touch devices use the floating button beside the keyboard toggle. */
-@media (any-pointer: coarse) {
-  .terminal-pane-toolbar .terminal-voice-button {
-    display: none;
-  }
-}
-
 /* Above the mobile layout's floating workspace controls while dictating. */
 .terminal-voice-panel {
   position: absolute;

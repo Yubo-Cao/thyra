@@ -69,6 +69,7 @@ export default {
   "Last lines of the pane": "窗格的最后几行",
   "View only": "只读",
   "Pane actions": "窗格操作",
+  "More pane actions": "更多窗格操作",
   "Split right": "向右拆分",
   "Split down": "向下拆分",
   "Restore pane": "还原窗格",

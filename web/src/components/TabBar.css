@@ -132,9 +132,22 @@
   --button-fg: var(--accent);
 }
 
+/* The active pane's toolbar (PaneToolbar.css). */
+.tabbar-pane {
+  flex: 0 0 auto;
+  align-self: center;
+  min-width: 0;
+  padding-left: 6px;
+}
+
+.tabbar-pane:empty {
+  display: none;
+}
+
 /* Match the compact title-bar strip on the desktop client. */
 :where(html:not([data-layout="mobile"])) {
   .tabbar {
+    container: tabbar / inline-size;
     padding: 4px 6px 0;
     gap: 2px;
     background: var(--shell-topbar);

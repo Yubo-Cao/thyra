@@ -105,6 +105,7 @@ function PaneContent({
           paneId={agentPaneId}
           uiScale={props.uiScale}
           onOpenWorkspaceFile={props.onOpenWorkspaceFile}
+          toolbar={props.toolbar}
         />
       </LazyBoundary>
     );
@@ -298,8 +299,8 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
     visiblePanes.length,
     mobile || singleSplitView,
   );
-  // Dragging a pane header onto another pane swaps or moves it; like
-  // resizing it changes the tab for everyone.
+  // Dragging the active pane's name in the tab row onto another pane swaps
+  // or moves it; like resizing it changes the tab for everyone.
   const canRearrange = canResize && mode === "split";
   const paneDrag = usePaneDrag(
     layout && { ...layout, panes: visiblePanes },
@@ -591,16 +592,8 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
         inert={hidden}
         aria-hidden={hidden || undefined}
         style={percent(item.rect)}
-        onPointerDownCapture={(event) => {
-          // Input, microphone and display controls act on their own
-          // pane. Opening them is not a request to move the cursor.
-          if (
-            mode !== "split" ||
-            (event.target instanceof Element &&
-              event.target.closest(".terminal-pane-head button"))
-          )
-            return;
-          if (!isActive) void store.focusPane(item.paneId);
+        onPointerDownCapture={() => {
+          if (mode === "split" && !isActive) void store.focusPane(item.paneId);
         }}
       >
         {opening.includes(item.key) ? (
@@ -612,6 +605,7 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
             agentPaneId={item.paneId || null}
             closingPane={ghost ? item.pane : undefined}
             showMobileKeys={isActive}
+            toolbar={isActive ? { draggable: canRearrange } : undefined}
             composerOpen={isActive && props.composerOpen}
             onComposerOpenChange={
               isActive ? props.onComposerOpenChange : undefined
@@ -647,8 +641,10 @@ export function TerminalPaneLayout(props: TerminalPaneLayoutProps) {
       ) : null}
       <div
         ref={setLayoutContainer}
-        className={`pane-layout ${canRearrange ? "can-rearrange" : ""}`}
+        className={`pane-layout ${mode === "split" ? "is-split" : ""}`}
         aria-label={mode === "split" ? t("Splits") : undefined}
+        // The active pane's toolbar is portaled into the tab row; its drag
+        // handle's pointerdown still bubbles here through the React tree.
         onPointerDown={canRearrange ? paneDrag.onPointerDown : undefined}
         style={
           {

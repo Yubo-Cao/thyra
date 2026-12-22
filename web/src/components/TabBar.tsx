@@ -9,6 +9,7 @@ import { useLongPress } from "./useLongPress";
 import { createPortal } from "react-dom";
 import { PanelRight, Plus, X } from "lucide-react";
 import type { Tab } from "../types";
+import { setPaneToolbarSlot } from "../paneToolbarSlot";
 import { AgentStatusIcon } from "./AgentStatusIcon";
 import { ConfirmDialog } from "./ModalDialogs";
 import { PanePresence } from "./PanePresence";
@@ -353,6 +354,9 @@ export function TabBar({
             disabled={!!createReason}
           />
           <span className="tabbar-spacer" />
+          {mobile ? null : (
+            <div className="tabbar-pane" ref={setPaneToolbarSlot} />
+          )}
           <div className="tabbar-utilities">
             <Button
               aria-expanded={inspectorOpen}

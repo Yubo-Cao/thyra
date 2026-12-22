@@ -25,7 +25,8 @@ import {
   useState,
 } from "react";
 import { PanePlaceholder } from "./terminal/PanePlaceholder";
-import { TerminalPaneHeader } from "./terminal/TerminalPaneHeader";
+import { PaneToolbar } from "./terminal/PaneToolbar";
+import type { PaneToolbarPlacement } from "../paneToolbarSlot";
 import {
   loadTerminalPreviewMode,
   saveTerminalPreviewMode,
@@ -203,6 +204,7 @@ export function TerminalView({
   onOpenWorkspaceFile,
   agentView,
   closingPane,
+  toolbar,
 }: {
   paneId?: string;
   terminalTheme: TerminalTheme;
@@ -214,8 +216,10 @@ export function TerminalView({
   composerOpen?: boolean;
   onComposerOpenChange?: (open: boolean) => void;
   onOpenWorkspaceFile?: (request: TerminalWorkspaceFileRequest) => void;
-  /** Set for a pane with an agent session: its header offers the switch. */
+  /** Set for a pane with an agent session: its toolbar offers the switch. */
   agentView?: AgentPaneView;
+  /** Set for the stage's active pane: its toolbar shows in the tab row. */
+  toolbar?: PaneToolbarPlacement;
   /**
    * The pane as it was when it closed, while the stage animates it away:
    * the view keeps its last screen instead of switching to the empty state.
@@ -362,6 +366,8 @@ export function TerminalView({
   );
   usePaneSwipe(container);
   const canClosePane = !!pane && paneCanClose(s.panes, pane.pane_id);
+  const splitTab =
+    !!pane && s.panes.filter((item) => item.tab_id === pane.tab_id).length > 1;
   const paneTab = pane
     ? s.tabs.find((tab) => tab.tab_id === pane.tab_id)
     : undefined;
@@ -1040,39 +1046,40 @@ export function TerminalView({
           onCopyError={setUploadError}
         />
       ) : null}
+      <PaneToolbar
+        pane={pane}
+        paneName={paneName}
+        placement={closingPane ? undefined : toolbar}
+        splitTab={splitTab}
+        control={control}
+        onEnableInput={focusTerminalSoon}
+        remoteMicButton={
+          !voiceTyping.active && !voiceTypingDisabledReason ? (
+            <TerminalRemoteMicButton
+              mic={remoteMic}
+              className="pane-toolbar-action"
+            />
+          ) : null
+        }
+        voiceTyping={voiceTyping}
+        voiceTypingDisabledReason={voiceTypingDisabledReason}
+        paneZoomed={paneZoomed}
+        canClosePane={canClosePane}
+        endpointAvailable={!!s.endpointAvailability[pane.terminal_id]}
+        onClosePane={() => setClosePaneRequested(true)}
+        previewMode={previewMode}
+        onPreviewModeChange={inputOnly ? changePreviewMode : undefined}
+        agentView={agentView}
+        promptEditor={
+          promptEditorAvailable
+            ? {
+                open: promptEditorOpen,
+                toggle: () => setPromptEditorOpen(!promptEditorOpen),
+              }
+            : undefined
+        }
+      />
       <div className="terminal-shell">
-        <TerminalPaneHeader
-          pane={pane}
-          paneName={paneName}
-          isActivePane={isActivePane}
-          control={control}
-          onEnableInput={mobile ? openDeviceKeyboard : focusTerminalSoon}
-          remoteMicButton={
-            !voiceTyping.active && !voiceTypingDisabledReason ? (
-              <TerminalRemoteMicButton
-                mic={remoteMic}
-                className="terminal-pane-action"
-              />
-            ) : null
-          }
-          voiceTyping={voiceTyping}
-          voiceTypingDisabledReason={voiceTypingDisabledReason}
-          paneZoomed={paneZoomed}
-          canClosePane={canClosePane}
-          endpointAvailable={!!s.endpointAvailability[pane.terminal_id]}
-          onClosePane={() => setClosePaneRequested(true)}
-          previewMode={previewMode}
-          onPreviewModeChange={inputOnly ? changePreviewMode : undefined}
-          agentView={agentView}
-          promptEditor={
-            promptEditorAvailable
-              ? {
-                  open: promptEditorOpen,
-                  toggle: () => setPromptEditorOpen(!promptEditorOpen),
-                }
-              : undefined
-          }
-        />
         <div className="terminal-main">
           {/* The follow scale edits classList, so React owns only this attribute. */}
           <div
@@ -1301,7 +1308,11 @@ export function TerminalView({
               shortcuts={shortcuts}
             />
           ) : null}
-          {/* Over the terminal only: the pane header stays readable. */}
+          {control.error ? (
+            <div className="pane-control-error" role="alert">
+              {control.error}
+            </div>
+          ) : null}
           {s.connectionPaused ? (
             <TerminalStatus>{t("Connection paused")}</TerminalStatus>
           ) : terminalAttachError ? (

@@ -1,0 +1,117 @@
+/* The active pane's toolbar, portaled into the desktop tab row's pane slot
+   (TabBar.css places the slot and names the `tabbar` container). */
+.pane-toolbar {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* The pane's name leads when the tab has more than one pane. It is the drag
+   handle for rearranging the panes and the double-click target for renaming
+   the pane; the accent edge ties it to the focused pane's own accent edge. */
+.pane-toolbar-identity {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 220px;
+  height: var(--ui-control-height);
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 4px;
+  padding: 0 8px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  box-shadow: inset 2px 0 var(--accent);
+  color: var(--text-strong);
+  font-size: var(--ui-font-size-sm);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* A mouse drags after a small movement, a finger after a long press: the
+   page must not scroll, select text, or open the callout under it. */
+.pane-toolbar-identity.is-draggable {
+  cursor: grab;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+.pane-toolbar-shell-icon {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.pane-toolbar-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-toolbar-status {
+  flex: 0 0 auto;
+  font-size: var(--ui-font-size-xs);
+  text-transform: capitalize;
+}
+
+.pane-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Narrow tab rows fold the simple actions into one menu. */
+.pane-toolbar-more {
+  display: none;
+}
+
+@container tabbar (max-width: 1120px) {
+  .pane-toolbar-actions {
+    display: none;
+  }
+  .pane-toolbar-more {
+    display: inline-flex;
+  }
+}
+
+@container tabbar (max-width: 900px) {
+  .pane-toolbar-identity {
+    max-width: 120px;
+  }
+  .pane-toolbar-identity .pane-toolbar-status {
+    display: none;
+  }
+}
+
+/* Touch devices use the floating button beside the keyboard toggle. */
+@media (any-pointer: coarse) {
+  .pane-toolbar .terminal-voice-button {
+    display: none;
+  }
+}
+
+/* The input claim, the take/view toggle, and the display menu. */
+.pane-control {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+/* Spoken when it changes; the take/view toggle's tooltip shows it. */
+.pane-control-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@layer thyra {
+  .pane-control .button--icon-only.pane-control-menu {
+    width: 16px;
+  }
+}

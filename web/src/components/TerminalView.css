@@ -224,23 +224,6 @@
   object-fit: contain;
 }
 
-/* Pane actions live in the pane header; they never float over output. */
-.terminal-pane-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 0;
-  padding-left: 4px;
-  margin-left: 2px;
-  border-left: 1px solid var(--border);
-  opacity: 0.75;
-}
-
-.terminal-shell:hover .terminal-pane-toolbar,
-.terminal-pane-head.is-active .terminal-pane-toolbar,
-.terminal-pane-toolbar:focus-within {
-  opacity: 1;
-}
-
 .terminal-empty {
   flex: 1 1 auto;
   display: flex;
@@ -448,10 +431,6 @@
     border-left: none;
   }
 
-  .terminal-pane-toolbar {
-    display: none;
-  }
-
   .terminal-view .terminal-engine {
     padding: 5px 0 calc(6px + env(safe-area-inset-bottom, 0px)) 6px;
   }
@@ -563,124 +542,21 @@
   stroke-width: 2px;
 }
 
-/* Pane identity and collaboration control header (a .ui-bar). */
-.terminal-pane-head {
-  gap: 6px;
-  padding: 0 4px 0 10px;
-  border-bottom-color: var(--border);
-  background: var(--shell-panel);
-  color: var(--muted);
-}
-/* The active marker stays inside the bar. Switching panes should not
-   change the grid's bounds or flash a full-width rule above its content. */
-.terminal-pane-head.is-active {
-  background: color-mix(in srgb, var(--shell-panel) 96%, var(--accent));
-}
-.terminal-pane-head.is-active .terminal-pane-identity {
-  position: relative;
-}
-.terminal-pane-head.is-active .terminal-pane-identity::before {
-  content: "";
+/* A refused input or display change, over the top of the pane it is
+   about (the pane's controls are in the tab row). */
+.pane-control-error {
   position: absolute;
-  left: -9px;
-  width: 3px;
-  height: var(--ui-token-height);
-  background: var(--accent);
-}
-.terminal-pane-head.is-active .terminal-pane-shell-icon {
-  color: var(--accent);
-}
-.terminal-pane-identity {
-  min-width: 0;
-  flex: 0 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.terminal-pane-shell-icon {
-  flex: 0 0 auto;
-  color: var(--muted);
-}
-.terminal-pane-name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
+  top: 8px;
+  left: 50%;
+  z-index: 7;
+  max-width: min(480px, calc(100% - 16px));
+  transform: translateX(-50%);
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--panel) 92%, var(--red));
+  box-shadow: var(--shadow-lg);
+  color: var(--danger-text);
   font-size: var(--ui-font-size-sm);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.terminal-pane-head.is-active .terminal-pane-name {
-  color: var(--text-strong);
-}
-.terminal-pane-status {
-  text-transform: capitalize;
-}
-/* Each split has its own width budget. Keep the two controls in stable
-   positions when the input claim or display owner moves. */
-.terminal-shell {
-  container: terminal-pane / inline-size;
-}
-
-.pane-control-status {
-  width: clamp(7em, 22cqw, 18em);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.terminal-pane-head .pane-control {
-  background: color-mix(in srgb, var(--text) 5%, transparent);
-}
-
-.pane-control .button[aria-pressed="true"] {
-  color: var(--text-strong);
-  background: var(--accent-soft);
-  box-shadow: inset 0 -2px var(--accent);
-}
-
-.pane-control .button[aria-pressed="true"] svg {
-  color: var(--accent);
-}
-
-@container terminal-pane (max-width: 680px) {
-  /* Agent panes also need room for the view switch and status. */
-  :where(html:not([data-layout="mobile"]))
-    .terminal-pane-head:not(:has(.terminal-pane-shell-icon))
-    .pane-control
-    .button {
-    width: var(--ui-control-height);
-    padding: 0;
-
-    & > span {
-      display: none;
-    }
-  }
-}
-
-:where(html[data-layout="mobile"]) .terminal-pane-head {
-  --ui-control-height: 32px;
-  padding-right: 4px;
-  gap: 4px;
-}
-
-:where(html[data-layout="mobile"]) .pane-control .button {
-  min-width: 40px;
-  padding-inline: 7px;
-  gap: 4px;
-}
-
-@container terminal-pane (max-width: 560px) {
-  .pane-control .button > span:not(.pane-control-status) {
-    display: none;
-  }
-}
-
-@container terminal-pane (max-width: 360px) {
-  .pane-control .button > span,
-  .terminal-pane-status {
-    display: none;
-  }
+  pointer-events: none;
 }
 
 /* Unconfirmed local keystrokes sit over the cursor, outside the VT grid. */

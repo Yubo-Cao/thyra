@@ -1,7 +1,8 @@
-// Drag a pane by its header onto another pane of the same tab. A mouse or
-// pen drags after a small movement, a finger after a long press (see
-// paneDragGesture.ts), so plain clicks and taps still focus and copy. Escape,
-// a second finger, or a cancelled pointer abandons it.
+// Drag a pane by its name in the tab row (the active pane's toolbar, which
+// is portaled there and carries `data-pane-drag`) onto another pane of the
+// same tab. A mouse or pen drags after a small movement, a finger after a
+// long press (see paneDragGesture.ts), so plain clicks and taps still work.
+// Escape, a second finger, or a cancelled pointer abandons it.
 import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -16,9 +17,9 @@ import { type PaneDropTarget, paneDropTarget } from "../paneDrop";
 import { store } from "../store";
 import type { PaneLayout } from "../types";
 
-const PANE_HEADER = ".terminal-pane-head";
-/** Header controls keep their own pointer behaviour. */
-const HEADER_CONTROL = "button, a, input, textarea, select, [contenteditable]";
+const PANE_HANDLE = "[data-pane-drag]";
+/** Controls in the handle keep their own pointer behaviour. */
+const HANDLE_CONTROL = "button, a, input, textarea, select, [contenteditable]";
 
 export type PaneDragState = {
   sourcePaneId: string;
@@ -27,7 +28,7 @@ export type PaneDragState = {
   target: PaneDropTarget | null;
 };
 
-/** Swallow the click a browser fires after a drag ends over the header. */
+/** Swallow the click a browser fires after a drag ends over the handle. */
 function suppressNextClick() {
   const swallow = (event: MouseEvent) => {
     event.preventDefault();
@@ -58,10 +59,9 @@ export function usePaneDrag(
       if (!enabled || event.button !== 0 || !event.isPrimary) return;
       const element = event.target;
       if (!(element instanceof Element)) return;
-      const header = element.closest<HTMLElement>(PANE_HEADER);
-      if (!header || element.closest(HEADER_CONTROL)) return;
-      const sourcePaneId =
-        header.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
+      const handle = element.closest<HTMLElement>(PANE_HANDLE);
+      if (!handle || element.closest(HANDLE_CONTROL)) return;
+      const sourcePaneId = handle.dataset.paneDrag;
       if (!sourcePaneId) return;
       endRef.current?.();
 
@@ -71,11 +71,11 @@ export function usePaneDrag(
       const previousUserSelect = body.userSelect;
       let target: PaneDropTarget | null = null;
 
-      // The header keeps the pointer even when the finger or mouse leaves it.
+      // The handle keeps the pointer even when the finger or mouse leaves it.
       const hold = () => {
         setPaneDragHeld(true);
         try {
-          header.setPointerCapture(pointerId);
+          handle.setPointerCapture(pointerId);
         } catch {
           // The pointer is already gone; its up or cancel ends the drag.
         }
@@ -139,8 +139,8 @@ export function usePaneDrag(
           setPaneDragHeld(false);
           body.cursor = previousCursor;
           body.userSelect = previousUserSelect;
-          if (header.hasPointerCapture?.(pointerId))
-            header.releasePointerCapture(pointerId);
+          if (handle.hasPointerCapture?.(pointerId))
+            handle.releasePointerCapture(pointerId);
         }
         if (endRef.current === end) endRef.current = null;
         setDrag(null);

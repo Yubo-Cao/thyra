@@ -43,7 +43,8 @@ import { promptDraftImageUrl, workspaceFileUrl } from "../../workspaceFileUrl";
 import { Latched } from "../LazyBoundary";
 import { terminalConfirmDialog } from "../lazyPanels";
 import { usePaneSwipe } from "../terminal/paneSwipe";
-import { TerminalPaneHeader } from "../terminal/TerminalPaneHeader";
+import { PaneToolbar } from "../terminal/PaneToolbar";
+import type { PaneToolbarPlacement } from "../../paneToolbarSlot";
 import type { TerminalWorkspaceFileRequest } from "../terminal/terminalSession";
 import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";
@@ -89,7 +90,7 @@ function useControlsAboveDock(dock: HTMLElement | null, enabled: boolean) {
   }, [dock, enabled]);
 }
 
-/** The pane header's status dot, in the vocabulary agent panes already use. */
+/** The pane toolbar's status dot, in the vocabulary agent panes already use. */
 const PANE_STATUS: Record<AgentSessionStatus, string> = {
   starting: "working",
   running: "working",
@@ -165,17 +166,20 @@ function useAgentSession(paneId: string): AgentSessionStore {
 
 /**
  * A pane's agent session as an application view: the transcript, open
- * approval requests, and the prompt box, under the pane's usual header.
+ * approval requests, and the prompt box, with the pane's usual toolbar.
  */
 export function AgentView({
   paneId,
   uiScale,
   onOpenWorkspaceFile,
+  toolbar,
 }: {
   paneId: string;
   /** The UI scale in percent; the prompt box's type follows it. */
   uiScale: number;
   onOpenWorkspaceFile?: (request: TerminalWorkspaceFileRequest) => void;
+  /** Set for the stage's active pane: its toolbar shows in the tab row. */
+  toolbar?: PaneToolbarPlacement;
 }) {
   const s = useStoreSelector(
     useShallow((state) => {
@@ -198,6 +202,9 @@ export function AgentView({
           state.layout?.zoomed === true &&
           state.layout.focused_pane_id === paneId,
         canClose: paneCanClose(panes, paneId),
+        splitTab:
+          !!pane &&
+          panes.filter((item) => item.tab_id === pane.tab_id).length > 1,
         connectionId: state.activeConnectionId,
         connectionGeneration: state.connectionGeneration,
       };
@@ -463,7 +470,7 @@ export function AgentView({
   if (!pane) return null;
   return (
     <div ref={setRoot} className="terminal-shell agent-view">
-      <TerminalPaneHeader
+      <PaneToolbar
         pane={{
           ...pane,
           agent: info?.kind ?? pane.agent,
@@ -473,7 +480,8 @@ export function AgentView({
           tabLabel: s.tabLabel,
           tabPaneCount: s.tabPaneCount,
         })}
-        isActivePane={s.active}
+        placement={toolbar}
+        splitTab={s.splitTab}
         readOnly={!canEdit}
         paneZoomed={s.zoomed}
         canClosePane={s.canClose}

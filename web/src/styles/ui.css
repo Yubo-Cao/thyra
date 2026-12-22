@@ -277,17 +277,3 @@
     inset: min(0px, calc(50% - 20px));
   }
 }
-
-.pane-control {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
-}
-.pane-control-error {
-  flex: 0 0 auto;
-  padding: 6px 8px;
-  color: var(--danger-text);
-  background: var(--danger-soft);
-  font-size: var(--ui-font-size-sm);
-}
