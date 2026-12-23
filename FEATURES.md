@@ -23,7 +23,7 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   task), else its folder. A session shows its agent's icon
   and status (Working, Background, Waiting for Slurm, Needs you, Done, Error) and who is looking
   at it. The icon acts the status out: Claude's critter scuttles and flips,
-  Codex types and spins, and Cursor's cube turns into a clicking pointer while
+  Codex types and spins, and Cursor's cube tumbles and lets out a clicking pointer while
   working; they yawn and doze while waiting for jobs, wave when they need you,
   celebrate once when done, and topple on an error. They hold still when the
   system asks for reduced motion. A tab's name stands in small text right above its session's, in the same

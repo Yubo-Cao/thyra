@@ -58,40 +58,58 @@ function Codex() {
   );
 }
 
-/** Cursor's logo, the solid cube it stands for, and the pointer inside it. */
-function cursor(logo: ReactNode) {
-  return (
-    <>
-      <span className="ac-logo">{logo}</span>
-      <span className="ac-cube">
+const FACE = "M-4.8-5.3H4.8L5.3-4.8V4.8L4.8 5.3H-4.8L-5.3 4.8V-4.8z";
+/**
+ * The cube's left, right, top and three far faces, ten units a side. Where two
+ * meet they reach past their edge, so that no seam shows between them.
+ */
+const CUBE_FACES = [
+  "M-5-5H5V5L4.8 5.3H-4.8L-5.3 4.8V-4.8z",
+  "M5-5L5.3-4.8V4.8L4.8 5.3H-4.8L-5 5z",
+  "M-5-5L-4.8-5.3H4.8L5.3-4.8V4.8L5 5z",
+  FACE,
+  FACE,
+  FACE,
+];
+
+/**
+ * Cursor's logo is a cube drawn only from outside, two of its faces cut to
+ * half; the notch they leave is an arrow, which steps out as a pointer.
+ */
+const cursor = (
+  <>
+    <span className="ac-cube">
+      <span className="ac-cube-axis">
         <span className="ac-cube-turn">
-          <i />
-          <i />
-          <i />
-          <i />
-          <i />
+          <span className="ac-cube-body">
+            {CUBE_FACES.map((d, side) => (
+              <svg key={side} viewBox="-6 -6 12 12" fill="currentColor">
+                <path d={d} />
+              </svg>
+            ))}
+          </span>
         </span>
       </span>
-      <svg className="ac-pointer" viewBox="0 0 24 24" fill="currentColor">
-        <circle
-          className="ac-click"
-          cx="5"
-          cy="2.5"
-          r="5"
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth="1.8"
-        />
-        <path d="M5 2v17.5l4.6-4.3 3 6.8 3.2-1.4-3-6.6h6.4z" />
-      </svg>
-    </>
-  );
-}
+    </span>
+    <svg className="ac-pointer" viewBox="0 0 24 24" fill="currentColor">
+      <circle
+        className="ac-click"
+        cx="22.5"
+        cy="6"
+        r="5"
+        fill="none"
+        stroke="var(--accent)"
+        strokeWidth="1.8"
+      />
+      <path d="M1.5 6h21L12 24V12z" />
+    </svg>
+  </>
+);
 
 function art(kind: AgentKind, icon: ReactNode) {
   if (kind === "claude") return claude;
   if (kind === "codex") return <Codex />;
-  return kind === "cursor" ? cursor(icon) : icon;
+  return kind === "cursor" ? cursor : icon;
 }
 
 /** A mark over a thicker copy in the row's tone, legible on top of any icon. */

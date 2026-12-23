@@ -4,7 +4,14 @@ import { readFileSync } from "node:fs";
 
 const source = "web/src/components/AgentCharacter.css";
 const output = "clients/apple/App/Sources/AgentCharacterMotion.swift";
-const EASINGS = ["ease", "linear", "ease-in", "ease-out", "step-end"];
+const EASINGS = [
+  "ease",
+  "linear",
+  "ease-in",
+  "ease-out",
+  "step-end",
+  "cubic-bezier(0.5, 0, 0.45, 1)",
+];
 
 /** x, y, turn, spin (about the vertical axis), scale x and y. */
 type Pose = [number, number, number, number, number, number];
@@ -43,8 +50,7 @@ function parsePose(transform: string): Pose {
     else if (name === "scale") [pose[4], pose[5]] = [a, args[1] ?? a];
     else if (name === "scaleX") pose[4] = a;
     else if (name === "scaleY") pose[5] = a;
-    // The cube's tilt never changes; the app builds it into the cube.
-    else if (name !== "rotateX") throw new Error(`Unknown move: ${transform}`);
+    else throw new Error(`Unknown move: ${transform}`);
   }
   return pose;
 }
@@ -59,7 +65,9 @@ export function readTracks(css: string): Record<string, Track> {
     for (const [, stops, rules] of body!.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       const value = (property: string) =>
         rules!.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+)`))?.[1];
-      const easing = EASINGS.indexOf(value("animation-timing-function") ?? "");
+      const timing = value("animation-timing-function");
+      const easing = timing ? EASINGS.indexOf(timing) : -1;
+      if (timing && easing < 0) throw new Error(`Unknown easing: ${timing}`);
       const transform = value("transform");
       const opacity = value("opacity");
       for (const stop of stops!.split(",")) {
