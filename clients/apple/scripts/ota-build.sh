@@ -43,10 +43,11 @@ SIGNING='<key>signingStyle</key><string>automatic</string>'
 NAME=Thyra
 if [[ "$MODE" == --testflight ]]; then
   METHOD=app-store-connect
-  # The API key may not sign in Apple's cloud: use the keychain's distribution certificate and the
-  # "Thyra App Store" profile (developer.apple.com, or POST /v1/profiles; renew it every year).
+  # The API key may not sign in Apple's cloud: use our own distribution certificate, in its own keychain
+  # so that nothing asks for the login password, and the "Thyra App Store" profile. Both last a year.
+  security unlock-keychain -p "$(cat "$HOME/.config/thyra-signing/keychain-password")" "$THYRA_DIST_KEYCHAIN"
   SIGNING='<key>signingStyle</key><string>manual</string>
-  <key>signingCertificate</key><string>Apple Distribution</string>
+  <key>signingCertificate</key><string>'$THYRA_DIST_SHA1'</string>
   <key>provisioningProfiles</key><dict><key>fun.yubo.thyra</key><string>Thyra App Store</string></dict>'
   NAME=Thyra-testflight
   xcodegen generate --spec project-testflight.yml >/dev/null
