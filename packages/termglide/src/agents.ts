@@ -47,15 +47,16 @@ function isBlank(row: string | undefined): boolean {
   return !row || row.trim() === "";
 }
 
-// A rule spans the row; Claude Code may title it (`─── History 3/5 ───`).
+/**
+ * A rule spans the row. Claude Code titles it (`─── History 3/5 ───`) and puts
+ * a named session at its right end (`────── my-session ──`), which can take
+ * most of a phone's width and may be wide characters.
+ */
 function isFullRule(row: string, cols: number): boolean {
   const trimmed = row.trimEnd();
-  if (trimmed.length < Math.max(8, Math.floor(cols * 0.8))) return false;
-  if (/^─+$/.test(trimmed)) return true;
-  return (
-    /^─{3}.*─{3}$/.test(trimmed) &&
-    trimmed.replace(/[^─]/g, "").length >= cols * 0.6
-  );
+  if (!/^─{2}(?:.*─)?$/.test(trimmed)) return false;
+  if (columns(trimmed) < Math.max(8, Math.floor(cols * 0.8))) return false;
+  return /^─+$/.test(trimmed) || /^─{2,} \S.* ─+$/.test(trimmed);
 }
 
 function footerLooksLikeMenu(rows: readonly string[]): boolean {

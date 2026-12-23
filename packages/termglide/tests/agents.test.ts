@@ -6,6 +6,7 @@ import {
   detectPromptBox,
   extractRecentOutput,
 } from "termglide/agents";
+import { columns } from "termglide/echo";
 import styles from "./promptBoxFixtures/input-styles.json";
 import {
   agentInputHasText,
@@ -669,4 +670,32 @@ test("extract output above prompt and keep code fences", () => {
     ]),
   ).toBe("response");
   expect(extractRecentOutput([])).toBe("");
+});
+
+test("a named session titles the rule above its prompt", () => {
+  for (const [cols, name] of [
+    [199, "ptno-solps-eirene-gpu"],
+    [219, "邓老师回信与 OpenMC Integral Form PDF"],
+    [48, "a-rather-long-session-name-for-a-phone"],
+    [40, "x"],
+  ] as const) {
+    const title = ` ${name} ──`;
+    const rule = "─".repeat(cols - columns(title)) + title;
+    const rows = [
+      "● Done.",
+      "── a heading ── in the transcript",
+      "",
+      rule,
+      "❯\u00a0first line",
+      "  second",
+      "─".repeat(cols),
+      "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage",
+      "",
+      "  ● main",
+      "  ◯ fork  Reading tests and first stored-state quarter",
+    ];
+    expect(
+      detectPromptBox(rows, { cols, cursorRow: 5, cursorCol: 8 }),
+    ).toMatchObject({ top: 3, inputTop: 4, inputBottom: 5, bottom: 6 });
+  }
 });

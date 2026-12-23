@@ -64,7 +64,16 @@ writeFileSync(
     };
     parentUuid = uuid;
     return JSON.stringify(entry);
-  }).join("\n") + "\n",
+  })
+    .concat(
+      // Claude writes a session's name into the rule above its prompt.
+      JSON.stringify({
+        type: "agent-name",
+        agentName: "a-named-session",
+        sessionId: id,
+      }),
+    )
+    .join("\n") + "\n",
 );
 const key = "sk-ant-api03-" + "x".repeat(95);
 writeFileSync(
@@ -376,6 +385,14 @@ try {
   );
   await page.keyboard.press("End");
   await page.waitForTimeout(DELAY * 2);
+
+  const [pane] = (await herdr.call("pane.list")).panes;
+  const { read } = await herdr.call("pane.read", {
+    pane_id: pane.pane_id,
+    source: "visible",
+    lines: 60,
+  });
+  assert.match(read.text, /─ a-named-session ─/, "the session shows its name");
 
   const typed = async (text: string) => {
     await page.evaluate(() => {
