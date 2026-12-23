@@ -37,20 +37,24 @@ extension TuiScreenDigest {
 
 /// A screen can be read while the app is still writing it: new rows above, old
 /// ones below. That matches no scroll and would drop every remembered row, so a
-/// screen counts once two display ticks in a row show it the same.
+/// screen counts once it has stayed the same for a while. That is a time and not
+/// a number of display ticks, which are half as long at 120 Hz.
 struct SteadyScreen {
-    /// Ticks to wait at most, for an app that never stops writing.
-    private static let limit = 4
+    private static let still = 0.012
+    /// Seconds to wait at most, for an app that never stops writing.
+    private static let limit = 0.06
     private var last: TuiScreenDigest?
-    private var waited = 0
+    private var start: Double?, since = 0.0
 
-    mutating func accepts(_ screen: TuiScreenDigest?) -> Bool {
-        if screen == last || waited == Self.limit {
+    mutating func accepts(_ screen: TuiScreenDigest?, now: Double) -> Bool {
+        let first = start ?? now
+        if start != nil, now - first >= Self.limit || screen == last && now - since >= Self.still {
             self = SteadyScreen()
             return true
         }
+        if start == nil || screen != last { since = now }
+        start = first
         last = screen
-        waited += 1
         return false
     }
 }
@@ -67,6 +71,7 @@ final class ScrollFollower {
     private(set) var offset = 0.0, velocity = 0.0
     private(set) var rowsPerWheel = 1
     private(set) var active = true, inFlight = false
+    private var failed = false
     /// The remembered rows that show, above the app's when the offset is
     /// positive, else below, with `skipped` more between them and the app's.
     private(set) var showing: [Int] = [], skipped = 0
@@ -101,7 +106,7 @@ final class ScrollFollower {
         let bounds = region.map { [$0.lowerBound, $0.upperBound] } ?? []
         guard let a = core.call("band", [[previous.hashes, previous.nonBlank] as [Any],
             [current.hashes, current.nonBlank] as [Any], sign, expected, bounds])?.toArray() as? [Int] else {
-            active = false
+            failed = true
             return .lost
         }
         if a.count == 3, a[0] >= 0, a[0] <= a[1], a[1] < current.rows { return .shift(a[0]...a[1], a[2]) }
@@ -109,11 +114,11 @@ final class ScrollFollower {
     }
 
     func frame(now: Double) -> Int {
-        guard active, let a = follower.call("frame", [now * 1000])?.toArray(), a.count == 14,
+        guard !failed, let a = follower.call("frame", [now * 1000])?.toArray(), a.count == 14,
               let wheels = a[0] as? Int, let offset = a[2] as? Double, let step = a[4] as? Int,
               let velocity = a[7] as? Double, let sign = a[8] as? Int, let expected = a[9] as? Int,
               let skipped = a[10] as? Int, let showing = a[11] as? [Int],
-              let end = a[13] as? Int else { active = false; return 0 }
+              let end = a[13] as? Int else { failed = true; active = false; return 0 }
         self.offset = offset
         rowsPerWheel = step
         active = a[5] as? Int == 1
@@ -128,15 +133,13 @@ final class ScrollFollower {
     }
 }
 
-/// One row of a full-screen app's transcript, remembered after it left the
-/// screen. Near the screen it keeps the engine's pixels, further away only what
-/// it takes to draw it again.
+/// One row of a full-screen app: what it takes to draw it, and the drawing.
 struct TuiSeenRow {
     let hash: Int
     let nonBlank: Bool
     let runs: [TerminalEcho.Overlay.Run]
     #if canImport(UIKit)
-    var pixels: TuiExitRow?
+    var picture: TuiPicture?
     #endif
 
     init(_ row: TerminalContentRowSnapshot, hash: Int, nonBlank: Bool) {

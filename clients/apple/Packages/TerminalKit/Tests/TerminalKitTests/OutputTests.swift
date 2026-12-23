@@ -15,7 +15,8 @@ import Testing
     #expect(frames.withLock { $0 } == 1)
     #expect(chunks.withLock { $0.isEmpty })
     await batch.append(Data([3, 4, 5, 6, 7, 8]))
-    #expect(chunks.withLock { $0 } == [[0, 1, 2, 3], [4, 5, 6, 7]])
+    // The rest of a split read follows at once, so no frame shows half of it.
+    #expect(chunks.withLock { $0 } == [[0, 1, 2, 3], [4, 5, 6, 7], [8]])
     await batch.displayFrame()
     await batch.append(Data([9, 10]))
     await batch.flush()

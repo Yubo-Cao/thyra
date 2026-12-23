@@ -3,6 +3,7 @@ import Synchronization
 
 /// One ordered parser writer, independent of the main actor. Small reads share a frame;
 /// a full batch is parsed immediately, bounding both backlog and the engine's lock hold.
+/// A batch holds a full screen's repaint, so that no one can read half of it.
 actor OutputBatch {
     private let capacity: Int
     private let frameBudget: Int
@@ -13,7 +14,7 @@ actor OutputBatch {
     private var bytes: [UInt8] = []
     private var frameRequested = false
 
-    init(capacity: Int = 8192, frameBudget: Int = 512 * 1024, feed: @escaping @Sendable (ArraySlice<UInt8>) -> Void,
+    init(capacity: Int = 64 * 1024, frameBudget: Int = 512 * 1024, feed: @escaping @Sendable (ArraySlice<UInt8>) -> Void,
          requestFrame: @escaping @Sendable () -> Void, nextFrame: @escaping @Sendable () async -> Void = {}) {
         precondition(capacity > 0 && frameBudget >= capacity)
         self.capacity = capacity
@@ -26,6 +27,7 @@ actor OutputBatch {
 
     func append(_ data: Data) async {
         var offset = data.startIndex
+        var split = false
         while offset < data.endIndex, !Task.isCancelled {
             // Give UIKit a presentation opportunity even when every read fills a
             // batch. Merely bounding each lock hold still lets a fast producer
@@ -38,8 +40,14 @@ actor OutputBatch {
             let end = min(data.endIndex, offset + capacity - bytes.count)
             bytes.append(contentsOf: data[offset..<end])
             offset = end
-            if bytes.count == capacity { flush() }
+            if bytes.count == capacity {
+                flush()
+                split = offset < data.endIndex
+            }
         }
+        // One read is one repaint. Its rest must not wait for the next frame
+        // with half of it on the screen: new rows above, old ones below.
+        if split { flush() }
         if !bytes.isEmpty, !frameRequested {
             frameRequested = true
             requestFrame()

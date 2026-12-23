@@ -533,7 +533,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private func animateScroll() {
         guard let viewport = grid.host?.viewport, viewport.window?.windowScene?.activationState == .foregroundActive
         else { grid.host?.cancelScroll(); return }
-        let now = CACurrentMediaTime()
+        let now = clock.time
         if motion.moving {
             let lines = motion.coast(now: now)
             move(lines * viewport.rowHeight, in: viewport, now: now)

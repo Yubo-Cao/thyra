@@ -145,14 +145,19 @@ final class SessionConnection {
 @MainActor
 final class FrameClock: NSObject {
     var tick: () -> Void = {}
+    /// When the frame being prepared reaches the display. Motion sampled at the
+    /// time of the callback would shake with every delay on the main thread.
+    private(set) var time = 0.0
+    private var due = false
     private var link: CADisplayLink?
     private var producer: CheckedContinuation<Void, Never>?
     private var fallback: Task<Void, Never>?
     private var stopped = false
     func schedule() {
         guard !stopped else { return }
+        due = true
         if let link { link.isPaused = false; return }
-        let link = CADisplayLink(target: self, selector: #selector(frame))
+        let link = CADisplayLink(target: self, selector: #selector(frame(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         self.link = link
         link.add(to: .main, forMode: .common)
@@ -166,7 +171,7 @@ final class FrameClock: NSObject {
             schedule()
             fallback = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(100))
-                if !Task.isCancelled { self?.frame() }
+                if !Task.isCancelled { self?.run(at: CACurrentMediaTime()) }
             }
         }
     }
@@ -179,9 +184,14 @@ final class FrameClock: NSObject {
         waiting?.resume()
     }
 
-    @objc private func frame() {
-        link?.isPaused = true
+    @objc private func frame(_ link: CADisplayLink) { run(at: link.targetTimestamp) }
+
+    private func run(at time: Double) {
+        self.time = time
+        due = false
         tick()
+        // Pausing between two frames of one motion could lower the display's rate.
+        if !due { link?.isPaused = true }
         releaseProducer()
     }
     func invalidate() {

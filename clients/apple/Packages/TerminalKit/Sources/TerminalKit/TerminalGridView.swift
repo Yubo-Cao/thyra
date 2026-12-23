@@ -255,16 +255,21 @@ final class TerminalGridView: TerminalView {
         if !preedit.isHidden { bringSubviewToFront(preedit) }
     }
 
-    /// A row of cells drawn as the engine would.
-    func rowView(_ runs: [TerminalEcho.Overlay.Run], palette: [SwiftTerm.Color]) -> UIView {
+    /// Rows of cells drawn as the engine would, top to bottom.
+    func rowsView(_ rows: [[TerminalEcho.Overlay.Run]], palette: [SwiftTerm.Color]) -> UIView {
         let cell = cellSize(terminalDimensions)
-        let view = UIView(frame: CGRect(x: 0, y: 0, width: bounds.width, height: cell.height))
+        let view = TerminalRowsView(frame: CGRect(x: 0, y: 0, width: bounds.width, height: CGFloat(rows.count) * cell.height))
         view.backgroundColor = nativeBackgroundColor
-        for run in runs {
-            let label = UILabel()
-            label.lineBreakMode = .byClipping
-            draw(run, in: label, top: 0, cell: cell, palette: palette)
-            view.addSubview(label)
+        view.thickness = max(1, (CTFontGetUnderlineThickness(font) * 1.35 * traitCollection.displayScale).rounded(),
+                             traitCollection.displayScale.rounded())
+        view.baseline = ceil(CTFontGetDescent(font) + CTFontGetLeading(font))
+        let label = UILabel()
+        for (row, runs) in rows.enumerated() {
+            for run in runs {
+                draw(run, in: label, top: CGFloat(row) * cell.height, cell: cell, palette: palette)
+                view.runs.append(.init(frame: label.frame, background: label.backgroundColor, text: label.attributedText,
+                                       centered: label.textAlignment == .center))
+            }
         }
         return view
     }
@@ -303,6 +308,7 @@ final class TerminalGridView: TerminalView {
         // SwiftTerm's .empty sentinel uses defaultInvertedColor for its background.
         var bg = attr == .empty ? nativeBackgroundColor : color(attr.bg, foreground: false)
         if flags.contains(.inverse) { swap(&fg, &bg) }
+        if flags.contains(.dim) { fg = fg.halfway(to: bg) }
         label.backgroundColor = bg
         guard !run.text.isEmpty, !flags.contains(.invisible) else { label.attributedText = nil; return }
         var traits: UIFontDescriptor.SymbolicTraits = []
@@ -313,7 +319,7 @@ final class TerminalGridView: TerminalView {
             face = UIFont(descriptor: descriptor, size: font.pointSize)
         }
         var attributes: [NSAttributedString.Key: Any] = [
-            .font: face, .foregroundColor: flags.contains(.dim) ? fg.withAlphaComponent(0.6) : fg,
+            .font: face, .foregroundColor: fg,
         ]
         if run.predicted {
             attributes[.underlineStyle] = NSUnderlineStyle.single.union(.patternDot).rawValue
@@ -574,6 +580,16 @@ private extension TerminalKey.Modifiers {
         if flags.contains(.control) { insert(.control) }
         if flags.contains(.alternate) { insert(.option) }
         if flags.contains(.command) { insert(.command) }
+    }
+}
+
+private extension UIColor {
+    /// The engine's faint text.
+    func halfway(to other: UIColor) -> UIColor {
+        var a = (CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero), b = a
+        guard getRed(&a.0, green: &a.1, blue: &a.2, alpha: &a.3),
+              other.getRed(&b.0, green: &b.1, blue: &b.2, alpha: &b.3) else { return withAlphaComponent(0.5) }
+        return UIColor(red: (a.0 + b.0) / 2, green: (a.1 + b.1) / 2, blue: (a.2 + b.2) / 2, alpha: a.3)
     }
 }
 

@@ -183,11 +183,19 @@ private func drawApp(_ terminal: Terminal, line: Int, rows: Int) {
 
 @Test func aHalfWrittenScreenWaitsForTheRest() {
     func screen(_ rows: [Int]) -> TuiScreenDigest { TuiScreenDigest(hashes: rows, nonBlank: rows.map { _ in true }, columns: 80) }
-    var steady = SteadyScreen()
-    let torn = steady.accepts(screen([3, 4, 3, 4])), whole = steady.accepts(screen([3, 4, 5, 6])),
-        again = steady.accepts(screen([3, 4, 5, 6]))
-    #expect(!torn && !whole && again)
-    // An app that never stops writing is still followed.
-    let taken = (0..<10).map { steady.accepts(screen([$0])) }
-    #expect(taken.filter { $0 }.count == 2)
+    for rate in [60.0, 120.0] {
+        var steady = SteadyScreen(), tick = 0.0
+        func accepts(_ rows: [Int]) -> Bool {
+            tick += 1
+            return steady.accepts(screen(rows), now: tick / rate)
+        }
+        let torn = accepts([3, 4, 3, 4]), whole = accepts([3, 4, 5, 6])
+        #expect(!torn && !whole)
+        // The same time passes at any refresh rate.
+        let ticks = (1...9).first { _ in accepts([3, 4, 5, 6]) }
+        #expect(ticks == (rate == 60 ? 1 : 2))
+        // An app that never stops writing is still followed.
+        let taken = (0..<Int(rate / 4)).filter { accepts([$0]) }
+        #expect(taken.count == 3)
+    }
 }
