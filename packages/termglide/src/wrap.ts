@@ -5,9 +5,13 @@ import type { Glyph } from "./cells.js";
  * predicted. Checked against recordings of the real programs.
  */
 
-export type WrapStyle = "claude" | "codex";
+export type WrapStyle = "claude" | "codex" | "cursor";
 /** Columns an agent leaves free at the right of its prompt text. */
-export const WRAP_MARGIN: Record<WrapStyle, number> = { claude: 2, codex: 1 };
+export const WRAP_MARGIN: Record<WrapStyle, number> = {
+  claude: 2,
+  codex: 1,
+  cursor: 3,
+};
 
 export type Layout = {
   rows: Glyph[][];
@@ -30,7 +34,10 @@ export function layout(
   let line: Glyph[] = [];
   let last: Layout | null = null;
   const flush = () => {
-    last = (style === "claude" ? claudeLine : codexLine)(line, columns);
+    last =
+      style === "codex"
+        ? codexLine(line, columns)
+        : claudeLine(line, columns, style === "cursor");
     if (last) rows.push(...last.rows);
     line = [];
     return !!last;
@@ -46,8 +53,12 @@ export function layout(
   return { rows, row, col: end.col };
 }
 
-/** Claude Code: wrap-ansi's word wrap, which hard-breaks overlong words. */
-function claudeLine(line: readonly Glyph[], columns: number): Layout {
+/** Claude Code and Cursor: wrap-ansi, which hard-breaks overlong words. */
+function claudeLine(
+  line: readonly Glyph[],
+  columns: number,
+  spare = false,
+): Layout {
   const rows: Glyph[][] = [[]];
   let free = columns;
   const next = () => {
@@ -62,6 +73,7 @@ function claudeLine(line: readonly Glyph[], columns: number): Layout {
     }
   };
   let swallowed = false;
+  let broken = false;
   for (let i = 0; i < line.length; ) {
     if (space(line[i])) {
       // The space at a wrap takes no cell, nor do those that follow it.
@@ -77,6 +89,7 @@ function claudeLine(line: readonly Glyph[], columns: number): Layout {
     while (end < line.length && !space(line[end])) end++;
     const word = line.slice(i, end);
     const w = width(word);
+    broken ||= w > columns;
     if (w > columns) {
       const here = 1 + Math.floor((w - free - 1) / columns);
       const there = Math.floor((w - 1) / columns);
@@ -86,6 +99,9 @@ function claudeLine(line: readonly Glyph[], columns: number): Layout {
     swallowed = false;
     i = end;
   }
+  // Cursor's own cursor would not fit after the rest of a broken word: it
+  // then lets the rows have the column it had kept for it.
+  if (spare && broken && !free) return claudeLine(line, columns + 1);
   return { rows, row: rows.length - 1, col: columns - free };
 }
 

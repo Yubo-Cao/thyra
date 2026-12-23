@@ -90,26 +90,12 @@ function snapshot(
     stateLine(state, r),
   );
   const rows = lines.map((line) => line.translateToString(true));
-  let row = cursor?.row ?? -1,
-    col = cursor?.col ?? -1;
+  const row = cursor?.row ?? -1;
+  const col = cursor?.col ?? -1;
   const box = detectPromptBox(rows, { cols, cursorRow: row, cursorCol: col });
   const kind = box ? "agent" : hint;
   if (!box && kind === "agent" && screenShowsSelection(rows)) return null;
-  // The VT cursor may be parked elsewhere while the program paints its own.
-  if (!cursor?.visible && box) {
-    let block = null;
-    for (let y = box.inputTop; y <= box.inputBottom; y++) {
-      for (let x = box.inputLeft; x < box.inputRight; x++) {
-        const cell = lines[y].getCell(x);
-        if (!cell?.isInverse() || !cell.getWidth()) continue;
-        if (block) return undefined;
-        block = { row: y, col: x };
-      }
-    }
-    if (!block) return undefined;
-    ({ row, col } = block);
-  }
-  if (!lines[row]) return undefined;
+  if (!box && !lines[cursor?.row ?? -1]) return undefined;
   const theme = term.options.theme;
   const cells = (y: number) =>
     terminalCells(
@@ -126,7 +112,7 @@ function snapshot(
     cursorVisible: !!cursor?.visible,
     alternateScreen,
     mouseReporting: term.modes.mouseTrackingMode !== "none",
-    cells: cells(row),
+    cells: lines[row] ? cells(row) : [],
     height: state.rows,
     ...(box
       ? {
@@ -140,6 +126,8 @@ function snapshot(
 }
 
 const segmenter = new Intl.Segmenter();
+/** Round trip above which text still on its way is marked. */
+const MARK_RTT_MS = 60;
 
 /** A row's cells before `cols`, grouped by look, to draw it elsewhere. */
 function styledRuns(line: TerminalBufferLine, cols: number) {
@@ -242,6 +230,9 @@ export function installTerminalEcho(
       lineHeight: cell.height + "px",
       color: theme.foreground,
     });
+    // On a quick link the mark would only flicker as each letter lands.
+    const rtt = medianRoundTrip();
+    preview.classList.toggle("is-late", rtt !== null && rtt > MARK_RTT_MS);
     const place = (
       className: string,
       row: number,
@@ -276,6 +267,8 @@ export function installTerminalEcho(
     };
     const state = term.currentRenderState();
     const spans: HTMLSpanElement[] = [];
+    const ground =
+      diff.ground && state ? stateLine(state, diff.ground.row) : null;
     for (const { row, source, col, text, width, eraseCols } of diff.rows) {
       if (source !== row) {
         spans.push(
@@ -283,15 +276,28 @@ export function installTerminalEcho(
             background: surface,
           }),
         );
+        if (source === null && col && ground)
+          for (const run of styledRuns(ground, term.cols))
+            spans.push(
+              place("terminal-echo-row", row, run.col, run.cols, "", {
+                background: run.background,
+              }),
+            );
         if (source !== null && state)
-          for (const run of styledRuns(
+          for (const { background, ...run } of styledRuns(
             stateLine(state, source),
             col || text ? col : term.cols,
           ))
             spans.push(
               place("terminal-echo-row", row, run.col, run.cols, run.text, {
                 color: run.color,
-                background: run.background,
+                background,
+                // Fonts draw half blocks short of the cell; box edges are
+                // made of them.
+                ...(/^(?:▀+|▄+)$/.test(run.text) && {
+                  color: "transparent",
+                  background: `linear-gradient(${run.text[0] === "▀" ? `${run.color} 50%, ${background} 50%` : `${background} 50%, ${run.color} 50%`})`,
+                }),
                 fontWeight: run.bold ? "bold" : "",
                 opacity: run.dim ? "0.6" : "",
               }),
@@ -299,9 +305,11 @@ export function installTerminalEcho(
       }
       const cols = Math.max(width, eraseCols);
       if (!cols) continue;
-      const bg = diff.blockCursor
-        ? null
-        : state && stateLine(state, row).getCell(col)?.background();
+      const bg = ground
+        ? ground.getCell(diff.ground!.col)?.background()
+        : diff.blockCursor
+          ? null
+          : state && stateLine(state, row).getCell(col)?.background();
       spans.push(
         place("terminal-echo-row", row, col, cols, "", {
           background: bg || surface,
@@ -347,6 +355,10 @@ export function installTerminalEcho(
     echo.reset(performance.now(), seq);
     paint();
   };
+  /** Nothing was sent, so with nothing on its way the screen is up to date. */
+  const hide = () => {
+    if (echo.deadline !== null || composing) reset();
+  };
   const reconcile = (drawing = false) => {
     if (echo.deadline !== null || composing) {
       const line = read(medianRoundTrip());
@@ -359,9 +371,9 @@ export function installTerminalEcho(
   const resize = term.onResize(() => reset());
   const scroll = term.onScroll(() => reconcile());
   const selection = term.onSelectionChange(() => {
-    if (term.hasSelection()) reset();
+    if (term.hasSelection()) hide();
   });
-  term.textarea.addEventListener("blur", () => reset(), { signal });
+  term.textarea.addEventListener("blur", hide, { signal });
   const compose = (text: string) => {
     const line = composing && read(medianRoundTrip());
     echo.compose(text, line || null, performance.now());
@@ -429,6 +441,8 @@ export function installTerminalEcho(
   return {
     reset,
     data(text: string, seq?: number) {
+      // A focus report changes no text.
+      if (text === "\x1b[I" || text === "\x1b[O") return;
       if (text === "\x7f") edit(null, seq);
       else if (text === "\n" || text === "\x1b\r") edit("\n", seq);
       else if (!text.startsWith("\x1b")) edit(text, seq);

@@ -120,8 +120,13 @@ final class TerminalGridView: TerminalView {
                                      promptBox: box, promptBoxFrame: frame)
     }
 
-    func cancelPredictions(seq: Int? = nil) {
-        echo?.reset(now: CACurrentMediaTime() * 1000, seq: seq)
+    /// Without input the screen only falls behind if edits are on their way.
+    func cancelPredictions() {
+        if echo?.deadline != nil { echo?.reset(now: CACurrentMediaTime() * 1000) }
+        clearPrediction()
+    }
+
+    private func clearPrediction() {
         echoExpiry?.cancel()
         echoExpiry = nil
         echoFrame = nil
@@ -157,7 +162,8 @@ final class TerminalGridView: TerminalView {
     func cancelPredictionsForInput(seq: Int?) {
         // Even the first input can leave the screen behind.
         if echo == nil { echo = TerminalEcho() }
-        cancelPredictions(seq: seq)
+        echo?.reset(now: CACurrentMediaTime() * 1000, seq: seq)
+        clearPrediction()
     }
 
     func acknowledgeInput(_ seq: Int) {
@@ -188,7 +194,10 @@ final class TerminalGridView: TerminalView {
 
     private func updatePrediction(_ edit: TerminalEcho.Edit?, seq: Int? = nil) {
         guard let host, host.canPredictInput, !hasActiveSelection,
-              bounds.maxY >= contentSize.height - 1 else { cancelPredictions(seq: seq); return }
+              bounds.maxY >= contentSize.height - 1 else {
+            if edit == nil { cancelPredictions() } else { cancelPredictionsForInput(seq: seq) }
+            return
+        }
         guard let echo else { return }
         if echoFrame == nil { captureEchoFrame() }
         let state = echoFrame
@@ -237,6 +246,13 @@ final class TerminalGridView: TerminalView {
             label.frame = CGRect(x: CGFloat(run.col) * cell.width, y: top + CGFloat(run.row) * cell.height,
                                  width: CGFloat(run.width) * cell.width, height: cell.height)
             style(label, run: run, screen: state)
+            // Fonts draw half blocks short of the cell; box edges are made of them.
+            if let ink = label.halfBlockColor {
+                label.attributedText = nil
+                label.backgroundColor = ink
+                label.frame.size.height /= 2
+                if run.text.hasPrefix("\u{2584}") { label.frame.origin.y += cell.height / 2 }
+            }
             label.isHidden = false
         }
         let x = CGFloat(overlay.cursorCol) * cell.width
@@ -533,6 +549,15 @@ private extension TerminalKey.Modifiers {
         if flags.contains(.control) { insert(.control) }
         if flags.contains(.alternate) { insert(.option) }
         if flags.contains(.command) { insert(.command) }
+    }
+}
+
+private extension UILabel {
+    /// The ink of a label that holds only upper or only lower half blocks.
+    var halfBlockColor: UIColor? {
+        guard let text = attributedText, let first = text.string.first, "\u{2580}\u{2584}".contains(first),
+              text.string.allSatisfy({ $0 == first }) else { return nil }
+        return text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor
     }
 }
 #endif

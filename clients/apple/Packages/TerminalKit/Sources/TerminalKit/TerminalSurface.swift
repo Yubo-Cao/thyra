@@ -12,7 +12,7 @@ public struct TerminalSurface: UIViewControllerRepresentable {
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var isFollowingPane = true
     public var hapticBell = false
-    public var predictiveEchoMode: PredictiveEchoMode = .automatic
+    public var predictiveEchoMode: PredictiveEchoMode = .always
     public var measuredLinkRTTMs: Int? = nil
     public var accessoryKeys = AccessoryKey.defaults
 

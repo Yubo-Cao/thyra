@@ -250,8 +250,10 @@ pre-motion size inside its clipping cell, so it refits and sends
 shown split without motion (the pane swipe animates its own), and
 `prefers-reduced-motion` turns the motion off.
 
-Predictive echo uses `termglide/echo`. Auto mode enables above a median
-round trip of 60 ms and disables below 40 ms. Hardware keys and committed
+Predictive echo uses `termglide/echo` and is on by default. Auto mode enables
+above a median round trip of 60 ms and disables below 40 ms. Text on its way
+is underlined only above 60 ms. Claude Code, Codex and Cursor prompts wrap by
+rules checked against recordings (`packages/termglide/tests/multiline.json`). Hardware keys and committed
 IME text appear in a separate overlay, leaving the VT buffer and input
 queue unchanged. The editor and echo share `termglide/agents` prompt
 detection. On a multi-line prompt with a hidden cursor, the overlay moves

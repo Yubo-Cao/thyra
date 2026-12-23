@@ -33,7 +33,7 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     let overlay = echo.update(.insert("中文"), state: state, visible: false, now: 0, rtt: 90)
     #expect(overlay == .init(cursorRow: 21, cursorCol: 12, blockCursor: true, rows: [
         .init(row: 21, source: 21, col: 8, text: "中文", width: 4, eraseCols: 1)
-    ]))
+    ], ground: .init(row: 20, col: 1)))
     #expect(echo.deadline == 1600)
     #expect(echo.update(nil, state: state, visible: false, now: 80, rtt: 90) == overlay)
     let partial = echo.update(nil, state: claude("中"), visible: false, now: 100, rtt: 90)
@@ -151,4 +151,24 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     #expect(wrap.cursorRow == 21 && wrap.cursorCol == 3)
     #expect(wrap.rows.suffix(2).map(\.width) == [76, 1])
     #expect(wrap.runs(on: state).last?.text == "x")
+}
+
+/// Cursor draws in the main screen, hides the cursor and parks it below.
+@MainActor @Test func cursorPromptGrowsDownWithItsBackground() async throws {
+    await TerminalCore.warmUp()
+    let echo = try #require(TerminalEcho())
+    let terminal = Terminal(delegate: EchoSink(), options: TerminalOptions(cols: 40, rows: 16, scrollback: 0))
+    let edge = String(repeating: "\u{2584}", count: 38), foot = String(repeating: "\u{2580}", count: 38)
+    let shade = "\u{1b}[48;2;30;30;30m", ink = "\u{1b}[38;2;30;30;30m"
+    terminal.feed(text: "\u{1b}[?25l out\r\n\r\n " + ink + edge + "\u{1b}[0m\r\n " + shade + " \u{2192} hi\u{1b}[7m \u{1b}[27m"
+        + String(repeating: " ", count: 31) + "\u{1b}[0m\r\n " + ink + foot + "\u{1b}[0m\r\n  Auto\r\n  /tmp/work\r\n")
+    let state = terminal.contentSnapshot(region: .viewport)
+    let split = try #require(echo.update(.insert("\n"), state: state, visible: false, now: 0, rtt: 80))
+    #expect(split.cursorRow == 4 && split.cursorCol == 4 && split.blockCursor)
+    let runs = split.runs(on: state)
+    #expect(runs.contains { $0.row == 5 && $0.text == foot })
+    #expect(runs.contains { $0.row == 7 && $0.text.hasPrefix("  /tmp/work") })
+    let ground = state.rows[3].cells[3].attribute.bg
+    #expect(runs.contains { $0.row == 4 && $0.col == 1 && $0.text.isEmpty && $0.attribute.bg == ground })
+    #expect(!runs.contains { $0.attribute.style.contains(.inverse) })
 }

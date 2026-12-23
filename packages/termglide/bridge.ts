@@ -15,6 +15,8 @@ type Box = [
   promptChar: string,
   currentText: string,
   selectionActive: number,
+  footer: number,
+  room: number,
 ];
 type Snapshot = [
   row: number,
@@ -64,9 +66,13 @@ function snapshot([
       promptChar,
       currentText,
       selection,
+      footer,
+      room,
     ] = box;
     region = {
       kind: name,
+      footer,
+      room,
       promptChar,
       currentText,
       isEmpty: !currentText.trim(),
@@ -200,7 +206,7 @@ export const bridge = {
   echo() {
     const engine = new core.PredictiveEchoEngine();
     // All edits and redraws return [deadline, overlay]. -1 means no deadline.
-    // Overlay is [] or [row, col, text, width, eraseCols, cursorCol, blockCursor, cursorRow, rows].
+    // Overlay is [] or [row, col, text, width, eraseCols, cursorCol, blockCursor, cursorRow, rows, ground].
     // Rows use -1 for a new, blank source.
     const result = (o: core.EchoOverlay | null) => [
       engine.deadline ?? -1,
@@ -222,6 +228,7 @@ export const bridge = {
               r.width,
               r.eraseCols,
             ]),
+            o.ground ? [o.ground.row, o.ground.col] : [],
           ]
         : [],
     ];
@@ -272,6 +279,8 @@ export const bridge = {
           b.promptChar,
           b.currentText,
           +b.selectionActive,
+          b.footer,
+          b.room,
         ]
       : [];
   },

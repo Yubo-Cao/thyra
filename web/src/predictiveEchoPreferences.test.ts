@@ -3,6 +3,7 @@ import { thyraLocalStorage } from "./browserStorage";
 import {
   predictiveEchoModeNow,
   setPredictiveEchoMode,
+  storedPredictiveEchoMode,
 } from "./predictiveEchoPreferences";
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
@@ -36,7 +37,10 @@ afterEach(() => {
   }
 });
 
-test("predictive echo mode defaults to auto and honors on/off overrides", () => {
+test("predictive echo is on by default and honors a choice", () => {
+  expect(storedPredictiveEchoMode(null)).toBe("on");
+  expect(storedPredictiveEchoMode("auto")).toBe("auto");
+  expect(storedPredictiveEchoMode("off")).toBe("off");
   expect(predictiveEchoModeNow()).toBe("auto");
 
   setPredictiveEchoMode("on");

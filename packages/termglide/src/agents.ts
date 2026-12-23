@@ -217,6 +217,12 @@ function composer(
     !isBlank(rows[row]) &&
     !STATUS.test(rows[row]);
   while (last < end && text(last + 1)) last++;
+  // Cursor's edges enclose the prompt, blank lines and all.
+  const edge = cursor
+    ? rows.findIndex((r, i) => i > marker && /^ ?▀{8,}$/.test(r.trimEnd()))
+    : -1;
+  if (edge > 0 && /^ ?▄{8,}$/.test(rows[marker - 1]?.trimEnd() ?? ""))
+    last = edge - 1;
   // Blank lines belong to the prompt when the cursor stands below them.
   if (!cursor && cursorRow > last && cursorRow < rows.length) {
     let row = last + 1;
@@ -224,8 +230,12 @@ function composer(
     if (row > cursorRow) last = cursorRow;
     while (last < end && text(last + 1)) last++;
   }
+  // Cursor's box has edges of half blocks; before, it was only shaded.
   const pad = (r: string) =>
-    isBlank(r) || (!cursor && isFullRule(r, cols ?? r.trimEnd().length));
+    isBlank(r) ||
+    (cursor
+      ? /^ ?(?:▄{8,}|▀{8,})$/.test(r.trimEnd())
+      : isFullRule(r, cols ?? r.trimEnd().length));
   const top = marker > 0 && pad(rows[marker - 1]) ? marker - 1 : marker;
   let bottom = last;
   if (last < end) {
@@ -420,6 +430,9 @@ export interface DetectedPromptBox extends PromptBoxRegion {
   currentText: string;
   isEmpty: boolean;
   selectionActive: boolean;
+  /** The last row below the box that shows anything, and the blank rows left. */
+  footer: number;
+  room: number;
 }
 
 export interface DetectOptions {
@@ -432,6 +445,13 @@ export interface DetectOptions {
 
 const PLACEHOLDER =
   /^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|plan, search, build anything|add a follow-up(?:\s+ctrl\+c to stop)?)$/i;
+
+/** What stands below the box: its last row, and the blank rows after it. */
+function footerOf(rows: readonly string[], bottom: number) {
+  let footer = rows.length - 1;
+  while (footer > bottom && !rows[footer]) footer--;
+  return { footer, room: rows.length - 1 - footer };
+}
 
 export function detectPromptBox(
   screen: readonly string[],
@@ -481,6 +501,7 @@ export function detectPromptBox(
     currentText,
     isEmpty: !currentText.trim(),
     selectionActive: screenShowsSelection(rows, box.inputTop - 1),
+    ...footerOf(rows, box.bottom),
   };
 }
 

@@ -11,16 +11,23 @@ import Testing
     #expect(!settings.keepAwake)
     #expect(settings.microphone == .builtIn)
     #expect(settings.promptComposer == .automatic)
-    #expect(settings.predictiveEcho == .automatic)
+    #expect(settings.predictiveEcho == .always)
     #expect(settings.voiceInputMode == .automatic)
     #expect(!settings.lowBandwidthMode)
 }
 
+@Test func echoIsOnUnlessItWasTurnedOff() throws {
+    for (stored, expected) in [("automatic", PredictiveEchoMode.always), ("always", .always), ("off", .off)] {
+        let json = Data(#"{"predictiveEcho":"\#(stored)"}"#.utf8)
+        #expect(try JSONDecoder().decode(AppSettings.self, from: json).predictiveEcho == expected)
+    }
+}
+
 @Test func networkAndInputPreferencesRoundTrip() throws {
-    let json = Data(#"{"promptComposer":"manual","predictiveEcho":"always","voiceInputMode":"fastUpload","lowBandwidthMode":true}"#.utf8)
+    let json = Data(#"{"promptComposer":"manual","localEcho":"automatic","voiceInputMode":"fastUpload","lowBandwidthMode":true}"#.utf8)
     var settings = try JSONDecoder().decode(AppSettings.self, from: json)
     #expect(settings.promptComposer == .manual)
-    #expect(settings.predictiveEcho == .always)
+    #expect(settings.predictiveEcho == .automatic)
     #expect(settings.voiceInputMode == .fastUpload)
     #expect(settings.lowBandwidthMode)
     let data = try JSONEncoder().encode(settings)

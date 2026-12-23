@@ -1,13 +1,20 @@
 import { createStore, useStore } from "zustand";
 import { thyraLocalStorage } from "./browserStorage";
-import { type LocalEditorMode, storedLocalEditorMode } from "./latencyAuto";
+import type { LocalEditorMode } from "./latencyAuto";
 
 export type PredictiveEchoMode = LocalEditorMode;
 
 const STORAGE_KEY = "predictiveEchoMode";
 
+/** On unless chosen otherwise: even a quick link repaints late at times. */
+export function storedPredictiveEchoMode(
+  value: string | null,
+): PredictiveEchoMode {
+  return value === "auto" || value === "off" ? value : "on";
+}
+
 const preferences = createStore<{ mode: PredictiveEchoMode }>(() => ({
-  mode: storedLocalEditorMode(thyraLocalStorage.getItem(STORAGE_KEY)),
+  mode: storedPredictiveEchoMode(thyraLocalStorage.getItem(STORAGE_KEY)),
 }));
 
 export function predictiveEchoModeNow(): PredictiveEchoMode {

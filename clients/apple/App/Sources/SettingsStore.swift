@@ -71,7 +71,7 @@ struct AppSettings: Codable, Equatable {
     var hapticBell = true
     var microphone = MicrophoneChoice.automatic
     var promptComposer = PromptComposerMode.automatic
-    var predictiveEcho = PredictiveEchoMode.automatic
+    var predictiveEcho = PredictiveEchoMode.always
     var lowBandwidthMode = false
     var voiceInputMode = VoiceInputMode.automatic
     var connectionIndicator = ConnectionIndicatorMode.autoHide
@@ -80,9 +80,10 @@ struct AppSettings: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case serverSeedVersion, softKeysVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
         case microphone, showSessionTabs
-        case promptComposer, predictiveEcho, lowBandwidthMode, voiceInputMode, connectionIndicator
+        case predictiveEcho = "localEcho"
+        case promptComposer, lowBandwidthMode, voiceInputMode, connectionIndicator
     }
-    private enum LegacyKey: CodingKey { case useHeadsetMicrophone }
+    private enum LegacyKey: CodingKey { case useHeadsetMicrophone, predictiveEcho }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         servers = try values.decodeIfPresent([ServerEntry].self, forKey: .servers)?.map(\.value) ?? servers
@@ -132,7 +133,11 @@ struct AppSettings: Codable, Equatable {
         }
         hapticBell = try values.decodeIfPresent(Bool.self, forKey: .hapticBell) ?? hapticBell
         promptComposer = try values.decodeIfPresent(PromptComposerMode.self, forKey: .promptComposer) ?? promptComposer
-        predictiveEcho = try values.decodeIfPresent(PredictiveEchoMode.self, forKey: .predictiveEcho) ?? predictiveEcho
+        // Earlier builds wrote their default, automatic, as if it were a choice.
+        let old = try decoder.container(keyedBy: LegacyKey.self)
+            .decodeIfPresent(PredictiveEchoMode.self, forKey: .predictiveEcho)
+        predictiveEcho = try values.decodeIfPresent(PredictiveEchoMode.self, forKey: .predictiveEcho)
+            ?? (old == .off ? .off : .always)
         lowBandwidthMode = try values.decodeIfPresent(Bool.self, forKey: .lowBandwidthMode) ?? lowBandwidthMode
         voiceInputMode = try values.decodeIfPresent(VoiceInputMode.self, forKey: .voiceInputMode) ?? voiceInputMode
         connectionIndicator =

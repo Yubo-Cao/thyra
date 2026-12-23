@@ -52,6 +52,8 @@ final class TerminalEcho {
         }
     }
 
+    struct Ground: Equatable { let row: Int, col: Int }
+
     struct Row: Equatable {
         let row: Int, source: Int?, col: Int, text: String, width: Int, eraseCols: Int
     }
@@ -59,6 +61,8 @@ final class TerminalEcho {
     struct Overlay: Equatable {
         let cursorRow: Int, cursorCol: Int, blockCursor: Bool
         let rows: [Row]
+        /// A cell of the prompt box that shows only its background.
+        var ground: Ground?
     }
 
     private let engine: CoreFunctions
@@ -96,19 +100,12 @@ final class TerminalEcho {
         let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: cols)
         if box?.selectionActive ?? PromptBoxDetector.screenShowsSelection(rows: rows, belowRow: nil) { return nil }
         if !visible {
-            // Claude can park the VT cursor elsewhere while drawing its own.
-            guard let box else { return [] }
-            var block: (Int, Int)?
-            for y in box.inputTop...box.inputBottom {
-                let cells = state.rows[y].cells
-                for x in cells.indices where x >= box.inputLeft && x < box.inputRight {
-                    guard cells[x].width > 0, cells[x].attribute.style.contains(.inverse) else { continue }
-                    guard block == nil else { return [] }
-                    block = (y, x)
-                }
-            }
-            guard let block else { return [] }
-            (row, col) = block
+            // The engine finds the cursor the program draws, inside its box.
+            // Between erasing it and drawing it again there is none.
+            guard let box, state.rows[box.inputTop...box.inputBottom].contains(where: {
+                $0.cells.contains { $0.width > 0 && $0.attribute.style.contains(.inverse) }
+            }) else { return [] }
+            (row, col) = (box.inputTop, box.inputLeft)
         }
         guard rows.indices.contains(row), (0..<cols).contains(col) else { return [] }
         if let box, !(box.inputTop...box.inputBottom).contains(row) { return [] }
@@ -146,7 +143,7 @@ final class TerminalEcho {
         partial = snapshot.isEmpty
         if !partial { sourceScreen = state }
         // A canceling edit can hide the overlay while acknowledgments are still pending.
-        guard let a = result[1] as? [Any], a.count == 9, let cursorCol = a[5] as? Int,
+        guard let a = result[1] as? [Any], a.count == 10, let cursorCol = a[5] as? Int,
               let cursorRow = a[7] as? Int, let values = a[8] as? [[Any]] else { return nil }
         var rows: [Row] = []
         for value in values {
@@ -156,7 +153,9 @@ final class TerminalEcho {
             rows.append(Row(row: row, source: source < 0 ? nil : source, col: col, text: text,
                             width: width, eraseCols: erase))
         }
-        return Overlay(cursorRow: cursorRow, cursorCol: cursorCol, blockCursor: a[6] as? Int == 1, rows: rows)
+        let ground = (a[9] as? [Int]).flatMap { $0.count == 2 ? Ground(row: $0[0], col: $0[1]) : nil }
+        return Overlay(cursorRow: cursorRow, cursorCol: cursorCol, blockCursor: a[6] as? Int == 1, rows: rows,
+                       ground: ground)
     }
 }
 
@@ -172,11 +171,26 @@ extension TerminalEcho.Overlay {
     /// This also leaves the program's inverse caret behind. Rules move whole.
     func runs(on screen: TerminalContentSnapshot, restoring: Bool = false) -> [Run] {
         var runs: [Run] = []
+        let box = ground.flatMap { screen.rows.indices.contains($0.row) ? screen.rows[$0.row].cells : nil }
+        let blank = ground.flatMap { box?.indices.contains($0.col) == true ? box?[$0.col].attribute : nil }
         for line in rows where screen.rows.indices.contains(line.row) {
             let moved = line.source != line.row
             if moved || restoring {
                 runs.append(Run(row: line.row, col: 0, width: screen.dimensions.cols, text: "",
                                 attribute: .empty, predicted: false))
+                if line.source == nil, line.col > 0, let box, let blank {
+                    for (col, cell) in box.enumerated() where cell.width > 0 {
+                        // The program's own cursor is not part of the background.
+                        let look = cell.attribute.style.contains(.inverse) ? blank : cell.attribute
+                        guard look.bg != .defaultColor else { continue }
+                        if let last = runs.last, last.row == line.row, last.attribute == look, last.col + last.width == col {
+                            runs[runs.count - 1].width += cell.width
+                        } else {
+                            runs.append(Run(row: line.row, col: col, width: cell.width, text: "",
+                                            attribute: look, predicted: false))
+                        }
+                    }
+                }
                 if let source = line.source, screen.rows.indices.contains(source) {
                     let cells = screen.rows[source].cells
                     let limit = line.col == 0 && line.text.isEmpty ? cells.count : line.col
@@ -202,7 +216,8 @@ extension TerminalEcho.Overlay {
             let cover = max(line.width, line.eraseCols)
             guard cover > 0 else { continue }
             let cells = screen.rows[line.row].cells
-            let look = !moved && !blockCursor && cells.indices.contains(line.col) ? cells[line.col].attribute : .empty
+            let look = blank ?? (!moved && !blockCursor && cells.indices.contains(line.col)
+                ? cells[line.col].attribute : .empty)
             runs.append(Run(row: line.row, col: line.col, width: cover, text: line.text,
                             attribute: look, predicted: true))
         }

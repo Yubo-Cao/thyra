@@ -575,7 +575,7 @@
   left: 0;
 }
 
-.terminal-echo-text {
+.terminal-echo.is-late .terminal-echo-text {
   text-decoration: underline dotted;
 }
 

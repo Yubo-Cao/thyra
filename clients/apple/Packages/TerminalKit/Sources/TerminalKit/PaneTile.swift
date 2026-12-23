@@ -28,7 +28,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     }
     private var reportedGrid: TerminalSize?
     public var onFontSizeChange: (Double) -> Void = { _ in }
-    public var predictiveEchoMode: PredictiveEchoMode = .automatic {
+    public var predictiveEchoMode: PredictiveEchoMode = .always {
         didSet { if oldValue != predictiveEchoMode { updateEchoPolicy() } }
     }
     public var measuredLinkRTTMs: Int? = nil {

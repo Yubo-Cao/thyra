@@ -23,6 +23,7 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
   let spans: Span[] = [];
   const preview = {
     style: {},
+    classList: { toggle() {} },
     setAttribute() {},
     remove() {
       visible = false;

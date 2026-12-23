@@ -50,8 +50,24 @@ test("bridge passes prompt geometry and inverse cell through arrays", () => {
   const b = script().bridge;
   const rule = "─".repeat(20);
   const rows = ["answer", rule, "❯\u00a0好", "  中", rule];
-  const box = b.detect(rows, 3, 4, 20);
-  expect(box).toEqual(["claudeRuled", 1, 4, 2, 3, 2, 19, "❯", "好\n中", 0]);
+  const box = b.detect(rows, 3, 4, 20) as Exclude<
+    ReturnType<typeof b.detect>,
+    []
+  >;
+  expect(box).toEqual([
+    "claudeRuled",
+    1,
+    4,
+    2,
+    3,
+    2,
+    19,
+    "❯",
+    "好\n中",
+    0,
+    4,
+    0,
+  ]);
   expect(b.output(rows, box)).toBe("answer");
   expect(b.selection(rows)).toBe(0);
   const e = b.echo();
@@ -77,7 +93,7 @@ test("bridge passes prompt geometry and inverse cell through arrays", () => {
       5,
       80,
     ),
-  ).toEqual([1605, [3, 4, "文", 2, 0, 6, 1, 3, [[3, 3, 4, "文", 2, 1]]]]);
+  ).toEqual([1605, [3, 4, "文", 2, 0, 6, 1, 3, [[3, 3, 4, "文", 2, 1]], []]]);
   // Hidden, but still on its way: the next screen is not taken as current.
   expect(e.expire(1605)).toEqual([10005, []]);
   expect(e.reset()).toEqual([-1, []]);
@@ -118,6 +134,7 @@ test("line break lifts the rule and input, leaving a blank cursor row", () => {
         [2, 3, 3, "", 0, 1],
         [3, -1, 2, "", 0, 0],
       ],
+      [2, 1],
     ],
   ]);
 });
@@ -135,7 +152,7 @@ test("a missing prompt mark prevents shrinking a scrolled box", () => {
           cells("  "),
           1,
           "agent",
-          ["claudeRuled", 1, 4, 2, 3, 2, 19, mark, "a\n", 0],
+          ["claudeRuled", 1, 4, 2, 3, 2, 19, mark, "a\n", 0, 4, 19],
           1,
           1,
           [cells(mark + " a"), cells("  ")],

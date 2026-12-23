@@ -59,6 +59,11 @@ export interface EchoOverlay {
   cursorRow: number;
   /** Every row to paint; the fields above describe the cursor's row. */
   rows: EchoRow[];
+  /**
+   * A cell of the prompt box that has only its background, for text to take;
+   * a new input row (no source, `col` > 0) has the background of its whole row.
+   */
+  ground: { row: number; col: number } | null;
   /** Where `rows` hold text an input method has not committed (`compose`). */
   composing: EchoSpan[];
 }
@@ -109,6 +114,11 @@ type Line = {
   /** How the agent breaks lines; null where one row is all we can predict. */
   style: WrapStyle | null;
   boxTop: number;
+  /** The last row below the box, and the blank rows after it. */
+  footer: number;
+  room: number;
+  /** Drawn in the flow of the main screen, not pinned to the screen's end. */
+  flows: boolean;
   /** Rows the box shows before it scrolls inside, and whether it can change. */
   limit: number;
   grows: boolean;
@@ -136,7 +146,32 @@ function shows({ view: seen, limit }: Line, view: View) {
   );
 }
 
-function read(snapshot: EchoSnapshot): Line | null {
+/**
+ * An agent that hides the terminal's cursor draws its own as one inverse cell.
+ * The hidden one may be parked elsewhere, as Cursor's is below its prompt box.
+ */
+function withDrawnCursor(snapshot: EchoSnapshot): EchoSnapshot | null {
+  const { box, lines, cursorVisible } = snapshot;
+  if (cursorVisible || !box || !lines) return snapshot;
+  const left = box.inputLeft ?? 0;
+  const right = box.inputRight ?? snapshot.cols;
+  let found: EchoSnapshot | null = null;
+  for (const [i, cells] of lines.entries()) {
+    let x = 0;
+    for (const { width, inverse } of cells) {
+      if (inverse && width && x >= left && x <= right) {
+        if (found) return null;
+        found = { ...snapshot, row: box.inputTop + i, col: x, cells };
+      }
+      x += width;
+    }
+  }
+  return found;
+}
+
+function read(screen: EchoSnapshot): Line | null {
+  const snapshot = withDrawnCursor(screen);
+  if (!snapshot) return null;
   const { row, col, cols, kind, box, cursorVisible } = snapshot;
   const agent = kind === "agent";
   if (row < 0 || col < 0 || col >= cols || box?.selectionActive) return null;
@@ -231,6 +266,9 @@ function read(snapshot: EchoSnapshot): Line | null {
     first: !continuation && col === floor,
     style: null,
     boxTop: row,
+    footer: row,
+    room: 0,
+    flows: false,
     limit: 1,
     grows: false,
     shrinks: false,
@@ -247,18 +285,24 @@ function readBox(
 ): Line | null {
   const kind = "kind" in box ? box.kind : null;
   const style =
-    kind === "claudeRuled" ? "claude" : kind === "codex" ? "codex" : null;
+    kind === "claudeRuled"
+      ? "claude"
+      : kind === "codex" || kind === "cursor"
+        ? kind
+        : null;
   const count = box.inputBottom - box.inputTop + 1;
   if (!style || !height || lines?.length !== count || row !== box.inputBottom)
     return null;
   const columns = cols - left - WRAP_MARGIN[style];
   if (columns < 8 || line.columns < left + columns) return null;
   // Take the text's own columns: a scrolled Codex prompt has an arrow beside it.
+  // Cursor's text may stand in the column it keeps for its cursor.
+  const end = left + columns + (style === "cursor" ? 1 : 0);
   const own = (cells: readonly Glyph[]) => {
     const glyphs: Glyph[] = [];
     let x = 0;
     for (const { text, width } of cells) {
-      if (x >= left && x < left + columns && width)
+      if (x >= left && x < end && width)
         glyphs.push({ text: (text || " ").normalize(), width });
       x += width;
     }
@@ -274,7 +318,11 @@ function readBox(
   const scrolled =
     lines[0].filter((c) => c.width).at(-1)?.text === "↑" ||
     ("promptChar" in box && box.promptChar === " ");
-  const limit = Math.max(1, style === "claude" ? half - 5 : half - 2);
+  const limit = Math.max(
+    1,
+    style === "cursor" ? height - 8 : style === "codex" ? half - 2 : half - 5,
+  );
+  const flows = !alternateScreen;
   return {
     ...line,
     view: viewOf(rows, count - 1, col - left),
@@ -285,10 +333,11 @@ function readBox(
     style,
     boxTop: box.top,
     limit,
-    // Only a full-screen agent keeps its box at the bottom. How a tall Codex
-    // prompt takes the footer's rows is its own affair.
-    grows: !!alternateScreen,
-    shrinks: !!alternateScreen && !scrolled,
+    footer: "kind" in box ? (box as DetectedPromptBox).footer : box.bottom,
+    room: "kind" in box ? (box as DetectedPromptBox).room : 0,
+    flows,
+    grows: true,
+    shrinks: !scrolled,
   };
 }
 
@@ -313,7 +362,12 @@ function draw({ line, above, text }: Model): View | null {
   const rows = [...above, ...laid.rows];
   const change = rows.length - line.view.rows.length;
   if (change > 0 && !line.grows) return null;
-  if (line.style === "codex" && change > 0 && rows.length > line.limit)
+  // How a tall prompt scrolls is known of full-screen Claude Code only.
+  if (
+    change > 0 &&
+    rows.length > line.limit &&
+    (line.style !== "claude" || line.flows)
+  )
     return null;
   if (change < 0 && !line.shrinks) return null;
   return viewOf(rows, above.length + laid.row, laid.col);
@@ -522,22 +576,33 @@ export class PredictiveEchoEngine {
 
   private paint(line: Line, view: View): EchoOverlay | null {
     if (shows(line, view)) return null;
-    // The box keeps its bottom row: it grows up, or scrolls inside when tall.
-    const { left, top, boxTop, view: seen } = line;
+    const { left, top, boxTop, footer, view: seen } = line;
     const size = Math.min(
       view.rows.length,
       Math.max(line.limit, seen.rows.length),
     );
     const hidden = view.rows.length - size;
     const lift = size - seen.rows.length;
+    // A full-screen agent's box keeps its bottom row: it grows up, or scrolls
+    // inside when tall. One in the flow of the main screen pushes what is below
+    // it down, up to the screen's last row, which its own cursor waits on.
+    const up = line.flows
+      ? Math.max(0, lift - Math.max(0, line.room - 1))
+      : lift;
+    const down = lift - up;
     const rows: EchoRow[] = [];
     const move = (row: number, source: number | null) =>
       rows.push({ row, source, col: 0, text: "", width: 0, eraseCols: 0 });
-    if (lift) {
-      for (let row = boxTop; row < boxTop - lift; row++) move(row, null);
-      for (let row = boxTop; row < top; row++) move(row - lift, row);
+    if (up) {
+      for (let row = boxTop; row < boxTop - up; row++) move(row, null);
+      for (let row = boxTop; row < top; row++) move(row - up, row);
     }
-    const cursorRow = top - lift + view.row - hidden;
+    if (down) {
+      for (let row = top + seen.rows.length; row <= footer; row++)
+        move(row + down, row);
+      for (let row = footer + down + 1; row <= footer; row++) move(row, null);
+    }
+    const cursorRow = top - up + view.row - hidden;
     let own: EchoRow | undefined;
     const composing: EchoSpan[] = [];
     for (let i = 0; i < size; i++) {
@@ -545,7 +610,7 @@ export class PredictiveEchoEngine {
       const drafted = glyphs.filter((g) => this.draft.includes(g));
       if (drafted.length)
         composing.push({
-          row: top - lift + i,
+          row: top - up + i,
           col: left + rowWidth(glyphs.slice(0, glyphs.indexOf(drafted[0]))),
           text: rowText(drafted),
           width: rowWidth(drafted),
@@ -562,7 +627,7 @@ export class PredictiveEchoEngine {
         col += glyphs[same++].width;
       const rest = glyphs.slice(same);
       const row: EchoRow = {
-        row: top - lift + i,
+        row: top - up + i,
         source: old ? top + i : null,
         col: left + col,
         text: rowText(rest),
@@ -597,6 +662,7 @@ export class PredictiveEchoEngine {
       blockCursor: line.blockCursor,
       cursorRow,
       rows,
+      ground: line.style ? { row: top, col: left - 1 } : null,
       composing,
     };
   }

@@ -9,8 +9,8 @@ import { glyphsOf } from "../src/cells.js";
 import { layout, WRAP_MARGIN, type WrapStyle } from "../src/wrap.js";
 import recorded from "./multiline.json";
 
-// Recorded from Claude Code 2.1.356 and Codex 0.179.0, one step per key: the
-// key ("" deletes, "\n" breaks the line), the prompt's rows and the cursor.
+// Recorded from Claude Code 2.1.356, Codex 0.179.0 and Cursor 2026.12.15, one
+// step per key: the key ("" deletes, "\n" breaks the line), the prompt's rows and the cursor.
 type Step = [key: string, rows: string, row: number, col: number];
 const runs = recorded as unknown as {
   style: WrapStyle;
@@ -21,8 +21,10 @@ const HEIGHT = 30;
 
 function screen(
   { style, cols }: (typeof runs)[0],
-  [, text, , col]: Step | [string, string, number, number],
+  step: Step | [string, string, number, number],
 ) {
+  if (style === "cursor") return cursorScreen(cols, step);
+  const [, text, , col] = step;
   const rule = "─".repeat(cols);
   const mark = style === "claude" ? "❯\u00a0" : "› ";
   const input = text.split("\n").map((r, i) => (i ? "  " : mark) + r);
@@ -81,14 +83,69 @@ function screen(
   return { rows, snapshot };
 }
 
+/** Cursor draws in the main screen's flow and parks the hidden cursor below. */
+function cursorScreen(cols: number, [, text, row, col]: Step) {
+  const input = text.split("\n").map((r, i) => (i ? "    " : "  → ") + r);
+  const rows = [
+    ...Array.from({ length: 5 }, (_, i) => `out ${i}`),
+    " " + "▄".repeat(cols - 2),
+    ...input,
+    " " + "▀".repeat(cols - 2),
+    "  Gemini Neon 300K High",
+    "  /var/tmp/work",
+  ];
+  const parked = rows.length;
+  while (rows.length < HEIGHT) rows.push("");
+  const cells = (y: number) => {
+    const cells = Array.from(
+      new Intl.Segmenter().segment(rows[y]),
+      ({ segment }) => ({
+        text: segment,
+        width: cellWidth(segment),
+        muted: false,
+        inverse: false,
+      }),
+    );
+    let x = cells.reduce((n, c) => n + c.width, 0);
+    for (; x < cols; x++)
+      cells.push({ text: " ", width: 1, muted: false, inverse: false });
+    x = 0;
+    for (const cell of cells) {
+      if (y === 6 + row && x === 4 + col) cell.inverse = true;
+      x += cell.width;
+    }
+    return cells;
+  };
+  const box = detectPromptBox(rows, { cols, cursorRow: parked, cursorCol: 0 })!;
+  const snapshot: EchoSnapshot = {
+    row: parked,
+    col: 0,
+    cols,
+    height: HEIGHT,
+    kind: "agent",
+    box,
+    cursorVisible: false,
+    cells: cells(parked),
+    lines: input.map((_, i) => cells(6 + i)),
+  };
+  return { rows, snapshot, cursor: [6 + row, 4 + col] };
+}
+
+/** Cursor gives back a row it no longer needs one frame late. */
+const settled = ({ style }: { style: string }, [, text, row]: Step) =>
+  style !== "cursor" || text.split("\n").length === row + 1;
+
 test("lays prompts out as the agents do", () => {
-  for (const { style, cols, steps } of runs) {
+  for (const run of runs) {
+    const { style, cols, steps } = run;
     let text = "";
-    for (const [key, rows, row, col] of steps) {
+    for (const step of steps) {
+      const [key, rows, row, col] = step;
       text = key ? text + key : Array.from(text).slice(0, -1).join("");
+      if (!settled(run, step)) continue;
       const laid = layout(
         glyphsOf(text)!,
-        cols - 2 - WRAP_MARGIN[style],
+        cols - (style === "cursor" ? 4 : 2) - WRAP_MARGIN[style],
         style,
       )!;
       expect(
@@ -136,7 +193,17 @@ test("predicts line breaks and wraps while the screen is several keys behind", (
             }
           rows[row] = left.padEnd(left.length + Math.max(0, col - x)) + text;
         }
+        if (!settled(run, at(i)) || !settled(run, at(Math.max(-1, i - lag))))
+          return;
         const want = screen(run, at(i));
+        if ("cursor" in want) {
+          // The whole screen: what is below the box moves with it.
+          expect(rows.map((r) => r.trimEnd())).toEqual(
+            want.rows.map((r) => r.trimEnd()),
+          );
+          expect([overlay.cursorRow, overlay.cursorCol]).toEqual(want.cursor);
+          return;
+        }
         const size = want.snapshot.lines!.length;
         expect(
           rows.slice(HEIGHT - 2 - size, HEIGHT - 2).map((r) => r.trimEnd()),
