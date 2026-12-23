@@ -555,6 +555,7 @@ export function createLegacyConnectionRuntime(args: {
     shell,
     collaboration,
     claims,
+    displayOwnership,
     topology,
     worktreeParents,
     handleHerdrInfo,

@@ -1072,7 +1072,8 @@ this, and the bridge moves them together: the input claim
 (`terminal.display`), whose viewport sizes the grid. Taking the display also
 claims input, from the same person's other pages even during protection. A
 controller that loses the display with no successor loses its claim. The
-first write to an unclaimed pane also claims it, and a claim starts with a
+first write to an unclaimed pane also claims it, the first write after opening
+a pane moves the claim from the person's other page, and a claim starts with a
 15-second takeover protection against other people. The bridge applies
 [single writer](#trust-boundary) checks to input and control operations: a
 different person's claim blocks input, resizing and focus until **Take
@@ -1098,14 +1099,25 @@ history are viewing. **Take control** or the **Fit here** chip on a
 letterboxed view take a pane without input. A take first sends the page's
 viewport with `terminal.resize` (recorded as the follower's viewport and
 skipped), so the grid moves once. Focus, layout and visibility
-changes never request a transfer. Native
-clients may still send `display: "take"` on an explicit open.
+changes never request a transfer.
 
-Attaching never moves the grid either: a returning owner (a tab switch, a
-reconnect) resumes control only at the grid it left. When the grid differs,
-because its window changed size or another device sized the terminal
-meanwhile, the bridge forgets the claim and the page follows until it
-is used again.
+The Apple app shows one pane at a time, so opening it is a choice of device:
+it attaches with `display: "take"` when a person opens a pane, returns to it or
+brings the app forward, and with `join` when it reconnects by itself. Such an
+open takes a vacant pane, and one that this person's other client only has
+open. It leaves the pane to a client that is attached and had typing there in
+the last 15 seconds, and to another person who holds its claim; the app then
+follows and offers **Fit to Screen**, and typing still takes control from the
+same person's client. Previews never attach. Claims do not survive a bridge
+restart: an app that controlled the pane before it reconnected takes it again
+if nobody else has.
+
+A returning owner (a tab switch, a reconnect) resumes control while the grid
+is still the one it left, and refits it when its own viewport changed
+meanwhile, as when a phone's keyboard closes. Another page of the same device
+resumes only at that exact grid. When something else sized the terminal
+meanwhile, the bridge forgets the claim and the page follows until it is used
+again.
 
 The bridge reads `herdr-core`'s SIZE_CONTROL markers on every stream. When
 another `herdr-core` viewer (herdr-app, another bridge) takes the terminal by

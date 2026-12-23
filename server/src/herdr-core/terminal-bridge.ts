@@ -409,6 +409,8 @@ export function createHerdrCoreTerminalBridge(args: {
     // The sizer resizes first, so a follower that typed last no longer
     // leads when its own size changes below.
     if (sizer && !sizer.observe) {
+      if (sizer.paneId)
+        args.displayOwnership?.sized(sizer.paneId, { cols, rows });
       sizer.cols = cols;
       sizer.rows = rows;
       if (sizer.hcCols !== cols || sizer.hcRows !== rows) {
@@ -834,8 +836,12 @@ export function createHerdrCoreTerminalBridge(args: {
   const noteInput = (
     entry: ViewerAttachment,
     params?: Record<string, unknown>,
+    typed = true,
   ) => {
     entry.lastInputAt = performance.now();
+    const who = identityOf(entry.ws);
+    if (typed && entry.paneId && who)
+      args.displayOwnership?.used(entry.paneId, who);
     if (entry.outbox) repace(entry);
     const seq = params && optionalNumber(params, "seq");
     if (!Number.isSafeInteger(seq)) return;
@@ -1120,9 +1126,12 @@ export function createHerdrCoreTerminalBridge(args: {
     );
     if (!requestIsCurrent()) return;
 
-    // `take` makes this page the controller; `join` (a return or reconnect)
-    // only resumes this device's own claim.
+    // `take` is a person opening the pane: this page controls it unless
+    // another is in use. `join` (a reconnect, or any open on the web) only
+    // resumes this device's own claim.
     const who = identityOf(ws);
+    const leftGrid =
+      paneId && who ? displayOwnership?.leftGrid(paneId, who) : undefined;
     if (
       intent &&
       !observe &&
@@ -1131,7 +1140,11 @@ export function createHerdrCoreTerminalBridge(args: {
       who &&
       paneId
     ) {
-      displayOwnership.claim(paneId, controller(ws, who, paneId), intent);
+      displayOwnership.claim(
+        paneId,
+        controller(ws, who, paneId),
+        intent === "take" ? "open" : "join",
+      );
     }
     const managed = !!intent || !!(paneId && displayOwnership?.owner(paneId));
 
@@ -1174,11 +1187,11 @@ export function createHerdrCoreTerminalBridge(args: {
       adaptive: params.adaptive === true,
     };
     let leads = mayLead(entry);
-    // Attaching never moves the grid: a page returning to a pane it sized
-    // (a tab switch, a reconnect) resumes only at the grid it left. Elsewhere
-    // the grid has moved since (another device, or this window's size), so
-    // the pane is no longer sized here until the page takes control again.
-    // An explicit take (native clients) still moves it.
+    // A page returning to a pane it sized (a tab switch, a reconnect) resumes
+    // while the grid is the one it left, and refits it if its own viewport
+    // changed meanwhile (a phone's keyboard). Another page of the same device
+    // needs that exact grid. If something else moved the grid, the pane is no
+    // longer sized here until the page takes control again.
     if (
       leads &&
       intent !== "take" &&
@@ -1187,7 +1200,9 @@ export function createHerdrCoreTerminalBridge(args: {
     ) {
       const grid = grids.get(terminalId) ?? (await terminalGrid(terminalId));
       if (disposed || !requestIsCurrent()) return;
-      if (grid && (grid.cols !== cols || grid.rows !== rows)) {
+      const at = (size?: { cols: number; rows: number }) =>
+        size?.cols === grid?.cols && size?.rows === grid?.rows;
+      if (grid && !at({ cols, rows }) && !at(leftGrid)) {
         displayOwnership.forgetPane(paneId);
         entry.passive = true;
         leads = false;
@@ -1306,7 +1321,8 @@ export function createHerdrCoreTerminalBridge(args: {
             throw new Error("invalid base64 input");
           }
           entry.stream.sendData(decoded);
-          noteInput(entry, params);
+          // A terminal answers queries and reports focus here by itself.
+          noteInput(entry, params, decoded[0] !== 0x1b);
           if (entry.paneId) args.onPaneInput?.(entry.paneId);
           reply(ws, id, { ok: true }, "terminal-input");
           return;

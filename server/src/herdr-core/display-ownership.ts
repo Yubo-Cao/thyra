@@ -14,17 +14,26 @@ type Controller = SocketIdentity & {
   /** Check live attachment permissions again when the owner leaves. */
   canInherit?: () => boolean;
 };
-type Candidate = Controller & { order: number };
+type Candidate = Controller & {
+  order: number;
+  /** When a person last typed here. */
+  usedAt?: number;
+};
+type Grid = { cols: number; rows: number };
 type Pane = {
   // Insertion order is explicit activity order, independent of wall clocks.
   controllers: Map<string, Candidate>;
   owner: Candidate;
+  /** The grid the owner last gave the pane. */
+  grid?: Grid;
   since: number;
   expiry?: ReturnType<typeof setTimeout>;
 };
 
 const MAX_PANE_ID_LENGTH = 256;
 const MAX_OWNERS = 512;
+/** A controller that typed this recently keeps the pane when another opens it. */
+const IN_USE_MS = 15_000;
 
 export function validDisplayPaneId(value: unknown): string | null {
   return typeof value === "string" &&
@@ -77,14 +86,28 @@ export function createDisplayOwnership(
     options.onVacate?.(id, pane.owner.participantId);
   }
 
+  /** Attached to the pane and typing in it, not merely left open. */
+  const inUse = ({ usedAt, socket, canInherit }: Candidate) =>
+    !!socket &&
+    canInherit?.() !== false &&
+    usedAt !== undefined &&
+    now() - usedAt < IN_USE_MS;
+
+  /**
+   * `take` is input or an explicit request, `open` a person opening the pane,
+   * which leaves it to a controller using it now, and `join` a page that
+   * reattached by itself, which only resumes its own device's claim.
+   */
   function claim(
     id: string,
     who: Controller,
-    mode: "take" | "join" = "take",
+    mode: "take" | "open" | "join" = "take",
   ): DisplayOwner | null {
     const current = panes.get(id);
     const key = who.participantId;
     const same = current?.owner.participantId === key;
+    if (mode === "open" && current && !same && inUse(current.owner))
+      return publicOwner(id, current);
     if (mode === "join") {
       // Resuming an existing controller is never a new activity or a
       // fallback claim on an empty pane, even after the grace deadline.
@@ -101,8 +124,9 @@ export function createDisplayOwnership(
     }
     clearTimeout(current?.expiry);
     const controllers = current?.controllers ?? new Map<string, Candidate>();
-    const candidate = {
+    const candidate: Candidate = {
       ...who,
+      usedAt: controllers.get(key)?.usedAt,
       order: mode === "join" && current ? current.owner.order : ++claimOrder,
     };
     controllers.delete(key);
@@ -110,6 +134,7 @@ export function createDisplayOwnership(
     const pane: Pane = {
       controllers,
       owner: candidate,
+      grid: current?.grid,
       since: current && (same || mode === "join") ? current.since : now(),
     };
     panes.set(id, pane);
@@ -165,6 +190,23 @@ export function createDisplayOwnership(
     },
     permits,
     claim,
+    /** The owner applied this grid. */
+    sized(id: string, grid: Grid) {
+      const pane = panes.get(id);
+      if (pane) pane.grid = grid;
+    },
+    /** The grid this page left the pane at, while it still owns it. */
+    leftGrid(id: string, who: SocketIdentity): Grid | undefined {
+      const pane = panes.get(id);
+      return pane?.owner.participantId === who.participantId
+        ? pane.grid
+        : undefined;
+    },
+    /** A person typed here. */
+    used(id: string, who: SocketIdentity) {
+      const candidate = panes.get(id)?.controllers.get(who.participantId);
+      if (candidate) candidate.usedAt = now();
+    },
     /** A follower must withdraw too, or a later release would promote it. */
     release(id: string, who: Controller, automatic = false): boolean {
       const pane = panes.get(id);

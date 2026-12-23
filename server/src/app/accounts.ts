@@ -170,6 +170,11 @@ export function createAccountServices(deps: {
       null,
     principalOfParticipant: (participantId) =>
       participantPrincipals.get(participantId) ?? null,
+    controlsDisplay: (connectionId, paneId, participantId) =>
+      deps
+        .connectionManager()
+        .readyRuntime(connectionId)
+        ?.displayOwnership.owner(paneId)?.participant_id === participantId,
   };
   const passkeys = createPasskeyService({ store: accountStore });
   // Optional sign-in providers, each on only when its variables are set.

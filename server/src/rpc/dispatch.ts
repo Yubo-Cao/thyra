@@ -362,7 +362,9 @@ export function createRpcDispatcher(services: RpcServices) {
     ) {
       // Input to an unclaimed pane claims it, and taking a pane's display
       // moves this person's claim along: one controller at a time.
-      const takes = method === "terminal.display";
+      const takes =
+        method === "terminal.display" ||
+        !!route.runtime.claims.get(authorization.paneId);
       const claimParams = {
         participant_id: participantId,
         pane_id: authorization.paneId,

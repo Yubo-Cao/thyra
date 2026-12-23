@@ -276,7 +276,7 @@ describe.skipIf(!hcBin)("herdr-core viewing and size control", () => {
     }
   }, 30_000);
 
-  test("a returning owner resumes only at the grid it left", async () => {
+  test("a returning owner resumes unless the grid moved without it", async () => {
     const h = await harness();
     try {
       await h.attach("laptop", 120, 40);
@@ -308,14 +308,14 @@ describe.skipIf(!hcBin)("herdr-core viewing and size control", () => {
       await Bun.sleep(100);
       expect(await h.grid()).toBe("90x25");
 
-      // A window that changed size while away does not resize it either.
+      // A window that changed size while away refits the pane it controls.
       await h.take("laptop");
       await until("laptop retakes", async () => (await h.grid()) === "120x40");
       await h.rpc("laptop", "terminal.detach", { terminal_id: h.terminalId });
       const resized = await h.attach("laptop", 110, 36);
-      expect(resized.controls_display).toBe(false);
-      await h.shows("laptop", "120x40");
-      expect(await h.grid()).toBe("120x40");
+      expect(resized.controls_display).toBe(true);
+      await until("laptop refits", async () => (await h.grid()) === "110x36");
+      await h.shows("laptop", "110x36", false);
     } finally {
       h.close();
     }

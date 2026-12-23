@@ -377,7 +377,7 @@ export interface Methods {
       surface_rows?: Integer;
       /** Follow the shared grid without claiming geometry until this page takes the display. */
       preserve_size?: boolean;
-      /** Claim on fresh open or resume this device on return, before the first frame. Respects pins and edit access. */
+      /** `take` when a person opens the pane: control it unless another client is typing there. `join` only resumes this device's own claim. Applies before the first frame and respects edit access. */
       display?: "take" | "join";
       follow?: boolean;
       host_theme?: HostTheme;

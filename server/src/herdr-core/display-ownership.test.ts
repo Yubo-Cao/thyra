@@ -83,6 +83,42 @@ describe("display ownership", () => {
     expect(display.permits("p1", phone)).toBe(true);
   });
 
+  test("opening a pane leaves it to a controller typing in it now", () => {
+    const { display, advance } = ownership();
+    let attached = true;
+    const socket = {};
+    const desk = { ...ipad, socket, canInherit: () => attached };
+    const opens = () =>
+      display.claim("p1", phone, "open")?.participant_id ===
+      phone.participantId;
+    // Fitted there but never typed in.
+    display.claim("p1", desk);
+    expect(opens()).toBe(true);
+
+    display.claim("p1", desk);
+    display.used("p1", ipad);
+    advance(14_999);
+    expect(opens()).toBe(false);
+    expect(display.permits("p1", ipad, socket)).toBe(true);
+    advance(1);
+    expect(opens()).toBe(true);
+
+    // It left the pane, or its connection.
+    display.claim("p1", desk);
+    display.used("p1", ipad);
+    attached = false;
+    expect(opens()).toBe(true);
+    attached = true;
+    display.claim("p1", desk);
+    display.used("p1", ipad);
+    display.forgetSocket(socket);
+    expect(opens()).toBe(true);
+    // A vacant pane.
+    display.forgetPane("p1");
+    expect(opens()).toBe(true);
+    display.clear();
+  });
+
   test("only the owning device may release", () => {
     const { display } = ownership();
     display.claim("p1", ipad);

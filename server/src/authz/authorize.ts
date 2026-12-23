@@ -41,6 +41,12 @@ export type AuthzDeps = {
   claimOf(connectionId: string, paneId: string): PaneClaim | null;
   /** The principal key that owns a presence participant. */
   principalOfParticipant(participantId: string): string | null;
+  /** Whether this participant's viewport sizes the pane. */
+  controlsDisplay?(
+    connectionId: string,
+    paneId: string,
+    participantId: string | null,
+  ): boolean;
   now?: () => number;
 };
 
@@ -416,7 +422,16 @@ export async function authorize(
         !!connectionId &&
         (takesDisplay
           ? claim?.participantId !== participantId
-          : entry.writer === "input" && !claim),
+          : entry.writer === "input" &&
+            // Opening a pane can take its display before any claim: the
+            // first input then moves it from this person's other page.
+            (!claim ||
+              (heldByOwnPage() &&
+                !!deps.controlsDisplay?.(
+                  connectionId,
+                  paneId,
+                  participantId,
+                )))),
     };
   }
   return { allowed: true, entry, params, ...(paneId ? { paneId } : {}) };

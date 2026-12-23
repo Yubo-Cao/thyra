@@ -1789,7 +1789,7 @@
           "schema": {
             "type": "string",
             "enum": ["take", "join"],
-            "description": "Claim on fresh open or resume this device on return, before the first frame. Respects pins and edit access."
+            "description": "`take` when a person opens the pane: control it unless another client is typing there. `join` only resumes this device's own claim. Applies before the first frame and respects edit access."
           },
           "required": false
         },
@@ -7675,7 +7675,7 @@
           "display": {
             "type": "string",
             "enum": ["take", "join"],
-            "description": "Claim on fresh open or resume this device on return, before the first frame. Respects pins and edit access."
+            "description": "`take` when a person opens the pane: control it unless another client is typing there. `join` only resumes this device's own claim. Applies before the first frame and respects edit access."
           },
           "follow": {
             "type": "boolean"
