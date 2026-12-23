@@ -67,8 +67,8 @@ struct AgentPlay {
             return [.move: play("codex-bounce", 12), .pose: play("codex-jelly", 12), .blossom: play("codex-spin", 12),
                     .face: play("codex-look", 12), .dash: play("codex-type", 12)]
         case (.working, .cursor):
-            return [.logo: play("cursor-logo", 12), .cube: play("cursor-cube", 12), .cubeTurn: play("cursor-turn", 12),
-                    .pointer: play("cursor-pointer", 12), .click: play("cursor-click", 12)]
+            return [.cube: play("cursor-cube", 12), .cubeTurn: play("cursor-turn", 12), .pointer: play("cursor-pointer", 12),
+                    .click: play("cursor-click", 12)]
         case (.working, _):
             return [.move: play("hop", 12), .pose: play("fidget", 12)]
         case (.background, _):
@@ -90,7 +90,7 @@ struct AgentPlay {
             ]
             if brand == .codex { parts[.face] = play("codex-peek", 5) }
             if brand == .cursor {
-                parts[.logo] = play("cursor-hide", 5)
+                parts[.cube] = play("cursor-hide", 5)
                 parts[.pointer] = play("cursor-poke", 5)
                 parts[.click] = play("cursor-poke-click", 5)
             }
@@ -99,7 +99,7 @@ struct AgentPlay {
             return switch brand {
             case .claude: [.eyes: play("blink", 11)]
             case .codex: [.chevron: play("blink", 11)]
-            case .cursor: [.logo: play("cursor-glint", 16)]
+            case .cursor: [.cubeTurn: play("cursor-glance", 16)]
             default: [:]
             }
         case (.done, _) where arrived:
@@ -108,6 +108,10 @@ struct AgentPlay {
                 .move: play(claude ? "claude-cheer" : "cheer", 1.6, once: true),
                 .pose: play(claude ? "claude-twirl" : "twirl", 1.6, once: true),
             ]
+            if brand == .cursor {
+                parts[.pose] = nil
+                parts[.cubeTurn] = play("cursor-tumble", 1.6, once: true)
+            }
             if claude {
                 parts[.leftArm] = play("claude-arms-up", 1.6, once: true)
                 parts[.rightArm] = parts[.leftArm]
@@ -171,7 +175,8 @@ struct AgentPlay {
                 times.append(frames[index + 1].at as NSNumber)
                 timings += [.init(name: .linear), .init(name: .linear)]
             } else {
-                timings.append(.init(name: names[max(0, easing)]))
+                // The last of the generated easings is the tumble's own.
+                timings.append(easing == 5 ? .init(controlPoints: 0.5, 0, 0.45, 1) : .init(name: names[max(0, easing)]))
             }
         }
         let animation = CAKeyframeAnimation(keyPath: path)

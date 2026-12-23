@@ -15,7 +15,7 @@ final class AgentCharacterView: UIView {
         case move, pose, prop
         case leftLeg, rightLeg, evenLegs, torso, eyes, mouth, leftArm, rightArm
         case blossom, face, chevron, dash
-        case logo, cube, cubeTurn, pointer, click
+        case cube, cubeTurn, pointer, click
     }
 
     private var look: Look?
@@ -117,9 +117,10 @@ extension AgentCharacterView {
         return layer
     }
 
+    @discardableResult
     private func shape(_ part: Part?, to parent: CALayer, box: CGFloat = 24, pivot: CGPoint = CGPoint(x: 0.5, y: 0.5),
                        fill: UIColor? = nil, stroke: UIColor? = nil, width: CGFloat = 0,
-                       _ outline: (inout Path) -> Void) {
+                       _ outline: (inout Path) -> Void) -> CALayer {
         let unit = (look?.side ?? 0) / box
         var path = Path()
         outline(&path)
@@ -130,7 +131,7 @@ extension AgentCharacterView {
         layer.lineWidth = width * unit
         layer.lineCap = .round
         layer.lineJoin = .round
-        add(part, to: parent, pivot: pivot, layer: layer)
+        return add(part, to: parent, pivot: pivot, layer: layer)
     }
 
     /// The critter on its pixel grid, where 1.5 units are one of 16 pixels.
@@ -169,42 +170,53 @@ extension AgentCharacterView {
         if mood == .error { parts[.chevron]?.transform = CATransform3DMakeScale(1, 0.3, 1) }
     }
 
-    /// The logo, the solid cube it stands for, and the pointer inside it.
+    /// The logo is a cube drawn only from outside, two of its faces cut to half.
+    /// The notch they leave is an arrow, which steps out as a pointer.
     private func drawCursor(in pose: CALayer) {
         guard let look else { return }
         let traits = UITraitCollection(userInterfaceStyle: look.dark ? .dark : .light)
         let ink = UIColor.label.resolvedColor(with: traits)
-        let paper = UIColor.systemBackground.resolvedColor(with: traits)
-        add(.logo, to: pose).contents = Self.image(look, named: "agent-cursor")
-        if mood == .working {
-            let cube = add(.cube, to: pose)
-            cube.opacity = 0
-            let tilt = add(nil, to: cube, layer: CATransformLayer())
-            tilt.transform = CATransform3DMakeRotation(-35.3 * .pi / 180, 1, 0, 0)
-            let turn = add(.cubeTurn, to: tilt, layer: CATransformLayer())
-            // Nine of sixteen: its outline is the logo's hexagon.
-            let edge = look.side * 9 / 16
-            let shades = [paper.mix(ink, 0.72), paper.mix(ink, 0.72), paper.mix(ink, 0.42), paper.mix(ink, 0.42), ink]
-            for (index, shade) in shades.enumerated() {
-                let face = add(nil, to: turn)
-                face.bounds.size = CGSize(width: edge, height: edge)
-                face.backgroundColor = shade.cgColor
-                let side = index == 4 ? CATransform3DMakeRotation(.pi / 2, 1, 0, 0)
-                    : CATransform3DMakeRotation([0, .pi, .pi / 2, -.pi / 2][index], 0, 1, 0)
-                face.transform = CATransform3DTranslate(side, 0, 0, edge / 2)
+        let cube = add(.cube, to: pose)
+        // It turns about an axis 30 degrees off the vertical.
+        let axis = add(nil, to: cube, layer: CATransformLayer())
+        axis.transform = CATransform3DMakeRotation(-.pi / 6, 0, 0, 1)
+        let turn = add(.cubeTurn, to: axis, layer: CATransformLayer())
+        let body = add(nil, to: turn, layer: CATransformLayer())
+        var corner = CATransform3DMakeRotation(.pi / 6, 0, 0, 1)
+        corner = CATransform3DRotate(corner, -35.26 * .pi / 180, 1, 0, 0)
+        body.transform = CATransform3DRotate(corner, .pi / 4, 0, 1, 0)
+
+        // Ten pixels of sixteen a side. Where two faces meet they reach past
+        // their edge, so that no seam shows between them.
+        let whole: [(Double, Double)] = [(-4.8, -5.3), (4.8, -5.3), (5.3, -4.8), (5.3, 4.8),
+                                         (4.8, 5.3), (-4.8, 5.3), (-5.3, 4.8), (-5.3, -4.8)]
+        let left = [(-5, -5), (5, -5), (5, 5), (4.8, 5.3), (-4.8, 5.3), (-5.3, 4.8), (-5.3, -4.8)]
+        let right = [(5, -5), (5.3, -4.8), (5.3, 4.8), (4.8, 5.3), (-4.8, 5.3), (-5, 5)]
+        let top = [(-5, -5), (-4.8, -5.3), (4.8, -5.3), (5.3, -4.8), (5.3, 4.8), (5, 5)]
+        let faces: [(outline: [(Double, Double)], angle: Double, x: CGFloat, y: CGFloat)] = [
+            (left, -.pi / 2, 0, 1), (right, 0, 0, 1), (top, .pi / 2, 1, 0),
+            (whole, .pi / 2, 0, 1), (whole, .pi, 0, 1), (whole, -.pi / 2, 1, 0),
+        ]
+        for face in faces {
+            let layer = shape(nil, to: body, box: 16, fill: ink) {
+                $0.addLines(face.outline.map { CGPoint(x: 8 + $0.0, y: 8 + $0.1) })
+                $0.closeSubpath()
             }
+            layer.isDoubleSided = false
+            layer.transform = CATransform3DTranslate(CATransform3DMakeRotation(face.angle, face.x, face.y, 0),
+                                                     0, 0, look.side * 5 / 16)
         }
+
         if mood == .working || mood == .blocked {
             let pointer = add(.pointer, to: pose)
             pointer.opacity = 0
             let accent = UIColor(Color.terminalAccent).resolvedColor(with: traits)
-            shape(.click, to: pointer, pivot: CGPoint(x: 0.208, y: 0.104), stroke: accent, width: 1.8) {
-                $0.addEllipse(in: CGRect(x: 0, y: -2.5, width: 10, height: 10))
+            shape(.click, to: pointer, pivot: CGPoint(x: 0.9375, y: 0.25), stroke: accent, width: 1.8) {
+                $0.addEllipse(in: CGRect(x: 17.5, y: 1, width: 10, height: 10))
             }
             parts[.click]?.opacity = 0
             shape(nil, to: pointer, fill: ink) {
-                $0.addLines([(5, 2), (5, 19.5), (9.6, 15.2), (12.6, 22), (15.8, 20.6), (12.8, 14), (19.2, 14)]
-                    .map { CGPoint(x: $0.0, y: $0.1) })
+                $0.addLines([(1.5, 6), (22.5, 6), (12, 24), (12, 12)].map { CGPoint(x: $0.0, y: $0.1) })
                 $0.closeSubpath()
             }
         }
@@ -260,12 +272,5 @@ extension AgentCharacterView {
         guard let image = renderer.cgImage else { return nil }
         images.setObject(image, forKey: key)
         return image
-    }
-}
-
-private extension UIColor {
-    /// This color with a share of another over it.
-    func mix(_ other: UIColor, _ share: CGFloat) -> UIColor {
-        UIColor(Color(self).mix(with: Color(other), by: share, in: .device))
     }
 }
