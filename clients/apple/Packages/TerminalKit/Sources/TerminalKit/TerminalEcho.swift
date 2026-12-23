@@ -35,31 +35,68 @@ final class TerminalEcho {
     private(set) var deadline: Double?
 
     init?() {
-        guard let engine = TerminalCore.bridge?.make("echo", [], methods: ["insert", "backspace", "reconcile", "reset"])
+        guard let engine = TerminalCore.bridge?.make("echo", [], methods: ["insert", "backspace", "reconcile", "ack", "reset"])
         else { return nil }
         self.engine = engine
     }
 
-    func reset() {
+    func reset(now: Double, seq: Int? = nil) {
         deadline = nil
-        engine.call("reset")
+        var args: [Any] = [now]
+        if let seq { args.append(seq) }
+        engine.call("reset", args)
     }
 
-    func update(_ edit: Edit?, state: TerminalContentSnapshot, visible: Bool, now: Double, rtt: Int) -> Overlay? {
-        let row = state.cursorRow - state.liveTopRow, col = state.cursorColumn, cols = state.dimensions.cols
-        guard state.capturedRange.lowerBound == state.liveTopRow, state.rows.indices.contains(row) else {
-            reset()
+    func ack(_ seq: Int, now: Double) {
+        engine.call("ack", [seq, now])
+    }
+
+    // Nil forbids a preview. An empty array means a redraw has no readable
+    // prompt yet, so the engine can keep edits through the next frame.
+    private func snapshot(_ state: TerminalContentSnapshot?, visible: Bool) -> [Any]? {
+        guard let state else { return [] }
+        guard state.capturedRange.lowerBound == state.liveTopRow else { return nil }
+        var row = state.cursorRow - state.liveTopRow, col = state.cursorColumn
+        let rows = state.rows.map(\.text), cols = state.dimensions.cols
+        let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: cols)
+        if box?.selectionActive ?? PromptBoxDetector.screenShowsSelection(rows: rows, belowRow: nil) { return nil }
+        if !visible {
+            // Claude can park the VT cursor elsewhere while drawing its own.
+            guard let box else { return [] }
+            var block: (Int, Int)?
+            for y in box.inputTop...box.inputBottom {
+                let cells = state.rows[y].cells
+                for x in cells.indices where x >= box.inputLeft && x < box.inputRight {
+                    guard cells[x].width > 0, cells[x].attribute.style.contains(.inverse) else { continue }
+                    guard block == nil else { return [] }
+                    block = (y, x)
+                }
+            }
+            guard let block else { return [] }
+            (row, col) = block
+        }
+        guard rows.indices.contains(row), (0..<cols).contains(col) else { return [] }
+        return [row, col, cols, state.rows[row].coreCells, visible ? 1 : 0,
+                box == nil ? "shell" : "agent", box?.values ?? [],
+                state.inputState.isAlternateBuffer ? 1 : 0, state.inputState.mouseMode == .off ? 0 : 1]
+    }
+
+    func update(_ edit: Edit?, state: TerminalContentSnapshot?, visible: Bool,
+                now: Double, rtt: Int, seq: Int? = nil) -> Overlay? {
+        guard let snapshot = snapshot(state, visible: visible) else {
+            reset(now: now, seq: seq)
             return nil
         }
-        let box = PromptBoxDetector.detect(rows: state.rows.map(\.text), cursorRow: row, cursorCol: col, columns: cols)
-        let snapshot: [Any] = [row, col, cols, state.rows[row].coreCells, visible ? 1 : 0,
-            box == nil ? "shell" : "agent", box?.values ?? [],
-            state.inputState.isAlternateBuffer ? 1 : 0, state.inputState.mouseMode == .off ? 0 : 1]
+        var args: [Any] = [snapshot, now]
+        if edit != nil {
+            args.append(rtt)
+            if let seq { args.append(seq) }
+        }
         let result: [Any]?
         switch edit {
-        case .insert(let text): result = engine.call("insert", [text, snapshot, now, rtt])?.toArray()
-        case .backspace: result = engine.call("backspace", [snapshot, now, rtt])?.toArray()
-        case nil: result = engine.call("reconcile", [snapshot, now])?.toArray()
+        case .insert(let text): result = engine.call("insert", [text] + args)?.toArray()
+        case .backspace: result = engine.call("backspace", args)?.toArray()
+        case nil: result = engine.call("reconcile", args)?.toArray()
         }
         guard let result, result.count == 2, let due = result[0] as? Double, due >= 0 else {
             deadline = nil

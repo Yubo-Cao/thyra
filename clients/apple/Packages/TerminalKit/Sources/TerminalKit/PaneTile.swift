@@ -587,6 +587,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     }
 
     func leavePane() {
+        inRemoteHistory = false
         grid?.cancelPredictions()
         resetScreenSummary()
         guard let paneBinding else { return }
@@ -640,6 +641,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
 
     private var echoEnabled = false
+    private var inRemoteHistory = false
 
     func updateEchoPolicy() {
         echoEnabled = predictiveEchoMode.enabled(rttMs: measuredLinkRTTMs, previous: echoEnabled)
@@ -647,7 +649,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     }
 
     var canPredictInput: Bool {
-        !inputSuspended && !exited && connection != nil && echoEnabled && TerminalCore.bridge != nil
+        !inputSuspended && !exited && !inRemoteHistory && connection != nil && echoEnabled && TerminalCore.bridge != nil
     }
 
     public func replaceSession(_ replacement: any TerminalSession) {
@@ -706,15 +708,23 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             }
             return
         }
-        guard !exited, let grid else { return }
+        guard !exited, let grid, let connection else { return }
         cancelScroll()
-        grid.predict(key)
-        if session.prefersSemanticKeys { connection?.send(.key(key)); return }
+        let edit: TerminalEcho.Edit?
+        if key.modifiers.isEmpty, key.key == "Backspace" { edit = .backspace }
+        else if key.modifiers.subtracting(.shift).isEmpty, key.key.count == 1 { edit = .insert(key.key) }
+        else { edit = nil }
+        if session.prefersSemanticKeys {
+            let seq = session.nextInputSequence()
+            grid.predict(edit, seq: seq)
+            connection.send(.key(key, seq: seq))
+            return
+        }
         let mode = grid.terminalInputStateSnapshot()
         let string = KeyEncoder.xterm(key, applicationCursor: mode?.applicationCursor ?? false,
                                      applicationKeypad: mode?.applicationKeypad ?? false)
         // Register input with SwiftTerm too, so typing from history follows the live cursor.
-        if !string.isEmpty { grid.send(data: Array(string.utf8)[...]) }
+        if !string.isEmpty { grid.sendTyped(Array(string.utf8)[...], edit: edit) }
     }
 
     func scrollHistory(_ lines: Int, target: TerminalScrollTarget = .history) {
@@ -788,13 +798,16 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
 
     @objc private func systemBinding(_ command: UIKeyCommand) {
         guard let grid, grid.isFirstResponder, grid.markedTextRange == nil, let input = command.input else { return }
-        grid.cancelPredictions()
-        if input == "m", command.modifierFlags == .control { toggleMicrophone?(); return }
+        if input == "m", command.modifierFlags == .control {
+            grid.cancelPredictions()
+            toggleMicrophone?()
+            return
+        }
         if command.modifierFlags == .command {
             if input == "v" { grid.paste(nil); return }
-            if input == "a" { grid.selectAll(nil); return }
+            if input == "a" { grid.cancelPredictions(); grid.selectAll(nil); return }
             if input == "." { send(.init(key: "Escape", code: "Escape")); return }
-            if input == "c", grid.hasActiveSelection { grid.copy(nil); return }
+            if input == "c", grid.hasActiveSelection { grid.cancelPredictions(); grid.copy(nil); return }
             send(.init(key: input, code: "Key" + input.uppercased(), modifiers: .command))
         } else if input == "\t" {
             let tab = TerminalKey(key: "Tab", code: "Tab", modifiers: command.modifierFlags.contains(.shift) ? .shift : [])
@@ -889,7 +902,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         if let undelivered { undelivered(text); return }
         guard !inputSuspended else { return }
         guard !exited else { undeliveredText(text); return }
-        grid?.cancelPredictions()
+        grid?.cancelPredictionsForInput(seq: nil)
         cancelScroll()
         if let pasteToPane { connection?.send(.paste { await pasteToPane(text) }) }
         else { grid?.pasteText(text) }
@@ -951,7 +964,11 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         case .reset:
             grid?.clearSelection()
             applyCursor()
-        case .scrollPosition(let position): gestures?.receive(position)
+        case .inputEcho(let seq): grid?.acknowledgeInput(seq)
+        case .scrollPosition(let position):
+            inRemoteHistory = position.map { $0.top < $0.maximum } ?? false
+            if inRemoteHistory { grid?.cancelPredictions() }
+            gestures?.receive(position)
         case .output, .agentState: break
         }
         onEvent(event)
@@ -978,7 +995,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard active, !inputSuspended, !exited else { return }
         if data.first != 0x1b { cancelScroll() }
-        connection?.send(.bytes(Data(data)))
+        guard !data.isEmpty, let connection, let grid, grid === source else { return }
+        let seq = session.nextInputSequence()
+        grid.predictBytes(data, seq: seq)
+        connection.send(.bytes(Data(data), seq: seq))
     }
     public func clipboardCopy(source: TerminalView, content: Data) {
         if let text = String(data: content, encoding: .utf8) { UIPasteboard.general.string = text }
@@ -991,7 +1011,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         grid?.reconcilePrediction()
         scheduleScreenSummary()
     }
-    public func scrolled(source: TerminalView, position: Double) { scheduleScreenSummary() }
+    public func scrolled(source: TerminalView, position: Double) {
+        if position < 1, source.canScroll { grid?.cancelPredictions() }
+        scheduleScreenSummary()
+    }
     public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 }
 

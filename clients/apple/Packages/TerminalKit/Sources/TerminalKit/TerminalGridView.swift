@@ -120,9 +120,8 @@ final class TerminalGridView: TerminalView {
                                      promptBox: box, promptBoxFrame: frame)
     }
 
-    func cancelPredictions() {
-        guard echoExpiry != nil || echo?.deadline != nil else { return }
-        echo?.reset()
+    func cancelPredictions(seq: Int? = nil) {
+        echo?.reset(now: CACurrentMediaTime() * 1000, seq: seq)
         echoExpiry?.cancel()
         echoExpiry = nil
         hidePrediction()
@@ -134,25 +133,57 @@ final class TerminalGridView: TerminalView {
         echoCaret.isHidden = true
     }
 
-    func predict(_ key: TerminalKey) {
-        if key.modifiers.isEmpty, key.key == "Backspace" { updatePrediction(.backspace) }
-        else if key.modifiers.subtracting(.shift).isEmpty, key.key.count == 1 { updatePrediction(.insert(key.key)) }
-        else { cancelPredictions() }
+    // SwiftTerm delivers UI input synchronously. Only preview a matching
+    // payload: IME replacement, paste and terminal reports can send other bytes.
+    private var expectedEdit: TerminalEcho.Edit?
+
+    func sendTyped(_ bytes: ArraySlice<UInt8>, edit: TerminalEcho.Edit?) {
+        expectedEdit = edit
+        defer { expectedEdit = nil }
+        send(data: bytes)
+    }
+
+    func predictBytes(_ bytes: ArraySlice<UInt8>, seq: Int?) {
+        defer { expectedEdit = nil }
+        switch expectedEdit {
+        case .insert(let text) where bytes.elementsEqual(text.utf8):
+            predict(.insert(text), seq: seq)
+        case .backspace where bytes.elementsEqual([127]) || bytes.elementsEqual([8]):
+            predict(.backspace, seq: seq)
+        default:
+            predict(nil, seq: seq)
+        }
+    }
+
+    func predict(_ edit: TerminalEcho.Edit?, seq: Int?) {
+        guard let edit else { cancelPredictionsForInput(seq: seq); return }
+        if echo == nil { echo = TerminalEcho() }
+        updatePrediction(edit, seq: seq)
+    }
+
+    func cancelPredictionsForInput(seq: Int?) {
+        // Even the first input can leave the screen behind.
+        if echo == nil { echo = TerminalEcho() }
+        cancelPredictions(seq: seq)
+    }
+
+    func acknowledgeInput(_ seq: Int) {
+        echo?.ack(seq, now: CACurrentMediaTime() * 1000)
+        reconcilePrediction()
     }
 
     func reconcilePrediction() {
         if echo?.deadline != nil { updatePrediction(nil) }
     }
 
-    private func updatePrediction(_ edit: TerminalEcho.Edit?) {
+    private func updatePrediction(_ edit: TerminalEcho.Edit?, seq: Int? = nil) {
         guard let host, host.canPredictInput, !hasActiveSelection,
-              bounds.maxY >= contentSize.height - 1,
-              let state = terminalContentSnapshot(region: .viewport) else { cancelPredictions(); return }
-        if echo == nil { echo = TerminalEcho() }
+              bounds.maxY >= contentSize.height - 1 else { cancelPredictions(seq: seq); return }
         guard let echo else { return }
+        let state = terminalContentSnapshot(region: .viewport)
         let deadline = echo.deadline
         let overlay = echo.update(edit, state: state, visible: cursorShown.withLock { $0 },
-                                  now: CACurrentMediaTime() * 1000, rtt: host.measuredLinkRTTMs ?? 0)
+                                  now: CACurrentMediaTime() * 1000, rtt: host.measuredLinkRTTMs ?? 0, seq: seq)
         if echo.deadline != deadline {
             echoExpiry?.cancel()
             echoExpiry = nil
@@ -161,13 +192,16 @@ final class TerminalGridView: TerminalView {
                     let delay = max(0, expires - CACurrentMediaTime() * 1000)
                     do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                     guard let self, self.echo?.deadline == expires else { return }
-                    cancelPredictions()
+                    // Reconcile runs the engine's expiry logic. It can retain
+                    // queued edits with a new deadline and no visible overlay.
+                    reconcilePrediction()
                 }
             }
         }
         guard let overlay else { hidePrediction(); return }
-        let cell = cellSize(state.dimensions)
-        let top = max(0, contentSize.height - CGFloat(state.dimensions.rows) * cell.height)
+        let dimensions = state?.dimensions ?? terminalDimensions
+        let cell = cellSize(dimensions)
+        let top = max(0, contentSize.height - CGFloat(dimensions.rows) * cell.height)
         // A deletion must also cover the old inverse cursor to the right.
         let cover = max(overlay.width, overlay.eraseCols + (overlay.blockCursor ? 1 : 0))
         let rect = CGRect(x: CGFloat(overlay.col) * cell.width,
@@ -241,12 +275,11 @@ final class TerminalGridView: TerminalView {
     override var hasText: Bool { true }
 
     override func paste(_ sender: Any?) {
-        cancelPredictions()
         guard let host, host.pasteToPane != nil else { super.paste(sender); return }
         guard !host.inputSuspended else { return }
         let board = UIPasteboard.general
         if board.hasStrings, let text = board.string { host.paste(text) }
-        else if board.hasImages { host.onPasteImage?() }
+        else if board.hasImages { cancelPredictions(); host.onPasteImage?() }
     }
 
     override func insertText(_ text: String) {
@@ -260,8 +293,8 @@ final class TerminalGridView: TerminalView {
         if let accessory, accessory.hasModifiers, markedTextRange == nil, text.count == 1 {
             accessory.emit(.init(key: enter ? "Enter" : (text == "\t" ? "Tab" : text)))
         } else {
-            if enter { cancelPredictions() }
-            else { updatePrediction(.insert(text)) }
+            expectedEdit = enter ? nil : .insert(text)
+            defer { expectedEdit = nil }
             // SwiftTerm clears the input context and emits CR for LF.
             super.insertText(enter && markedTextRange == nil ? "\n" : text)
         }
@@ -272,7 +305,8 @@ final class TerminalGridView: TerminalView {
         if let accessory, accessory.hasModifiers, markedTextRange == nil {
             accessory.emit(.init(key: "Backspace", code: "Backspace"))
         } else {
-            if markedTextRange == nil { updatePrediction(.backspace) }
+            expectedEdit = markedTextRange == nil ? .backspace : nil
+            defer { expectedEdit = nil }
             super.deleteBackward()
         }
     }
@@ -327,7 +361,6 @@ final class TerminalGridView: TerminalView {
                 continue
             }
             let mods = TerminalKey.Modifiers(key.modifierFlags)
-            if !mods.subtracting(.shift).isEmpty { cancelPredictions() }
             let physical = KeyboardLayout.key(usage: key.keyCode.rawValue, characters: key.characters,
                                               base: key.charactersIgnoringModifiers, modifiers: mods, optionIsMeta: true)
             guard let physical else {
@@ -348,12 +381,13 @@ final class TerminalGridView: TerminalView {
             }
             if physical.modifiers == .control, physical.key.lowercased() == "m",
                markedTextRange == nil, !host.isAppShortcut(physical), let toggle = host.toggleMicrophone {
+                cancelPredictions()
                 toggle()
                 continue
             }
             if physical.modifiers == .command {
                 switch physical.key.lowercased() {
-                case "c" where hasActiveSelection: copy(nil); continue
+                case "c" where hasActiveSelection: cancelPredictions(); copy(nil); continue
                 case "v": paste(nil); continue
                 case "a": cancelPredictions(); selectAll(nil); continue
                 case ".": host.send(.init(key: "Escape", code: "Escape")); continue

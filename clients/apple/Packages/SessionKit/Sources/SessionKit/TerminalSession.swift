@@ -39,6 +39,8 @@ public struct TerminalScrollPosition: Equatable, Sendable {
 /// (see the Windows client's `TerminalFrameAssembler`).
 public enum SessionEvent: Sendable, Equatable {
     case output(Data)
+    /// Earlier output includes the effects of input through this sequence.
+    case inputEcho(Int)
     /// Throw away the local screen and scrollback before the next output (a full repaint follows).
     case reset
     /// Follows the output that moved the viewport. Nil drops a stale position.
@@ -95,6 +97,10 @@ public protocol TerminalSession: AnyObject, Sendable {
     /// Text typed or pasted, or bytes from the engine's own key encoder.
     func send(_ data: Data) async
     func send(key: TerminalKey) async
+    /// Reserve a number before previewing an edit. Nil for unacknowledged transports.
+    func nextInputSequence() -> Int?
+    func send(_ data: Data, seq: Int?) async
+    func send(key: TerminalKey, seq: Int?) async
     func resize(_ size: TerminalSize) async
     /// Scroll the remote's scrollback (Thyra panes); byte sessions ignore it and scroll locally.
     func scroll(lines: Int) async
@@ -105,6 +111,9 @@ public protocol TerminalSession: AnyObject, Sendable {
 public extension TerminalSession {
     var prefersSemanticKeys: Bool { false }
     var keepsLocalHistory: Bool { false }
+    func nextInputSequence() -> Int? { nil }
+    func send(_ data: Data, seq: Int?) async { await send(data) }
+    func send(key: TerminalKey, seq: Int?) async { await send(key: key) }
     func send(key: TerminalKey) async { await send(Data(KeyEncoder.xterm(key).utf8)) }
     func scroll(lines: Int) async {}
     func scroll(lines: Int, target: TerminalScrollTarget) async { await scroll(lines: lines) }

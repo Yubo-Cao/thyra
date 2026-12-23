@@ -174,13 +174,14 @@ extension ThyraConnection {
         case text(Data)
         case key([ThyraRPC.TerminalKey])
 
-        func start(on connection: isolated ThyraConnection, terminal: String, context: Context) throws -> Reply {
+        func start(on connection: isolated ThyraConnection, terminal: String, context: Context, seq: Int?) throws -> Reply {
+            let seq = connection.hello?.capabilities.terminal_input_echo == true ? seq : nil
             switch self {
             case .text(let data):
-                let params = ThyraRPC.TerminalInputParams(data: data.base64EncodedString(), terminal_id: terminal)
+                let params = ThyraRPC.TerminalInputParams(seq: seq, data: data.base64EncodedString(), terminal_id: terminal)
                 return try connection.begin(.terminalInput, params, in: context, timeout: connection.inputTimeout)
             case .key(let keys):
-                let params = ThyraRPC.TerminalKeyParams(keys: keys, terminal_id: terminal)
+                let params = ThyraRPC.TerminalKeyParams(seq: seq, keys: keys, terminal_id: terminal)
                 return try connection.begin(.terminalKey, params, in: context, timeout: connection.inputTimeout)
             }
         }
@@ -197,6 +198,8 @@ extension ThyraConnection {
         final class Batch {
             private var keys: [ThyraRPC.TerminalKey]?
             private var data = Data()
+            // A merged call acknowledges every edit through the last one.
+            var seq: Int?
             var errors: [UUID: @Sendable (any Error) -> Void] = [:]
             var input: Input {
                 if let keys { return .key(keys) }
@@ -230,17 +233,20 @@ extension ThyraConnection {
     }
 
     /// Admission is ordered on this actor for both input methods and all windows sharing the terminal.
-    func input(_ input: Input, terminal: String, viewer: UUID, context: Context,
+    func input(_ input: Input, seq: Int? = nil, terminal: String, viewer: UUID, context: Context,
                onError: @escaping @Sendable (any Error) -> Void) {
         guard (try? self.context()) == context, attachments[terminal]?.viewers.contains(viewer) == true else { return }
         attachments[terminal]?.display.sentInput = true
         let lane = inputs[terminal] ?? InputLane()
         inputs[terminal] = lane
+        let seq = seq ?? nextInputSequence()
         if let open = lane.open, open.append(input) {
+            open.seq = seq
             open.errors[viewer] = onError
             return
         }
         let batch = InputLane.Batch(input)
+        batch.seq = seq
         batch.errors[viewer] = onError
         lane.open = batch
         let deadline = ContinuousClock.now + .milliseconds(3)
@@ -258,7 +264,7 @@ extension ThyraConnection {
             let input = batch.input
             let handlers = Array(batch.errors.values)
             do {
-                let reply = try input.start(on: self, terminal: terminal, context: context)
+                let reply = try input.start(on: self, terminal: terminal, context: context, seq: batch.seq)
                 lane.replies.append(Task {
                     do { try await input.check(reply) }
                     catch { for handler in handlers { handler(error) } }
@@ -270,8 +276,9 @@ extension ThyraConnection {
 
 extension ThyraConnection {
     func voiceKey(_ terminal: String, in scope: Context, enqueued: @escaping @Sendable () -> Void) async throws {
+        let seq = nextInputSequence()
         try await orderedInput(terminal, in: scope) { client in
-            let params = ThyraRPC.TerminalKeyParams(keys: [.init(key: .f, fn: 12, mods: 0)], terminal_id: terminal)
+            let params = ThyraRPC.TerminalKeyParams(seq: seq, keys: [.init(key: .f, fn: 12, mods: 0)], terminal_id: terminal)
             let reply = try client.begin(.terminalKey, params, in: scope, timeout: client.inputTimeout)
             enqueued()
             let result = try await reply.value(ThyraRPC.TerminalKeyResult.self)

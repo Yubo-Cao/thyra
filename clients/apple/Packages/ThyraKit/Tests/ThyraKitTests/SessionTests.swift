@@ -34,7 +34,9 @@ struct SessionTests {
                     let peer = try await server.accept()
                     defer { peer.close() }
                     let hello = ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "local",
-                        participant_id: "phone", capabilities: .init(terminal_input_pipeline: pipeline, terminal_frame_ack_notify: true, terminal_stream_ansi: index == 0))
+                        participant_id: "phone", capabilities: .init(terminal_input_pipeline: pipeline,
+                            terminal_input_echo: pipeline && index == 0 ? true : nil,
+                            terminal_frame_ack_notify: true, terminal_stream_ansi: index == 0))
                     try await peer.send(hello)
                     var held: ThyraRPC.RpcRequest?
                     var operations: [String] = []
@@ -74,6 +76,7 @@ struct SessionTests {
                             operations.append("text")
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalInputParams.self)
                             #expect(params.data == "YWJj")
+                            #expect(params.seq == (pipeline ? 1 : nil))
                             if pipeline { held = rpc }
                             else { try await peer.reply(rpc, result: ThyraRPC.TerminalInputResult(ok: true)) }
                         case .terminalKey:
@@ -96,6 +99,20 @@ struct SessionTests {
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalKeyParams.self)
                             #expect(params.keys.first?.char == "/" && params.keys.first?.mods == 2)
                             #expect(operations == ["text", "key"])
+                            #expect(params.seq == (pipeline ? 2 : nil))
+                            // An echo is ordered with the two surrounding frames, independently of RPC replies.
+                            for seq in 5...6 {
+                                let frame = ThyraRPC.ByteFrame(terminal_id: "term", width: 3, height: 1, full: false,
+                                    bytes: Data([UInt8(seq)]).base64EncodedString(), frame_seq: seq, base_seq: seq - 1)
+                                try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(frame)))
+                                if seq == 5 {
+                                    for target in ["other", "term"] {
+                                        let echo = ThyraRPC.TerminalInputEchoEvent(terminal_id: target, seq: 2)
+                                        try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local",
+                                            event: "terminal.input_echo", data: convert(echo)))
+                                    }
+                                }
+                            }
                             try await peer.reply(rpc, result: ThyraRPC.TerminalKeyResult(ok: true))
                             if let held { try await peer.reply(held, result: ThyraRPC.TerminalInputResult(ok: true)) }
                             let change = ThyraRPC.PaneAgentStatusChangedEvent(pane_id: "pane", workspace_id: "ws",
@@ -136,8 +153,11 @@ struct SessionTests {
                 try await session.start(size: .default)
                 let originalCookie = try #require(cookie.withLock { $0 })
                 #expect(originalCookie.hasPrefix("sid=test; thyra_device="))
-                await session.send(Data("abc".utf8))
-                await session.send(key: .init(key: "/", code: "Slash", modifiers: .control))
+                let firstSeq = session.nextInputSequence()
+                #expect(firstSeq == (pipeline ? 1 : nil))
+                await session.send(Data("abc".utf8), seq: firstSeq)
+                await session.send(key: .init(key: "/", code: "Slash", modifiers: .control), seq: session.nextInputSequence())
+                var ordered: [SessionEvent] = []
                 var recovered = false, first = false, sawStatus = false, onlineAgain = false, disconnected = false
                 var gotPosition = false
                 for await event in session.events {
@@ -151,7 +171,11 @@ struct SessionTests {
                         sawStatus = true
                         onlineAgain = disconnected
                     }
+                    if case .inputEcho = event { ordered.append(event) }
+                    if event == .output(Data([5])) || event == .output(Data([6])) { ordered.append(event) }
                     if event == .title("Review") {
+                        let expected: [SessionEvent] = pipeline ? [.inputEcho(2)] : []
+                        #expect(ordered == [.output(Data([5]))] + expected + [.output(Data([6]))])
                         await session.resize(.init(columns: 120, rows: 40))
                         await session.scroll(lines: -18, target: .wheel(column: 1, row: 0))
                         // No wheel replies until this key is on the wire.
@@ -166,6 +190,7 @@ struct SessionTests {
                     if recovered && onlineAgain { break }
                 }
                 #expect(first && recovered && sawStatus && gotPosition)
+                #expect(session.nextInputSequence() == nil)
                 #expect(cookie.withLock { $0 } == originalCookie)
                 await session.close()
                 let events = diagnostics.withLock { $0 }

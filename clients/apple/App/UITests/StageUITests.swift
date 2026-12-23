@@ -186,10 +186,12 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(delivered("\u{276f}"))
         tap(0.5, 0.4)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
-        app.typeText("x")
+        app.typeText("xyz")
         // The same accessibility snapshot includes the unmodified grid row and the actual overlay.
-        XCTAssertTrue(delivered("\u{276f}\u{a0} |block-preview=x"), app.debugDescription)
-        XCTAssertTrue(delivered("\u{276f}\u{a0}x"))
+        let prompt = "\u{276f}\u{a0}"
+        XCTAssertTrue(delivered(prompt + " |block-preview=xyz"), app.debugDescription)
+        XCTAssertTrue(delivered(prompt + "x |block-preview=yz"), app.debugDescription)
+        XCTAssertTrue(delivered(prompt + "xyz"))
         XCTAssertFalse((element("pane.grid").value as? String ?? "").contains("block-preview"))
     }
 

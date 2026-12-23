@@ -349,6 +349,7 @@ actor WindowSession: TerminalSession {
     nonisolated var events: AsyncStream<SessionEvent> { backend.events }
     nonisolated var prefersSemanticKeys: Bool { backend.prefersSemanticKeys }
     nonisolated var keepsLocalHistory: Bool { backend.keepsLocalHistory }
+    nonisolated func nextInputSequence() -> Int? { backend.nextInputSequence() }
     private var size: TerminalSize?
     private var startup: Task<Void, any Error>?
     private var closed = false
@@ -393,6 +394,14 @@ actor WindowSession: TerminalSession {
     func send(_ data: Data) async {
         guard !closed else { return }
         await backend.send(data)
+    }
+    func send(_ data: Data, seq: Int?) async {
+        guard !closed else { return }
+        await backend.send(data, seq: seq)
+    }
+    func send(key: TerminalKey, seq: Int?) async {
+        guard !closed else { return }
+        await backend.send(key: key, seq: seq)
     }
     func deliver(_ entry: OutboxEntry) async throws {
         guard !closed else { throw CancellationError() }

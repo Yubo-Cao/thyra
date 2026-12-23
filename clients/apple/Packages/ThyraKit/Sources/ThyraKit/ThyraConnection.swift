@@ -1,6 +1,7 @@
 import os
 import Foundation
 import Network
+import Synchronization
 import SessionKit
 
 /// One ordered WebSocket transport. A Context binds calls to both a socket and a Herdr runtime.
@@ -149,7 +150,23 @@ public actor ThyraConnection {
     private var wanted = false
     private var subscribers: [UUID: Subscriber] = [:]
     private var pending: [String: Pending] = [:]
-    private(set) var hello: ThyraRPC.BridgeHello?
+    // Shared by all windows and input lanes, including across reconnects. The
+    // grid reserves the number synchronously before the writer crosses actors.
+    private let inputNumbers = Mutex((enabled: false, last: 0))
+    nonisolated func nextInputSequence() -> Int? {
+        inputNumbers.withLock { numbers in
+            guard numbers.enabled else { return nil }
+            numbers.last += 1
+            return numbers.last
+        }
+    }
+
+    private(set) var hello: ThyraRPC.BridgeHello? {
+        didSet {
+            let enabled = hello?.capabilities.terminal_input_echo == true
+            inputNumbers.withLock { $0.enabled = enabled }
+        }
+    }
     private var paneRead: (id: UUID, task: Task<[ThyraRPC.Pane], any Error>)?
     private var paneIndex: [String: ThyraRPC.Pane] = [:]
     private var generations: [String: Int] = [:]
@@ -289,6 +306,10 @@ public actor ThyraConnection {
         let target: String?
         switch update {
         case .push(.frameMessage(let message)): target = message.terminal.terminal_id
+        case .push(.herdrEventMsg(let event)) where event.name == "terminal.input_echo":
+            guard hello?.capabilities.terminal_input_echo == true,
+                  case .string(let terminal) = event.data["terminal_id"] else { return }
+            target = terminal
         case .binary(_, let frame): target = frame.terminalID
         case .invalidFrame(_, let terminal): target = terminal
         default: target = nil

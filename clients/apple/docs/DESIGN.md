@@ -45,9 +45,12 @@ row IDs. Swift releases each snapshot strip when its last row leaves the cache.
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
   enabled bracketed paste.
 - Automatic predictive echo turns on above 60 ms round-trip time and stays on down to 40 ms.
-  A preview uses the live viewport and reconciles against the next rendered cells. IME preedit
-  stays local until commit. In a detected Claude Code prompt, the hidden cursor's inverse cell
-  moves with the preview, including across wide characters. The overlay never edits the grid.
+  With `terminal_input_echo`, the grid and the input writer share a sequence number for each edit.
+  Batches carry the newest number. The session reader flushes preceding output to SwiftTerm before
+  delivering an acknowledgement and reconciling the preview. Other sessions use termglide's timing.
+  A partial redraw can leave edits pending with no visible preview. IME preedit stays local until commit.
+  In a detected Claude Code prompt, the hidden cursor's inverse cell moves with the preview, including
+  across wide characters. The overlay never edits the grid.
 - The view measures its local `TerminalSize` independently of the remote frame. Opening,
   switching to or previewing a Thyra pane never resizes it: warm the transport
   before layout, then attach with the measured grid and a passive join, which resumes only this device's

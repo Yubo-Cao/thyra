@@ -23,7 +23,8 @@ final class SessionConnection {
     private var pendingScroll: ScrollBatch?
     enum Input: Sendable {
         case paste(@Sendable () async -> Void)
-        case bytes(Data), key(TerminalKey), resize(TerminalSize), scroll(ScrollBatch)
+        case bytes(Data, seq: Int?), key(TerminalKey, seq: Int?)
+        case resize(TerminalSize), scroll(ScrollBatch)
     }
 
     private let writer: Task<Void, Never>
@@ -75,6 +76,7 @@ final class SessionConnection {
                     await batch.flush()
                     await onEvent(event)
                 default:
+                    // In particular, inputEcho must see every preceding write on the grid.
                     await batch.flush()
                     await onEvent(event)
                 }
@@ -92,8 +94,8 @@ final class SessionConnection {
                     guard !Task.isCancelled else { break }
                     switch command {
                     case .paste(let perform): await perform()
-                    case .bytes(let data): await session.send(data)
-                    case .key(let key): await session.send(key: key)
+                    case .bytes(let data, let seq): await session.send(data, seq: seq)
+                    case .key(let key, let seq): await session.send(key: key, seq: seq)
                     case .resize(let size): await session.resize(size)
                     case .scroll(let batch):
                         let lines = await batch.take()

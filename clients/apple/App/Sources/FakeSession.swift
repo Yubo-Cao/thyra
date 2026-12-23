@@ -2,6 +2,7 @@
     import Foundation
     import SessionKit
     import SwiftUI
+    import Synchronization
     import TerminalKit
     import ThyraKit
 
@@ -50,7 +51,16 @@
         /// prompt box, on the alternate screen with mouse reporting. A wheel
         /// scrolls the transcript one line after a simulated round trip.
         nonisolated static let appScroll = ProcessInfo.processInfo.arguments.contains("--app-scroll")
-        static let appDelay = ProcessInfo.processInfo.arguments.contains("--slow-echo") ? 1200 : 90
+        nonisolated static let slowEcho = ProcessInfo.processInfo.arguments.contains("--slow-echo")
+        static let appDelay = slowEcho ? 1200 : 90
+        private nonisolated let inputNumber = Mutex(0)
+        nonisolated func nextInputSequence() -> Int? {
+            guard Self.appScroll && Self.slowEcho else { return nil }
+            return inputNumber.withLock {
+                $0 += 1
+                return $0
+            }
+        }
         var appTop = 120
         func start(size: TerminalSize) async throws {
             output.yield(.status(nil))
@@ -155,20 +165,35 @@
             output.yield(.output(Data(screen.utf8)))
         }
         func send(_ data: Data) async {
+            await send(data, seq: nextInputSequence())
+        }
+        func send(key: TerminalKey, seq: Int?) async {
+            await send(Data(KeyEncoder.xterm(key).utf8), seq: seq)
+        }
+        func send(_ data: Data, seq: Int?) async {
             let text = String(decoding: data, as: UTF8.self)
             if Self.appScroll {
                 guard !text.hasPrefix("\u{1b}") else { return }
-                let due = ContinuousClock.now + .milliseconds(Self.appDelay)
+                // Uneven replies can bunch up but never overtake an earlier edit.
+                let jitter = seq.map { [0, 1200, 120, 380][($0 - 1) % 4] } ?? 0
+                let due = ContinuousClock.now + .milliseconds(Self.appDelay + jitter)
                 lastRedraw = Task { [weak self, lastRedraw] in
                     await lastRedraw?.value
                     try? await ContinuousClock().sleep(until: due)
                     guard let self else { return }
+                    if Self.slowEcho {
+                        // Erase the prompt before the redraw that restores the inverse cursor.
+                        let row = max(4, (lastSize ?? .default).rows - 4) + 2
+                        output.yield(.output(Data("\u{1b}[\(row);1H\u{1b}[2K".utf8)))
+                        try? await Task.sleep(for: .milliseconds(65))
+                    }
                     for ch in text {
                         if ch.isNewline { input = "" }
                         else if ch == "\u{7f}" || ch == "\u{8}" { _ = input.popLast() }
                         else { input.append(ch) }
                     }
                     paintApp()
+                    if let seq { output.yield(.inputEcho(seq)) }
                 }
                 return
             }

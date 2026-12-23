@@ -19,7 +19,7 @@ struct ResilienceTransportTests {
         let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
         let hello = ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2, default_connection_id: "c",
             default_connection_generation: 42, capabilities: .init(connection_runtime_generation: true,
-                terminal_input_pipeline: true, terminal_stream_ansi: true, terminal_stream_delta_v2: true,
+                terminal_input_pipeline: true, terminal_input_echo: true, terminal_stream_ansi: true, terminal_stream_delta_v2: true,
                 terminal_stream_chunked: true, terminal_binary_frames: true,
                 terminal_stream_adaptive: true, terminal_attach_host_theme: true))
         let (acks, signal) = AsyncStream<Void>.makeStream()
@@ -75,13 +75,16 @@ struct ResilienceTransportTests {
                         #expect(keys.method == "terminal.key")
                         let batch = try convert(keys.params, to: ThyraRPC.TerminalKeyParams.self)
                         #expect(batch.keys.count == count)
+                        #expect(batch.seq == (count == 64 ? 64 : 70))
                         try await peer.reply(keys, result: ThyraRPC.TerminalKeyResult(ok: true))
                     }
                     let text = try await peer.receive(ThyraRPC.RpcRequest.self)
                     #expect(text.method == "terminal.input" && text.params?["data"] == .string("YWJj"))
+                    #expect(text.params?["seq"] == .number(72))
                     try await peer.reply(text, result: ThyraRPC.TerminalInputResult(ok: true))
                     let key = try await peer.receive(ThyraRPC.RpcRequest.self)
                     #expect(key.method == "terminal.key")
+                    #expect(key.params?["seq"] == .number(73))
                     try await peer.reply(key, result: ThyraRPC.TerminalKeyResult(ok: true))
                     for text in ["ok", "multi\rline"] {
                         let prompt = try await peer.receive(ThyraRPC.RpcRequest.self)

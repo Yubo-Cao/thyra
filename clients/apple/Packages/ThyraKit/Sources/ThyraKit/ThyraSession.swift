@@ -602,6 +602,10 @@ public actor ThyraSession: TerminalSession {
     private func receive(_ event: ThyraRPC.HerdrEventMsg, in scope: ThyraConnection.Context) async {
         let target = pane ?? terminal
         switch event.name {
+        case "terminal.input_echo":
+            guard presentation != .parked, let echo = try? convert(event.data, to: ThyraRPC.TerminalInputEchoEvent.self),
+                  echo.terminal_id == terminal, echo.seq > 0 else { return }
+            output.yield(.inputEcho(echo.seq))
         case "collaboration.display":
             guard let owners = try? convert(event.data, to: ThyraRPC.CollaborationDisplayEvent.self),
                   let local = await connection.hello?.participant_id else { return }
@@ -694,6 +698,7 @@ public actor ThyraSession: TerminalSession {
         let cursor = voiceAgent == "cursor" || voiceAgent == "cursor-agent"
         let paste = cursor || voiceAgent == "codex" || asPaste || text.contains(where: \.isNewline)
         let paneID = pane
+        let seq = paste ? nil : nextInputSequence()
         try await connection.orderedInput(target, in: context) { client in
             if paste {
                 guard let paneID else { throw ThyraClient.Failure.invalidTerminal }
@@ -714,7 +719,7 @@ public actor ThyraSession: TerminalSession {
                 }
             } else {
                 let input = ThyraConnection.Input.text(Data((text + "\r").utf8))
-                let reply = try input.start(on: client, terminal: target, context: context)
+                let reply = try input.start(on: client, terminal: target, context: context, seq: seq)
                 try await input.check(reply)
             }
         }
@@ -727,13 +732,19 @@ public actor ThyraSession: TerminalSession {
         await focus()
     }
 
+    public nonisolated func nextInputSequence() -> Int? { connection.nextInputSequence() }
+
     public func send(_ data: Data) async {
+        await send(data, seq: nextInputSequence())
+    }
+
+    public func send(_ data: Data, seq: Int?) async {
         guard !data.isEmpty else { return }
         // SwiftTerm also sends focus reports, mouse motion and answers
         // to VT queries. Only actual text should qualify as typing.
         if data.first != 0x1b { await focusForTyping() }
         guard let context, attached else { return }
-        await connection.input(.text(data),
+        await connection.input(.text(data), seq: seq,
                                terminal: terminal, viewer: id, context: context) { [output, report] error in
             report(.init("session.status", "terminal.input", error: error))
             output.yield(.status(error.localizedDescription))
@@ -757,15 +768,19 @@ public actor ThyraSession: TerminalSession {
     }
 
     public func send(key: SessionKit.TerminalKey) async {
+        await send(key: key, seq: nextInputSequence())
+    }
+
+    public func send(key: SessionKit.TerminalKey, seq: Int?) async {
         guard let wireKey = ThyraRPC.TerminalKey(key) else {
             if key.key.count == 1, key.modifiers.subtracting(.shift).isEmpty {
-                await send(Data(key.key.utf8))
+                await send(Data(key.key.utf8), seq: seq)
             }
             return
         }
         await focusForTyping()
         guard let context, attached else { return }
-        await connection.input(.key([wireKey]),
+        await connection.input(.key([wireKey]), seq: seq,
                                terminal: terminal, viewer: id, context: context) { [output, report] error in
             report(.init("session.status", "terminal.key", error: error))
             output.yield(.status(error.localizedDescription))
