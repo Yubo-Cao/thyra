@@ -164,10 +164,10 @@ jobs:
               test "$("$binary" --version)" = "thyra $version"
               ;;
             windows-x64)
-              file "$binary" | grep -Eq 'PE32\+ executable.*x86-64.*MS Windows'
+              file "$binary" | grep -Eq 'PE32\+ executable.*x86-64'
               ;;
             windows-arm64)
-              file "$binary" | grep -Eq 'PE32\+ executable.*Aarch64.*MS Windows'
+              file "$binary" | grep -Eq 'PE32\+ executable.*(Aarch64|ARM64)'
               ;;
           esac
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

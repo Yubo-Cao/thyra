@@ -94,6 +94,7 @@ test("CI keeps the complete non-browser validation gate", () => {
     "bun run typecheck",
     "bun run build:site",
     "bun run test:quick",
+    "sh scripts/ci-install-herdr-core.sh",
     "bun run e2e:pane-exit --pinned",
   ]);
 });

@@ -30,4 +30,5 @@ jobs:
             - run: bun run typecheck
             - run: bun run build:site
             - run: bun run test:quick
+            - run: sh scripts/ci-install-herdr-core.sh
             - run: bun run e2e:pane-exit --pinned

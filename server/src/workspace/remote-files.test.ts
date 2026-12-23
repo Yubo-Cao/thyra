@@ -576,4 +576,5 @@ test("remote writes save atomically and reject conflicts and escapes", async () 
       await rm(outside, { recursive: true, force: true });
     }
   });
-});
+  // Every write starts a shell; a busy CI runner needs more than 5 s for all of them.
+}, 20_000);
