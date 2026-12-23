@@ -54,7 +54,7 @@
 }
 
 .agent-icon[data-agent="cursor"] {
-  color: #ffffff;
+  color: var(--text-strong);
 }
 
 .agent-icon[data-agent="kimi"] {

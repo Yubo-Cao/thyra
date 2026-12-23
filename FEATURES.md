@@ -22,7 +22,11 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   the name you gave it, the title its agent or program set (an agent's current
   task), else its folder. A session shows its agent's icon
   and status (Working, Background, Waiting for Slurm, Needs you, Done, Error) and who is looking
-  at it. A tab's name stands in small text right above its session's, in the same
+  at it. The icon acts the status out: Claude's critter scuttles and flips,
+  Codex types and spins, and Cursor's cube turns into a clicking pointer while
+  working; they yawn and doze while waiting for jobs, wave when they need you,
+  celebrate once when done, and topple on an error. They hold still when the
+  system asks for reduced motion. A tab's name stands in small text right above its session's, in the same
   row, unless it is a workspace's only tab and has no name; a split tab's is a
   heading over its sessions, with their count. Select a session to show its tab
   with that terminal focused, or a heading to show the tab. Right-click or

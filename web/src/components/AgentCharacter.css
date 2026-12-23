@@ -1,0 +1,1536 @@
+/* Agent icons that act out their status (AgentCharacter.tsx). Only transform
+   and opacity move, in percent of the 16px art (6.25% is one pixel of it), so
+   the UI scale carries over. Claude steps from pixel to pixel; the others
+   glide. Every part of a character shares its loop's length and offset, which
+   keeps the parts in step while a list of icons stays out of it. */
+.agent-character {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: block;
+  color: var(--muted);
+}
+
+.agent-character[data-agent="cursor"] {
+  color: var(--text-strong);
+}
+
+.ac-move,
+.ac-pose,
+.ac-logo,
+.ac-cube,
+.ac-cube-turn {
+  position: absolute;
+  inset: 0;
+}
+
+.ac-move,
+.ac-prop {
+  position: absolute;
+  inset: 1px;
+}
+
+.agent-character svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+/* The generic characters and Cursor's logo are the static icon. */
+.ac-pose .agent-icon.is-compact {
+  width: 100%;
+  height: 100%;
+  background: none;
+}
+
+.ac-pose .agent-icon-svg {
+  width: 100%;
+  height: 100%;
+}
+
+.ac-pose .ac-pointer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.ac-pose svg * {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+}
+
+.ac-pose .ac-eyes {
+  transform-origin: 50% 37.5%;
+}
+
+.ac-pose .ac-chevron {
+  transform-origin: 32% 50.5%;
+}
+
+.ac-pose .ac-dash {
+  transform-origin: 62.2% 63.5%;
+}
+
+.ac-pose .ac-click {
+  transform-origin: 20.8% 10.4%;
+}
+
+.ac-mouth,
+.ac-click,
+.ac-cube,
+.ac-sparks {
+  opacity: 0;
+}
+
+/* Five faces of a cube seen corner on; its outline is the logo's hexagon. */
+.ac-cube-turn {
+  transform-style: preserve-3d;
+  transform: rotateX(-35.3deg) rotateY(45deg);
+}
+
+.ac-cube-turn i {
+  position: absolute;
+  inset: 3.5px;
+  background: color-mix(in srgb, currentColor 72%, var(--shell-panel));
+  transform: rotateY(var(--ac-side, 0deg)) translateZ(4.5px);
+}
+
+.ac-cube-turn i:nth-child(2) {
+  --ac-side: 180deg;
+}
+
+.ac-cube-turn i:nth-child(3) {
+  --ac-side: 90deg;
+}
+
+.ac-cube-turn i:nth-child(4) {
+  --ac-side: 270deg;
+}
+
+.ac-cube-turn i:nth-child(3),
+.ac-cube-turn i:nth-child(4) {
+  background: color-mix(in srgb, currentColor 42%, var(--shell-panel));
+}
+
+.ac-cube-turn i:nth-child(5) {
+  background: currentColor;
+  transform: rotateX(90deg) translateZ(4.5px);
+}
+
+.ac-prop {
+  stroke-width: 1.7;
+}
+
+.ac-doze {
+  stroke: var(--text);
+}
+
+.ac-bang {
+  stroke: var(--red);
+  stroke-width: 2.6;
+  stroke-linecap: square;
+}
+
+.ac-halo {
+  stroke: var(--shell-panel);
+  stroke-width: 5.4;
+}
+
+.ac-sparks {
+  stroke: var(--yellow);
+  transform-origin: 50% 40%;
+}
+
+/* A failed agent lies where it fell. */
+[data-mood="error"] > .ac-move > .ac-pose {
+  transform: translateY(12%) rotate(24deg);
+}
+
+[data-mood="error"][data-agent="claude"] > .ac-move > .ac-pose {
+  transform: translateY(6.25%) rotate(180deg);
+}
+
+[data-mood="error"][data-agent="codex"] > .ac-move > .ac-pose {
+  transform: translateY(21%) scale(1.12, 0.58);
+}
+
+[data-mood="error"][data-agent="cursor"] > .ac-move > .ac-pose {
+  transform: translateY(8%) rotate(100deg) scale(0.9);
+  opacity: 0.55;
+}
+
+[data-mood="error"] .ac-eyes,
+[data-mood="error"] .ac-chevron {
+  transform: scaleY(0.3);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-character :is(.ac-move, .ac-pose, .ac-prop *, .ac-pose *) {
+    animation: 0s infinite var(--ac-delay);
+  }
+
+  .agent-character[data-agent="claude"] :is(.ac-move, .ac-pose, .ac-pose *) {
+    animation-timing-function: step-end;
+  }
+
+  /* Working: everyone is busy in its own way. */
+  [data-mood="working"] :is(.ac-move, .ac-pose, .ac-pose *) {
+    animation-duration: 12s;
+  }
+
+  [data-mood="working"] .ac-move {
+    animation-name: ac-hop;
+  }
+
+  [data-mood="working"] .ac-pose {
+    animation-name: ac-fidget;
+  }
+
+  [data-mood="working"][data-agent="claude"] {
+    .ac-move {
+      animation-name: ac-claude-scuttle;
+    }
+    .ac-pose {
+      animation-name: ac-claude-tricks;
+    }
+    .ac-torso {
+      animation-name: ac-claude-crouch;
+    }
+    .ac-eyes {
+      animation-name: ac-claude-glance;
+    }
+    .ac-arm-left {
+      animation-name: ac-claude-arm-left;
+    }
+    .ac-arm-right {
+      animation-name: ac-claude-arm-right;
+    }
+    .ac-leg-1,
+    .ac-leg-3,
+    .ac-legs-even {
+      animation-name: ac-claude-step;
+      animation-duration: 4s;
+    }
+    .ac-legs-even {
+      animation-direction: reverse;
+    }
+  }
+
+  [data-mood="working"][data-agent="codex"] {
+    .ac-move {
+      animation-name: ac-codex-bounce;
+    }
+    .ac-pose {
+      animation-name: ac-codex-jelly;
+    }
+    .ac-blob {
+      animation-name: ac-codex-spin;
+    }
+    .ac-face {
+      animation-name: ac-codex-look;
+    }
+    .ac-dash {
+      animation-name: ac-codex-type;
+    }
+  }
+
+  [data-mood="working"][data-agent="cursor"] {
+    .ac-move,
+    .ac-pose {
+      animation-name: none;
+    }
+    .ac-logo {
+      animation-name: ac-cursor-logo;
+    }
+    .ac-cube {
+      animation-name: ac-cursor-cube;
+    }
+    .ac-cube-turn {
+      animation-name: ac-cursor-turn;
+    }
+    .ac-pointer {
+      animation-name: ac-cursor-pointer;
+    }
+    .ac-click {
+      animation-name: ac-cursor-click;
+    }
+  }
+
+  /* Waiting for its jobs: taps, yawns, dozes off, wakes with a start. */
+  [data-mood="background"] :is(.ac-move, .ac-pose, .ac-pose *, .ac-doze) {
+    animation-duration: 16s;
+  }
+
+  [data-mood="background"] .ac-doze {
+    animation-name: ac-doze;
+  }
+
+  [data-mood="background"] .ac-pose {
+    animation-name: ac-nod;
+  }
+
+  [data-mood="background"][data-agent="claude"] {
+    .ac-pose {
+      animation-name: none;
+    }
+    .ac-torso {
+      animation-name: ac-claude-sit;
+    }
+    .ac-eyes {
+      animation-name: ac-claude-sleepy;
+    }
+    .ac-mouth {
+      animation-name: ac-claude-yawn;
+    }
+    .ac-leg-1 {
+      animation-name: ac-claude-tap;
+    }
+  }
+
+  [data-mood="background"][data-agent="codex"] {
+    .ac-pose {
+      animation-name: ac-codex-sag;
+    }
+    .ac-chevron {
+      animation-name: ac-codex-sleepy;
+    }
+    .ac-dash {
+      animation-name: ac-codex-yawn;
+    }
+  }
+
+  [data-mood="background"][data-agent="cursor"] .ac-pose {
+    animation-name: ac-cursor-roll;
+  }
+
+  /* Blocked: a jump and a wave, then a pause before asking again. */
+  [data-mood="blocked"] :is(.ac-move, .ac-pose, .ac-pose *, .ac-bang) {
+    animation-duration: 5s;
+  }
+
+  [data-mood="blocked"] .ac-move {
+    animation-name: ac-jump;
+  }
+
+  [data-mood="blocked"] .ac-pose {
+    animation-name: ac-shake;
+  }
+
+  [data-mood="blocked"] .ac-bang {
+    animation-name: ac-jump;
+  }
+
+  [data-mood="blocked"][data-agent="claude"] {
+    .ac-move {
+      animation-name: ac-claude-jump;
+    }
+    .ac-pose {
+      animation-name: none;
+    }
+    .ac-arm-left {
+      animation-name: ac-claude-wave;
+    }
+    .ac-eyes {
+      animation-name: ac-claude-plead;
+    }
+  }
+
+  [data-mood="blocked"][data-agent="codex"] .ac-face {
+    animation-name: ac-codex-peek;
+  }
+
+  [data-mood="blocked"][data-agent="cursor"] {
+    .ac-logo {
+      animation-name: ac-cursor-hide;
+    }
+    .ac-pointer {
+      animation-name: ac-cursor-poke;
+    }
+    .ac-click {
+      animation-name: ac-cursor-poke-click;
+    }
+  }
+
+  /* Idle: still, but for a rare blink. */
+  [data-mood="idle"] :is(.ac-eyes, .ac-chevron) {
+    animation-name: ac-blink;
+    animation-duration: 11s;
+  }
+
+  [data-mood="idle"] .ac-logo {
+    animation-name: ac-cursor-glint;
+    animation-duration: 16s;
+  }
+
+  /* Arriving at done or error plays once. */
+  [data-fresh]:is([data-mood="done"], [data-mood="error"])
+  :is(.ac-move, .ac-pose, .ac-sparks, .ac-arm-left, .ac-arm-right) {
+    animation-duration: 1.6s;
+    animation-iteration-count: 1;
+    animation-delay: 0s;
+  }
+
+  [data-fresh][data-mood="done"] {
+    .ac-move {
+      animation-name: ac-cheer;
+    }
+    .ac-pose {
+      animation-name: ac-twirl;
+    }
+    .ac-sparks {
+      animation-name: ac-sparks;
+    }
+    .ac-arm-left,
+    .ac-arm-right {
+      animation-name: ac-claude-arms-up;
+    }
+  }
+
+  [data-fresh][data-mood="done"][data-agent="claude"] {
+    .ac-move {
+      animation-name: ac-claude-cheer;
+    }
+    .ac-pose {
+      animation-name: ac-claude-twirl;
+    }
+  }
+
+  [data-fresh][data-mood="error"] .ac-pose {
+    animation-name: ac-topple;
+  }
+
+  [data-mood="error"] :is(.ac-leg-1, .ac-legs-even) {
+    animation-name: ac-claude-twitch;
+    animation-duration: 7s;
+  }
+}
+
+/* Claude, on the pixel grid. */
+@keyframes ac-claude-scuttle {
+  0%,
+  12%,
+  18%,
+  27.5%,
+  36.5%,
+  60%,
+  84%,
+  100% {
+    transform: none;
+  }
+  3%,
+  9% {
+    transform: translateX(-6.25%);
+  }
+  6% {
+    transform: translateX(-12.5%);
+  }
+  15% {
+    transform: translateX(6.25%);
+  }
+  22%,
+  26%,
+  31%,
+  35% {
+    transform: translateY(-6.25%);
+  }
+  23.5% {
+    transform: translateY(-12.5%);
+  }
+  32.5% {
+    transform: translateY(-18.75%);
+  }
+  54% {
+    transform: translateY(-12.5%);
+  }
+  55.5%,
+  57% {
+    transform: translateY(-25%);
+  }
+  58.5% {
+    transform: translateY(-12.5%);
+  }
+  68%,
+  72%,
+  76%,
+  80% {
+    transform: translateX(-6.25%);
+  }
+  70%,
+  74%,
+  78%,
+  82% {
+    transform: translateX(6.25%);
+  }
+}
+
+@keyframes ac-claude-tricks {
+  0%,
+  60%,
+  91%,
+  100% {
+    transform: none;
+  }
+  54% {
+    transform: rotate(90deg);
+  }
+  55.5% {
+    transform: rotate(180deg);
+  }
+  57% {
+    transform: rotate(270deg);
+  }
+  58.5% {
+    transform: none;
+  }
+  86% {
+    transform: translateY(15.6%) scale(1.2, 0.5);
+  }
+  89% {
+    transform: translateY(-6.25%) scale(0.85, 1.2);
+  }
+}
+
+@keyframes ac-claude-crouch {
+  0%,
+  22%,
+  31%,
+  38%,
+  54%,
+  62%,
+  100% {
+    transform: none;
+  }
+  20%,
+  27.5%,
+  36.5%,
+  51%,
+  60% {
+    transform: translateY(6.25%);
+  }
+}
+
+@keyframes ac-claude-glance {
+  0%,
+  12%,
+  18%,
+  44%,
+  49%,
+  66%,
+  100% {
+    transform: none;
+  }
+  3%,
+  40% {
+    transform: translateX(-6.25%);
+  }
+  15%,
+  45.5% {
+    transform: translateX(6.25%);
+  }
+  64% {
+    transform: scaleY(0.3);
+  }
+}
+
+@keyframes ac-claude-arm-left {
+  0%,
+  27%,
+  36%,
+  60%,
+  70%,
+  74%,
+  78%,
+  82%,
+  100% {
+    transform: none;
+  }
+  23.5%,
+  32.5%,
+  54%,
+  68%,
+  72%,
+  76%,
+  80% {
+    transform: translateY(-18.75%);
+  }
+}
+
+@keyframes ac-claude-arm-right {
+  0%,
+  27%,
+  36%,
+  60%,
+  72%,
+  76%,
+  80%,
+  84%,
+  100% {
+    transform: none;
+  }
+  23.5%,
+  32.5%,
+  54%,
+  70%,
+  74%,
+  78%,
+  82% {
+    transform: translateY(-18.75%);
+  }
+}
+
+/* Ten steps a loop: every loop's end is an event, so short loops cost more. */
+@keyframes ac-claude-step {
+  0%,
+  10%,
+  20%,
+  30%,
+  40%,
+  50%,
+  60%,
+  70%,
+  80%,
+  90% {
+    transform: none;
+  }
+  5%,
+  15%,
+  25%,
+  35%,
+  45%,
+  55%,
+  65%,
+  75%,
+  85%,
+  95%,
+  100% {
+    transform: translateY(-6.25%);
+  }
+}
+
+@keyframes ac-claude-sit {
+  0%,
+  31%,
+  38%,
+  95%,
+  100% {
+    transform: none;
+  }
+  32% {
+    transform: translateY(-6.25%);
+  }
+  46%,
+  60%,
+  72%,
+  84% {
+    transform: translateY(12.5%);
+  }
+  44%,
+  54%,
+  66%,
+  78% {
+    transform: translateY(6.25%);
+  }
+  92% {
+    transform: translateY(-12.5%);
+  }
+}
+
+@keyframes ac-claude-sleepy {
+  0%,
+  5%,
+  24%,
+  38%,
+  91%,
+  100% {
+    transform: none;
+  }
+  3%,
+  22%,
+  31%,
+  42% {
+    transform: scaleY(0.3);
+  }
+}
+
+@keyframes ac-claude-yawn {
+  0%,
+  37%,
+  100% {
+    opacity: 0;
+  }
+  32% {
+    opacity: 1;
+  }
+}
+
+@keyframes ac-claude-tap {
+  0%,
+  9%,
+  12%,
+  15%,
+  18%,
+  100% {
+    transform: none;
+  }
+  7.5%,
+  10.5%,
+  13.5%,
+  16.5% {
+    transform: translateY(-6.25%);
+  }
+}
+
+@keyframes ac-claude-jump {
+  0%,
+  9%,
+  18%,
+  100% {
+    transform: none;
+  }
+  3%,
+  12% {
+    transform: translateY(-12.5%);
+  }
+  5%,
+  14% {
+    transform: translateY(-18.75%);
+  }
+}
+
+@keyframes ac-claude-wave {
+  0%,
+  64%,
+  100% {
+    transform: none;
+  }
+  3%,
+  24%,
+  32%,
+  40%,
+  48%,
+  56% {
+    transform: translateY(-31.25%);
+  }
+  28%,
+  36%,
+  44%,
+  52%,
+  60% {
+    transform: translateY(-18.75%);
+  }
+}
+
+@keyframes ac-claude-plead {
+  0%,
+  74%,
+  100% {
+    transform: none;
+  }
+  3% {
+    transform: translateY(-6.25%);
+  }
+  71% {
+    transform: scaleY(0.3);
+  }
+}
+
+@keyframes ac-claude-cheer {
+  0%,
+  24%,
+  72%,
+  84%,
+  100% {
+    transform: none;
+  }
+  6%,
+  18%,
+  76% {
+    transform: translateY(-12.5%);
+  }
+  12%,
+  34%,
+  64% {
+    transform: translateY(-18.75%);
+  }
+  42% {
+    transform: translateY(-25%);
+  }
+}
+
+@keyframes ac-claude-twirl {
+  0%,
+  64%,
+  100% {
+    transform: none;
+  }
+  40% {
+    transform: rotate(-90deg);
+  }
+  48% {
+    transform: rotate(-180deg);
+  }
+  56% {
+    transform: rotate(-270deg);
+  }
+}
+
+@keyframes ac-claude-arms-up {
+  0%,
+  94%,
+  100% {
+    transform: none;
+  }
+  6% {
+    transform: translateY(-25%);
+  }
+}
+
+@keyframes ac-claude-twitch {
+  0%,
+  4%,
+  8%,
+  100% {
+    transform: none;
+  }
+  2%,
+  6% {
+    transform: translateY(-6.25%);
+  }
+}
+
+/* Codex: types, bounces, spins up its petals, wobbles. */
+@keyframes ac-codex-bounce {
+  0%,
+  24%,
+  31%,
+  38%,
+  46%,
+  88%,
+  100% {
+    transform: none;
+    animation-timing-function: ease-out;
+  }
+  27.5%,
+  34.5% {
+    transform: translateY(-20%);
+    animation-timing-function: ease-in;
+  }
+  42%,
+  94% {
+    transform: translateY(-28%);
+    animation-timing-function: ease-in;
+  }
+}
+
+@keyframes ac-codex-jelly {
+  0%,
+  22%,
+  27%,
+  34%,
+  41%,
+  49%,
+  70%,
+  86% {
+    transform: none;
+  }
+  24%,
+  31%,
+  38%,
+  46% {
+    transform: translateY(8%) scale(1.14, 0.84);
+  }
+  72%,
+  78% {
+    transform: scale(1.18, 0.82);
+  }
+  75%,
+  81% {
+    transform: scale(0.84, 1.16);
+  }
+  84% {
+    transform: scale(1.06, 0.95);
+  }
+  89% {
+    transform: none;
+  }
+  98%,
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ac-codex-spin {
+  0%,
+  50% {
+    transform: none;
+  }
+  53% {
+    transform: rotate(-40deg);
+  }
+  68%,
+  100% {
+    transform: rotate(1080deg);
+  }
+}
+
+@keyframes ac-codex-look {
+  0%,
+  24%,
+  52%,
+  100% {
+    transform: none;
+  }
+  27%,
+  41% {
+    transform: translate(6%, -4%);
+  }
+  56%,
+  60%,
+  64% {
+    transform: translateX(-9%);
+  }
+  58%,
+  62%,
+  66% {
+    transform: translateX(9%);
+  }
+  69% {
+    transform: none;
+  }
+}
+
+@keyframes ac-codex-type {
+  0%,
+  11% {
+    transform: translateX(-7%) scaleX(0.1);
+    animation-timing-function: step-end;
+  }
+  2%,
+  13% {
+    transform: translateX(-5%) scaleX(0.4);
+    animation-timing-function: step-end;
+  }
+  4%,
+  15% {
+    transform: translateX(-2%) scaleX(0.7);
+    animation-timing-function: step-end;
+  }
+  6%,
+  17% {
+    transform: none;
+    opacity: 1;
+    animation-timing-function: step-end;
+  }
+  8%,
+  19% {
+    opacity: 0;
+    animation-timing-function: step-end;
+  }
+  9.5%,
+  20.5%,
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@keyframes ac-codex-sag {
+  0%,
+  26%,
+  100% {
+    transform: none;
+  }
+  32%,
+  36% {
+    transform: translateY(-5%) scale(0.94, 1.1);
+  }
+  44%,
+  64%,
+  84% {
+    transform: translateY(9%) scale(1.08, 0.82);
+  }
+  54%,
+  74%,
+  90% {
+    transform: translateY(5%) scale(1.03, 0.9);
+  }
+  92% {
+    transform: translateY(-16%) scale(0.94, 1.08);
+  }
+  95% {
+    transform: none;
+  }
+}
+
+@keyframes ac-codex-sleepy {
+  0%,
+  2%,
+  6%,
+  27%,
+  38%,
+  91%,
+  100% {
+    transform: none;
+  }
+  4%,
+  31%,
+  36%,
+  43%,
+  90% {
+    transform: scaleY(0.12);
+  }
+}
+
+@keyframes ac-codex-yawn {
+  0%,
+  9%,
+  12%,
+  15%,
+  18%,
+  29%,
+  39%,
+  100% {
+    transform: none;
+  }
+  10.5%,
+  13.5%,
+  16.5% {
+    transform: translateY(-9%);
+  }
+  32%,
+  36% {
+    transform: translate(-6%, -4%) scale(0.75, 2.6);
+  }
+}
+
+@keyframes ac-codex-peek {
+  0%,
+  20%,
+  72%,
+  100% {
+    transform: none;
+  }
+  26%,
+  42% {
+    transform: translateX(-11%);
+  }
+  48%,
+  66% {
+    transform: translateX(11%);
+  }
+}
+
+/* Cursor: the logo is a cube, the cube becomes a pointer, the pointer clicks. */
+@keyframes ac-cursor-logo {
+  0%,
+  7% {
+    opacity: 1;
+    transform: none;
+  }
+  8.5%,
+  88% {
+    opacity: 0;
+    transform: none;
+  }
+  88.1% {
+    opacity: 0;
+    transform: scale(0.3) rotate(-120deg);
+  }
+  93% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  95%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ac-cursor-cube {
+  0%,
+  6% {
+    opacity: 0;
+    transform: none;
+  }
+  7%,
+  40% {
+    opacity: 1;
+    transform: none;
+  }
+  47% {
+    opacity: 1;
+    transform: scale(0.35);
+  }
+  48%,
+  100% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+}
+
+@keyframes ac-cursor-turn {
+  0%,
+  8% {
+    transform: rotateX(-35.3deg) rotateY(45deg);
+  }
+  26% {
+    transform: rotateX(-35.3deg) rotateY(315deg);
+  }
+  29% {
+    transform: rotateX(-35.3deg) rotateY(315deg);
+  }
+  47%,
+  100% {
+    transform: rotateX(-35.3deg) rotateY(855deg);
+  }
+}
+
+@keyframes ac-cursor-pointer {
+  0%,
+  45% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-180deg);
+  }
+  47% {
+    opacity: 1;
+  }
+  52%,
+  54% {
+    opacity: 1;
+    transform: none;
+  }
+  59%,
+  60% {
+    transform: translate(-10%, -4%);
+  }
+  61.5% {
+    transform: translate(-10%, -4%) scale(0.76);
+  }
+  63%,
+  66% {
+    transform: translate(-10%, -4%);
+  }
+  71%,
+  72% {
+    transform: translate(14%, 4%);
+  }
+  73.5%,
+  76.5% {
+    transform: translate(14%, 4%) scale(0.76);
+  }
+  75%,
+  78%,
+  80% {
+    transform: translate(14%, 4%);
+  }
+  85% {
+    opacity: 1;
+    transform: none;
+  }
+  90% {
+    opacity: 0;
+    transform: scale(0.2) rotate(180deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.2) rotate(180deg);
+  }
+}
+
+@keyframes ac-cursor-click {
+  0%,
+  61%,
+  72.5%,
+  75.5% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  61.5%,
+  73.5%,
+  76.5% {
+    opacity: 1;
+    transform: scale(0.3);
+  }
+  66%,
+  75.4%,
+  81% {
+    opacity: 0;
+    transform: scale(1.1);
+  }
+  66.1%,
+  81.1%,
+  100% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+
+@keyframes ac-cursor-roll {
+  0%,
+  6%,
+  9%,
+  12%,
+  15%,
+  28%,
+  100% {
+    transform: none;
+  }
+  7.5%,
+  10.5%,
+  13.5% {
+    transform: translateY(-3%) rotate(-9deg);
+  }
+  34% {
+    transform: translate(8%, -6%) rotate(40deg);
+  }
+  38%,
+  58%,
+  78% {
+    transform: translate(6%, 6%) rotate(60deg) scale(0.96);
+  }
+  48%,
+  68%,
+  86% {
+    transform: translate(6%, 4%) rotate(60deg);
+  }
+  92% {
+    transform: translateY(-16%) rotate(20deg);
+  }
+  95% {
+    transform: none;
+  }
+}
+
+@keyframes ac-cursor-hide {
+  0%,
+  20%,
+  92%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+  25% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+  86% {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+
+@keyframes ac-cursor-poke {
+  0%,
+  20% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-120deg);
+  }
+  28%,
+  34%,
+  46%,
+  54%,
+  80% {
+    opacity: 1;
+    transform: none;
+  }
+  38%,
+  42%,
+  58%,
+  62% {
+    opacity: 1;
+    transform: translate(-10%, -8%) scale(0.8);
+  }
+  66% {
+    opacity: 1;
+    transform: none;
+  }
+  88%,
+  100% {
+    opacity: 0;
+    transform: scale(0.2) rotate(120deg);
+  }
+}
+
+@keyframes ac-cursor-poke-click {
+  0%,
+  37%,
+  57% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  38%,
+  58% {
+    opacity: 1;
+    transform: scale(0.3);
+  }
+  50%,
+  70% {
+    opacity: 0;
+    transform: scale(1.2);
+  }
+  50.1%,
+  70.1%,
+  100% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+
+@keyframes ac-cursor-glint {
+  0%,
+  94% {
+    transform: none;
+  }
+  100% {
+    transform: rotateY(360deg);
+  }
+}
+
+/* Any other agent, and what the moods share. */
+@keyframes ac-hop {
+  0%,
+  8%,
+  15%,
+  22%,
+  50%,
+  60%,
+  100% {
+    transform: none;
+  }
+  11.5%,
+  18.5%,
+  55% {
+    transform: translateY(-22%);
+  }
+  30%,
+  38% {
+    transform: translateX(-9%);
+  }
+  34%,
+  42% {
+    transform: translateX(9%);
+  }
+}
+
+@keyframes ac-fidget {
+  0%,
+  6%,
+  11%,
+  18%,
+  25%,
+  46%,
+  51% {
+    transform: none;
+  }
+  8%,
+  15%,
+  22% {
+    transform: translateY(7%) scale(1.12, 0.86);
+  }
+  30%,
+  38% {
+    transform: rotate(-14deg);
+  }
+  34%,
+  42% {
+    transform: rotate(14deg);
+  }
+  59%,
+  72% {
+    transform: rotate(360deg);
+  }
+  75%,
+  81% {
+    transform: rotate(360deg) scale(1.15, 0.85);
+  }
+  78%,
+  84% {
+    transform: rotate(360deg) scale(0.87, 1.13);
+  }
+  87%,
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ac-nod {
+  0%,
+  6%,
+  9%,
+  12%,
+  28%,
+  100% {
+    transform: none;
+  }
+  7.5%,
+  10.5% {
+    transform: rotate(-8deg);
+  }
+  33%,
+  36% {
+    transform: translateY(-5%) scale(0.92, 1.1);
+  }
+  46%,
+  66%,
+  86% {
+    transform: translateY(8%) rotate(14deg) scale(1, 0.9);
+  }
+  56%,
+  76% {
+    transform: translateY(6%) rotate(12deg);
+  }
+  91% {
+    transform: translateY(-14%);
+  }
+  94% {
+    transform: none;
+  }
+}
+
+@keyframes ac-doze {
+  0%,
+  46%,
+  62%,
+  78%,
+  100% {
+    opacity: 0;
+    transform: translate(-14%, 14%) scale(0.6);
+  }
+  50%,
+  66%,
+  82% {
+    opacity: 1;
+  }
+  57%,
+  73%,
+  88% {
+    opacity: 1;
+    transform: none;
+  }
+  61%,
+  77%,
+  90% {
+    opacity: 0;
+    transform: translate(6%, -12%);
+  }
+  61.1%,
+  77.1%,
+  90.1% {
+    opacity: 0;
+    transform: translate(-14%, 14%) scale(0.6);
+  }
+}
+
+@keyframes ac-jump {
+  0%,
+  9%,
+  18%,
+  100% {
+    transform: none;
+  }
+  4.5%,
+  13.5% {
+    transform: translateY(-20%);
+  }
+}
+
+@keyframes ac-shake {
+  0%,
+  24%,
+  44%,
+  100% {
+    transform: none;
+  }
+  27%,
+  33%,
+  39% {
+    transform: rotate(-13deg);
+  }
+  30%,
+  36%,
+  42% {
+    transform: rotate(13deg);
+  }
+}
+
+@keyframes ac-blink {
+  0%,
+  96%,
+  100% {
+    transform: none;
+  }
+  98% {
+    transform: scaleY(0.2);
+  }
+}
+
+@keyframes ac-cheer {
+  0%,
+  24%,
+  70%,
+  86%,
+  100% {
+    transform: none;
+  }
+  12%,
+  78% {
+    transform: translateY(-14%);
+  }
+  46% {
+    transform: translateY(-28%);
+  }
+}
+
+@keyframes ac-twirl {
+  0%,
+  20% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(0deg) scale(1.14, 0.84);
+  }
+  72% {
+    transform: rotate(360deg) scale(1);
+  }
+  78% {
+    transform: rotate(360deg) scale(1.12, 0.88);
+  }
+  90%,
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+@keyframes ac-sparks {
+  0%,
+  24% {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  40% {
+    opacity: 1;
+  }
+  60% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes ac-topple {
+  0% {
+    transform: none;
+  }
+  15% {
+    transform: rotate(-10deg);
+  }
+  30% {
+    transform: rotate(8deg);
+  }
+}
