@@ -11,6 +11,15 @@ enum VoiceInputMode: String, Codable, CaseIterable, Sendable { case automatic, f
 /// The terminal's connection status pill. Auto-hide shows a change briefly; a lost connection stays visible.
 enum ConnectionIndicatorMode: String, Codable, CaseIterable, Sendable { case autoHide, always, hidden }
 
+/// Whether this copy came through TestFlight (project-testflight.yml), so for people other than its author.
+enum Distribution {
+    #if TESTFLIGHT
+        static let testFlight = true
+    #else
+        static let testFlight = false
+    #endif
+}
+
 struct AppSettings: Codable, Equatable {
     private static let oldSeeds = [
         ThyraServerProfile(
@@ -33,7 +42,7 @@ struct AppSettings: Codable, Equatable {
     static let standardKeys = [
         "Escape", "Control", "Option", "Shift", "Tab", "ArrowLeft", "ArrowDown", "ArrowUp", "ArrowRight", "|", "~", "/", "-",
     ]
-    var servers = seededServers
+    var servers = Distribution.testFlight ? [] : seededServers
     var hosts: [SSHHostProfile] = []
     var appearance = TerminalAppearance()
     var softKeys = standardKeys

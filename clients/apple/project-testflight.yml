@@ -1,0 +1,9 @@
+# The build other people install through TestFlight. It knows no private servers,
+# sends no logs and leaves updates to TestFlight.
+include:
+  - project.yml
+targets:
+  Thyra:
+    settings:
+      base:
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) TESTFLIGHT

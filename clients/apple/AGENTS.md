@@ -37,6 +37,11 @@ to archive a development-signed IPA. It uses the checked-out commit and its
 history for the build number and delegates signing to the GUI session over SSH.
 Publishing is a separate step.
 
+For other people, `ota-build.sh --testflight` then `testflight-upload.sh`. That variant
+(`project-testflight.yml`) has no preset server, no default log collector and no
+over-the-air update check. Put nothing private in it. Keep `App/Sources/PrivacyInfo.xcprivacy`
+in step with the required-reason APIs the code calls.
+
 ## Rules
 
 - Each package depends only on `SessionKit` plus its one third-party dependency. Do not change `SessionKit`'s

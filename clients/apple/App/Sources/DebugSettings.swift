@@ -13,8 +13,8 @@ final class DebugSettings {
 
     private init() {
         let defaults = UserDefaults.standard
-        endpoint = defaults.string(forKey: Self.urlKey) ?? RemoteLogEndpoint.standard
-        #if targetEnvironment(simulator)
+        endpoint = defaults.string(forKey: Self.urlKey) ?? (Distribution.testFlight ? "" : RemoteLogEndpoint.standard)
+        #if targetEnvironment(simulator) || TESTFLIGHT
             let initial = false
         #else
             let initial = true

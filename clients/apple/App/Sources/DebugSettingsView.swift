@@ -21,14 +21,15 @@ struct DebugSettingsView: View {
         Form {
             Section {
                 LabeledContent("Build", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-")
-                Toggle("Check for Updates", isOn: $enabled)
+                if !Distribution.testFlight { Toggle("Check for Updates", isOn: $enabled) }
             } footer: {
-                Text("Thyra checks on launch and when you return. Tap the banner to install a newer build.")
+                Text(Distribution.testFlight ? "TestFlight installs updates." : "Thyra checks on launch and when you return. Tap the banner to install a newer build.")
             }
             Section {
                 Toggle("Send Remote Logs", isOn: Binding(
                     get: { settings.sending },
                     set: { settings.configure(sending: $0, endpoint: settings.endpoint) }))
+                    .disabled(RemoteLogEndpoint.parse(settings.endpoint) == nil)
                 LabeledContent("Last send", value: settings.status)
                 TextField("Collector URL", text: $draft, axis: .vertical)
                     .accessibilityLabel("Collector URL")
@@ -40,8 +41,10 @@ struct DebugSettingsView: View {
                 }
                 Button("Save Collector URL") { settings.configure(sending: settings.sending, endpoint: draft) }
                     .disabled(draft == settings.endpoint || RemoteLogEndpoint.parse(draft) == nil)
-                Button("Use Default URL") { draft = RemoteLogEndpoint.standard }
-                    .disabled(draft == RemoteLogEndpoint.standard)
+                if !Distribution.testFlight {
+                    Button("Use Default URL") { draft = RemoteLogEndpoint.standard }
+                        .disabled(draft == RemoteLogEndpoint.standard)
+                }
             } header: {
                 Text("Remote Logging")
             } footer: {

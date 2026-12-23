@@ -10,7 +10,7 @@ struct UpdateCheckBanner: ViewModifier {
 
     func body(content: Content) -> some View {
         let active = phase == .active && !model.fake && NSClassFromString("XCTestCase") == nil
-        let ready = active && enabled && model.panel == nil
+        let ready = !Distribution.testFlight && active && enabled && model.panel == nil
         content
             .onChange(of: phase, initial: true) {
                 if !model.fake && NSClassFromString("XCTestCase") == nil {
