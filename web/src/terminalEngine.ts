@@ -8,6 +8,7 @@ import { redirectScreenFocus } from "./terminalFocus";
 import {
   addTerminalFontFaces,
   addTerminalFontStylesheets,
+  FONT_RETRY_MS,
   sortTerminalFontChunks,
   type TerminalFontChunk,
   type TerminalFontData,
@@ -553,12 +554,29 @@ function notifyFonts() {
   for (const listener of fontListeners) listener();
 }
 
+let fontRetry: ReturnType<typeof setTimeout> | undefined;
+
+/** Some font file did not arrive: ask again while a terminal could use it. */
+function retryFonts() {
+  fontRetry ??= setTimeout(() => {
+    fontRetry = undefined;
+    if (!fontListeners.size) return;
+    if (unresolved) void resolveLateFonts();
+    notifyFonts();
+  }, FONT_RETRY_MS);
+}
+
 /** Resolves characters outside the core slices to their font chunks. */
 function resolveLateFonts(): Promise<void> {
   if (!unresolved) return Promise.resolve();
   const text = unresolved;
   unresolved = "";
   return terminalFontManifest().then((chunks) => {
+    if (chunks === terminalCoreFontManifest()) {
+      // The manifest failed to load, so these characters are still unknown.
+      unresolved += text;
+      return retryFonts();
+    }
     const known = neededChunks.size;
     for (const chunk of terminalFontChunksFor(chunks, text, new Set()))
       neededChunks.add(chunk);
@@ -658,6 +676,7 @@ async function engineFonts(preset: string, coverage: boolean) {
   const data = (await Promise.all(wanted.map(terminalFontData))).filter(
     (font): font is TerminalFontData => font !== null,
   );
+  if (data.length < wanted.length) retryFonts();
   return [...faces, ...data];
 }
 

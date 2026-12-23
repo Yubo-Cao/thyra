@@ -278,6 +278,12 @@ export function terminalFontData(
       fetch(chunk.url),
     );
     fontBuffers.set(chunk.url, loaded);
+    // A failed download is no answer: the next call asks again.
+    const asked = loaded;
+    void asked.then((data) => {
+      if (!data && fontBuffers.get(chunk.url) === asked)
+        fontBuffers.delete(chunk.url);
+    });
   }
   return loaded;
 }
@@ -317,6 +323,8 @@ export function addTerminalFontStylesheets() {
 }
 
 const FONT_FAMILY = "Thyra Mono";
+/** Before a font file that failed to download (a deploy, a drop) is asked for again. */
+export const FONT_RETRY_MS = 3000;
 let fullFaces = false;
 
 const unicodeRange = (chunk: TerminalFontChunk) =>
@@ -341,15 +349,34 @@ export function addTerminalFontFaces(): Promise<void> {
     const rest = chunks.filter((chunk) => !chunk.core && !chunk.label);
     try {
       if (!rest.length) throw new Error("no font manifest");
-      for (const chunk of rest)
-        document.fonts.add(
-          new FontFace(FONT_FAMILY, `url("${chunk.url}") format("woff2")`, {
+      const declared = new Map<FontFace, TerminalFontChunk>();
+      const declare = (chunk: TerminalFontChunk) => {
+        const face = new FontFace(
+          FONT_FAMILY,
+          `url("${chunk.url}") format("woff2")`,
+          {
             weight: String(chunk.weight),
             style: chunk.italic ? "italic" : "normal",
             display: "swap",
             unicodeRange: unicodeRange(chunk),
-          }),
+          },
         );
+        declared.set(face, chunk);
+        document.fonts.add(face);
+      };
+      for (const chunk of rest) declare(chunk);
+      // A browser never loads a face again once its download failed.
+      document.fonts.addEventListener("loadingerror", ({ fontfaces }) => {
+        for (const face of fontfaces) {
+          const chunk = declared.get(face);
+          if (!chunk) continue;
+          setTimeout(() => {
+            declared.delete(face);
+            document.fonts.delete(face);
+            declare(chunk);
+          }, FONT_RETRY_MS);
+        }
+      });
     } catch {
       // No manifest or no FontFace API: the stylesheet declares the same.
       addStylesheet(TERMINAL_FONT_STYLESHEET);
