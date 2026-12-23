@@ -677,3 +677,15 @@ test("a prompt box with a ticking footer stays out of the band", () => {
       detectBandShift(headed(100, 7001), headed(100 + rows, 7002)),
     ).toEqual({ regionTop: 4, regionBottom: 39, shiftLines: rows });
 });
+
+test("a table that repeats is not taken for a smaller scroll", () => {
+  // Every 16 rows only 6 differ, and the footer ticks.
+  const row = (n: number) =>
+    [1, 6, 8, 10, 12, 14].includes(n % 16) ? 1000 + n : n % 16;
+  const screen = (first: number, tick: number) =>
+    digest([...range(first, 36).map(row), 500, 501, 500, tick]);
+  for (const rows of [-18, -17, -3, 2, 16, 18])
+    expect(
+      detectBandShift(screen(320, 7001), screen(320 + rows, 7002))?.shiftLines,
+    ).toBe(rows);
+});

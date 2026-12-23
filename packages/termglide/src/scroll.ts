@@ -67,11 +67,11 @@ export function detectBandShift(
 
   const limit = height - TUI_MIN_REGION_ROWS;
   const sign = Math.sign(preferredSign);
-  let best: { shift: number; nonBlank: number } | null = null;
+  let best: { shift: number; score: number } | null = null;
   for (let k = 1; k <= limit; k++) {
     for (const shift of [-k, k]) {
       if (sign !== 0 && Math.sign(shift) !== sign) continue;
-      const nonBlank = scoreRegionShift(
+      const score = scoreRegionShift(
         prevHashes,
         currHashes,
         prevNonBlank,
@@ -81,14 +81,14 @@ export function detectBandShift(
         shift,
       );
       if (
-        nonBlank &&
+        score !== null &&
         (!best ||
-          nonBlank > best.nonBlank ||
-          (nonBlank === best.nonBlank &&
+          score > best.score ||
+          (score === best.score &&
             Math.abs(shift - expectedShift) <
               Math.abs(best.shift - expectedShift)))
       )
-        best = { shift, nonBlank };
+        best = { shift, score };
     }
   }
   if (!best) return null;
@@ -144,7 +144,11 @@ export function detectBandShift(
   return { regionTop, regionBottom, shiftLines: best.shift };
 }
 
-/** Non-blank rows `shift` explains, or 0 when the match is not convincing. */
+/**
+ * How well `shift` explains the non-blank rows, or null when it does not. Rows
+ * it gets wrong count twice: in a table or a list, a small wrong shift can match
+ * more rows than a large right one, but it also leaves many unexplained.
+ */
 function scoreRegionShift(
   prevHashes: ArrayLike<number>,
   currHashes: ArrayLike<number>,
@@ -153,13 +157,13 @@ function scoreRegionShift(
   regionTop: number,
   regionBottom: number,
   shift: number,
-): number {
+): number | null {
   const k = Math.abs(shift);
   // Scrolled up, curr[r] shows prev[r - k]; scrolled down, prev[r + k].
   const first = shift < 0 ? regionTop + k : regionTop;
   const last = shift < 0 ? regionBottom : regionBottom - k;
   const overlap = last - first + 1;
-  if (overlap <= 0) return 0;
+  if (overlap <= 0) return null;
   let totalMatches = 0;
   let nonBlankOverlap = 0;
   let nonBlankMatches = 0;
@@ -182,8 +186,8 @@ function scoreRegionShift(
     nonBlankMatches < nonBlankOverlap * TUI_MIN_NON_BLANK_RATIO ||
     totalMatches < overlap * TUI_MIN_TOTAL_RATIO
   )
-    return 0;
-  return nonBlankMatches;
+    return null;
+  return nonBlankMatches - 2 * (nonBlankOverlap - nonBlankMatches);
 }
 
 /** After a failed detection, distinguish a replacement from edits and streaming output. */
