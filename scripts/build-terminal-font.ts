@@ -19,7 +19,7 @@
 //   CN_FONT_SPLIT=/tmp/cfs/node_modules/cn-font-split/dist/auto.mjs \
 //     bun scripts/build-terminal-font.ts /usr/share/fonts/maple-mono-nf-cn
 // then enlarge the CJK glyphs to fill their two cells and rehash:
-//   python scripts/scale-terminal-font-cjk.py
+//   python scripts/fit-terminal-font-cjk.py <source folder>
 //   bun scripts/build-terminal-font.ts --split
 // To only re-split the existing stylesheets (no font tooling needed):
 //   bun scripts/build-terminal-font.ts --split

@@ -2,14 +2,14 @@
 // Maple Mono NF CN (OFL-1.1, LICENSES/MAPLE-MONO.txt), sliced by unicode-range.
 // ASCII, Latin-1 and Powerline chunks.
 export const TERMINAL_FONT_CORE_STYLESHEET =
-  "/assets/fonts/maple-mono-nf-cn/fonts-core-a206e0a616.css";
+  "/assets/fonts/maple-mono-nf-cn/fonts-core-f454daa39c.css";
 // Every other chunk (CJK, Nerd Font icons, ...).
 export const TERMINAL_FONT_STYLESHEET =
-  "/assets/fonts/maple-mono-nf-cn/fonts-628b03e11b.css";
+  "/assets/fonts/maple-mono-nf-cn/fonts-37e138f5da.css";
 // The chunks of TERMINAL_FONT_STYLESHEET as a compact slice manifest
 // (shared/terminalFontManifest.ts).
 export const TERMINAL_FONT_MANIFEST =
-  "/assets/fonts/maple-mono-nf-cn/fonts-e3a8bce25a.json";
+  "/assets/fonts/maple-mono-nf-cn/fonts-9818ce6e96.json";
 // The chunks of TERMINAL_FONT_CORE_STYLESHEET: url, weight, italic, ranges.
 export const TERMINAL_FONT_CORE_FACES: readonly (readonly [
   url: string,
@@ -18,7 +18,7 @@ export const TERMINAL_FONT_CORE_FACES: readonly (readonly [
   ranges: string,
 ])[] = [
   [
-    "/assets/fonts/maple-mono-nf-cn/400/7463d90431.woff2",
+    "/assets/fonts/maple-mono-nf-cn/400/5ea5124d8d.woff2",
     400,
     0,
     "vl7-4,cnl-a,46-3,d-o,2,2-6,2,2-1,89-3d",
@@ -38,7 +38,7 @@ export const TERMINAL_FONT_CORE_FACES: readonly (readonly [
     "0,d,j-1k,3,2,2,g,c-3",
   ],
   [
-    "/assets/fonts/maple-mono-nf-cn/700/aa1b4312a5.woff2",
+    "/assets/fonts/maple-mono-nf-cn/700/e0b82d0e62.woff2",
     700,
     0,
     "vl7-4,cnl-a,46-3,d-o,2,2-6,2,2-1,89-3d",
@@ -64,7 +64,7 @@ export const TERMINAL_FONT_CORE_FACES: readonly (readonly [
     "18ei,2-6,2,2-1,89-4f",
   ],
   [
-    "/assets/fonts/maple-mono-nf-cn/400-italic/c396141c06.woff2",
+    "/assets/fonts/maple-mono-nf-cn/400-italic/a91850afe3.woff2",
     400,
     1,
     "vgi-1,2-4,3-1,6,2-3,2-1,2-1,4-3,3-1,2,2-4,2-2,3-6,3-1,c-1,2-2,3-2,5-1,3-26,cnl-a,46-3,d-o",

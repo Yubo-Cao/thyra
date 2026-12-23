@@ -1,6 +1,9 @@
 diff --git a/node_modules/restty/.bun-tag-13ff525da2f0a7ab b/.bun-tag-13ff525da2f0a7ab
 new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/restty/.bun-tag-19afaa57923ba7ba b/.bun-tag-19afaa57923ba7ba
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/node_modules/restty/.bun-tag-1da53985077d5c64 b/.bun-tag-1da53985077d5c64
 new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
@@ -64,7 +67,7 @@ index 7b9354167553113934a4981fb4c5defef4841fd3..3fdc22953ebe62c4db5c2113b3a236b2
      memory = exports.memory ?? null;
      for (const name of requiredWasmExports) {
 diff --git a/dist/chunk-c0rcpsc5.js b/dist/chunk-c0rcpsc5.js
-index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6fa910dbd 100644
+index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca31cf4eaf1 100644
 --- a/dist/chunk-c0rcpsc5.js
 +++ b/dist/chunk-c0rcpsc5.js
 @@ -1428,7 +1428,7 @@ function createInputHandler2(options = {}) {
@@ -727,7 +730,22 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    if (fallback.icWidth > 0) {
      return normalizedMetricFactor(icWidth(primary), primary, fallback.icWidth, fallback);
    }
-@@ -50602,7 +50924,7 @@ function buildWebGLTickContext(deps, state) {
+@@ -50451,10 +50773,13 @@ function resolveFallbackTextScale(options) {
+   return scale;
+ }
+ function resolveFallbackGlyphCenterX(options) {
+-  const { cellX, cellWidth, glyphWidth, isFallback, glyphCount, symbolLike } = options;
++  const { cellX, cellWidth, glyphWidth, advance, bearing, isFallback, glyphCount, symbolLike } = options;
+   if (!isFallback || glyphCount !== 1 || symbolLike) {
+     return null;
+   }
++  // Center the glyph's own box, not its ink: a comma stands at the left of it.
++  if (advance > 0)
++    return cellX + (cellWidth - advance) * 0.5 + bearing;
+   return cellX + (cellWidth - glyphWidth) * 0.5;
+ }
+ function resolveFallbackBaselineAdjust(options) {
+@@ -50602,7 +50927,7 @@ function buildWebGLTickContext(deps, state) {
        };
      }
    }
@@ -736,7 +754,16 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    const cellW = gridState.cellW || canvas.width / cols;
    const cellH = gridState.cellH || canvas.height / rows;
    const fontSizePx = gridState.fontSizePx || Math.max(1, Math.round(cellH));
-@@ -51295,30 +51617,27 @@ function populateWebGLOverlays(ctx) {
+@@ -51041,6 +51366,8 @@ function renderWebGLGlyphPipeline(ctx) {
+             cellX: item.x,
+             cellWidth: maxWidth,
+             glyphWidth: gw,
++            advance: glyph.xAdvance * itemScale,
++            bearing: glyph.xOffset * itemScale + metrics.bearingX * bitmapScale,
+             isFallback: fontIndex > 0,
+             glyphCount: item.shaped.glyphs.length,
+             symbolLike
+@@ -51295,30 +51622,27 @@ function populateWebGLOverlays(ctx) {
      scrollbarState,
      syncScrollbar
    } = deps;
@@ -780,7 +807,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
        const rowY = preeditRow * cellH;
        pushRect(bgData, x, rowY, widthPx, cellH, PREEDIT_BG);
        const thickness = underlineThicknessPx;
-@@ -51330,27 +51649,32 @@ function populateWebGLOverlays(ctx) {
+@@ -51330,27 +51654,32 @@ function populateWebGLOverlays(ctx) {
        const selStart = Math.max(0, Math.min(visiblePreeditText.length, rawSelStart - selectionOffset));
        const selEnd = Math.max(selStart, Math.min(visiblePreeditText.length, rawSelEnd - selectionOffset));
        if (selEnd > selStart) {
@@ -828,7 +855,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      }
    }
    const resizeAge = performance.now() - resizeState.lastAt;
-@@ -51463,7 +51787,6 @@ function searchHighlightForColumn(matches, startIndex, endIndex, col, cols) {
+@@ -51463,7 +51792,6 @@ function searchHighlightForColumn(matches, startIndex, endIndex, col, cols) {
  
  // src/runtime/create-runtime/ligature-runs.ts
  var PROGRAMMING_LIGATURE_CHARS = new Set(Array.from("!#%&*+-.:/<=>?@\\^|~"));
@@ -836,7 +863,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
  function bytesEqual(left, leftIndex, right, rightIndex) {
    if (!left || !right)
      return left === right;
-@@ -51500,11 +51823,19 @@ function resolveLigatureRun(options) {
+@@ -51500,11 +51828,19 @@ function resolveLigatureRun(options) {
      ulStyle,
      cursorBlock,
      cursorCell,
@@ -856,7 +883,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    if (cursorBlock && cursorCell && row === cursorCell.row && col >= cursorCell.col && col < cursorCell.col + (cursorCell.wide ? 2 : 1)) {
      return null;
    }
-@@ -51512,7 +51843,7 @@ function resolveLigatureRun(options) {
+@@ -51512,7 +51848,7 @@ function resolveLigatureRun(options) {
    const indices = [idx];
    let text = cluster.text;
    let span = cluster.span;
@@ -865,7 +892,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      const nextCol = col + indices.length;
      const nextCluster = readCellCluster(nextIdx);
      if (!nextCluster || nextCluster.span !== 1 || !isLigatureRunText(nextCluster.text))
-@@ -51520,6 +51851,8 @@ function resolveLigatureRun(options) {
+@@ -51520,6 +51856,8 @@ function resolveLigatureRun(options) {
      if (cursorBlock && cursorCell && row === cursorCell.row && nextCol >= cursorCell.col && nextCol < cursorCell.col + (cursorCell.wide ? 2 : 1)) {
        break;
      }
@@ -874,7 +901,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      if (!valuesEqual(contentTags, idx, contentTags, nextIdx))
        break;
      if (!valuesEqual(styleFlags, idx, styleFlags, nextIdx))
-@@ -51540,34 +51873,12 @@ function resolveLigatureRun(options) {
+@@ -51540,34 +51878,12 @@ function resolveLigatureRun(options) {
    }
    return indices.length >= 2 ? { text, span, indices } : null;
  }
@@ -915,7 +942,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
  function resolveRenderableLigatureRun(options) {
    const {
      ligatureRun,
-@@ -51577,16 +51888,45 @@ function resolveRenderableLigatureRun(options) {
+@@ -51577,16 +51893,45 @@ function resolveRenderableLigatureRun(options) {
      shapeClusterWithFont,
      readCellCluster
    } = options;
@@ -970,7 +997,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
  }
  
  // src/runtime/create-runtime/render-tick-webgl-scene.ts
-@@ -51859,6 +52199,9 @@ function populateWebGLSceneData(ctx) {
+@@ -51859,6 +52204,9 @@ function populateWebGLSceneData(ctx) {
          ulStyle,
          cursorBlock,
          cursorCell,
@@ -980,7 +1007,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
          readCellCluster
        }) : null;
        const renderableLigatureRun = ligatureRun ? resolveRenderableLigatureRun({
-@@ -51876,16 +52219,15 @@ function populateWebGLSceneData(ctx) {
+@@ -51876,16 +52224,15 @@ function populateWebGLSceneData(ctx) {
            mergedLigatureSkip[renderableLigatureRun.indices[i]] = 1;
          }
        }
@@ -1000,7 +1027,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
        let cellSpan = baseSpan;
        const nerdConstraint = resolveSymbolConstraint(cp);
        const symbolLike = isRenderSymbolLike(cp) || !!nerdConstraint;
-@@ -52387,6 +52729,9 @@ function collectWebGPUCellPass(params) {
+@@ -52387,6 +52734,9 @@ function collectWebGPUCellPass(params) {
          ulStyle,
          cursorBlock,
          cursorCell,
@@ -1010,7 +1037,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
          readCellCluster
        }) : null;
        const renderableLigatureRun = ligatureRun ? resolveRenderableLigatureRun({
-@@ -52404,16 +52749,15 @@ function collectWebGPUCellPass(params) {
+@@ -52404,16 +52754,15 @@ function collectWebGPUCellPass(params) {
            mergedLigatureSkip[renderableLigatureRun.indices[i]] = 1;
          }
        }
@@ -1030,7 +1057,16 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
        let cellSpan = baseSpan;
        const nerdConstraint = resolveSymbolConstraint(cp);
        const symbolLike = isRenderSymbolLike(cp) || !!nerdConstraint;
-@@ -53076,30 +53420,27 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
+@@ -52615,6 +52964,8 @@ function emitWebGPUQueuedGlyphs(params) {
+           cellX: item.x,
+           cellWidth: maxWidth,
+           glyphWidth: gw,
++          advance: glyph.xAdvance * itemScale,
++          bearing: glyph.xOffset * itemScale + metrics.bearingX * bitmapScale,
+           isFallback: fontIndex > 0,
+           glyphCount: item.shaped.glyphs.length,
+           symbolLike
+@@ -53076,30 +53427,27 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
      pushRectBox,
      ensureAtlasForFont
    } = deps;
@@ -1073,7 +1109,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
        const rowY = preeditRow * cellH;
        pushRect(frame.bgData, x, rowY, widthPx, cellH, PREEDIT_BG);
        const thickness = underlineThicknessPx;
-@@ -53111,27 +53452,32 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
+@@ -53111,27 +53459,32 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
        const selStart = Math.max(0, Math.min(visiblePreeditText.length, rawSelStart - selectionOffset));
        const selEnd = Math.max(selStart, Math.min(visiblePreeditText.length, rawSelEnd - selectionOffset));
        if (selEnd > selStart) {
@@ -1121,7 +1157,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      }
    }
    const resizeAge = performance.now() - resizeState.lastAt;
-@@ -53315,7 +53661,7 @@ function tickWebGPU(deps, state) {
+@@ -53315,7 +53668,7 @@ function tickWebGPU(deps, state) {
        };
      }
    }
@@ -1130,7 +1166,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    const cellW = gridState.cellW || canvas.width / cols;
    const cellH = gridState.cellH || canvas.height / rows;
    const fontSizePx = gridState.fontSizePx || Math.max(1, Math.round(cellH));
-@@ -53444,7 +53790,7 @@ function createFontRuntimeGridHelpers(options) {
+@@ -53444,7 +53797,7 @@ function createFontRuntimeGridHelpers(options) {
      const advanceUnits = glyphId !== undefined && glyphId !== null ? primary.font.advanceWidth(glyphId) : shapeClusterWithFont(primary, "M").advance;
      const cellW = Math.max(1, Math.round(advanceUnits * scale));
      const lineHeight = fontHeightUnits2(primary.font) * scale;
@@ -1139,7 +1175,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      const baselineOffset = primary.font.ascender * scale;
      const yPad = Math.max(0, (cellH - lineHeight) * 0.5);
      return { cellW, cellH, fontSizePx, scale, lineHeight, baselineOffset, yPad };
-@@ -53565,14 +53911,17 @@ function createFontRuntimeTextHelpers(options) {
+@@ -53565,14 +53918,17 @@ function createFontRuntimeTextHelpers(options) {
      return shaped;
    }
    function noteColorGlyphText(entry, text, shaped) {
@@ -1160,7 +1196,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    }
    function fontHasGlyph(entry, ch, probeCoverage) {
      const glyphId = entry.font.glyphIdForChar(ch);
-@@ -53668,8 +54017,12 @@ function createFontRuntimeTextHelpers(options) {
+@@ -53668,8 +54024,12 @@ function createFontRuntimeTextHelpers(options) {
        if (result !== null)
          return result;
      }
@@ -1174,7 +1210,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
        const result = tryIndex(emojiIndex);
        if (result !== null)
          return result;
-@@ -53679,7 +54032,7 @@ function createFontRuntimeTextHelpers(options) {
+@@ -53679,7 +54039,7 @@ function createFontRuntimeTextHelpers(options) {
        if (result !== null)
          return result;
      }
@@ -1183,7 +1219,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      if (firstIndex >= 0) {
        setBoundedMap(fontState.fontPickCache, cacheKey, firstIndex, fontPickCacheLimit);
        return firstIndex;
-@@ -54994,6 +55347,7 @@ function createResttyRuntime2(options) {
+@@ -54994,6 +55354,7 @@ function createResttyRuntime2(options) {
    const autoResize = terminal.autoResize ?? true;
    const showResizeOverlay = terminal.showResizeOverlay ?? true;
    const forwardTerminalReplies = terminal.forwardTerminalReplies ?? true;
@@ -1191,7 +1227,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    const touchSelectionMode = normalizeTouchSelectionMode(terminal.touchSelectionMode);
    const touchSelectionLongPressMs = clampFiniteNumber(terminal.touchSelectionLongPressMs, 450, 120, 2000, true);
    const touchSelectionMoveThresholdPx = clampFiniteNumber(terminal.touchSelectionMoveThresholdPx, 10, 1, 64);
-@@ -55147,13 +55501,14 @@ function createResttyRuntime2(options) {
+@@ -55147,13 +55508,14 @@ function createResttyRuntime2(options) {
    const imeInput = imeInputInput ?? null;
    const isMacPlatform = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
    const fontConfig = {
@@ -1208,7 +1244,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      style.left = "0";
      style.top = "0";
      style.width = "1em";
-@@ -55175,6 +55530,7 @@ function createResttyRuntime2(options) {
+@@ -55175,6 +55537,7 @@ function createResttyRuntime2(options) {
    let lastRenderState = null;
    const runtimeInteraction = createRuntimeInteraction({
      attachCanvasEvents,
@@ -1216,7 +1252,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      touchSelectionMode,
      touchSelectionLongPressMs,
      touchSelectionMoveThresholdPx,
-@@ -55249,6 +55605,10 @@ function createResttyRuntime2(options) {
+@@ -55249,6 +55612,10 @@ function createResttyRuntime2(options) {
    inputHandler = createInputHandler2({
      getCursorPosition: resolveCursorForCpr,
      sendReply: (data) => {
@@ -1227,7 +1263,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
        ptyTransport.sendInput(data);
      },
      positionToCell,
-@@ -55278,14 +55638,8 @@ function createResttyRuntime2(options) {
+@@ -55278,14 +55645,8 @@ function createResttyRuntime2(options) {
        const cellHeightPx = Math.max(1, Math.round(gridState.cellH || heightPx / Math.max(1, rows)));
        return { rows, cols, widthPx, heightPx, cellWidthPx, cellHeightPx };
      },
@@ -1244,7 +1280,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      getKittyKeyboardFlags: () => {
        if (!wasm || !wasmHandle)
          return 0;
-@@ -55332,9 +55686,11 @@ function createResttyRuntime2(options) {
+@@ -55332,9 +55693,11 @@ function createResttyRuntime2(options) {
        getLastKeydownSeq: () => lastKeydownSeq,
        getLastKeydownSeqAt: () => lastKeydownSeqAt,
        keydownBeforeinputDedupeMs: KEYDOWN_BEFOREINPUT_DEDUPE_MS,
@@ -1257,7 +1293,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
    bindCanvasEvents();
    const fontState = {
      font: null,
-@@ -55347,7 +55703,7 @@ function createResttyRuntime2(options) {
+@@ -55347,7 +55710,7 @@ function createResttyRuntime2(options) {
    function applyFontSize(value) {
      if (!Number.isFinite(value))
        return;
@@ -1266,7 +1302,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      if (fontConfig.sizePx === clamped)
        return;
      fontConfig.sizePx = clamped;
-@@ -55628,6 +55984,8 @@ function createResttyRuntime2(options) {
+@@ -55628,6 +55991,8 @@ function createResttyRuntime2(options) {
            const face = fontLease.faces[i];
            entries.push(createFontEntry2(face.font, face.label));
          }
@@ -1275,7 +1311,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
          if (!entries.length) {
            throw new Error("Unable to parse any loaded font source.");
          }
-@@ -55828,6 +56186,8 @@ function createResttyRuntime2(options) {
+@@ -55828,6 +56193,8 @@ function createResttyRuntime2(options) {
      },
      set lastRenderState(value) {
        lastRenderState = value;
@@ -1284,7 +1320,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      }
    });
    const readRuntimeControllerState = () => ({
-@@ -55923,7 +56283,7 @@ function createResttyRuntime2(options) {
+@@ -55923,7 +56290,7 @@ function createResttyRuntime2(options) {
        maxScrollback: terminal.maxScrollback
      }
    });
@@ -1293,7 +1329,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6
      terminal: {
        setFontSize: applyFontSize,
        setLigatures,
-@@ -55950,6 +56310,73 @@ function createResttyRuntime2(options) {
+@@ -55950,6 +56317,73 @@ function createResttyRuntime2(options) {
        getShaderStages
      }
    });
