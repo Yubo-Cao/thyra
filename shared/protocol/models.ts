@@ -261,6 +261,8 @@ export interface Workspace {
   pane_count: Integer;
   tab_count: Integer;
   cwd?: string;
+  /** The folder it is filed in, as a `/`-separated path. Instance admins only. */
+  group?: string;
   active_tab_id?: string;
   agent_status: string;
   worktree?: WorktreeInfo;

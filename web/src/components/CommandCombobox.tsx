@@ -710,11 +710,12 @@ export function CommandCombobox({
         icon: <PanelTop size={15} />,
         title: msg("Focus workspace: {name}"),
         titleValues: { name: workspaceName(workspace) },
-        detail: workspace.workspace_id,
+        detail: workspace.group ?? workspace.workspace_id,
         keywords: [
           "switch workspace",
           "open workspace",
           workspaceName(workspace),
+          workspace.group ?? "",
         ],
         run: () => store.focusWorkspace(workspace.workspace_id),
       })),

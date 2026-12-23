@@ -25,7 +25,7 @@ import {
   terminalComposerDraftPaneIds,
 } from "../terminalComposer";
 import { summarizeTabAgents } from "./agentSession";
-import { tabName } from "../tabIdentity";
+import { tabName, terminalTitle } from "../tabIdentity";
 import { Button } from "./ui/Button";
 import { ContextMenu } from "./ui/ContextMenu";
 import { InlineTextInput } from "./ui/InlineTextInput";
@@ -295,7 +295,10 @@ function TabStrip({ mobile = false }: { mobile?: boolean }) {
       <ConfirmDialog
         open={!!pendingClosePane}
         title={t("Close Terminal")}
-        message={`${t("Close this terminal?")}${pendingClosePaneDraftWarning}`}
+        message={t('Close "{name}"?{warning}', {
+          name: pendingClosePane ? terminalTitle(pendingClosePane) : "",
+          warning: pendingClosePaneDraftWarning,
+        })}
         confirmLabel={t("Close")}
         danger
         onClose={() => setPendingClosePaneId(null)}

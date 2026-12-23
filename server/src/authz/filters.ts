@@ -56,6 +56,15 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/** Folders organize the admin's list; their names are not for people a workspace is shared with. */
+export function withoutGroup(
+  workspace: Record<string, unknown>,
+): Record<string, unknown> {
+  const visible = { ...workspace };
+  delete visible.group;
+  return visible;
+}
+
 function workspaceOfItem(item: unknown): string | null {
   const value = record(item);
   if (!value) return null;
@@ -100,7 +109,7 @@ export function filterListResult(
         return key === "workspaces"
           ? [
               {
-                ...value,
+                ...withoutGroup(value ?? {}),
                 access: role,
                 capabilities: workspaceCapabilities(role),
               },
@@ -111,7 +120,7 @@ export function filterListResult(
       if (key === "workspaces")
         return [
           {
-            ...value,
+            ...withoutGroup(value),
             access: role,
             capabilities: workspaceCapabilities(role),
             ...(scope.tab ? { active_tab_id: scope.tab } : {}),
@@ -352,7 +361,11 @@ export function filterEvent(
   const readable = workspaces.filter((workspace) => roleOf(workspace) !== null);
   if (readable.length !== workspaces.length)
     return readable.length > 0 ? { resync: true } : null;
-  return scope ? scopedEvent(event, data, scope) : { event };
+  const workspace = record(data.workspace);
+  const visible = workspace
+    ? { ...value, data: { ...data, workspace: withoutGroup(workspace) } }
+    : event;
+  return scope ? scopedEvent(visible, data, scope) : { event: visible };
 }
 
 /**

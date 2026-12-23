@@ -346,7 +346,7 @@ export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   "workspace.focus": herdr(write(r.tab)),
   "workspace.rename": herdr(write(r.workspace, { minimum: "owner" })),
   // Reorders every user's workspace list.
-  "workspace.move": herdr(hostWrite),
+  "workspace.arrange": herdr(hostWrite),
   "workspace.close": herdr(write(r.workspace, { minimum: "owner" })),
   "tab.list": herdrList,
   "tab.create": herdr(write(r.creation)),

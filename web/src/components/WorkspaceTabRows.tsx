@@ -1,25 +1,16 @@
-import { memo, useRef, useState } from "react";
+import { memo } from "react";
 import { agentStatusText } from "../agentOrder";
-import { workspaceCan } from "../capabilities";
 import { t } from "../i18n";
-import { store, useStoreSelector } from "../store";
+import { store } from "../store";
 import { hoverTerminal } from "../terminalHover";
 import { tabName, terminalTitle } from "../tabIdentity";
 import type { Pane, Tab } from "../types";
 import { tabSessionCountShown } from "../workspaceTreeSessions";
 import { AgentStatusIcon } from "./AgentStatusIcon";
 import { paneHasAgent } from "./agentSession";
-import { TextInputDialog } from "./ModalDialogs";
-import { requestCloseTab } from "./TabBar";
-import {
-  focusTreeItem,
-  focusTreeParent,
-  keyboardContextMenuPoint,
-  treeKeyboardAction,
-} from "./treeKeyboard";
+import { handleTreeRowKey } from "./treeKeyboard";
 import { treeInset } from "./treeIndent";
 import { useLongPress } from "./useLongPress";
-import { ContextMenu } from "./ui/ContextMenu";
 import { Token } from "./ui/Token";
 
 const MAX_AGENT_ICONS = 3;
@@ -109,31 +100,9 @@ export const TabHeadingRow = memo(function TabHeadingRow({
         if (longPress.consumeClick(event)) return;
         select();
       }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const action = treeKeyboardAction(event.key, event.shiftKey);
-        if (!action) return;
-        event.preventDefault();
-        if (
-          action === "next" ||
-          action === "previous" ||
-          action === "first" ||
-          action === "last"
-        ) {
-          focusTreeItem(event.currentTarget, action);
-        } else if (action === "expand") {
-          focusTreeItem(event.currentTarget, "next");
-        } else if (action === "collapse") {
-          focusTreeParent(event.currentTarget);
-        } else if (action === "activate") {
-          event.stopPropagation();
-          select();
-        } else {
-          event.stopPropagation();
-          const point = keyboardContextMenuPoint(event.currentTarget);
-          openMenu(point.x, point.y);
-        }
-      }}
+      onKeyDown={(event) =>
+        handleTreeRowKey(event, { onActivate: select, onOpenMenu: openMenu })
+      }
       {...longPress.handlers}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -150,77 +119,3 @@ export const TabHeadingRow = memo(function TabHeadingRow({
     </div>
   );
 });
-
-/** A tab row's right-click / long-press menu: go there, rename, close. */
-export function TabContextMenu({
-  state,
-  onClose,
-  onSelect,
-}: {
-  state: TabMenuState | null;
-  onClose: () => void;
-  onSelect: (tab: Tab) => void;
-}) {
-  const workspaces = useStoreSelector((snapshot) => snapshot.workspaces);
-  const [renaming, setRenaming] = useState<Tab | null>(null);
-  // The menu keeps its last tab while it animates closed.
-  const shown = useRef<Tab | null>(null);
-  if (state) shown.current = state.tab;
-  const tab = shown.current;
-  const workspace = workspaces.find(
-    (candidate) => candidate.workspace_id === tab?.workspace_id,
-  );
-  const canEdit = workspaceCan(workspace, "edit");
-  return (
-    <>
-      <ContextMenu
-        position={state}
-        onClose={onClose}
-        aria-label={tab ? tabName(tab) : t("Tabs")}
-        items={
-          tab
-            ? [
-                {
-                  id: "focus",
-                  label: t("Focus tab"),
-                  onAction: () => {
-                    void store.focusTab(tab.tab_id);
-                    onSelect(tab);
-                  },
-                },
-                ...(canEdit
-                  ? [
-                      {
-                        id: "rename",
-                        label: t("Rename tab..."),
-                        onAction: () => setRenaming(tab),
-                      },
-                      {
-                        id: "close",
-                        label: t("Close tab"),
-                        danger: true,
-                        onAction: () => requestCloseTab(tab.tab_id),
-                      },
-                    ]
-                  : []),
-              ]
-            : []
-        }
-      />
-      <TextInputDialog
-        open={!!renaming}
-        title={t("Rename Tab")}
-        label={t("Tab name")}
-        initialValue={renaming ? tabName(renaming) : ""}
-        submitLabel={t("Rename")}
-        onClose={() => setRenaming(null)}
-        onSubmit={(value) => {
-          const label = value.trim();
-          if (renaming && label && label !== tabName(renaming))
-            store.renameTab(renaming.tab_id, label);
-          setRenaming(null);
-        }}
-      />
-    </>
-  );
-}

@@ -957,6 +957,14 @@
       "paramStructure": "by-name",
       "params": [
         {
+          "name": "group",
+          "schema": {
+            "type": "string",
+            "description": "The folder to file it in (see `workspace.arrange`)."
+          },
+          "required": false
+        },
+        {
           "name": "source_workspace_id",
           "schema": {
             "type": "string"
@@ -1060,6 +1068,55 @@
           "$ref": "#/components/schemas/RpcError"
         },
         "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The workspace no longer exists."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "workspace.arrange",
+      "description": "File workspaces in folders and reorder them. A folder is a `/`-separated path that exists while a workspace is filed under it; \"\" is the top level. With `before_workspace_id` the listed workspaces also move, in the listed order, in front of that one, or to the end when it is null.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "workspaces",
+          "schema": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "workspace_id": {
+                  "type": "string"
+                },
+                "group": {
+                  "type": "string"
+                }
+              },
+              "required": ["workspace_id", "group"]
+            }
+          },
+          "required": true
+        },
+        {
+          "name": "before_workspace_id",
+          "schema": {
+            "type": ["string", "null"]
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceArrangeResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/WorkspaceArrangeParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. A listed workspace no longer exists."
       },
       "x-scope": "connection"
     },
@@ -3982,6 +4039,10 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "group": {
+            "type": "string",
+            "description": "The folder it is filed in, as a `/`-separated path. Instance admins only."
           },
           "active_tab_id": {
             "type": "string"
@@ -6936,6 +6997,10 @@
       "WorkspaceCreateParams": {
         "type": "object",
         "properties": {
+          "group": {
+            "type": "string",
+            "description": "The folder to file it in (see `workspace.arrange`)."
+          },
           "source_workspace_id": {
             "type": "string"
           },
@@ -7009,6 +7074,40 @@
           }
         },
         "required": ["workspace"]
+      },
+      "WorkspaceArrangeParams": {
+        "type": "object",
+        "properties": {
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "workspace_id": {
+                  "type": "string"
+                },
+                "group": {
+                  "type": "string"
+                }
+              },
+              "required": ["workspace_id", "group"]
+            }
+          },
+          "before_workspace_id": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["workspaces"]
+      },
+      "WorkspaceArrangeResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "ok"
+          }
+        },
+        "required": ["type"]
       },
       "WorkspaceCloseParams": {
         "type": "object",

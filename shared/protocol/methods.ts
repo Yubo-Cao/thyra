@@ -211,6 +211,8 @@ export interface Methods {
    */
   "workspace.create": {
     params: CreateParams & {
+      /** The folder to file it in (see `workspace.arrange`). */
+      group?: string;
       source_workspace_id?: string;
       browser_source?: EndpointCreationSource | null;
     };
@@ -227,6 +229,19 @@ export interface Methods {
   "workspace.rename": {
     params: { workspace_id: string; label: string };
     result: { type?: "workspace_info"; workspace: Workspace };
+  };
+  /** File workspaces in folders and reorder them. A folder is a `/`-separated path
+   * that exists while a workspace is filed under it; "" is the top level.
+   * With `before_workspace_id` the listed workspaces also move, in the listed
+   * order, in front of that one, or to the end when it is null.
+   * @throws A listed workspace no longer exists.
+   */
+  "workspace.arrange": {
+    params: {
+      workspaces: Array<{ workspace_id: string; group: string }>;
+      before_workspace_id?: string | null;
+    };
+    result: HerdrOk;
   };
   /** Close a workspace. Herdr can require explicit confirmation to close a group.
    * @throws The workspace belongs to a group that must be closed explicitly.

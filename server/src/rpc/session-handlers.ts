@@ -10,6 +10,7 @@ import {
   filterListResult,
   filterPresenceResult,
   narrowLayoutResult,
+  withoutGroup,
 } from "../authz/filters";
 import type { ConnectionRpcContext, RpcHandler } from "./context";
 import { PANE_INPUT_METHODS } from "./methods";
@@ -268,6 +269,8 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
         : method === "workspace.list"
           ? annotateOwnerAccess(result)
           : result;
+    else if (roles && method === "workspace.rename" && result?.workspace)
+      result = { ...result, workspace: withoutGroup(result.workspace) };
     else if (scope && method === "pane.layout")
       result = narrowLayoutResult(result, scope);
     sendReply({ id, result }, method);

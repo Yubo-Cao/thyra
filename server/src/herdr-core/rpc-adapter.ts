@@ -9,6 +9,7 @@ import type {
   Workspace,
 } from "../../../shared/protocol/generated";
 import type { TerminalKey } from "../../../shared/terminalKey";
+import { workspaceGroupPath } from "../../../shared/workspaceGroup";
 import {
   type HcEventSubscription,
   HcRpcError,
@@ -741,18 +742,19 @@ export class HerdrCoreAdapter extends EventEmitter {
         });
       }
     }
-    const kept = (list: ProjectedTopology["workspaces"], keep: Set<string>) =>
-      list.map((w) => w.workspace_id).filter((id) => keep.has(id));
-    const order = kept(next.workspaces, prevWs);
-    if (order.join("\n") !== kept(prev.workspaces, nextWs).join("\n")) {
-      this.publish({
-        event: "workspace.reordered",
-        data: {
-          type: "workspace_reordered",
-          workspace_ids: order,
-          workspaces: next.workspaces,
-        },
-      });
+    const arranged = (
+      list: ProjectedTopology["workspaces"],
+      keep: Set<string>,
+    ) =>
+      JSON.stringify(
+        list
+          .filter((w) => keep.has(w.workspace_id))
+          .map((w) => [w.workspace_id, w.group]),
+      );
+    if (
+      arranged(next.workspaces, prevWs) !== arranged(prev.workspaces, nextWs)
+    ) {
+      this.publishArrangement(next);
     }
     const prevTabLabels = new Map(prev.tabs.map((t) => [t.tab_id, t.label]));
     for (const t of next.tabs) {
@@ -868,35 +870,8 @@ export class HerdrCoreAdapter extends EventEmitter {
         return { type: "workspace_info", workspace };
       }
 
-      case "workspace.move": {
-        const workspaceId = asString(params.workspace_id);
-        const targetIndex = asNumber(params.index) ?? asNumber(params.position);
-        if (!workspaceId || targetIndex === undefined) {
-          throw new Error("workspace_id and index required");
-        }
-        const insertIndex = await this.mutateDoc((doc) => {
-          const from = doc.spaces.findIndex((s) => s.id === workspaceId);
-          if (from === -1) {
-            throw new Error(`workspace not found: ${workspaceId}`);
-          }
-          const [moved] = doc.spaces.splice(from, 1);
-          const to = Math.max(
-            0,
-            Math.min(doc.spaces.length, Math.floor(targetIndex)),
-          );
-          doc.spaces.splice(to, 0, moved!);
-          return { doc, result: to };
-        });
-        const proj = await this.snapshot(true);
-        this.publish({
-          event: "workspace.moved",
-          data: {
-            type: "workspace_moved",
-            workspace_id: workspaceId,
-            insert_index: insertIndex,
-            workspaces: proj.workspaces,
-          },
-        });
+      case "workspace.arrange": {
+        await this.arrangeWorkspaces(params);
         return herdrOk();
       }
 
@@ -1420,6 +1395,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     const label =
       asString(params.label) ?? (cwd ? basename(cwd) || cwd : "Workspace");
     const tabLabel = asString(params.tab_label) ?? "main";
+    const group = workspaceGroupPath(params.group);
 
     const created = await this.spawnTerminal(
       params,
@@ -1432,6 +1408,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       id: spaceId,
       name: label,
       folder: cwd || created.cwd || "",
+      ...(group ? { group } : {}),
       tabs: [
         {
           id: tabId,
@@ -1460,6 +1437,54 @@ export class HerdrCoreAdapter extends EventEmitter {
       data: { type: "workspace_created", workspace_id: spaceId, workspace },
     });
     return { type: "workspace_created", workspace, tab, root_pane };
+  }
+
+  private publishArrangement({ workspaces }: ProjectedTopology): void {
+    this.publish({
+      event: "workspace.reordered",
+      data: {
+        type: "workspace_reordered",
+        workspace_ids: workspaces.map((w) => w.workspace_id),
+        workspaces,
+      },
+    });
+  }
+
+  /** herdr-app keeps the `group` it does not read when it writes a space. */
+  private async arrangeWorkspaces(
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    const groups = new Map<string, string>();
+    for (const item of Array.isArray(params.workspaces)
+      ? params.workspaces
+      : []) {
+      const id = asString(item?.workspace_id);
+      if (!id || typeof item.group !== "string")
+        throw new Error("workspace_id and group required");
+      groups.set(id, workspaceGroupPath(item.group));
+    }
+    const before = params.before_workspace_id;
+    await this.mutateDoc((doc) => {
+      const byId = new Map(doc.spaces.map((space) => [space.id, space]));
+      const listed = [...groups].map(([id, group]) => {
+        const space = byId.get(id);
+        if (!space) throw new Error(`workspace not found: ${id}`);
+        if (group) space.group = group;
+        else delete space.group;
+        return space;
+      });
+      if (before !== undefined) {
+        const rest = doc.spaces.filter((space) => !groups.has(space.id));
+        const at = rest.findIndex((space) => space.id === before);
+        // The unplaced terminals' workspace is always last and not in the doc.
+        if (at < 0 && before !== null && before !== STANDALONE_SPACE_ID)
+          throw new Error(`workspace not found: ${String(before)}`);
+        rest.splice(at < 0 ? rest.length : at, 0, ...listed);
+        doc.spaces = rest;
+      }
+      return { doc, result: undefined, changed: listed.length > 0 };
+    });
+    this.publishArrangement(await this.snapshot(true));
   }
 
   private async closeWorkspace(
@@ -2221,6 +2246,13 @@ export class HerdrCoreAdapter extends EventEmitter {
     return { type: "worktree_list", worktrees };
   }
 
+  /** A worktree is filed with the workspace it was opened from. */
+  private sourceGroup(params: Record<string, unknown>): unknown {
+    return this.docCache.doc.spaces.find(
+      (space) => space.id === params.workspace_id,
+    )?.group;
+  }
+
   private async createWorktree(
     params: Record<string, unknown>,
     timeoutMs: number,
@@ -2249,7 +2281,11 @@ export class HerdrCoreAdapter extends EventEmitter {
       throw new Error(addRes.stderr.trim() || "git worktree add failed");
     }
     const created = await this.createWorkspace(
-      { cwd: targetPath, label: asString(params.label) ?? branch },
+      {
+        cwd: targetPath,
+        label: asString(params.label) ?? branch,
+        group: this.sourceGroup(params),
+      },
       timeoutMs,
     );
     this.publish({
@@ -2276,7 +2312,11 @@ export class HerdrCoreAdapter extends EventEmitter {
     const path = asString(params.path) ?? asString(params.checkout_path);
     if (!path) throw new Error("path required");
     const created = await this.createWorkspace(
-      { cwd: path, label: asString(params.label) ?? basename(path) },
+      {
+        cwd: path,
+        label: asString(params.label) ?? basename(path),
+        group: this.sourceGroup(params),
+      },
       timeoutMs,
     );
     this.publish({

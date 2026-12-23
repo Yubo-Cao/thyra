@@ -2,6 +2,7 @@ import type { Workspace } from "./types";
 
 const WORKSPACE_KEY_PREFIX = "workspace:";
 const WORKTREE_KEY_PREFIX = "worktree:";
+const GROUP_KEY_PREFIX = "group:";
 
 function normalizedPath(path: string): string {
   const normalized = path.replace(/\\/g, "/");
@@ -26,6 +27,10 @@ export function workspacePreferenceKey(workspace: Workspace): string {
   return `${WORKSPACE_KEY_PREFIX}${encodeURIComponent(workspace.workspace_id)}`;
 }
 
+export function groupPreferenceKey(path: string): string {
+  return `${GROUP_KEY_PREFIX}${encodeURIComponent(path)}`;
+}
+
 function isCanonicalEncodedValue(value: string): boolean {
   if (!value) return false;
   try {
@@ -39,6 +44,9 @@ function isCanonicalEncodedValue(value: string): boolean {
 export function isWorkspacePreferenceKey(value: string): boolean {
   if (value.startsWith(WORKSPACE_KEY_PREFIX)) {
     return isCanonicalEncodedValue(value.slice(WORKSPACE_KEY_PREFIX.length));
+  }
+  if (value.startsWith(GROUP_KEY_PREFIX)) {
+    return isCanonicalEncodedValue(value.slice(GROUP_KEY_PREFIX.length));
   }
   if (!value.startsWith(WORKTREE_KEY_PREFIX)) return false;
 

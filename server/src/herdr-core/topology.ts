@@ -14,8 +14,13 @@ import type {
   HerdrAppSpace,
   HerdrAppTab,
 } from "./types";
+import {
+  STANDALONE_SPACE_ID,
+  workspaceGroupPath,
+} from "../../../shared/workspaceGroup";
 
-export const STANDALONE_SPACE_ID = "hc-terminals";
+export { STANDALONE_SPACE_ID };
+
 export const STANDALONE_TAB_ID = "hc-terminals:t1";
 
 const DEFAULT_LAYOUT_AREA: Rect = { x: 0, y: 0, width: 120, height: 40 };
@@ -828,6 +833,7 @@ export function projectTopology(args: {
       wsTabs[0]!.focused = true;
     }
 
+    const group = workspaceGroupPath(space.group);
     workspaces.push({
       workspace_id: workspaceId,
       number: workspaces.length + 1,
@@ -836,6 +842,7 @@ export function projectTopology(args: {
       pane_count: wsPaneCount,
       tab_count: wsTabs.length,
       ...(firstCwd ? { cwd: firstCwd } : {}),
+      ...(group ? { group } : {}),
       active_tab_id: effectiveActiveTabId,
       agent_status: aggregateAgentStatus(wsStatuses),
     });

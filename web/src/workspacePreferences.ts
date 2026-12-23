@@ -62,6 +62,6 @@ export function pruneClosedWorkspacePreferenceKeys(
       .filter((key) => key.startsWith("workspace:")),
   );
   return parseWorkspacePreferenceKeys(JSON.stringify(keys)).filter(
-    (key) => key.startsWith("worktree:") || liveWorkspaceKeys.has(key),
+    (key) => !key.startsWith("workspace:") || liveWorkspaceKeys.has(key),
   );
 }

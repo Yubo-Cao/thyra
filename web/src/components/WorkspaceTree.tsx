@@ -5,11 +5,6 @@ import { store, useEndpointCreationReason, useStoreSelector } from "../store";
 import type { GitStatusSummary, Pane, Tab, Workspace } from "../types";
 import { t } from "../i18n";
 import {
-  clearTerminalComposerDrafts,
-  terminalComposerCloseWarning,
-  terminalComposerDraftPaneIds,
-} from "../terminalComposer";
-import {
   memo,
   type ReactNode,
   useCallback,
@@ -24,7 +19,15 @@ import type { ContextMenuState } from "./ContextMenu";
 import { Latched } from "./LazyBoundary";
 import { createWorkspaceDialog } from "./lazyPanels";
 import { lazyPanel } from "../lazyWithReload";
-import { buildWorkspaceHierarchy, worktreeCreationSource } from "../worktree";
+import { worktreeCreationSource } from "../worktree";
+import {
+  buildWorkspaceTree,
+  type TreeDropPosition,
+  type TreeItemRef,
+  treeItemKey,
+  type WorkspaceTreeNode,
+} from "../workspaceGroups";
+import { groupPreferenceKey } from "../workspaceIdentity";
 import { ChevronDown, ChevronRight, GitBranch, Pin, Plus } from "lucide-react";
 import { LazyWorktreeLifecycleDialog as WorktreeLifecycleDialog } from "./LazyWorktreeLifecycleDialog";
 import {
@@ -43,30 +46,25 @@ import {
 } from "../workspaceTreeCollapse";
 import { workspaceDisplayName, workspaceGitTail } from "../workspaceTreeBadges";
 import { workspaceTreeEntries } from "../workspaceTreeSessions";
-import { pruneClosedWorkspacePreferenceKeys } from "../workspacePreferences";
+import {
+  pruneClosedWorkspacePreferenceKeys,
+  setWorkspacePreferenceKey,
+} from "../workspacePreferences";
 import { connectionStorageKey } from "../connectionStorage";
 import { selectPanesWithoutActivity } from "../agentOrder";
 import { useConnectionClient } from "../useConnectionClient";
 import { activePaneIdForSnapshot } from "../paneJump";
-import {
-  SessionContextMenu,
-  type SessionMenuState,
-  SessionRow,
-} from "./WorkspaceSessionRows";
+import { type SessionMenuState, SessionRow } from "./WorkspaceSessionRows";
+import type { GroupMenuState } from "./WorkspaceGroupMenu";
+import { WorkspaceGroupRow } from "./WorkspaceGroupRow";
 import {
   AgentIconStack,
-  TabContextMenu,
   type TabMenuState,
   TabHeadingRow,
 } from "./WorkspaceTabRows";
-import {
-  focusTreeItem,
-  keyboardContextMenuPoint,
-  treeKeyboardAction,
-  workspaceTreeItemIsTabStop,
-} from "./treeKeyboard";
+import { handleTreeRowKey, workspaceTreeItemIsTabStop } from "./treeKeyboard";
 import { TREE_DEPTH_INDENT, treeInset } from "./treeIndent";
-import { terminalTitle } from "../tabIdentity";
+import { requestClosePane } from "./TabBar";
 import { IconButton } from "./ui/IconButton";
 import { Token } from "./ui/Token";
 import "./WorkspaceTree.css";
@@ -159,11 +157,19 @@ function GitTail({
 export const workspaceContextMenu = lazyPanel("workspace-context-menu", () =>
   import("./ContextMenu").then((module) => module.ContextMenu),
 );
-const confirmDialogPanel = lazyPanel("tree-confirm-dialog", () =>
-  import("./ui/ConfirmDialog").then((module) => module.ConfirmDialog),
+const workspaceGroupMenu = lazyPanel("workspace-group-menu", () =>
+  import("./WorkspaceGroupMenu").then((module) => module.WorkspaceGroupMenu),
 );
+const tabMenuPanel = lazyPanel("workspace-tab-menu", () =>
+  import("./WorkspaceTreeMenus").then((module) => module.TabContextMenu),
+);
+const sessionMenuPanel = lazyPanel("workspace-session-menu", () =>
+  import("./WorkspaceTreeMenus").then((module) => module.SessionContextMenu),
+);
+const WorkspaceGroupMenu = workspaceGroupMenu.Component;
+const TabContextMenu = tabMenuPanel.Component;
+const SessionContextMenu = sessionMenuPanel.Component;
 const ContextMenu = workspaceContextMenu.Component;
-const ConfirmDialog = confirmDialogPanel.Component;
 const CreateWorkspaceDialog = createWorkspaceDialog.Component;
 
 /**
@@ -191,7 +197,6 @@ export function WorkspaceTree({
   const s = useStoreSelector(
     useShallow((state) => ({
       activeConnectionId: state.activeConnectionId,
-      connectionGeneration: state.connectionGeneration,
       layout: state.layout,
       // Activity timestamps would re-render every row and are not shown.
       panes: selectPanesWithoutActivity(state),
@@ -208,19 +213,19 @@ export function WorkspaceTree({
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
   const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null);
-  const [pendingClosePane, setPendingClosePane] = useState<Pane | null>(null);
-  // The confirmation keeps naming the terminal while it animates closed.
-  const lastClosePaneRef = useRef<Pane | null>(null);
-  if (pendingClosePane) lastClosePaneRef.current = pendingClosePane;
-  const closePaneShown = pendingClosePane ?? lastClosePaneRef.current;
-  const [draggedWorkspaceId, setDraggedWorkspaceId] = useState<string | null>(
-    null,
-  );
-  const [workspaceDropTarget, setWorkspaceDropTarget] = useState<{
-    workspaceId: string;
-    position: "before" | "after";
+  const [groupMenu, setGroupMenu] = useState<GroupMenuState | null>(null);
+  const [dragged, setDragged] = useState<TreeItemRef | null>(null);
+  /** The row a drop would land by; a null key is the end of the tree. */
+  const [dropTarget, setDropTarget] = useState<{
+    key: string | null;
+    position: TreeDropPosition;
   } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [createGroup, setCreateGroup] = useState("");
+  const createIn = (group: string) => {
+    setCreateGroup(group);
+    setCreateOpen(true);
+  };
   const [lifecycleWorkspaceId, setLifecycleWorkspaceId] = useState<
     string | null
   >(null);
@@ -275,9 +280,9 @@ export function WorkspaceTree({
     setMenu(null);
     setTabMenu(null);
     setSessionMenu(null);
-    setPendingClosePane(null);
-    setDraggedWorkspaceId(null);
-    setWorkspaceDropTarget(null);
+    setGroupMenu(null);
+    setDragged(null);
+    setDropTarget(null);
   }, [connectionClient]);
   useEffect(() => {
     thyraLocalStorage.setItem(
@@ -340,79 +345,74 @@ export function WorkspaceTree({
     [],
   );
 
-  const clearWorkspaceDrag = useCallback(() => {
-    setDraggedWorkspaceId(null);
-    setWorkspaceDropTarget(null);
+  const tree = useMemo(
+    () => buildWorkspaceTree(s.workspaces, pinnedWorkspaceSet),
+    [pinnedWorkspaceSet, s.workspaces],
+  );
+  const { childrenByParent } = tree;
+  const collapseGroup = useCallback((path: string, collapsed: boolean) => {
+    setCollapsedWorktreeGroupKeys((current) =>
+      setWorkspacePreferenceKey(current, groupPreferenceKey(path), collapsed),
+    );
   }, []);
-  const workspaceDropPosition = (e: React.DragEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
-  };
-  const onWorkspaceDragStart = useStableCallback(
-    (workspace: Workspace, e: React.DragEvent<HTMLDivElement>) => {
-      setDraggedWorkspaceId(workspace.workspace_id);
+
+  const edits = useRef<typeof import("../workspaceGroupEdits") | null>(null);
+  const arrangementAt = (
+    target: TreeItemRef | null,
+    position: TreeDropPosition,
+  ) =>
+    (dragged &&
+      edits.current?.dropInTree(
+        tree,
+        s.workspaces,
+        dragged,
+        target,
+        position,
+      )) ??
+    null;
+  const clearWorkspaceDrag = useCallback(() => {
+    setDragged(null);
+    setDropTarget(null);
+  }, []);
+  const onDragStart = useStableCallback(
+    (item: TreeItemRef, e: React.DragEvent<HTMLElement>) => {
+      setDragged(item);
+      void import("../workspaceGroupEdits").then((module) => {
+        edits.current = module;
+      });
       e.dataTransfer.effectAllowed = "move";
-      e.dataTransfer.setData("text/plain", workspace.workspace_id);
+      e.dataTransfer.setData("text/plain", treeItemKey(item));
     },
   );
-  const onWorkspaceDragOver = useStableCallback(
-    (workspace: Workspace, e: React.DragEvent<HTMLDivElement>) => {
-      if (
-        !draggedWorkspaceId ||
-        draggedWorkspaceId === workspace.workspace_id
-      ) {
+  const onDragOver = useStableCallback(
+    (target: TreeItemRef | null, e: React.DragEvent<HTMLElement>) => {
+      const position = dropPosition(target, e);
+      if (!arrangementAt(target, position)) {
+        setDropTarget(null);
         return;
       }
       e.preventDefault();
       e.dataTransfer.dropEffect = "move";
-      const position = workspaceDropPosition(e);
-      setWorkspaceDropTarget((current) =>
-        current?.workspaceId === workspace.workspace_id &&
-        current.position === position
+      const key = target ? treeItemKey(target) : null;
+      setDropTarget((current) =>
+        current?.key === key && current.position === position
           ? current
-          : { workspaceId: workspace.workspace_id, position },
+          : { key, position },
       );
     },
   );
-  const onWorkspaceDrop = useStableCallback(
-    (workspace: Workspace, e: React.DragEvent<HTMLDivElement>) => {
+  const onDrop = useStableCallback(
+    (target: TreeItemRef | null, e: React.DragEvent<HTMLElement>) => {
       e.preventDefault();
-      const draggedId = draggedWorkspaceId;
-      const position = workspaceDropPosition(e);
+      store.arrangeWorkspaces(arrangementAt(target, dropPosition(target, e)));
       clearWorkspaceDrag();
-      if (!draggedId || draggedId === workspace.workspace_id) return;
-      const orderedIds = [...s.workspaces]
-        .sort((a, b) => a.number - b.number)
-        .map((candidate) => candidate.workspace_id);
-      const from = orderedIds.indexOf(draggedId);
-      const to = orderedIds.indexOf(workspace.workspace_id);
-      if (from < 0 || to < 0) return;
-      // workspace.move inserts before the entry currently at insert_index, so
-      // an insertion point past the dragged row lands one slot earlier.
-      const insertIndex = position === "before" ? to : to + 1;
-      if (
-        from < insertIndex ? insertIndex - 1 === from : insertIndex === from
-      ) {
-        return;
-      }
-      void store.moveWorkspace(draggedId, insertIndex);
     },
   );
   // Rows are memoized: everything handed to them keeps its identity, and the
   // row an event came from arrives as an argument instead of a closure.
   const workspaceDrag = useMemo<WorkspaceDragHandlers>(
-    () => ({
-      onDragStart: onWorkspaceDragStart,
-      onDragOver: onWorkspaceDragOver,
-      onDrop: onWorkspaceDrop,
-      onDragEnd: clearWorkspaceDrag,
-    }),
-    [
-      clearWorkspaceDrag,
-      onWorkspaceDragOver,
-      onWorkspaceDragStart,
-      onWorkspaceDrop,
-    ],
+    () => ({ onDragStart, onDragOver, onDrop, onDragEnd: clearWorkspaceDrag }),
+    [clearWorkspaceDrag, onDragOver, onDragStart, onDrop],
   );
   const selectWorkspace = useStableCallback((workspace: Workspace) =>
     onSelect?.(workspace),
@@ -454,49 +454,66 @@ export function WorkspaceTree({
       updateCollapsedWorktreeGroup,
     ],
   );
-  const { topLevel, childrenByParent } = useMemo(
-    () => buildWorkspaceHierarchy(s.workspaces, pinnedWorkspaceSet),
-    [pinnedWorkspaceSet, s.workspaces],
-  );
-
-  if (s.workspaces.length === 0) {
-    return (
-      <>
-        <div className="panel tree workspace-tree-panel" tabIndex={-1}>
-          <div className="panel-head">
-            {heading ?? <h2>{t("Workspaces")}</h2>}
-            {host ? (
-              <IconButton
-                label={t("New workspace")}
-                icon={<Plus size={16} />}
-                onClick={() => setCreateOpen(true)}
-              />
-            ) : null}
-          </div>
-          <div className="workspace-tree-content">
-            {/* Until the first snapshot, an empty list is not "no workspaces". */}
-            {!s.refreshed && !s.error ? null : (
-              <p className="workspace-tree-empty muted">
-                {s.status === "connected"
-                  ? t("No workspaces.")
-                  : t("Connect to the bridge to load workspaces.")}
-              </p>
-            )}
-          </div>
-        </div>
-        <Latched open={createOpen}>
-          <CreateWorkspaceDialog
-            open={createOpen}
-            onClose={() => setCreateOpen(false)}
-          />
-        </Latched>
-      </>
-    );
-  }
-
+  const empty = s.workspaces.length === 0;
   const focusedRepoWorkspace = s.workspaces.find(
     (workspace) => workspace.focused && workspace.worktree,
   );
+
+  const dropClass = (key: string) =>
+    host && dropTarget?.key === key ? `drop-${dropTarget.position}` : "";
+  const draggedKey = dragged ? treeItemKey(dragged) : null;
+  const renderNodes = (nodes: WorkspaceTreeNode[], depth: number): ReactNode =>
+    nodes.map((node) => {
+      if (node.kind === "workspace") {
+        const w = node.workspace;
+        return (
+          <WorkspaceRow
+            key={w.workspace_id}
+            w={w}
+            depth={depth}
+            childrenByParent={childrenByParent}
+            tabsByWorkspace={tabsByWorkspace}
+            panesByTab={panesByTab}
+            activePaneId={activePaneId}
+            pinnedWorkspaceKeys={pinnedWorkspaceSet}
+            collapsedWorktreeGroupKeys={collapsedWorktreeGroupSet}
+            handlers={handlers}
+            // Reordering changes every user's list: instance admins only.
+            workspaceDrag={host ? workspaceDrag : undefined}
+            isDragging={host && draggedKey === w.workspace_id}
+            dropClass={dropClass(w.workspace_id)}
+          />
+        );
+      }
+      const item = { group: node.path };
+      const key = treeItemKey(item);
+      return (
+        <WorkspaceGroupRow
+          key={key}
+          node={node}
+          inset={WORKSPACE_INSET}
+          depth={depth}
+          collapsed={collapsedWorktreeGroupSet.has(
+            groupPreferenceKey(node.path),
+          )}
+          tabsByWorkspace={tabsByWorkspace}
+          panesByTab={panesByTab}
+          dropClass={`${dropClass(key)} ${draggedKey === key ? "is-dragging" : ""}`}
+          dragProps={{
+            draggable: host,
+            onDragStart: (e) => onDragStart(item, e),
+            onDragOver: (e) => onDragOver(item, e),
+            onDrop: (e) => onDrop(item, e),
+            onDragEnd: clearWorkspaceDrag,
+          }}
+          onCollapsedChange={collapseGroup}
+          onOpenMenu={(path, x, y) => setGroupMenu({ path, x, y })}
+          onCreate={createIn}
+        >
+          {renderNodes(node.nodes, depth + 1)}
+        </WorkspaceGroupRow>
+      );
+    });
 
   return (
     <>
@@ -519,38 +536,33 @@ export function WorkspaceTree({
               <IconButton
                 label={t("New workspace")}
                 icon={<Plus size={16} />}
-                onClick={() => setCreateOpen(true)}
+                onClick={() => createIn("")}
               />
             </div>
           ) : null}
         </div>
         <div
           className="workspace-tree-content"
-          role="tree"
-          aria-label={t("Workspaces, tabs and sessions")}
+          role={empty ? undefined : "tree"}
+          aria-label={empty ? undefined : t("Workspaces, tabs and sessions")}
         >
-          {topLevel.map((w) => (
-            <WorkspaceRow
-              key={w.workspace_id}
-              w={w}
-              depth={0}
-              childrenByParent={childrenByParent}
-              tabsByWorkspace={tabsByWorkspace}
-              panesByTab={panesByTab}
-              activePaneId={activePaneId}
-              pinnedWorkspaceKeys={pinnedWorkspaceSet}
-              collapsedWorktreeGroupKeys={collapsedWorktreeGroupSet}
-              handlers={handlers}
-              // Reordering changes every user's list: instance admins only.
-              workspaceDrag={host ? workspaceDrag : undefined}
-              isDragging={host && draggedWorkspaceId === w.workspace_id}
-              dropPosition={
-                host && workspaceDropTarget?.workspaceId === w.workspace_id
-                  ? workspaceDropTarget.position
-                  : null
-              }
+          {/* Until the first snapshot, an empty list is not "no workspaces". */}
+          {empty && (s.refreshed || s.error) ? (
+            <p className="workspace-tree-empty muted">
+              {s.status === "connected"
+                ? t("No workspaces.")
+                : t("Connect to the bridge to load workspaces.")}
+            </p>
+          ) : null}
+          {renderNodes(tree.nodes, 0)}
+          {/* Past the last row: the end of the top level. */}
+          {host && dragged ? (
+            <div
+              className={`workspace-tree-end ${dropTarget && !dropTarget.key ? "drop-before" : ""}`}
+              onDragOver={(e) => onDragOver(null, e)}
+              onDrop={(e) => onDrop(null, e)}
             />
-          ))}
+          ) : null}
         </div>
       </div>
       <Latched open={!!menu}>
@@ -562,59 +574,37 @@ export function WorkspaceTree({
           onClose={() => setMenu(null)}
         />
       </Latched>
-      <TabContextMenu
-        state={tabMenu}
-        onClose={() => setTabMenu(null)}
-        onSelect={selectTab}
-      />
-      <SessionContextMenu
-        state={sessionMenu}
-        onClose={() => setSessionMenu(null)}
-        onFocus={(pane) => {
-          void store.focusPane(pane.pane_id);
-          onSelectSession?.(pane);
-        }}
-        onOpenEditor={onOpenEditorForSession}
-        onClosePane={setPendingClosePane}
-      />
-      <Latched open={!!pendingClosePane}>
-        <ConfirmDialog
-          open={!!pendingClosePane}
-          title={t("Close Terminal")}
-          message={
-            closePaneShown
-              ? t('Close "{name}"?{warning}', {
-                  name: terminalTitle(closePaneShown),
-                  warning: terminalComposerCloseWarning(
-                    terminalComposerDraftPaneIds(
-                      s.activeConnectionId,
-                      s.connectionGeneration,
-                      [closePaneShown.pane_id],
-                    ).length,
-                  ),
-                })
-              : t("Close this terminal?")
-          }
-          confirmLabel={t("Close")}
-          tone="danger"
-          onOpenChange={(open) => {
-            if (!open) setPendingClosePane(null);
+      <Latched open={!!groupMenu}>
+        <WorkspaceGroupMenu
+          state={groupMenu}
+          onClose={() => setGroupMenu(null)}
+          onCreate={createIn}
+          tree={tree}
+        />
+      </Latched>
+      <Latched open={!!tabMenu}>
+        <TabContextMenu
+          state={tabMenu}
+          onClose={() => setTabMenu(null)}
+          onSelect={selectTab}
+        />
+      </Latched>
+      <Latched open={!!sessionMenu}>
+        <SessionContextMenu
+          state={sessionMenu}
+          onClose={() => setSessionMenu(null)}
+          onFocus={(pane) => {
+            void store.focusPane(pane.pane_id);
+            onSelectSession?.(pane);
           }}
-          onConfirm={() => {
-            if (pendingClosePane) {
-              clearTerminalComposerDrafts(
-                s.activeConnectionId,
-                s.connectionGeneration,
-                [pendingClosePane.pane_id],
-              );
-              store.closePane(pendingClosePane.pane_id);
-            }
-          }}
+          onOpenEditor={onOpenEditorForSession}
+          onClosePane={(pane) => requestClosePane(pane.pane_id)}
         />
       </Latched>
       <Latched open={createOpen}>
         <CreateWorkspaceDialog
           open={createOpen}
+          initialGroup={createGroup}
           onClose={() => setCreateOpen(false)}
         />
       </Latched>
@@ -627,11 +617,23 @@ export function WorkspaceTree({
   );
 }
 
-/** Drag handlers shared by every row; each is told which workspace it is for. */
+/** A folder's upper edge drops before it, the rest of its row into it. */
+function dropPosition(
+  target: TreeItemRef | null,
+  e: React.DragEvent<HTMLElement>,
+): TreeDropPosition {
+  if (!target) return "before";
+  const rect = e.currentTarget.getBoundingClientRect();
+  const at = (e.clientY - rect.top) / rect.height;
+  if ("group" in target) return at < 0.3 ? "before" : "into";
+  return at < 0.5 ? "before" : "after";
+}
+
+/** Drag handlers shared by every row; each is told which row it is for. */
 type WorkspaceDragHandlers = {
-  onDragStart: (w: Workspace, e: React.DragEvent<HTMLDivElement>) => void;
-  onDragOver: (w: Workspace, e: React.DragEvent<HTMLDivElement>) => void;
-  onDrop: (w: Workspace, e: React.DragEvent<HTMLDivElement>) => void;
+  onDragStart: (item: TreeItemRef, e: React.DragEvent<HTMLElement>) => void;
+  onDragOver: (item: TreeItemRef, e: React.DragEvent<HTMLElement>) => void;
+  onDrop: (item: TreeItemRef, e: React.DragEvent<HTMLElement>) => void;
   onDragEnd: () => void;
 };
 
@@ -679,7 +681,8 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   handlers,
   workspaceDrag,
   isDragging = false,
-  dropPosition = null,
+  dropClass = "",
+  nested = false,
 }: {
   w: Workspace;
   depth: number;
@@ -692,8 +695,11 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   handlers: WorkspaceRowHandlers;
   workspaceDrag?: WorkspaceDragHandlers;
   isDragging?: boolean;
-  dropPosition?: "before" | "after" | null;
+  dropClass?: string;
+  /** A worktree shown under its checkout. */
+  nested?: boolean;
 }) {
+  const item = { workspaceId: w.workspace_id };
   const children = childrenByParent.get(w.workspace_id) ?? [];
   const tabs = tabsByWorkspace.get(w.workspace_id) ?? EMPTY_TABS;
   const tabCount = tabs.length;
@@ -701,7 +707,6 @@ const WorkspaceRow = memo(function WorkspaceRowView({
     () => workspaceTreeEntries(tabs, panesByTab),
     [panesByTab, tabs],
   );
-  const isChild = depth > 0;
   const hasNestedItems = children.length > 0 || entries.length > 0;
   const collapsed =
     hasNestedItems && isWorktreeGroupCollapsed(collapsedWorktreeGroupKeys, w);
@@ -742,23 +747,23 @@ const WorkspaceRow = memo(function WorkspaceRowView({
       <div
         className={`tree-row workspace-row clickable-row ${w.focused ? "is-focused" : ""} ${
           w.focused && selectedSessionShown ? "has-active-child" : ""
-        } ${isChild ? "is-child" : ""} ${pinned ? "is-pinned" : ""} ${
+        } ${nested ? "is-child" : ""} ${pinned ? "is-pinned" : ""} ${
           tabCountVisible ? "has-tab-count" : ""
-        } ${isDragging ? "is-dragging" : ""} ${
-          dropPosition ? `drop-${dropPosition}` : ""
-        }`}
+        } ${isDragging ? "is-dragging" : ""} ${dropClass}`}
         style={{
           paddingLeft: treeInset(WORKSPACE_INSET + depth * TREE_DEPTH_INDENT),
         }}
         role="treeitem"
         draggable={!!workspaceDrag}
         onDragStart={
-          workspaceDrag ? (e) => workspaceDrag.onDragStart(w, e) : undefined
+          workspaceDrag ? (e) => workspaceDrag.onDragStart(item, e) : undefined
         }
         onDragOver={
-          workspaceDrag ? (e) => workspaceDrag.onDragOver(w, e) : undefined
+          workspaceDrag ? (e) => workspaceDrag.onDragOver(item, e) : undefined
         }
-        onDrop={workspaceDrag ? (e) => workspaceDrag.onDrop(w, e) : undefined}
+        onDrop={
+          workspaceDrag ? (e) => workspaceDrag.onDrop(item, e) : undefined
+        }
         onDragEnd={workspaceDrag?.onDragEnd}
         tabIndex={
           workspaceTreeItemIsTabStop({
@@ -780,47 +785,14 @@ const WorkspaceRow = memo(function WorkspaceRowView({
           if (longPress.consumeClick(e)) return;
           selectWorkspace();
         }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          const action = treeKeyboardAction(event.key, event.shiftKey);
-          if (!action) return;
-          if (
-            action === "next" ||
-            action === "previous" ||
-            action === "first" ||
-            action === "last"
-          ) {
-            event.preventDefault();
-            focusTreeItem(event.currentTarget, action);
-            return;
-          }
-          if (action === "expand") {
-            event.preventDefault();
-            if (hasNestedItems && collapsed) {
-              handlers.onCollapsedChange(w, false);
-            } else {
-              focusTreeItem(event.currentTarget, "next");
-            }
-            return;
-          }
-          if (action === "collapse") {
-            event.preventDefault();
-            if (hasNestedItems && !collapsed) {
-              handlers.onCollapsedChange(w, true);
-            } else {
-              focusTreeItem(event.currentTarget, "previous");
-            }
-            return;
-          }
-          event.preventDefault();
-          event.stopPropagation();
-          if (action === "activate") {
-            selectWorkspace();
-          } else {
-            const point = keyboardContextMenuPoint(event.currentTarget);
-            openMenu(point.x, point.y);
-          }
-        }}
+        onKeyDown={(event) =>
+          handleTreeRowKey(event, {
+            collapsed: hasNestedItems ? collapsed : undefined,
+            onCollapsedChange: (next) => handlers.onCollapsedChange(w, next),
+            onActivate: selectWorkspace,
+            onOpenMenu: openMenu,
+          })
+        }
         {...longPress.handlers}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -887,7 +859,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
         {w.worktree ? (
           <GitTail
             status={w.worktree.git_status}
-            tail={workspaceGitTail(w, isChild && w.worktree.is_linked_worktree)}
+            tail={workspaceGitTail(w, nested && w.worktree.is_linked_worktree)}
           />
         ) : null}
         <AgentIconStack panes={foldedAgents} />
@@ -942,6 +914,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
               key={child.workspace_id}
               w={child}
               depth={depth + 1}
+              nested
               childrenByParent={childrenByParent}
               tabsByWorkspace={tabsByWorkspace}
               panesByTab={panesByTab}

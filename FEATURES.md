@@ -8,6 +8,15 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 
 - Create, rename, pin, switch, and close workspaces/tabs. Linked Git worktrees
   group under their repository; pins and collapsed groups stay in this browser.
+- File workspaces in folders nested to any depth, such as `Research` and
+  `Personal/School`. Drag a workspace or a whole folder onto a folder, before or
+  after a row, or past the last row for the top level; or choose **Move to
+  folder…** from its menu and pick a folder or type a new path. A folder's menu
+  renames it, moves it, adds a workspace, or removes the folder and keeps its
+  workspaces. A folded folder shows how many workspaces it holds and their
+  agents. Folders are shared by all your devices; what is folded is remembered
+  per browser. A folder exists while it holds a workspace, and only instance
+  admins see or change folders.
 - A workspace holds tabs, and a tab is a split tree of terminals. The sidebar
   lists every workspace with its tabs and, under them, each terminal (a
   session) by its own name: the name you gave it, the title its agent or

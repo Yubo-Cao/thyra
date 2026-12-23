@@ -1,5 +1,6 @@
 // Workspace, tab and pane mutations: create, rename, close, move, split,
 // zoom and resize. New targets are adopted by browser-local navigation.
+import type { RpcParams } from "../../../shared/protocol/generated";
 import { projectBrowserLayout } from "../browserNavigation";
 import { t } from "../i18n";
 import {
@@ -54,7 +55,7 @@ function creationTarget(workspaceId: string | null) {
 }
 
 export const workspaceActions = {
-  createWorkspace(label?: string, cwd?: string) {
+  createWorkspace(label?: string, cwd?: string, group?: string) {
     const navigation = state.browserNavigation;
     return action(
       async (lease) => {
@@ -63,6 +64,7 @@ export const workspaceActions = {
         const result = await lease.client.call("workspace.create", {
           label,
           cwd,
+          ...(group ? { group } : {}),
           ...creationTarget(state.browserNavigation.workspaceId),
         });
         if (browserSelectionIsCurrent(navigation))
@@ -102,13 +104,11 @@ export const workspaceActions = {
     );
   },
 
-  moveWorkspace(workspaceId: string, insertIndex: number) {
+  /** File workspaces in folders and reorder them; null does nothing. */
+  arrangeWorkspaces(arrangement: RpcParams<"workspace.arrange"> | null) {
+    if (!arrangement) return;
     return action(
-      (lease) =>
-        lease.client.call("workspace.move", {
-          workspace_id: workspaceId,
-          insert_index: insertIndex,
-        }),
+      (lease) => lease.client.call("workspace.arrange", arrangement),
       { refresh: "immediate" },
     );
   },

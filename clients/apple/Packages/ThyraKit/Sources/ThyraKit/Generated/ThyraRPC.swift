@@ -26,6 +26,7 @@ public enum ThyraRPC {
         public static let `workspaceList` = Self(rawValue: "workspace.list")
         public static let `workspaceCreate` = Self(rawValue: "workspace.create")
         public static let `workspaceRename` = Self(rawValue: "workspace.rename")
+        public static let `workspaceArrange` = Self(rawValue: "workspace.arrange")
         public static let `workspaceClose` = Self(rawValue: "workspace.close")
         public static let `tabList` = Self(rawValue: "tab.list")
         public static let `tabCreate` = Self(rawValue: "tab.create")
@@ -697,12 +698,13 @@ public enum ThyraRPC {
         public let `pane_count`: Int
         public let `tab_count`: Int
         public let `cwd`: String?
+        public let `group`: String?
         public let `active_tab_id`: String?
         public let `agent_status`: String
         public let `worktree`: WorktreeInfo?
         public let `access`: WorkspaceAccess?
         public let `capabilities`: [WorkspaceCapability]?
-        public init(`workspace_id`: String, `number`: Int, `label`: String, `focused`: Bool, `pane_count`: Int, `tab_count`: Int, `cwd`: String? = nil, `active_tab_id`: String? = nil, `agent_status`: String, `worktree`: WorktreeInfo? = nil, `access`: WorkspaceAccess? = nil, `capabilities`: [WorkspaceCapability]? = nil) {
+        public init(`workspace_id`: String, `number`: Int, `label`: String, `focused`: Bool, `pane_count`: Int, `tab_count`: Int, `cwd`: String? = nil, `group`: String? = nil, `active_tab_id`: String? = nil, `agent_status`: String, `worktree`: WorktreeInfo? = nil, `access`: WorkspaceAccess? = nil, `capabilities`: [WorkspaceCapability]? = nil) {
             self.`workspace_id` = `workspace_id`
             self.`number` = `number`
             self.`label` = `label`
@@ -710,6 +712,7 @@ public enum ThyraRPC {
             self.`pane_count` = `pane_count`
             self.`tab_count` = `tab_count`
             self.`cwd` = `cwd`
+            self.`group` = `group`
             self.`active_tab_id` = `active_tab_id`
             self.`agent_status` = `agent_status`
             self.`worktree` = `worktree`
@@ -2743,13 +2746,15 @@ public enum ThyraRPC {
     }
 
     public struct WorkspaceCreateParams: Codable, Sendable {
+        public let `group`: String?
         public let `source_workspace_id`: String?
         public let `browser_source`: EndpointCreationSource?
         public let `cwd`: String?
         public let `label`: String?
         public let `focus`: Bool?
         public let `env`: [String: String]?
-        public init(`source_workspace_id`: String? = nil, `browser_source`: EndpointCreationSource? = nil, `cwd`: String? = nil, `label`: String? = nil, `focus`: Bool? = nil, `env`: [String: String]? = nil) {
+        public init(`group`: String? = nil, `source_workspace_id`: String? = nil, `browser_source`: EndpointCreationSource? = nil, `cwd`: String? = nil, `label`: String? = nil, `focus`: Bool? = nil, `env`: [String: String]? = nil) {
+            self.`group` = `group`
             self.`source_workspace_id` = `source_workspace_id`
             self.`browser_source` = `browser_source`
             self.`cwd` = `cwd`
@@ -2787,6 +2792,31 @@ public enum ThyraRPC {
         public init(`type`: String? = nil, `workspace`: Workspace) {
             self.`type` = `type`
             self.`workspace` = `workspace`
+        }
+    }
+
+    public struct WorkspaceArrangeParamsWorkspacesItem: Codable, Sendable {
+        public let `workspace_id`: String
+        public let `group`: String
+        public init(`workspace_id`: String, `group`: String) {
+            self.`workspace_id` = `workspace_id`
+            self.`group` = `group`
+        }
+    }
+
+    public struct WorkspaceArrangeParams: Codable, Sendable {
+        public let `workspaces`: [WorkspaceArrangeParamsWorkspacesItem]
+        public let `before_workspace_id`: String?
+        public init(`workspaces`: [WorkspaceArrangeParamsWorkspacesItem], `before_workspace_id`: String? = nil) {
+            self.`workspaces` = `workspaces`
+            self.`before_workspace_id` = `before_workspace_id`
+        }
+    }
+
+    public struct WorkspaceArrangeResult: Codable, Sendable {
+        public let `type`: String
+        public init(`type`: String) {
+            self.`type` = `type`
         }
     }
 

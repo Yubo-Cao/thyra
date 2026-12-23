@@ -10,7 +10,11 @@ import {
   terminalComposerDraftPaneIds,
 } from "../terminalComposer";
 import { luckyWorktreeBranchName } from "../luckyName";
+import { STANDALONE_SPACE_ID } from "../../../shared/workspaceGroup";
+import { moveToGroup } from "../workspaceGroupEdits";
+import { buildWorkspaceTree } from "../workspaceGroups";
 import { ConfirmDialog, TextInputDialog } from "./ModalDialogs";
+import { MoveToFolderDialog } from "./MoveToFolderDialog";
 import { WorktreeOpenDialog } from "./WorktreeOpenDialog";
 import { worktreeCreationSource } from "../worktree";
 import { LazyWorktreeLifecycleDialog as WorktreeLifecycleDialog } from "./LazyWorktreeLifecycleDialog";
@@ -33,6 +37,7 @@ type Opened = {
   kind:
     | "new-worktree"
     | "rename-workspace"
+    | "move"
     | "remove-worktree"
     | "close-workspace"
     | "open-worktree"
@@ -169,6 +174,15 @@ export function ContextMenu({
                 : t("Pin workspace"),
             onAction: () => onPinnedChange(w, !pinned),
           },
+          ...(admin && w.workspace_id !== STANDALONE_SPACE_ID
+            ? [
+                {
+                  id: "move",
+                  label: t("Move to folder…"),
+                  onAction: () => open("move"),
+                },
+              ]
+            : []),
           ...(owner
             ? [
                 {
@@ -282,6 +296,25 @@ export function ContextMenu({
           if (value !== opened.value)
             store.renameWorkspace(opened.workspaceId, value);
           close();
+        }}
+      />
+      <MoveToFolderDialog
+        open={opened?.kind === "move"}
+        name={opened?.value ?? ""}
+        current={
+          workspaces.find((each) => each.workspace_id === openedId("move"))
+            ?.group ?? ""
+        }
+        onClose={close}
+        onSubmit={(folder) => {
+          if (!opened) return;
+          store.arrangeWorkspaces(
+            moveToGroup(
+              buildWorkspaceTree(workspaces, pinnedWorkspaceKeys),
+              { workspaceId: opened.workspaceId },
+              folder,
+            ),
+          );
         }}
       />
       <ConfirmDialog

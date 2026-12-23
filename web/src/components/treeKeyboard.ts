@@ -1,3 +1,5 @@
+import type { KeyboardEvent } from "react";
+
 export type TreeKeyboardAction =
   | "activate"
   | "context-menu"
@@ -59,7 +61,7 @@ function moveTreeFocus(current: HTMLElement, target: HTMLElement) {
   target.scrollIntoView({ block: "nearest" });
 }
 
-export function focusTreeItem(
+function focusTreeItem(
   current: HTMLElement,
   action: "next" | "previous" | "first" | "last",
 ): boolean {
@@ -101,7 +103,7 @@ export function parentTreeItemIndex(
 }
 
 /** Move focus to the row that holds `current` (ArrowLeft on a leaf). */
-export function focusTreeParent(current: HTMLElement): boolean {
+function focusTreeParent(current: HTMLElement): boolean {
   const items = treeItems(current);
   const parent =
     items[
@@ -115,10 +117,39 @@ export function focusTreeParent(current: HTMLElement): boolean {
   return true;
 }
 
-export function keyboardContextMenuPoint(element: HTMLElement) {
+function keyboardContextMenuPoint(element: HTMLElement) {
   const rect = element.getBoundingClientRect();
   return {
     x: Math.min(rect.right, rect.left + 28),
     y: rect.top + rect.height / 2,
   };
+}
+
+/** One key on a focused row. `collapsed` is undefined where nothing folds. */
+export function handleTreeRowKey(
+  event: KeyboardEvent<HTMLElement>,
+  row: {
+    collapsed?: boolean;
+    onCollapsedChange?: (collapsed: boolean) => void;
+    onActivate: () => void;
+    onOpenMenu: (x: number, y: number) => void;
+  },
+) {
+  const current = event.currentTarget;
+  if (event.target !== current) return;
+  const action = treeKeyboardAction(event.key, event.shiftKey);
+  if (!action) return;
+  event.preventDefault();
+  if (action === "activate" || action === "context-menu") {
+    event.stopPropagation();
+    if (action === "activate") return row.onActivate();
+    const point = keyboardContextMenuPoint(current);
+    row.onOpenMenu(point.x, point.y);
+  } else if (action === "expand") {
+    if (row.collapsed) row.onCollapsedChange?.(false);
+    else focusTreeItem(current, "next");
+  } else if (action === "collapse") {
+    if (row.collapsed === false) row.onCollapsedChange?.(true);
+    else focusTreeParent(current);
+  } else focusTreeItem(current, action);
 }

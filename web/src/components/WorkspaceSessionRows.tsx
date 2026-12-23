@@ -1,19 +1,13 @@
 import { hoverTerminal } from "../terminalHover";
 import { BellRing, SquareTerminal } from "lucide-react";
-import { memo, useRef, useState } from "react";
+import { memo } from "react";
 import { useLongPress } from "./useLongPress";
-import {
-  focusTreeItem,
-  focusTreeParent,
-  keyboardContextMenuPoint,
-  treeKeyboardAction,
-} from "./treeKeyboard";
+import { handleTreeRowKey } from "./treeKeyboard";
 import { treeInset } from "./treeIndent";
-import { useWorkspaceCan } from "../capabilities";
 import { store, useStoreSelector } from "../store";
 import type { Pane } from "../types";
 import { formatMemoryLimit } from "../utils";
-import { setPaneWatched, usePaneWatched } from "../paneWatch";
+import { usePaneWatched } from "../paneWatch";
 import { agentStatusText } from "../agentOrder";
 import { t } from "../i18n";
 import { terminalTitle } from "../tabIdentity";
@@ -24,9 +18,7 @@ import {
   type AgentStateKind,
 } from "./agentSession";
 import { AgentStatusIcon } from "./AgentStatusIcon";
-import { TextInputDialog } from "./ModalDialogs";
 import { PanePresence } from "./PanePresence";
-import { ContextMenu } from "./ui/ContextMenu";
 import { Token, type TokenTone } from "./ui/Token";
 import "./WorkspaceSessionRows.css";
 
@@ -104,29 +96,9 @@ export const SessionRow = memo(function SessionRow({
         if (longPress.consumeClick(e)) return;
         select();
       }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        const action = treeKeyboardAction(event.key, event.shiftKey);
-        if (!action) return;
-        event.preventDefault();
-        if (
-          action === "next" ||
-          action === "previous" ||
-          action === "first" ||
-          action === "last"
-        ) {
-          focusTreeItem(event.currentTarget, action);
-        } else if (action === "collapse") {
-          focusTreeParent(event.currentTarget);
-        } else if (action === "activate") {
-          event.stopPropagation();
-          select();
-        } else if (action === "context-menu") {
-          event.stopPropagation();
-          const point = keyboardContextMenuPoint(event.currentTarget);
-          openMenu(point.x, point.y);
-        }
-      }}
+      onKeyDown={(event) =>
+        handleTreeRowKey(event, { onActivate: select, onOpenMenu: openMenu })
+      }
       {...longPress.handlers}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -197,111 +169,3 @@ export const SessionRow = memo(function SessionRow({
     </div>
   );
 });
-
-/** A session row's right-click / long-press menu. */
-export function SessionContextMenu({
-  state,
-  onClose,
-  onFocus,
-  onOpenEditor,
-  onClosePane,
-}: {
-  state: SessionMenuState | null;
-  onClose: () => void;
-  onFocus: (pane: Pane) => void;
-  onOpenEditor?: (pane: Pane) => void;
-  onClosePane: (pane: Pane) => void;
-}) {
-  // The last session keeps the menu's content while it animates closed.
-  const lastPaneRef = useRef<Pane | null>(null);
-  if (state) lastPaneRef.current = state.pane;
-  const pane = lastPaneRef.current;
-  const [renaming, setRenaming] = useState<Pane | null>(null);
-  const canEdit = useWorkspaceCan(pane?.workspace_id, "edit");
-  const connectionId = useStoreSelector((state) => state.activeConnectionId);
-  const watched = usePaneWatched(connectionId, pane?.pane_id ?? "");
-  if (!pane) return null;
-  const agent = paneHasAgent(pane) ? pane.agent : undefined;
-
-  return (
-    <>
-      <ContextMenu
-        position={state ? { x: state.x, y: state.y } : null}
-        onClose={onClose}
-        aria-label={t("Terminal actions")}
-        header={{
-          title: terminalTitle(pane),
-          subtitle: agent
-            ? [agent, agentStatusText(pane.agent_status)].join(" · ")
-            : (pane.foreground_cwd ?? pane.cwd ?? ""),
-        }}
-        items={[
-          {
-            title: t("Open"),
-            items: [
-              {
-                id: "open-terminal",
-                label: t("Open terminal"),
-                onAction: () => onFocus(pane),
-              },
-              {
-                id: "open-editor",
-                label: t("Open Workspace Inspector"),
-                onAction: () => onOpenEditor?.(pane),
-              },
-            ],
-          },
-          {
-            title: t("Notifications"),
-            items: [
-              {
-                id: "watch-pane",
-                label: watched
-                  ? t("Stop watching")
-                  : t("Watch: chime when it finishes"),
-                onAction: () =>
-                  setPaneWatched(connectionId, pane.pane_id, !watched),
-              },
-            ],
-          },
-          ...(canEdit
-            ? [
-                {
-                  title: t("Terminal"),
-                  items: [
-                    {
-                      id: "rename-pane",
-                      label: t("Rename terminal..."),
-                      onAction: () => setRenaming(pane),
-                    },
-                    {
-                      id: "close-pane",
-                      label: t("Close terminal"),
-                      danger: true,
-                      onAction: () => onClosePane(pane),
-                    },
-                  ],
-                },
-              ]
-            : []),
-        ]}
-      />
-      <TextInputDialog
-        open={!!renaming}
-        title={t("Rename Terminal")}
-        label={t("Terminal name")}
-        initialValue={renaming?.label ?? ""}
-        placeholder={renaming ? terminalTitle(renaming) : ""}
-        submitLabel={t("Rename")}
-        onClose={() => setRenaming(null)}
-        onSubmit={(value) => {
-          // An empty name hands the row back to the program's own title.
-          const label = value.trim() || null;
-          if (renaming && label !== (renaming.label?.trim() || null))
-            void store.renamePane(renaming.pane_id, label);
-          setRenaming(null);
-        }}
-      />
-    </>
-  );
-}

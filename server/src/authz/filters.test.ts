@@ -120,12 +120,27 @@ describe("result filters", () => {
         },
       }),
     ).toEqual({ resync: true });
+    // The admin's folder names stay with the admin.
+    expect(
+      pass({
+        event: "workspace.created",
+        data: { workspace: { workspace_id: "w1", group: "Private" } },
+      }),
+    ).toEqual({
+      event: {
+        event: "workspace.created",
+        data: { workspace: { workspace_id: "w1" } },
+      },
+    });
     expect(
       pass({
         event: "workspace.moved",
         data: {
           workspace_id: "w2",
-          workspaces: [{ workspace_id: "w1" }, { workspace_id: "w2" }],
+          workspaces: [
+            { workspace_id: "w1", group: "Private" },
+            { workspace_id: "w2" },
+          ],
         },
       }),
     ).toEqual({
