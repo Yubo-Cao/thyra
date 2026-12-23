@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from "node:path";
 import type {
   AgentInfo,
   Pane,
+  PaneWait,
   PaneLayout,
   Tab,
   Workspace,
@@ -131,6 +132,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private eventSub: HcEventSubscription | null = null;
   /** Last `layout.updated` geometry sent per tab, to publish only real changes. */
   private readonly publishedLayouts = new Map<string, string>();
+  private waits: ReadonlyMap<string, readonly PaneWait[]> = new Map();
   private disposed = false;
   /** Deferred document cleanups for exited panes, by pane id. */
   private readonly pendingPrunes = new Map<
@@ -164,6 +166,26 @@ export class HerdrCoreAdapter extends EventEmitter {
   /** Route pane input through viewers the terminal bridge has attached. */
   setDirectInput(writer: DirectInput | null): void {
     this.directInput = writer;
+  }
+
+  /** What agents wait for, by terminal; panes whose state it changes are told. */
+  setWaits(waits: ReadonlyMap<string, readonly PaneWait[]>): void {
+    const state = () =>
+      new Map(
+        this.cachedSnapshot().panes.map((pane) => [
+          pane.pane_id,
+          JSON.stringify([pane.agent_status, pane.waiting_for]),
+        ]),
+      );
+    const before = state();
+    this.waits = waits;
+    this.revision++;
+    for (const pane of this.cachedSnapshot().panes)
+      if (
+        before.get(pane.pane_id) !==
+        JSON.stringify([pane.agent_status, pane.waiting_for])
+      )
+        this.publishAgentStatus(pane);
   }
 
   private get onParam(): Record<string, unknown> {
@@ -350,6 +372,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       focus: this.focus,
       machine: this.machine,
       revision: this.revision,
+      waits: this.waits,
     });
   }
 
@@ -360,6 +383,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       focus: this.focus,
       machine: this.machine,
       revision: this.revision,
+      waits: this.waits,
     });
   }
 
@@ -439,6 +463,24 @@ export class HerdrCoreAdapter extends EventEmitter {
       if (pane) enriched.pane = pane;
     }
     this.emit("event", { event, data: enriched });
+  }
+
+  private publishAgentStatus(pane: Pane): void {
+    const seq = this.stateChangeSeq++;
+    this.paneStateChangeSeq.set(pane.pane_id, seq);
+    this.publish({
+      event: "pane.agent_status_changed",
+      data: {
+        type: "pane_agent_status_changed",
+        workspace_id: pane.workspace_id,
+        tab_id: pane.tab_id,
+        pane_id: pane.pane_id,
+        agent: pane.agent,
+        agent_status: pane.agent_status,
+        title: pane.title,
+        state_change_seq: seq,
+      },
+    });
   }
 
   private handleHcEvent(event: HcEvent): void {
@@ -569,8 +611,6 @@ export class HerdrCoreAdapter extends EventEmitter {
       const proj = this.cachedSnapshot();
       const pane = proj.panes.find((p) => p.terminal_id === addr);
       if (pane) {
-        const seq = this.stateChangeSeq++;
-        this.paneStateChangeSeq.set(pane.pane_id, seq);
         if (pane.agent && pane.agent !== prevAgent) {
           this.publish({
             event: "pane.agent_detected",
@@ -584,19 +624,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             },
           });
         }
-        this.publish({
-          event: "pane.agent_status_changed",
-          data: {
-            type: "pane_agent_status_changed",
-            workspace_id: pane.workspace_id,
-            tab_id: pane.tab_id,
-            pane_id: pane.pane_id,
-            agent: pane.agent,
-            agent_status: pane.agent_status,
-            title: pane.title,
-            state_change_seq: seq,
-          },
-        });
+        this.publishAgentStatus(pane);
       }
       return;
     }

@@ -866,6 +866,35 @@ On a Linux host with PipeWire and WirePlumber, Ctrl+M in a pane streams the brow
 It needs `pw-cat` and `pw-metadata` (Debian and Ubuntu: `pipewire-bin`) and a bridge running in the user session that owns the audio (the systemd user service does).
 `THYRA_REMOTE_MIC=off` turns it off. Panes whose agent is not Claude Code dictate through a hidden Claude Code the bridge can start when the pane becomes active (`claude` on `PATH`, or `THYRA_TRANSCRIBER_CLAUDE`); `THYRA_TRANSCRIBER=off` turns that off.
 
+## Slurm jobs an agent waits for
+
+Agents that use the remote-hosts MCP can end their turn and be prompted when
+Slurm jobs finish (`slurm_notify`, or `slurm_submit` with `notify`). Thyra reads
+those registrations and shows such a pane as **Waiting for Slurm** instead of
+idle or done. `THYRA_JOB_WATCHES` names the folder of records, by default
+remote-hosts' own (`~/.config/remote-hosts/watches`); `off` turns it off. It
+applies to the local herdr-core, on the machine the bridge runs on.
+
+Another tool can register work the same way: a `<name>.json` file per watch,
+removed or set to `"running": false` when it ends.
+
+```json
+{
+  "running": true,
+  "pane": "t7",
+  "deliveryKey": "/run/user/1000/herdr-core/default.sock",
+  "host": "caltech",
+  "jobIds": ["10533035"],
+  "startedAt": "2026-12-23T00:32:29Z",
+  "key": "fc4ec05b94",
+  "pid": 3700202
+}
+```
+
+`pane` is the terminal's `HC_TERMINAL_ID` and `deliveryKey` its
+`HC_TERMINAL_SOCKET` (empty for the default core). With a `pid`, the watch
+counts only while that process runs, with `key` in its command line.
+
 ## Logging
 
 Logs use one line per event: timestamp, severity, scope, bounded key/value context.

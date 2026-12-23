@@ -7,7 +7,7 @@ import {
 } from "../shortcutPreferences";
 import { SHORTCUT_NUMBERS, type ShortcutNumber } from "../shortcutBindings";
 import { endpointCreationReason } from "../store";
-import { agentStatusText, selectPanesWithoutActivity } from "../agentOrder";
+import { paneStatusText, selectPanesWithoutActivity } from "../agentOrder";
 import { msg, t } from "../i18n";
 import { normalizeSearchText } from "../searchText";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -983,7 +983,7 @@ export function CommandCombobox({
         icon: <AgentIcon agent={pane.agent} compact />,
         title: msg("Focus agent: {name}"),
         titleValues: { name: agentName(pane) },
-        detail: agentStatusText(pane.agent_status),
+        detail: paneStatusText(pane),
         keywords: [
           "switch agent",
           "open agent",

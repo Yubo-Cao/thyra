@@ -18,7 +18,7 @@ const maxTotalBytes = 22 * 1024 * 1024;
 // tab bar); React DOM is about 40% of it. Menus, dialogs, pickers and panels
 // load on demand (see components/lazyPanels.ts and LazyBoundary.tsx).
 const maxInitialJsBytes = 530 * 1024;
-const maxInitialJsGzipBytes = 168 * 1024;
+const maxInitialJsGzipBytes = 169 * 1024;
 // Inline HeroUI component styles and Tailwind utilities (styles/heroui.css);
 // overlay styles and feature styles load with their lazy components.
 const maxInitialCssBytes = 126 * 1024;

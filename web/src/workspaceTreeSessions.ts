@@ -1,4 +1,5 @@
 import { customTabLabel } from "./paneIdentity";
+import { tabName } from "./tabIdentity";
 import type { Pane, Tab } from "./types";
 
 // The sidebar lists every workspace open, with each terminal ("session") by
@@ -18,8 +19,8 @@ export type WorkspaceTreeEntry<P extends Pick<Pane, "pane_id"> = Pane> =
       pane: P;
       /** Whether the session sits under a tab heading (one level deeper). */
       underHeading: boolean;
-      /** Whether its row names the tab, which it has to itself. */
-      namesTab: boolean;
+      /** The name of the tab it has to itself, for its row to show. */
+      tabTitle: string;
     };
 
 /**
@@ -43,8 +44,10 @@ export function workspaceTreeEntries<P extends Pick<Pane, "pane_id">>(
         pane,
         underHeading: heading,
         // A workspace's only tab goes unnamed until someone names it.
-        namesTab:
-          !heading && (tabs.length > 1 || customTabLabel(tab.label) !== ""),
+        tabTitle:
+          !heading && (tabs.length > 1 || customTabLabel(tab.label))
+            ? tabName(tab)
+            : "",
       });
   }
   return entries;

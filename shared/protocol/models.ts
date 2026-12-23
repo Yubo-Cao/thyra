@@ -292,6 +292,16 @@ export interface PaneMemoryIncident {
   limit_bytes: Integer;
 }
 
+/** Work elsewhere whose end will prompt the pane's agent again. */
+export interface PaneWait {
+  kind: "slurm";
+  /** The cluster, as the watch names it. */
+  host: string;
+  job_ids: string[];
+  /** Unix milliseconds. */
+  since?: Integer;
+}
+
 export type DraftTarget = {
   pane_id: string;
   terminal_id: string;
@@ -324,6 +334,8 @@ export interface Pane {
   foreground_cwd?: string;
   agent?: string;
   agent_status: string;
+  /** With status `background`: the turn is over, and these will start the next. */
+  waiting_for?: PaneWait[];
   display_agent?: string;
   title?: string;
   terminal_title?: string;

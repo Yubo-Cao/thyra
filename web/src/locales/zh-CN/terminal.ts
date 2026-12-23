@@ -142,6 +142,7 @@ export default {
   "Prompt editor": "提示词编辑器",
   "Shell command line": "Shell 命令行",
   "Predictive echo": "预测回显",
+  "Waiting for Slurm": "等待 Slurm",
   "Preview typed characters locally before the server echoes them. Auto enables above 60 ms.":
     "在服务器回显前先在本地预览输入字符；自动模式在延迟高于 60 ms 时开启。",
   On: "开启",

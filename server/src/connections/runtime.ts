@@ -13,6 +13,7 @@ import { createPresenceFocusTracker } from "../bridge/presence-focus";
 import { createSettingsRpcHandler } from "../bridge/settings-rpc";
 import { readGuiSettings, updateGuiSettings } from "../config/gui-settings";
 import { createDisplayOwnership } from "../herdr-core/display-ownership";
+import { followJobWatches, jobWatchDirectory } from "../agent/job-watches";
 import { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
 import { createHerdrCoreTerminalBridge } from "../herdr-core/terminal-bridge";
 import type { HerdrCoreTarget } from "../herdr-core/types";
@@ -134,6 +135,16 @@ export function createLegacyConnectionRuntime(args: {
     target: config.target,
     machine: config.machine,
   });
+  // Watches are registered on the host of the agent, so only for its own core.
+  const watches = jobWatchDirectory();
+  const stopJobWatches =
+    watches && config.target.kind === "socket" && !config.machine
+      ? followJobWatches({
+          directory: watches,
+          socketPath: config.target.socketPath,
+          onChange: (waits) => herdr.setWaits(waits),
+        })
+      : null;
 
   const shell = createShellService({
     call: (method, params) => herdr.call(method, params, 2000),
@@ -524,6 +535,7 @@ export function createLegacyConnectionRuntime(args: {
     terminalBridge.dispose();
     displayOwnership.clear();
     const subscriptionStop = subscriptionLoop.stop();
+    stopJobWatches?.();
     herdr.close();
     stopTask = Promise.all([shell.stop(), subscriptionStop]).then(
       () => undefined,

@@ -21,7 +21,7 @@
 }
 
 /* The tab's name and the session's read as one: no gap between the two lines,
-   and what space there is goes between tabs (.is-tab, WorkspaceTree.css). */
+   and what space there is goes between tabs (WorkspaceTree.css). */
 .session-row-names {
   min-width: 0;
   flex: 1 1 auto;

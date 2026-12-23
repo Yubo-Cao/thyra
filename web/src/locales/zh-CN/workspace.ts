@@ -57,9 +57,7 @@ export default {
   working: "工作中",
   background: "后台运行",
   unknown: "未知",
-  "The kernel killed {count} process in this terminal at its {limit} memory limit":
-    "此终端达到 {limit} 内存上限，内核终止了 {count} 个进程",
-  "The kernel killed {count} processes in this terminal at its {limit} memory limit":
+  "Stopped by the kernel at its {limit} memory limit (processes: {count})":
     "此终端达到 {limit} 内存上限，内核终止了 {count} 个进程",
   killed: "已终止",
   Close: "关闭",

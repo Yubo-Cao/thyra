@@ -18,7 +18,7 @@ import {
 import type { TerminalPreviewMode } from "./TerminalPreview";
 import { type PointerEvent, type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
-import { agentStatusText } from "../../agentOrder";
+import { paneStatusText, paneWaitDetail } from "../../agentOrder";
 import { openAgentBrowser, useAgentBrowserAvailable } from "../../agentBrowser";
 import { type AgentPaneView, setAgentPaneView } from "../../agentSessions";
 import { t } from "../../i18n";
@@ -149,8 +149,11 @@ function PaneToolbarContent({
     ) : splitTab &&
       pane.agent &&
       shouldShowAgentStatusLabel(pane.agent_status) ? (
-      <span className={`${agentClass(pane.agent_status)} pane-toolbar-status`}>
-        {agentStatusText(pane.agent_status)}
+      <span
+        className={`${agentClass(pane.agent_status)} pane-toolbar-status`}
+        title={paneWaitDetail(pane)}
+      >
+        {paneStatusText(pane)}
       </span>
     ) : null;
   // Collapsed into one menu when the tab row is narrow (PaneToolbar.css).

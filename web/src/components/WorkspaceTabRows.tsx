@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { agentStatusText } from "../agentOrder";
+import { paneStatusText } from "../agentOrder";
 import { t } from "../i18n";
 import { store } from "../store";
 import { hoverTerminal } from "../terminalHover";
@@ -27,10 +27,7 @@ export function AgentIconStack({ panes }: { panes: readonly Pane[] }) {
     <span
       className="agent-icon-stack"
       title={agents
-        .map(
-          (pane) =>
-            `${pane.agent} · ${terminalTitle(pane)} · ${agentStatusText(pane.agent_status)}`,
-        )
+        .map((pane) => `${terminalTitle(pane)} · ${paneStatusText(pane)}`)
         .join("\n")}
     >
       {shown.map((pane) => (

@@ -11,21 +11,23 @@ export type TreeKeyboardAction =
   | "collapse"
   | null;
 
+const ACTIONS: Partial<Record<string, TreeKeyboardAction>> = {
+  Enter: "activate",
+  " ": "activate",
+  ContextMenu: "context-menu",
+  ArrowDown: "next",
+  ArrowUp: "previous",
+  Home: "first",
+  End: "last",
+  ArrowRight: "expand",
+  ArrowLeft: "collapse",
+};
+
 export function treeKeyboardAction(
   key: string,
   shiftKey = false,
 ): TreeKeyboardAction {
-  if (key === "Enter" || key === " ") return "activate";
-  if (key === "ContextMenu" || (shiftKey && key === "F10")) {
-    return "context-menu";
-  }
-  if (key === "ArrowDown") return "next";
-  if (key === "ArrowUp") return "previous";
-  if (key === "Home") return "first";
-  if (key === "End") return "last";
-  if (key === "ArrowRight") return "expand";
-  if (key === "ArrowLeft") return "collapse";
-  return null;
+  return shiftKey && key === "F10" ? "context-menu" : (ACTIONS[key] ?? null);
 }
 
 export function workspaceTreeItemIsTabStop({

@@ -28,6 +28,21 @@ export function agentStatusText(status: string): string {
   return text ? t(text) : status;
 }
 
+/** A pane's status as text: what its agent waits for says more than "Background". */
+export function paneStatusText(
+  pane: Pick<Pane, "agent_status" | "waiting_for">,
+): string {
+  return pane.waiting_for
+    ? t("Waiting for Slurm")
+    : agentStatusText(pane.agent_status);
+}
+
+/** The jobs whose end will prompt the agent, a line for each watch. */
+export const paneWaitDetail = (pane: Pick<Pane, "waiting_for">) =>
+  pane.waiting_for
+    ?.map(({ host, job_ids }) => `slurm:${host}/${job_ids}`)
+    .join("\n");
+
 export function agentAttentionPriority(status: string): number {
   const index = ATTENTION_STATUSES.indexOf(
     status.toLowerCase() as (typeof ATTENTION_STATUSES)[number],

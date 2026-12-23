@@ -4132,6 +4132,31 @@
         "required": ["processes", "limit_bytes"],
         "description": "What a memory limit did to a pane's process tree."
       },
+      "PaneWait": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "slurm"
+          },
+          "host": {
+            "type": "string",
+            "description": "The cluster, as the watch names it."
+          },
+          "job_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "since": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Unix milliseconds."
+          }
+        },
+        "required": ["kind", "host", "job_ids"],
+        "description": "Work elsewhere whose end will prompt the pane's agent again."
+      },
       "DraftTarget": {
         "type": "object",
         "properties": {
@@ -4240,6 +4265,13 @@
           },
           "agent_status": {
             "type": "string"
+          },
+          "waiting_for": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaneWait"
+            },
+            "description": "With status `background`: the turn is over, and these will start the next."
           },
           "display_agent": {
             "type": "string"
@@ -5728,6 +5760,13 @@
           },
           "agent_status": {
             "type": "string"
+          },
+          "waiting_for": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PaneWait"
+            },
+            "description": "With status `background`: the turn is over, and these will start the next."
           },
           "display_agent": {
             "type": "string"

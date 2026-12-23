@@ -21,7 +21,7 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   lists every workspace with each terminal (a session) in it by its own name:
   the name you gave it, the title its agent or program set (an agent's current
   task), else its folder. A session shows its agent's icon
-  and status (Working, Background, Needs you, Done, Error) and who is looking
+  and status (Working, Background, Waiting for Slurm, Needs you, Done, Error) and who is looking
   at it. A tab's name stands in small text right above its session's, in the same
   row, unless it is a workspace's only tab and has no name; a split tab's is a
   heading over its sessions, with their count. Select a session to show its tab

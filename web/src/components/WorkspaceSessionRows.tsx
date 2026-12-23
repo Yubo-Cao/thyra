@@ -8,9 +8,9 @@ import { store, useStoreSelector } from "../store";
 import type { Pane, Tab } from "../types";
 import { formatMemoryLimit } from "../utils";
 import { usePaneWatched } from "../paneWatch";
-import { agentStatusText } from "../agentOrder";
+import { paneStatusText, paneWaitDetail } from "../agentOrder";
 import { t } from "../i18n";
-import { tabName, terminalTitle } from "../tabIdentity";
+import { terminalTitle } from "../tabIdentity";
 import {
   agentStateKind,
   paneHasAgent,
@@ -57,7 +57,7 @@ export interface SessionMenuState {
 export const SessionRow = memo(function SessionRow({
   pane,
   tab,
-  namesTab,
+  tabTitle,
   inset,
   level,
   selected,
@@ -67,7 +67,7 @@ export const SessionRow = memo(function SessionRow({
   pane: Pane;
   /** The tab the terminal has to itself: the row stands for both. */
   tab?: Tab;
-  namesTab: boolean;
+  tabTitle: string;
   /** Left padding in px, before the UI scale. */
   inset: number;
   /** aria-level of the row. */
@@ -82,10 +82,10 @@ export const SessionRow = memo(function SessionRow({
     onOpenMenu(pane, x, y, tab);
   };
   const longPress = useLongPress(openMenu);
-  const agent = paneHasAgent(pane) ? pane.agent : undefined;
-  const showStatus = !!agent && shouldShowAgentStatusLabel(pane.agent_status);
+  const agent = paneHasAgent(pane) && pane.agent;
+  const showStatus = agent && shouldShowAgentStatusLabel(pane.agent_status);
+  const killed = pane.memory_incident;
   const title = terminalTitle(pane);
-  const tabTitle = namesTab ? tabName(tab) : "";
   const name = tabTitle ? `${title}, ${tabTitle}` : title;
   const select = () => {
     void store.focusPane(pane.pane_id);
@@ -94,7 +94,7 @@ export const SessionRow = memo(function SessionRow({
 
   return (
     <div
-      className={`tree-row session-row ${tab ? "is-tab" : ""} ${selected ? "is-selected" : ""}`}
+      className={`tree-row session-row ${selected ? "is-selected" : ""}`}
       style={{ paddingLeft: treeInset(inset) }}
       role="treeitem"
       aria-level={level}
@@ -114,7 +114,7 @@ export const SessionRow = memo(function SessionRow({
         e.preventDefault();
         openMenu(e.clientX, e.clientY);
       }}
-      title={[title, tabTitle, agent, pane.foreground_cwd ?? pane.cwd]
+      title={[title, agent, pane.foreground_cwd ?? pane.cwd]
         .filter(Boolean)
         .join(" · ")}
       aria-label={
@@ -122,7 +122,7 @@ export const SessionRow = memo(function SessionRow({
           ? t("{name}, {agent}, status {status}", {
               name,
               agent,
-              status: agentStatusText(pane.agent_status),
+              status: paneStatusText(pane),
             })
           : name
       }
@@ -140,27 +140,17 @@ export const SessionRow = memo(function SessionRow({
         ) : null}
         <span className="session-row-label">{title}</span>
       </span>
-      {pane.memory_incident ? (
+      {killed ? (
         <Token
           tone="danger"
           className="session-row-status"
-          title={
-            pane.memory_incident.processes === 1
-              ? t(
-                  "The kernel killed {count} process in this terminal at its {limit} memory limit",
-                  {
-                    count: pane.memory_incident.processes,
-                    limit: formatMemoryLimit(pane.memory_incident.limit_bytes),
-                  },
-                )
-              : t(
-                  "The kernel killed {count} processes in this terminal at its {limit} memory limit",
-                  {
-                    count: pane.memory_incident.processes,
-                    limit: formatMemoryLimit(pane.memory_incident.limit_bytes),
-                  },
-                )
-          }
+          title={t(
+            "Stopped by the kernel at its {limit} memory limit (processes: {count})",
+            {
+              count: killed.processes,
+              limit: formatMemoryLimit(killed.limit_bytes),
+            },
+          )}
         >
           {t("killed")}
         </Token>
@@ -169,8 +159,9 @@ export const SessionRow = memo(function SessionRow({
         <Token
           tone={agentStatusTone(pane.agent_status)}
           className={`session-row-status is-${agentStateKind(pane.agent_status)}`}
+          title={paneWaitDetail(pane)}
         >
-          {agentStatusText(pane.agent_status)}
+          {paneStatusText(pane)}
         </Token>
       ) : null}
       <PanePresence paneIds={[pane.pane_id]} />

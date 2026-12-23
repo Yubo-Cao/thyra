@@ -207,7 +207,7 @@
 }
 
 /* Space sets tabs apart, and workspaces more so; nothing within a tab. */
-.session-row + :is(.tab-heading-row, .is-tab) {
+.session-row + :is(.tab-heading-row, :has(.tab-heading-label)) {
   margin-top: 8px;
 }
 

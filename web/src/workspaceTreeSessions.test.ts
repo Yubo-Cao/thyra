@@ -19,7 +19,7 @@ function outline(entries: ReturnType<typeof workspaceTreeEntries>) {
   return entries.map((entry) =>
     entry.kind === "tab"
       ? `tab:${entry.tab.tab_id}:${entry.sessionCount}`
-      : `${entry.underHeading ? "  " : ""}${entry.pane.pane_id}${entry.namesTab ? ` (${entry.tab.label})` : ""}`,
+      : `${entry.underHeading ? "  " : ""}${entry.pane.pane_id}${entry.tabTitle && ` (${entry.tabTitle})`}`,
   );
 }
 

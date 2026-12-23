@@ -3,7 +3,7 @@ import { useHostCapable, workspaceCan } from "../capabilities";
 import { thyraLocalStorage, thyraStorageEventKey } from "../browserStorage";
 import { store, useEndpointCreationReason, useStoreSelector } from "../store";
 import type { GitStatusSummary, Pane, Tab, Workspace } from "../types";
-import { t } from "../i18n";
+import { msg, t } from "../i18n";
 import {
   memo,
   type ReactNode,
@@ -80,13 +80,6 @@ const SESSION_INSET = 32;
 // Past a session's icon: tab names and session names share one left edge.
 const TAB_HEADING_INSET = SESSION_INSET + 26;
 
-function stringArraysEqual(left: readonly string[], right: readonly string[]) {
-  return (
-    left.length === right.length &&
-    left.every((value, index) => value === right[index])
-  );
-}
-
 /** A callback with one identity that always runs the latest closure. */
 function useStableCallback<Args extends unknown[], Result>(
   callback: (...args: Args) => Result,
@@ -98,27 +91,27 @@ function useStableCallback<Args extends unknown[], Result>(
   return useCallback((...args: Args) => latest.current(...args), []);
 }
 
+const GIT_PARTS = [
+  ["branch", msg("branch: {branch}")],
+  ["upstream", msg("upstream: {upstream}")],
+  ["ahead", msg("ahead: {count}")],
+  ["behind", msg("behind: {count}")],
+  ["staged", msg("staged: {count}")],
+  ["unstaged", msg("unstaged: {count}")],
+  ["untracked", msg("untracked: {count}")],
+  ["conflicted", msg("conflicted: {count}")],
+] as const;
+
 function gitStatusTitle(status?: GitStatusSummary) {
   if (!status) return "";
   if (status.error)
     return t("git status unavailable: {error}", { error: status.error });
-  const parts = [
-    status.branch ? t("branch: {branch}", { branch: status.branch }) : null,
-    status.upstream
-      ? t("upstream: {upstream}", { upstream: status.upstream })
-      : null,
-    status.ahead ? t("ahead: {count}", { count: status.ahead }) : null,
-    status.behind ? t("behind: {count}", { count: status.behind }) : null,
-    status.staged ? t("staged: {count}", { count: status.staged }) : null,
-    status.unstaged ? t("unstaged: {count}", { count: status.unstaged }) : null,
-    status.untracked
-      ? t("untracked: {count}", { count: status.untracked })
-      : null,
-    status.conflicted
-      ? t("conflicted: {count}", { count: status.conflicted })
-      : null,
-  ].filter(Boolean);
-  return parts.join(" · ");
+  return GIT_PARTS.flatMap(([key, text]) => {
+    const value = status[key];
+    return value
+      ? [t(text, { branch: value, upstream: value, count: value })]
+      : [];
+  }).join(" · ");
 }
 
 /**
@@ -299,14 +292,12 @@ export function WorkspaceTree({
   useEffect(() => {
     // Closed workspaces only show once a refresh has listed the open ones.
     if (s.status !== "connected" || !s.refreshed) return;
-    setPinnedWorkspaceKeys((current) => {
-      const next = pruneClosedWorkspacePreferenceKeys(current, s.workspaces);
-      return stringArraysEqual(current, next) ? current : next;
-    });
-    setCollapsedWorktreeGroupKeys((current) => {
-      const next = pruneClosedWorkspacePreferenceKeys(current, s.workspaces);
-      return stringArraysEqual(current, next) ? current : next;
-    });
+    for (const set of [setPinnedWorkspaceKeys, setCollapsedWorktreeGroupKeys])
+      set((current) => {
+        const next = pruneClosedWorkspacePreferenceKeys(current, s.workspaces);
+        // It only drops keys.
+        return next.length === current.length ? current : next;
+      });
   }, [s.refreshed, s.status, s.workspaces]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -729,6 +720,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
     [collapsed, panesByTab, tabs],
   );
   const tabCountVisible = collapsed && tabCount > 1;
+  const tabsText = t("{count} tabs", { count: tabCount });
   const pinned = isWorkspacePinned(pinnedWorkspaceKeys, w);
   const canCreateTab = workspaceCan(w, "edit");
   const createReason = useEndpointCreationReason("tab.create", w.workspace_id);
@@ -748,7 +740,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
       <div
         className={`tree-row workspace-row clickable-row ${w.focused ? "is-focused" : ""} ${
           w.focused && selectedSessionShown ? "has-active-child" : ""
-        } ${nested ? "is-child" : ""} ${pinned ? "is-pinned" : ""} ${
+        } ${nested ? "is-child" : ""} ${
           tabCountVisible ? "has-tab-count" : ""
         } ${isDragging ? "is-dragging" : ""} ${dropClass}`}
         style={{
@@ -843,8 +835,8 @@ const WorkspaceRow = memo(function WorkspaceRowView({
         {tabCountVisible ? (
           <span
             className="workspace-tab-count"
-            title={t("{count} tabs", { count: tabCount })}
-            aria-label={t("{count} tabs", { count: tabCount })}
+            title={tabsText}
+            aria-label={tabsText}
           >
             {tabCount}
           </span>
@@ -903,7 +895,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
                 key={entry.pane.pane_id}
                 pane={entry.pane}
                 tab={entry.underHeading ? undefined : entry.tab}
-                namesTab={entry.namesTab}
+                tabTitle={entry.tabTitle}
                 inset={SESSION_INSET + depth * TREE_DEPTH_INDENT}
                 level={tabHeadingLevel + (entry.underHeading ? 1 : 0)}
                 selected={sessionIsSelected(entry.pane, activePaneId)}

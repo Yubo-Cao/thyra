@@ -1,5 +1,5 @@
 import type { PointerEvent } from "react";
-import { agentStatusText } from "../agentOrder";
+import { paneStatusText } from "../agentOrder";
 import { t } from "../i18n";
 import { terminalTitle } from "../tabIdentity";
 import type { Pane, PaneLayout } from "../types";
@@ -61,7 +61,7 @@ export function SplitMiniMap({
                 ? t("{name}, {agent}, status {status}", {
                     name: title,
                     agent: pane.agent ?? "",
-                    status: agentStatusText(pane.agent_status),
+                    status: paneStatusText(pane),
                   })
                 : title
             }

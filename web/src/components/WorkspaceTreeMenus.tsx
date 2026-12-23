@@ -1,6 +1,6 @@
 // The tree's tab and terminal menus, loaded with the first one opened.
 import { useRef, useState } from "react";
-import { agentStatusText } from "../agentOrder";
+import { paneStatusText } from "../agentOrder";
 import { useWorkspaceCan, workspaceCan } from "../capabilities";
 import { t } from "../i18n";
 import { setPaneWatched, usePaneWatched } from "../paneWatch";
@@ -136,7 +136,7 @@ export function SessionContextMenu({
         header={{
           title: terminalTitle(pane),
           subtitle: agent
-            ? [agent, agentStatusText(pane.agent_status)].join(" · ")
+            ? [agent, paneStatusText(pane)].join(" · ")
             : (pane.foreground_cwd ?? pane.cwd ?? ""),
         }}
         items={[

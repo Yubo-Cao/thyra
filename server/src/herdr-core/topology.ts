@@ -2,6 +2,7 @@ import type {
   LayoutPane,
   LayoutSplit,
   Pane,
+  PaneWait,
   PaneLayout,
   Rect,
   Tab,
@@ -664,6 +665,8 @@ export function projectTopology(args: {
   focus: TopologyFocusState;
   machine?: string | null;
   revision: number;
+  /** What each terminal's agent has asked to be told about. */
+  waits?: ReadonlyMap<string, readonly PaneWait[]>;
 }): ProjectedTopology {
   const terminalById = new Map<string, HcTerminal>();
   for (const term of args.terminals) {
@@ -700,7 +703,16 @@ export function projectTopology(args: {
   ): Pane => {
     const labels = term?.labels ?? {};
     const agent = term ? inferAgentFromTerminal(term) : undefined;
-    const status = term ? agentStatusFromTerminal(term) : "idle";
+    const reported = term ? agentStatusFromTerminal(term) : "idle";
+    // A wait older than the terminal belongs to one whose id was reused.
+    const waits = ["idle", "done", "background"].includes(reported)
+      ? args.waits
+          ?.get(terminalId)
+          ?.filter(
+            ({ since }) => !since || !term || !(since < term.created_ms - 1000),
+          )
+      : undefined;
+    const status = waits?.length ? "background" : reported;
     const title = term?.title || term?.status?.title || undefined;
     const stripped = title ? stripTerminalTitleSpinner(title) : undefined;
     const cwd = term?.cwd || spaceFolder || undefined;
@@ -719,6 +731,7 @@ export function projectTopology(args: {
       ...(fgCwd ? { foreground_cwd: fgCwd } : {}),
       ...(agent ? { agent, display_agent: agent } : {}),
       agent_status: status,
+      ...(waits?.length ? { waiting_for: waits } : {}),
       ...(title ? { title, terminal_title: title } : {}),
       ...(stripped ? { terminal_title_stripped: stripped } : {}),
       ...(customLabel ? { label: customLabel } : {}),

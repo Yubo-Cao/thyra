@@ -749,6 +749,19 @@ public enum ThyraRPC {
         }
     }
 
+    public struct PaneWait: Codable, Sendable {
+        public let `kind`: String
+        public let `host`: String
+        public let `job_ids`: [String]
+        public let `since`: Int?
+        public init(`kind`: String, `host`: String, `job_ids`: [String], `since`: Int? = nil) {
+            self.`kind` = `kind`
+            self.`host` = `host`
+            self.`job_ids` = `job_ids`
+            self.`since` = `since`
+        }
+    }
+
     public struct DraftTargetKind: RawRepresentable, Codable, Hashable, Sendable {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
@@ -841,6 +854,7 @@ public enum ThyraRPC {
         public let `foreground_cwd`: String?
         public let `agent`: String?
         public let `agent_status`: String
+        public let `waiting_for`: [PaneWait]?
         public let `display_agent`: String?
         public let `title`: String?
         public let `terminal_title`: String?
@@ -855,7 +869,7 @@ public enum ThyraRPC {
         public let `state_change_seq`: Int?
         public let `last_activity_at`: Int?
         public let `revision`: Int
-        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int? = nil, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: PaneScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int) {
+        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int? = nil, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `waiting_for`: [PaneWait]? = nil, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: PaneScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int) {
             self.`pane_id` = `pane_id`
             self.`terminal_id` = `terminal_id`
             self.`terminal_created_ms` = `terminal_created_ms`
@@ -866,6 +880,7 @@ public enum ThyraRPC {
             self.`foreground_cwd` = `foreground_cwd`
             self.`agent` = `agent`
             self.`agent_status` = `agent_status`
+            self.`waiting_for` = `waiting_for`
             self.`display_agent` = `display_agent`
             self.`title` = `title`
             self.`terminal_title` = `terminal_title`
@@ -1869,6 +1884,7 @@ public enum ThyraRPC {
         public let `foreground_cwd`: String?
         public let `agent`: String?
         public let `agent_status`: String
+        public let `waiting_for`: [PaneWait]?
         public let `display_agent`: String?
         public let `title`: String?
         public let `terminal_title`: String?
@@ -1888,7 +1904,7 @@ public enum ThyraRPC {
         public let `launch_pending`: Bool?
         public let `interactive_ready`: Bool?
         public let `completion_seq`: Int?
-        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int? = nil, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: AgentInfoScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int, `name`: String? = nil, `screen_detection_skipped`: Bool? = nil, `launch_pending`: Bool? = nil, `interactive_ready`: Bool? = nil, `completion_seq`: Int? = nil) {
+        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int? = nil, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `waiting_for`: [PaneWait]? = nil, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: AgentInfoScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int, `name`: String? = nil, `screen_detection_skipped`: Bool? = nil, `launch_pending`: Bool? = nil, `interactive_ready`: Bool? = nil, `completion_seq`: Int? = nil) {
             self.`pane_id` = `pane_id`
             self.`terminal_id` = `terminal_id`
             self.`terminal_created_ms` = `terminal_created_ms`
@@ -1899,6 +1915,7 @@ public enum ThyraRPC {
             self.`foreground_cwd` = `foreground_cwd`
             self.`agent` = `agent`
             self.`agent_status` = `agent_status`
+            self.`waiting_for` = `waiting_for`
             self.`display_agent` = `display_agent`
             self.`title` = `title`
             self.`terminal_title` = `terminal_title`
