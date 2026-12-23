@@ -43,6 +43,8 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     private let marker = UILabel()
     private let suggestion = UILabel()
     private var lineHeight: CGFloat = 1
+    /// UIKit leaves the caret of an empty focused view where the old inset had it.
+    private var caretMoved = false
     private var measured = 0
     private var sendButton: UIButton?
     private var microphone: UIButton?
@@ -159,7 +161,11 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         marker.textColor = tintColor
         let offset = box?.kind == .claudeFramed ? 4 : box?.kind == .cursor && box?.inputLeft == 4 ? 3 : 2
         let cell = ("W" as NSString).size(withAttributes: [.font: face]).width
-        textContainerInset = UIEdgeInsets(top: 0, left: cell * CGFloat(offset), bottom: 0, right: cell)
+        let inset = UIEdgeInsets(top: 0, left: cell * CGFloat(offset), bottom: 0, right: cell)
+        if textContainerInset != inset {
+            textContainerInset = inset
+            caretMoved = true
+        }
         marker.frame = CGRect(x: cell * CGFloat(offset - 2), y: 0, width: cell * 2, height: lineHeight)
         if text != tab.composerDraft, markedTextRange == nil {
             let replacement = tab.composerDraft
@@ -187,6 +193,10 @@ final class PromptTextView: UITextView, UITextViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if caretMoved {
+            caretMoved = false
+            for case let caret as UITextSelectionDisplayInteraction in interactions { caret.setNeedsSelectionUpdate() }
+        }
         guard bounds.width > 0, lineHeight > 0 else { return }
         let height = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
         let count = text.isEmpty ? 1 : max(1, min(5, Int((height / lineHeight).rounded())))

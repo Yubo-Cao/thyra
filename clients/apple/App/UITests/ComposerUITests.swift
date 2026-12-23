@@ -179,6 +179,7 @@ final class ComposerUITests: XCTestCase {
         waitValue("|field|0|||")
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
         waitValue("|field|0||" + text)
+        attachScreen("composer-suggestion-again")
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
         XCTAssertEqual(field.value as? String, text)
         waitValue("|field|0||")
