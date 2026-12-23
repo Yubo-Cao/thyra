@@ -107,6 +107,11 @@ Light is thinner than the Latin text. Bundling the web's font would add about 18
 - A long press selects text locally in a coding agent even with mouse reporting
   enabled. On iPad, drag the pointer to select and copy, or hold Option to send
   the drag to the program. Pane identity or a visible prompt box identifies an agent.
+  The rows on screen are copied at once. If this device controls the pane and the agent tracks
+  drags, it then gets the same drag, and the text it copies itself (OSC 52) replaces the first
+  when it is of the same passage. Its highlight takes over. A pane that follows another device
+  keeps the first copy, since a click would take control.
+- A link opens where it was tapped even if the pane has repainted since.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs, without taking
   the display. With focus, a tap can also send a mouse click, which takes control. Starting a recording takes the display. Microphone warmup and late transcript delivery leave it alone.
 
@@ -165,13 +170,13 @@ literal paths and unknown references intact.
   The overview stays one grid, in the same order.
 - Statuses rank needs input, error, attention, working, background, done, sleeping and idle.
   Background means the turn ended while shells or helpers it started keep running.
+  When Slurm jobs will prompt the agent again it reads Waiting for Slurm. The jobs are in the
+  row's menu and accessibility value.
   A status the app does not know shows no mark.
 - In session rows an agent's icon acts out its status, as on the web: the same creatures, moods and
   timing. `AgentCharacterView` builds each from layers and gives the render server its keyframes, so
   the app does no work per frame. The keyframes come from the web's `AgentCharacter.css`: after
   changing it run `bun run motion:gen` and commit `AgentCharacterMotion.swift` with it. Icons hold
-  When Slurm jobs will prompt the agent again it reads Waiting for Slurm. The jobs are in the
-  row's menu and accessibility value.
   still off screen, in an inactive window, and with Reduce Motion, Low Power Mode or Low-Bandwidth Mode.
 - Both devices open the terminal full screen. The glass pane bar has a back button,
   session status, file inspector, workspace overview and session menu. Swipe from the

@@ -24,8 +24,14 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var hoverLookup: Task<Void, Never>?
     private var underlines: [UIView] = []
     private var anchor: Position?
+    private var origin = CGPoint.zero
     private var dragMode = Terminal.MouseMode.off
     private var agentDrag = false
+    /// The ends of a finished selection in an agent, in the viewport, until it
+    /// is copied.
+    private var finished: (from: CGPoint, to: CGPoint)?
+    /// A copy the program's own may still replace.
+    private var drawnCopy: AgentCopy?
     private let clock = FrameClock()
     private var motion = PaneScroll()
     private var carry: CoreFlick?
@@ -119,6 +125,30 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                 return command
             }
         }
+        return true
+    }
+
+    /// What the screen shows has been copied. Give the program the drag as well,
+    /// but never take over a pane that another device sizes.
+    func copied(_ text: String) {
+        defer { finished = nil }
+        guard let finished, let mode = grid.terminalInputStateSnapshot()?.mouseMode, mode.sendButtonTracking(),
+              mode.sendButtonRelease(), grid.host?.ownsPane == true else { return }
+        drawnCopy = AgentCopy(text: text, until: CACurrentMediaTime() + AgentCopy.window)
+        report(finished.from)
+        report(finished.to, motion: true)
+        report(finished.to, release: true)
+    }
+
+    /// Whether text the program copies belongs on the clipboard: always, unless
+    /// it answers a drag under which the screen had moved on.
+    func accepts(_ text: String) -> Bool {
+        guard let copy = drawnCopy, CACurrentMediaTime() < copy.until else { return true }
+        drawnCopy = nil
+        guard AgentCopy.samePassage(copy.text, text) else { return false }
+        // The program highlights the same passage now.
+        grid.clearSelection()
+        grid.requestRedraw()
         return true
     }
 
@@ -233,8 +263,11 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         let row = position.row..<(position.row + 1)
         let original = grid.visibleRowsText(row)
         linkLookup = Task { [weak grid] in
-            let remote = await lookup?(position.row, position.col)
+            let found = await lookup?(position.row, position.col)
             guard !Task.isCancelled, let grid, grid.window != nil else { return }
+            // The pane may have repainted since. What was under the finger still
+            // opens, but not what the server finds in that cell now.
+            let remote = grid.visibleRowsText(row) == original ? found : nil
             let target = remote?.target ?? fallback ?? token
             var result = target.flatMap(TerminalLink.url)
             if !explicit, remote == nil, result == nil || result?.isFileURL == true,
@@ -245,8 +278,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
                     result = path.url(resolved: resolved)
                 }
             }
-            guard !Task.isCancelled, grid.window != nil, let url = result,
-                  grid.visibleRowsText(row) == original else { return }
+            guard !Task.isCancelled, grid.window != nil, let url = result else { return }
             if menu {
                 grid.clearSelection()
                 grid.host?.linkMenu(url, at: point, in: grid)
@@ -301,7 +333,10 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             _ = grid.becomeFirstResponder()
-            anchor = origin.map { cell(at: $0) } ?? position
+            self.origin = origin ?? point
+            anchor = cell(at: self.origin)
+            finished = nil
+            drawnCopy = nil
             fallthrough
         case .changed:
             guard let anchor else { return }
@@ -314,8 +349,12 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             grid.requestRedraw()
         case .ended:
             if anchor != nil && grid.hasActiveSelection {
+                if agentPane { finished = (inViewport(self.origin), inViewport(point)) }
                 if gesture === drag && agentDrag {
-                    if let text = grid.getSelection(), !text.isEmpty { UIPasteboard.general.string = text }
+                    if let text = grid.getSelection(), !text.isEmpty {
+                        UIPasteboard.general.string = text
+                        copied(text)
+                    }
                 } else { grid.showStandardContextMenu(at: point) }
             }
             anchor = nil
@@ -341,11 +380,18 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         let release = gesture.state == .ended || gesture.state == .cancelled
         let motion = gesture.state == .changed
         if motion && !dragMode.sendButtonTracking() || release && !dragMode.sendButtonRelease() { return }
+        report(inViewport(point), release: release, motion: motion, flags: gesture.modifierFlags)
+    }
+
+    private func inViewport(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY)
+    }
+
+    private func report(_ location: CGPoint, release: Bool = false, motion: Bool = false, flags: UIKeyModifierFlags = []) {
         let size = cellSize
-        let location = CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY)
         let scale = grid.traitCollection.displayScale
-        grid.sendMouseEvent(button: 0, release: release, motion: motion, shift: gesture.modifierFlags.contains(.shift),
-                            meta: gesture.modifierFlags.contains(.alternate), control: gesture.modifierFlags.contains(.control),
+        grid.sendMouseEvent(button: 0, release: release, motion: motion, shift: flags.contains(.shift),
+                            meta: flags.contains(.alternate), control: flags.contains(.control),
                             col: max(0, min(grid.terminalDimensions.cols - 1, Int(location.x / size.width))),
                             row: max(0, min(grid.terminalDimensions.rows - 1, Int(location.y / size.height))),
                             pixelX: max(0, Int(location.x * scale)), pixelY: max(0, Int(location.y * scale)))
@@ -357,12 +403,17 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         underlines.forEach { $0.removeFromSuperview() }
         underlines.removeAll()
         anchor = nil
+        finished = nil
+        drawnCopy = nil
         agentDrag = false
         historyLines = 0
         interrupted = false
         motion = PaneScroll()
-        band.reset()
+        band.forget()
     }
+
+    /// The grid's size, font or colors changed.
+    func appearanceChanged() { band.forget() }
 
     func cancelScroll() {
         tracking = false
@@ -373,7 +424,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         motion.cancel()
         grid.host?.viewport?.scrolling = false
         grid.host?.viewport?.presentScroll(0)
-        band.forget()
+        band.reset()
     }
 
     private func lift() {
@@ -412,9 +463,6 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             let point = gesture.location(in: grid)
             let cell = cell(at: CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY))
             let nextTarget: TerminalScrollTarget = gesture.numberOfTouches >= 2 ? .history :
-    /// The grid's size, font or colors changed.
-    func appearanceChanged() { band.forget() }
-
                 .wheel(column: cell.col, row: min(max(0, grid.terminalDimensions.rows - 1), cell.row))
             let nextLocal = grid.host?.scrollsLocally(nextTarget) == true
             if local != nextLocal || (target == .history) != (nextTarget == .history) {

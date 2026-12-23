@@ -399,6 +399,17 @@ private struct TerminalPage: View {
             if ProcessInfo.processInfo.arguments.contains("--composer-probe") {
                 ComposerProbe(tab: tab)
             }
+            if FakeSession.agentCopy {
+                TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                    let drags = (tab.voiceTarget.session.backend as? FakeSession)?.drags ?? -1
+                    let value = "\(drags)|" + (UIPasteboard.general.string ?? "")
+                    Text(value).lineLimit(1).font(.caption2).opacity(0.02)
+                        .accessibilityIdentifier("app.copy").accessibilityValue(value)
+                    let rows = "\(TerminalDiagnostics.blankFrames)|\(TerminalDiagnostics.seenRows)|\(TerminalDiagnostics.drawnRows)|\(FakeSession.footprint)"
+                    Text(rows).font(.caption2).opacity(0.02)
+                        .accessibilityIdentifier("app.rows").accessibilityValue(rows)
+                }.allowsHitTesting(false)
+            }
             if FakeSession.appScroll {
                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                     // Detected shifts | the app's top transcript line | covered grids.
@@ -663,6 +674,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                                      bindings: stage.members.compactMapValues(\.binding), scale: stage.scale) { id, tile in
                     guard let member = stage.members[id] else { return }
                     tile.isCodingAgent = PaneBrand.identify(member.voiceAgent).isCodingAgent
+                    tile.ownsPane = model.fake || !stage.follows
                     tile.appearance = appearance
                     tile.inputSuspended = inputSuspended
                     tile.transitioning = model.switching
@@ -704,6 +716,8 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 ?? TerminalViewController(session: tab.session, appearance: appearance)
         }
         controller.activeTile.isCodingAgent = PaneBrand.identify(target.voiceAgent).isCodingAgent
+        controller.activeTile.ownsPane = model.fake || target.session.descriptor.kind != .thyra
+            || !(tab.stage?.follows ?? !target.controlsPane)
         controller.onFocusChange = { [weak target, id = target.session.id] focused in
             target?.gridFocusChanged(focused)
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)

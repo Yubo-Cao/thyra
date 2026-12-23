@@ -52,8 +52,14 @@
         /// scrolls the transcript one line after a simulated round trip.
         nonisolated static let appScroll = ProcessInfo.processInfo.arguments.contains("--app-scroll")
         nonisolated static let slowEcho = ProcessInfo.processInfo.arguments.contains("--slow-echo")
+        /// The full-screen app also tracks drags and copies what they cover as
+        /// Markdown, as Claude Code does, while a timer keeps repainting it.
+        nonisolated static let agentCopy = ProcessInfo.processInfo.arguments.contains("--agent-copy")
+        private var clock = 0
+        private var press: Int?
+        private(set) var drags = 0
         private let wrapPrompt = ProcessInfo.processInfo.arguments.contains("--wrap-prompt")
-        static let appDelay = slowEcho ? 1200 : 90
+        static let appDelay = slowEcho ? 1200 : agentCopy ? 200 : 90
         private nonisolated let inputNumber = Mutex(0)
         nonisolated func nextInputSequence() -> Int? {
             guard Self.appScroll && Self.slowEcho else { return nil }
@@ -62,13 +68,27 @@
                 return $0
             }
         }
-        var appTop = 120
+        var appTop = agentCopy ? 3000 : 120
+        /// The last transcript line; the app stays at the end until scrolled.
+        private var bottom = agentCopy ? 3000 : Int.max
+        /// The app's memory in MB, as jetsam counts it.
+        static var footprint: Int {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            return Int(info.phys_footprint >> 20)
+        }
         func start(size: TerminalSize) async throws {
             output.yield(.status(nil))
             if Self.appScroll {
                 // A renderer waits for a complete repaint before any delta.
                 lastSize = size
                 repaint()
+                if Self.agentCopy { tick() }
             } else if composerTest { paint(size) }
             else if inspectorTest {
                 output.yield(.output(Data("Sources/App.swift:12:5  Guide.pdf\r\n".utf8)))
@@ -128,14 +148,58 @@
                     await lastRedraw?.value
                     try? await ContinuousClock().sleep(until: due)
                     guard let self else { return }
-                    appTop = max(0, appTop - lines.signum() * Int(min(count, 6)))
+                    appTop = min(bottom, max(0, appTop - lines.signum() * Int(min(count, 6))))
                     paintApp()
                     if count > 6 {
                         try? await ContinuousClock().sleep(until: due + .milliseconds(2))
-                        appTop = max(0, appTop - lines.signum() * Int(count - 6))
+                        appTop = min(bottom, max(0, appTop - lines.signum() * Int(count - 6)))
                         paintApp()
                     }
                 }
+            }
+        }
+
+        private func tick() {
+            Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard let self else { return }
+                    clock += 1
+                    paintApp()
+                }
+            }
+        }
+
+        private func transcript(_ n: Int) -> String {
+            guard Self.agentCopy else {
+                return n % 4 == 3 ? "" : n % 2 == 0 ? "\u{1b}[1m\u{25cf} line \(n)\u{1b}[0m" : "  line \(n) of the transcript"
+            }
+            return switch n % 4 {
+            case 0: "\u{1b}[1m\u{25cf} \u{4fee}\u{590d} scroll \u{7b2c} \(n) \u{6b21}\u{8fd0}\u{884c}\u{ff0c}tests pass\u{1b}[0m"
+            case 1: "  \u{4ee3}\u{7406}\u{5148}\u{8bfb} files \u{518d}\u{8fd0}\u{884c} tests\u{ff0c}\u{7136}\u{540e}\u{56de}\u{7b54}\u{3002}"
+            case 2: "  The agent reads \u{6587}\u{4ef6} and runs \u{6d4b}\u{8bd5}."
+            default: "  https://example.com/guide/\(n)"
+            }
+        }
+
+        /// A drag's reports, whole in one sequence each: press, motion, release.
+        private func mouse(_ report: String) {
+            let fields = report.dropFirst(3).dropLast().split(separator: ";").compactMap { Int($0) }
+            guard fields.count == 3 else { return }
+            let row = fields[2] - 1
+            if report.last == "M" {
+                if fields[0] == 0 { press = row }
+                return
+            }
+            guard let start = press, start != row else { press = nil; return }
+            press = nil
+            drags += 1
+            let text = (min(start, row)...max(start, row)).map {
+                transcript(appTop + $0).replacing("\u{1b}[1m", with: "**").replacing("\u{1b}[0m", with: "**")
+            }.joined(separator: "\n")
+            Task {
+                try? await Task.sleep(for: .milliseconds(Self.appDelay * 3))
+                output.yield(.output(Data("\u{1b}]52;c;\(Data(text.utf8).base64EncodedString())\u{7}".utf8)))
             }
         }
 
@@ -152,16 +216,14 @@
             }
             let band = max(4, size.rows - 3 - lines.count)
             let width = max(8, size.columns - 1)
-            var screen = "\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h\u{1b}[?25l"
+            var screen = "\u{1b}[?1049h\u{1b}[?\(Self.agentCopy ? 1002 : 1000)h\u{1b}[?1006h\u{1b}[?25l"
             for row in 0..<band {
-                let n = appTop + row
-                let text = n % 4 == 3 ? "" : n % 2 == 0 ? "\u{1b}[1m\u{25cf} line \(n)\u{1b}[0m" : "  line \(n) of the transcript"
-                screen += "\u{1b}[\(row + 1);1H\u{1b}[2K" + text
+                screen += "\u{1b}[\(row + 1);1H\u{1b}[2K" + transcript(appTop + row)
             }
             let rule = String(repeating: "\u{2500}", count: width)
             screen += "\u{1b}[\(band + 1);1H\u{1b}[2K" + rule
             screen += "\u{1b}[\(band + lines.count + 2);1H\u{1b}[2K" + rule
-            screen += "\u{1b}[\(band + lines.count + 3);1H\u{1b}[2K  ? for shortcuts"
+            screen += "\u{1b}[\(band + lines.count + 3);1H\u{1b}[2K  ? for shortcuts" + (Self.agentCopy ? "  \(clock)" : "")
             for (i, line) in lines.enumerated() {
                 screen += "\u{1b}[\(band + 2 + i);1H\u{1b}[2K" + (i == 0 ? "\u{276f}\u{a0}" : "  ") + line
             }
@@ -190,6 +252,7 @@
         func send(_ data: Data, seq: Int?) async {
             let text = String(decoding: data, as: UTF8.self)
             if Self.appScroll {
+                if Self.agentCopy, text.hasPrefix("\u{1b}[<") { mouse(text) }
                 guard !text.hasPrefix("\u{1b}") else { return }
                 // Uneven replies can bunch up but never overtake an earlier edit.
                 let jitter = seq.map { [0, 1200, 120, 380][($0 - 1) % 4] } ?? 0

@@ -143,6 +143,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         badge.isHidden = true
     }
     public var isCodingAgent = false
+    /// Whether input may go to the program without taking the pane from another device.
+    public var ownsPane = true
     public var activate: () -> Void = {}
     public var header: UIView? {
         didSet {
@@ -408,9 +410,9 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
         let interval = log.beginInterval("Apply palette", id: log.makeSignpostID())
         defer { log.endInterval("Apply palette", interval) }
+        gestures?.appearanceChanged()
         grid.installColors(theme.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 255),
                                                             green8: UInt16(($0 >> 8) & 255), blue8: UInt16($0 & 255)) })
-        gestures?.appearanceChanged()
         grid.collapseBrightColorsToBase = false
         grid.nativeForegroundColor = UIColor(rgb: theme.foreground)
         grid.nativeBackgroundColor = UIColor(rgb: theme.background)
@@ -914,6 +916,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         else { grid?.pasteText(text) }
     }
     public func copySelection() -> String? { grid?.getSelection() }
+    func selectionCopied(_ text: String) { gestures?.copied(text) }
 
     func openLink(_ target: String) {
         if let url = TerminalLink.url(target) { onOpenURL(url) }
@@ -995,10 +998,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
 
     public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         grid?.cancelPredictions()
+        gestures?.appearanceChanged()
         view.setNeedsLayout()
     }
     public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
-        gestures?.appearanceChanged()
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard active, !inputSuspended, !exited else { return }
         if data.first != 0x1b { cancelScroll() }
@@ -1008,7 +1011,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         connection.send(.bytes(Data(data), seq: seq))
     }
     public func clipboardCopy(source: TerminalView, content: Data) {
-        if let text = String(data: content, encoding: .utf8) { UIPasteboard.general.string = text }
+        guard let text = String(data: content, encoding: .utf8), gestures?.accepts(text) != false else { return }
+        UIPasteboard.general.string = text
     }
     public func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) { openLink(request.link) }
     public func bell(source: TerminalView) { receive(.bell) }

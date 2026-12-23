@@ -175,6 +175,104 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
     }
 
+    /// The screen's rows are copied at once, then the agent gets the drag and
+    /// its own Markdown replaces them, though the pane keeps repainting.
+    func testAgentCopyReplacesTheDrawnOne() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        for style in ["light", "dark"] {
+            let settings = #"{"promptComposer":"off","servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
+            app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll", "--agent-copy",
+                                   "--software-keyboard", "--test-window-style", "--settings-json", settings]
+            if style == "dark" { app.launchArguments.append("--dark-window") }
+            app.launch()
+            XCTAssertTrue(active.waitForExistence(timeout: 20))
+            XCTAssertTrue(delivered("\u{276f}"))
+            shot("mixed-" + style)
+            let grid = element("pane.grid"), probe = element("app.copy")
+            XCTAssertTrue(probe.waitForExistence(timeout: 5))
+            func copied(_ format: String, _ value: String) -> Bool {
+                let test = XCTNSPredicateExpectation(predicate: NSPredicate(format: format, value), object: probe)
+                return XCTWaiter.wait(for: [test], timeout: 6) == .completed
+            }
+            let start = grid.coordinate(withNormalizedOffset: .init(dx: 0.02, dy: 0.18))
+            let end = grid.coordinate(withNormalizedOffset: .init(dx: 0.6, dy: 0.32))
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                start.click(forDuration: 0.1, thenDragTo: end)
+            } else {
+                start.press(forDuration: 0.65, thenDragTo: end)
+                let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+                XCTAssertTrue(copy.waitForExistence(timeout: 5))
+                shot("selection-" + style)
+                copy.tap()
+            }
+            XCTAssertTrue(copied("value BEGINSWITH '1|' AND value CONTAINS %@", "**"), String(describing: probe.value))
+            shot("copied-" + style)
+        }
+        // A link opens beside a selection and while the pane repaints.
+        let grid = element("pane.grid")
+        grid.coordinate(withNormalizedOffset: .init(dx: 0.02, dy: 0.4))
+            .press(forDuration: 0.65, thenDragTo: grid.coordinate(withNormalizedOffset: .init(dx: 0.6, dy: 0.5)))
+        let rows = grid.frame.height
+        let browser = app.buttons["OpenInSafariButton"].firstMatch
+        for step in 0..<10 {
+            grid.coordinate(withNormalizedOffset: .init(dx: 0.2, dy: 0))
+                .withOffset(.init(dx: 0, dy: rows * 0.55 + CGFloat(step) * 13)).tap()
+            if browser.waitForExistence(timeout: 4) { break }
+        }
+        shot("link")
+        XCTAssertTrue(browser.exists, app.debugDescription)
+    }
+
+    /// Rows an agent has shown come back without it, 200 ms away, in the same
+    /// gesture and the next, and the bottom holds.
+    func testSeenRowsReturnWithoutTheAgent() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let settings = #"{"promptComposer":"off","appearance":{"fontSize":13},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
+        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll", "--agent-copy",
+                               "--software-keyboard", "--test-window-style", "--settings-json", settings]
+        app.launch()
+        XCTAssertTrue(active.waitForExistence(timeout: 20))
+        XCTAssertTrue(delivered("\u{276f}"))
+        let rows = element("app.rows"), scrolls = element("app.scrolls")
+        XCTAssertTrue(rows.waitForExistence(timeout: 5))
+        func numbers(_ element: XCUIElement) -> [Int] { (element.value as? String ?? "").split(separator: "|").compactMap { Int($0) } }
+        func settle() {
+            let deadline = Date().addingTimeInterval(10)
+            repeat { RunLoop.current.run(until: Date().addingTimeInterval(0.3)) } while numbers(scrolls)[2] != 0 && Date() < deadline
+        }
+        let high = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.2))
+        let low = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.7))
+        print("ROWS start", numbers(rows))
+        for _ in 0..<3 { high.press(forDuration: 0.02, thenDragTo: low, withVelocity: .slow, thenHoldForDuration: 0.1) }
+        settle()
+        let top = numbers(scrolls)[1], before = numbers(rows)
+        XCTAssertLessThan(top, 2980)
+        XCTAssertGreaterThan(before[1], 20)
+        // Short of the bottom, where part of a row may lead the agent's answer.
+        for turn in 0..<2 {
+            low.press(forDuration: 0.02, thenDragTo: high, withVelocity: .fast, thenHoldForDuration: 0.2)
+            for frame in 0..<3 { shot("seen-rows-\(turn)-\(frame)") }
+        }
+        settle()
+        print("ROWS back", top, numbers(scrolls), before, numbers(rows))
+        XCTAssertLessThan(numbers(scrolls)[1], 3000)
+        XCTAssertGreaterThan(numbers(scrolls)[1], top + 20)
+        XCTAssertEqual(numbers(rows)[0], before[0], "blank rows over a seen part")
+        // Into the bottom, hard: it stays there.
+        for _ in 0..<3 { low.press(forDuration: 0.02, thenDragTo: high, withVelocity: .fast, thenHoldForDuration: 0) }
+        settle()
+        XCTAssertEqual(numbers(scrolls)[1], 3000)
+        for _ in 0..<40 where numbers(scrolls)[1] > 1900 {
+            high.press(forDuration: 0.01, thenDragTo: low, withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        settle()
+        print("ROWS after scrolling", 3000 - numbers(scrolls)[1], numbers(rows))
+        shot("seen-rows-far")
+        XCTAssertLessThan(numbers(rows)[2], 400)
+    }
+
     private func launchSlowPrompt(_ extra: [String] = []) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

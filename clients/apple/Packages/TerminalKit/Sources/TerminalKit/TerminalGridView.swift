@@ -395,6 +395,12 @@ final class TerminalGridView: TerminalView {
         else if board.hasImages { cancelPredictions(); host.onPasteImage?() }
     }
 
+    override func copy(_ sender: Any?) {
+        let text = getSelection() ?? ""
+        super.copy(sender)
+        if !text.isEmpty { host?.selectionCopied(text) }
+    }
+
     override func insertText(_ text: String) {
         if let undelivered = host?.undelivered, text != "\u{1b}" { undelivered(text); return }
         if let host, host.exited, text != "\u{1b}" { host.undeliveredText(text); return }
