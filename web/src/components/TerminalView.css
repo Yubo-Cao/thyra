@@ -579,6 +579,15 @@
   text-decoration: underline dotted;
 }
 
+/* Not committed yet: a tone and a solid line, as the terminal draws it. */
+.terminal-echo-preedit {
+  background: color-mix(in srgb, currentColor 12%, var(--terminal-bg));
+}
+
+.terminal-echo-draft {
+  text-decoration: underline;
+}
+
 .terminal-echo-cursor {
   background: currentColor;
   box-shadow: 0 0 0 0.5px currentColor;

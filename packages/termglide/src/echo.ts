@@ -59,6 +59,14 @@ export interface EchoOverlay {
   cursorRow: number;
   /** Every row to paint; the fields above describe the cursor's row. */
   rows: EchoRow[];
+  /** Where `rows` hold text an input method has not committed (`compose`). */
+  composing: EchoSpan[];
+}
+export interface EchoSpan {
+  row: number;
+  col: number;
+  text: string;
+  width: number;
 }
 export interface EchoRow {
   row: number;
@@ -417,6 +425,9 @@ export class PredictiveEchoEngine {
   private known: Model | null = null;
   /** What is on screen, which the overlay is painted over. */
   private screen: Line | null = null;
+  /** Uncommitted input method text, and the prompt it continues at rest. */
+  private draft: Glyph[] = [];
+  private still: Model | null = null;
   /** Since when screens fit no known state. */
   private unmatched: number | null = null;
   /** Text went where we cannot follow, such as past a shell's right edge. */
@@ -496,9 +507,21 @@ export class PredictiveEchoEngine {
   }
 
   get overlay(): EchoOverlay | null {
-    const line = this.screen;
-    const view = this.pending.at(-1)?.view;
-    if (!line || !view || shows(line, view)) return null;
+    const last = this.pending.at(-1);
+    if (this.draft.length) {
+      const model = last?.model ?? this.still;
+      const line = last ? this.screen : (this.still?.line ?? null);
+      const view =
+        model &&
+        !this.clipped &&
+        draw({ ...model, text: [...model.text, ...this.draft] });
+      if (line && view) return this.paint(line, view);
+    }
+    return this.screen && last ? this.paint(this.screen, last.view) : null;
+  }
+
+  private paint(line: Line, view: View): EchoOverlay | null {
+    if (shows(line, view)) return null;
     // The box keeps its bottom row: it grows up, or scrolls inside when tall.
     const { left, top, boxTop, view: seen } = line;
     const size = Math.min(
@@ -516,8 +539,17 @@ export class PredictiveEchoEngine {
     }
     const cursorRow = top - lift + view.row - hidden;
     let own: EchoRow | undefined;
+    const composing: EchoSpan[] = [];
     for (let i = 0; i < size; i++) {
       const glyphs = view.rows[i + hidden];
+      const drafted = glyphs.filter((g) => this.draft.includes(g));
+      if (drafted.length)
+        composing.push({
+          row: top - lift + i,
+          col: left + rowWidth(glyphs.slice(0, glyphs.indexOf(drafted[0]))),
+          text: rowText(drafted),
+          width: rowWidth(drafted),
+        });
       // Scrolled rows lose the prompt mark, which stands before the first.
       const old = i || !hidden ? seen.rows[i] : undefined;
       let col = 0;
@@ -565,6 +597,7 @@ export class PredictiveEchoEngine {
       blockCursor: line.blockCursor,
       cursorRow,
       rows,
+      composing,
     };
   }
 
@@ -761,11 +794,15 @@ export class PredictiveEchoEngine {
   }
 
   private start(line: Line) {
+    this.base = this.recall(line);
+    this.screen = this.base.line;
+  }
+  private recall(line: Line): Model {
     const at = this.known && this.like(line, this.known);
     const view = at && draw({ ...this.known!, line: at });
-    this.base =
-      view && shows(at, view) ? { ...this.known!, line: at } : modelOf(line);
-    this.screen = this.base.line;
+    return view && shows(at, view)
+      ? { ...this.known!, line: at }
+      : modelOf(line);
   }
 
   /** Predicts one more edit, unless its effect is not known. */
@@ -791,7 +828,31 @@ export class PredictiveEchoEngine {
       this.expire(now);
       this.settle(snapshot && read(snapshot), now);
     }
+    if (this.draft.length && !this.base) this.rest(snapshot, now);
     return this.overlay;
+  }
+
+  /**
+   * Shows text an input method is still composing, or dictation still revising,
+   * where it will go once committed. It is neither input nor a prediction: pass
+   * "" when the composition ends, then `insert` what it committed. An overlay
+   * without `composing` spans means the place is not known.
+   */
+  compose(text: string, snapshot: EchoSnapshot | null, now: number) {
+    this.draft = [];
+    for (const glyph of graphemes(text.normalize())) {
+      const width = cellWidth(glyph);
+      if (width) this.draft.push({ text: glyph, width });
+    }
+    if (!this.draft.length) this.still = null;
+    else if (!this.base) this.rest(snapshot, now);
+    return this.overlay;
+  }
+  private rest(snapshot: EchoSnapshot | null, now: number) {
+    const line = snapshot && read(snapshot);
+    if (!line) return;
+    this.still =
+      !this.queue.length && this.settle(line, now) ? this.recall(line) : null;
   }
 
   /**

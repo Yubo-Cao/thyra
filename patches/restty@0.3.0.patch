@@ -34,6 +34,9 @@ index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2
 diff --git a/node_modules/restty/.bun-tag-b4b2630233cad9a5 b/.bun-tag-b4b2630233cad9a5
 new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/node_modules/restty/.bun-tag-e7f0e263b3fb5986 b/.bun-tag-e7f0e263b3fb5986
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/node_modules/restty/.bun-tag-ec2837af7be89f6 b/.bun-tag-ec2837af7be89f6
 new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
@@ -61,7 +64,7 @@ index 7b9354167553113934a4981fb4c5defef4841fd3..3fdc22953ebe62c4db5c2113b3a236b2
      memory = exports.memory ?? null;
      for (const name of requiredWasmExports) {
 diff --git a/dist/chunk-c0rcpsc5.js b/dist/chunk-c0rcpsc5.js
-index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169f3ec583e 100644
+index 76391a3751495ede23e6e346bb558e2ec400f9eb..8534f44d1663a895ddb84db26e0f7df6fa910dbd 100644
 --- a/dist/chunk-c0rcpsc5.js
 +++ b/dist/chunk-c0rcpsc5.js
 @@ -1428,7 +1428,7 @@ function createInputHandler2(options = {}) {
@@ -724,9 +727,21 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
    if (fallback.icWidth > 0) {
      return normalizedMetricFactor(icWidth(primary), primary, fallback.icWidth, fallback);
    }
-@@ -51297,28 +51619,25 @@ function populateWebGLOverlays(ctx) {
+@@ -50602,7 +50924,7 @@ function buildWebGLTickContext(deps, state) {
+       };
+     }
+   }
+-  const cursorImeAnchor = resolveImeAnchor(imeCursorPos, cols, rows);
++  const cursorImeAnchor = resolveImeAnchor(imeState.hostAnchor ?? imeCursorPos, cols, rows);
+   const cellW = gridState.cellW || canvas.width / cols;
+   const cellH = gridState.cellH || canvas.height / rows;
+   const fontSizePx = gridState.fontSizePx || Math.max(1, Math.round(cellH));
+@@ -51295,30 +51617,27 @@ function populateWebGLOverlays(ctx) {
+     scrollbarState,
+     syncScrollbar
    } = deps;
-   if (cursor && imeState.preedit) {
+-  if (cursor && imeState.preedit) {
++  if (cursor && imeState.preedit && !imeState.hostDrawn) {
      const preeditText = imeState.preedit;
 -    const preeditFontIndex = pickFontIndexForText(preeditText, 1);
 -    const preeditEntry = fontState.fonts[preeditFontIndex] ?? fontState.fonts[0];
@@ -1015,9 +1030,12 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
        let cellSpan = baseSpan;
        const nerdConstraint = resolveSymbolConstraint(cp);
        const symbolLike = isRenderSymbolLike(cp) || !!nerdConstraint;
-@@ -53078,28 +53422,25 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
+@@ -53076,30 +53420,27 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
+     pushRectBox,
+     ensureAtlasForFont
    } = deps;
-   if (cursor && imeState.preedit) {
+-  if (cursor && imeState.preedit) {
++  if (cursor && imeState.preedit && !imeState.hostDrawn) {
      const preeditText = imeState.preedit;
 -    const preeditFontIndex = pickFontIndexForText(preeditText, 1);
 -    const preeditEntry = fontState.fonts[preeditFontIndex] ?? fontState.fonts[0];
@@ -1103,6 +1121,15 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
      }
    }
    const resizeAge = performance.now() - resizeState.lastAt;
+@@ -53315,7 +53661,7 @@ function tickWebGPU(deps, state) {
+       };
+     }
+   }
+-  const cursorImeAnchor = resolveImeAnchor(imeCursorPos, cols, rows);
++  const cursorImeAnchor = resolveImeAnchor(imeState.hostAnchor ?? imeCursorPos, cols, rows);
+   const cellW = gridState.cellW || canvas.width / cols;
+   const cellH = gridState.cellH || canvas.height / rows;
+   const fontSizePx = gridState.fontSizePx || Math.max(1, Math.round(cellH));
 @@ -53444,7 +53790,7 @@ function createFontRuntimeGridHelpers(options) {
      const advanceUnits = glyphId !== undefined && glyphId !== null ? primary.font.advanceWidth(glyphId) : shapeClusterWithFont(primary, "M").advance;
      const cellW = Math.max(1, Math.round(advanceUnits * scale));
@@ -1266,7 +1293,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
      terminal: {
        setFontSize: applyFontSize,
        setLigatures,
-@@ -55950,6 +56310,63 @@ function createResttyRuntime2(options) {
+@@ -55950,6 +56310,73 @@ function createResttyRuntime2(options) {
        getShaderStages
      }
    });
@@ -1315,6 +1342,16 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
 +    },
 +    positionToCell,
 +    requestRender: () => {
++      needsRender = true;
++    },
++    // The page draws the composing text itself (`drawn`), or knows where the
++    // cursor will be before the program draws it there.
++    setPreedit: (anchor, drawn) => {
++      const old = imeState.hostAnchor;
++      if (imeState.hostDrawn === drawn && old?.row === anchor?.row && old?.col === anchor?.col)
++        return;
++      imeState.hostAnchor = anchor;
++      imeState.hostDrawn = drawn;
 +      needsRender = true;
 +    },
 +    mouseActive: () => inputHandler.isMouseActive(),

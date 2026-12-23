@@ -410,10 +410,11 @@ try {
     if (/^[ -~]+$/.test(text)) await page.keyboard.type(text);
     else await page.keyboard.insertText(text);
     await page.waitForTimeout(60);
-    const preview = await page
-      .locator(".terminal-echo-text")
-      .textContent({ timeout: 300 })
-      .catch(() => null);
+    const preview = await page.evaluate(() =>
+      [...document.querySelectorAll(".terminal-echo-text")]
+        .map((span) => span.textContent)
+        .join(""),
+    );
     await shot("echo-" + text.length);
     const seen = await page.evaluate(
       () => (window as never as { seen: number | null }).seen,
@@ -509,6 +510,94 @@ try {
   assert(Number(line.gone) < Number(line.frames) * 0.05, "the text stayed");
   await page.waitForTimeout(1500);
   assert.equal(await page.locator(".terminal-echo-text").count(), 0);
+
+  // A pinyin input method on Windows: its first key comes before the composition,
+  // digits pick a candidate, and Claude has Kitty keys on.
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => Object.assign(window, { uneven: false }));
+  const cdp = await context.newCDPSession(page);
+  const imeKey = (code: string, type: "rawKeyDown" | "keyUp", key: string) =>
+    cdp.send("Input.dispatchKeyEvent", {
+      type,
+      code,
+      key,
+      windowsVirtualKeyCode: type === "keyUp" ? key.charCodeAt(0) : 229,
+    });
+  const drafted = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll(".terminal-echo-draft")]
+        .map((span) => span.textContent)
+        .join(""),
+    );
+  const compose = (text: string) =>
+    cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+  for (const [letters, picked] of [
+    ["nin", "您"],
+    ["hao", "好"],
+  ] as const) {
+    for (const [i, ch] of [...letters].entries()) {
+      const code = "Key" + ch.toUpperCase();
+      await imeKey(code, "rawKeyDown", "Process");
+      await compose(letters.slice(0, i + 1));
+      await imeKey(code, "keyUp", ch);
+      await page.waitForTimeout(40);
+    }
+    assert.equal(await drafted(), letters, "the letters show as they compose");
+    await imeKey("Digit1", "rawKeyDown", "Process");
+    await cdp.send("Input.insertText", { text: picked });
+    await imeKey("Digit1", "keyUp", "1");
+  }
+  // Dictation: a sentence that grows, is revised, and wraps.
+  const said =
+    "，请把折行问题修好，然后 update the terminal session file，顺便看看语音输入" +
+    "在很长的句子里面是不是也能正常折行显示，再确认一次它不会漏掉任何一个字。";
+  for (const n of [5, 12, 40, 30, said.length]) {
+    await compose(said.slice(0, n));
+    await page.waitForTimeout(60);
+  }
+  const rowsOf = async (name: string) =>
+    page.evaluate((selector) => {
+      const rows = new Map<number, string>();
+      for (const span of document.querySelectorAll(selector)) {
+        const y = Math.round(span.getBoundingClientRect().top);
+        rows.set(y, (rows.get(y) ?? "") + span.textContent);
+      }
+      return [...rows].sort(([a], [b]) => a - b).map(([, text]) => text.trim());
+    }, name);
+  const ghost = await rowsOf(".terminal-echo-draft");
+  await shot("dictation");
+  assert(ghost.length > 1, "a long dictation wraps");
+  await cdp.send("Input.insertText", { text: said });
+  await page.waitForTimeout(1500);
+  const { read: composed } = await herdr.call("pane.read", {
+    pane_id: pane.pane_id,
+    source: "visible",
+    lines: 60,
+  });
+  const lines: string[] = composed.text.split("\n");
+  const rule = (from?: number) =>
+    lines.findLastIndex((row, i) => row.startsWith("──") && i < (from ?? 1e9));
+  const drawn = lines
+    .slice(rule(rule()) + 1, rule())
+    .map((row) => row.slice(2).trim());
+  console.log("composed", drawn);
+  assert.equal(
+    drawn.join("").replace(/\s/g, ""),
+    ("您好" + said).replace(/\s/g, ""),
+    "Claude got the committed text and nothing else",
+  );
+  assert.deepEqual(
+    [drawn[0].slice(2), ...drawn.slice(1)],
+    ghost,
+    "the ghost text wrapped as Claude does",
+  );
+  await page.keyboard.press("Control+c");
+  await page.waitForTimeout(1000);
 
   const band = () =>
     page.evaluate(() => {

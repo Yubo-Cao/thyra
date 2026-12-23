@@ -10,6 +10,8 @@ import {
   type TerminalKeyEventLike,
   clearStaleInputText,
   terminalKeyFromEvent,
+  inputMethodKey,
+  installTerminalKeyEvents,
 } from "./terminalKeyEvents";
 
 const linux: TerminalKeyContext = { apple: false, optionAsAlt: "left" };
@@ -237,4 +239,55 @@ describe("clearStaleInputText", () => {
     expect(canvas.value).toBe("kept");
     expect(() => clearStaleInputText(null)).not.toThrow();
   });
+});
+
+test("an input method's keys reach neither the pane nor the engine", () => {
+  const host = new EventTarget();
+  const controller = new AbortController();
+  const sent: string[] = [];
+  installTerminalKeyEvents(host as unknown as HTMLElement, {
+    apple: false,
+    signal: controller.signal,
+    accepts: () => true,
+    shortcut: () => false,
+    send: (key) => sent.push(key.key + (key.char ?? "")),
+  });
+  // Stands for the engine's own listener, further along.
+  const engine: string[] = [];
+  for (const type of ["keydown", "keyup"])
+    host.addEventListener(type, (e) => {
+      if (!(e as Event & { cancelBubble: boolean }).cancelBubble)
+        engine.push((e as KeyboardEvent).code);
+    });
+  const key = (type: string, code: string, props: object) =>
+    host.dispatchEvent(
+      Object.assign(new Event(type, { cancelable: true }), {
+        code,
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        isComposing: false,
+        repeat: false,
+        ...props,
+      }),
+    );
+  // Windows: the first key is not composing yet, and 1 picks the candidate.
+  key("keydown", "KeyN", { key: "Process", keyCode: 229 });
+  key("keyup", "KeyN", { key: "n", keyCode: 78, isComposing: true });
+  key("keydown", "Digit1", {
+    key: "Process",
+    keyCode: 229,
+    isComposing: true,
+  });
+  key("keyup", "Digit1", { key: "1", keyCode: 49 });
+  // macOS names the letter.
+  key("keydown", "KeyH", { key: "h", keyCode: 229 });
+  key("keyup", "KeyH", { key: "h", keyCode: 72 });
+  expect(sent).toEqual([]);
+  expect(engine).toEqual([]);
+  expect(inputMethodKey({ key: "n", keyCode: 78, isComposing: false })).toBe(
+    false,
+  );
+  controller.abort();
 });

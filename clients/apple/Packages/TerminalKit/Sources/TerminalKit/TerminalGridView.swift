@@ -318,7 +318,8 @@ final class TerminalGridView: TerminalView {
         if preedit.text != marked {
             preedit.attributedText = NSAttributedString(string: marked, attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue])
         }
-        let caret = caretFrame
+        // Text still on its way is shown already: continue after it.
+        let caret = echoCaret.isHidden ? caretFrame : echoCaret.frame
         let width = min(bounds.width, max(caret.width, preedit.intrinsicContentSize.width + 4))
         preedit.frame = CGRect(x: min(caret.minX, bounds.maxX - width), y: caret.minY, width: width,
                                height: max(font.lineHeight, caret.height))

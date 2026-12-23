@@ -151,3 +151,40 @@ test("predicts line breaks and wraps while the screen is several keys behind", (
     }
   expect(painted).toBeGreaterThan(steps * 0.95);
 });
+
+test("composing text is laid out where it will be committed", () => {
+  const run = { style: "claude" as const, cols: 40, steps: [] };
+  const seen = screen(run, ["", "说：", 0, 4]).snapshot;
+  const echo = new PredictiveEchoEngine();
+  const draft = () =>
+    echo.overlay?.composing.map(({ row, col, text }) => [row, col, text]);
+  echo.compose("nin", seen, 0);
+  expect(draft()).toEqual([[27, 6, "nin"]]);
+  expect(echo.deadline).toBeNull();
+  echo.compose("", seen, 10);
+  expect(echo.overlay).toBeNull();
+  echo.insert("您", seen, 10, 200);
+  // The screen has yet to show it.
+  echo.compose("hao", seen, 20);
+  expect(draft()).toEqual([[27, 8, "hao"]]);
+  expect(echo.overlay?.text).toBe("您hao");
+  echo.compose("", seen, 30);
+  echo.insert("好", seen, 30, 200);
+  expect(echo.overlay?.text).toBe("您好");
+
+  // Dictation revises a sentence that wraps, and the box grows with it.
+  const said = "这一句话说得很长所以一行放不下它需要折行";
+  echo.compose(said, seen, 40);
+  expect(draft()).toEqual([
+    [26, 10, said.slice(0, 14)],
+    [27, 2, said.slice(14)],
+  ]);
+  echo.compose("短", seen, 50);
+  expect(draft()).toEqual([[27, 10, "短"]]);
+  echo.compose("", seen, 60);
+  expect(echo.overlay?.text).toBe("您好");
+
+  // Input that cannot be followed is on its way: the place is not known.
+  echo.reset(100);
+  expect(echo.compose("a", seen, 110)).toBeNull();
+});

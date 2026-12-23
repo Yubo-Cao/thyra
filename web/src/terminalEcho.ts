@@ -1,5 +1,6 @@
 import { detectPromptBox, screenShowsSelection } from "termglide/agents";
 import {
+  columns,
   echoEnabled,
   PredictiveEchoEngine,
   type EchoSnapshot,
@@ -138,6 +139,8 @@ function snapshot(
   };
 }
 
+const segmenter = new Intl.Segmenter();
+
 /** A row's cells before `cols`, grouped by look, to draw it elsewhere. */
 function styledRuns(line: TerminalBufferLine, cols: number) {
   const runs: {
@@ -186,11 +189,14 @@ export function installTerminalEcho(
 ) {
   const echo = new PredictiveEchoEngine();
   let enabled = false;
+  /** An input method's or dictation's text so far, and its caret in it. */
+  let composing: { text: string; from: number; caret: number } | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let preview: HTMLElement | undefined;
   const read = (rtt: number | null) => {
     enabled = echoEnabled(predictiveEchoModeNow(), rtt, enabled);
-    const hint = enabled && mode();
+    // Composing text is this page's own, however quick the link is.
+    const hint = (enabled || composing) && mode();
     return hint ? snapshot(term, hint) : null;
   };
   let late = false;
@@ -208,6 +214,11 @@ export function installTerminalEcho(
     late = !drawing && term.undrawn;
     if (late) return term.requestRender();
     const diff = echo.overlay;
+    const drafted = diff?.composing[0];
+    term.setPreedit(
+      drafted ?? (diff ? { row: diff.cursorRow, col: diff.cursorCol } : null),
+      !!drafted,
+    );
     if (!diff) {
       preview?.remove();
       preview = undefined;
@@ -250,6 +261,19 @@ export function installTerminalEcho(
       });
       return span;
     };
+    // Fonts rarely make a wide glyph exactly two cells: place each by itself.
+    const letters = (name: string, row: number, col: number, text: string) => {
+      const runs: string[] = [];
+      for (const { segment } of segmenter.segment(text))
+        if (/^[ -~]$/.test(segment) && /^[ -~]+$/.test(runs.at(-1) ?? ""))
+          runs.push(runs.pop() + segment);
+        else runs.push(segment);
+      return runs.map((run) => {
+        const cols = columns(run);
+        col += cols;
+        return place(name, row, col - cols, cols, run);
+      });
+    };
     const state = term.currentRenderState();
     const spans: HTMLSpanElement[] = [];
     for (const { row, source, col, text, width, eraseCols } of diff.rows) {
@@ -282,18 +306,41 @@ export function installTerminalEcho(
         place("terminal-echo-row", row, col, cols, "", {
           background: bg || surface,
         }),
-        place("terminal-echo-text", row, col, width, text),
+        ...letters("terminal-echo-text", row, col, text),
       );
     }
-    spans.push(
-      place(
-        "terminal-echo-cursor",
-        diff.cursorRow,
-        diff.cursorCol,
-        diff.blockCursor ? 1 : 0,
-        "",
-      ),
-    );
+    let before = composing?.caret ?? 0;
+    for (const { row, col, text, width } of diff.composing) {
+      spans.push(
+        place("terminal-echo-preedit", row, col, width, ""),
+        ...letters("terminal-echo-draft", row, col, text),
+      );
+      if (before >= 0 && before < text.length) {
+        const left = Array.from(text.slice(0, before));
+        spans.push(
+          place(
+            "terminal-echo-cursor",
+            row,
+            col + columns(left.join("")),
+            0,
+            "",
+          ),
+        );
+        before = -1;
+      } else before -= text.length;
+    }
+    // The canvas draws composing text the engine could not place: keep its
+    // first letter clear of the block cursor.
+    if (!composing || (drafted && before >= 0))
+      spans.push(
+        place(
+          "terminal-echo-cursor",
+          diff.cursorRow,
+          diff.cursorCol,
+          diff.blockCursor && !composing ? 1 : 0,
+          "",
+        ),
+      );
     preview.replaceChildren(...spans);
   };
   const reset = (seq?: number) => {
@@ -301,7 +348,7 @@ export function installTerminalEcho(
     paint();
   };
   const reconcile = (drawing = false) => {
-    if (echo.deadline !== null) {
+    if (echo.deadline !== null || composing) {
       const line = read(medianRoundTrip());
       if (line === null) echo.reset(performance.now());
       else echo.reconcile(line ?? null, performance.now());
@@ -315,6 +362,49 @@ export function installTerminalEcho(
     if (term.hasSelection()) reset();
   });
   term.textarea.addEventListener("blur", () => reset(), { signal });
+  const compose = (text: string) => {
+    const line = composing && read(medianRoundTrip());
+    echo.compose(text, line || null, performance.now());
+    paint();
+  };
+  const { textarea } = term;
+  textarea.addEventListener(
+    "compositionstart",
+    () => {
+      const from = Math.min(textarea.selectionStart, textarea.selectionEnd);
+      composing = { text: "", from, caret: 0 };
+    },
+    { signal },
+  );
+  textarea.addEventListener(
+    "compositionupdate",
+    ({ data }) => {
+      if (!composing) return;
+      composing = { ...composing, text: data, caret: data.length };
+      compose(data);
+    },
+    { signal },
+  );
+  // The caret inside the text is known once the input has changed.
+  textarea.addEventListener(
+    "input",
+    () => {
+      if (!composing) return;
+      const caret = textarea.selectionStart - composing.from;
+      if (caret === composing.caret || caret < 0) return;
+      composing.caret = caret;
+      paint();
+    },
+    { signal },
+  );
+  textarea.addEventListener(
+    "compositionend",
+    () => {
+      composing = null;
+      compose("");
+    },
+    { signal },
+  );
   signal.addEventListener(
     "abort",
     () => {

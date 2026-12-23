@@ -19,6 +19,7 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
   };
   let visible = false;
   let render = () => {};
+  let preedit: unknown;
   let spans: Span[] = [];
   const preview = {
     style: {},
@@ -32,6 +33,10 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
   };
   const of = (name: string) =>
     spans.filter(({ className }) => className === "terminal-echo-" + name);
+  const text = (name = "text") =>
+    of(name)
+      .map(({ textContent }) => textContent)
+      .join("");
   const at = (span?: Span) =>
     span &&
     /translate\((\d+)px,(\d+)px\)/
@@ -50,7 +55,10 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
         visible = true;
       },
     },
-    textarea: new EventTarget(),
+    textarea: Object.assign(new EventTarget(), {
+      selectionStart: 0,
+      selectionEnd: 0,
+    }),
     screen: { offsetLeft: 0, offsetTop: 0 },
     options: { theme: {}, fontSize: 14 },
     cellSize: () => ({ width: 8, height: 18 }),
@@ -67,6 +75,9 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     onResize: event,
     onScroll: event,
     onSelectionChange: event,
+    setPreedit(cell: unknown, drawn: boolean) {
+      preedit = { cell, drawn };
+    },
   } as unknown as TerminalEngine;
   try {
     setPredictiveEchoMode("on");
@@ -82,15 +93,19 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     expect(vt.mouseTracking()).toBe(true);
     echo.data("中文");
     expect(visible).toBe(true);
-    expect(of("text")[0]!.textContent).toBe("中文");
-    expect(at(of("text")[0])).toEqual([8, 21]);
+    expect(text()).toBe("中文");
+    // Each wide glyph stands on its own cells.
+    expect(of("text").map(at)).toEqual([
+      [8, 21],
+      [10, 21],
+    ]);
     expect(at(of("cursor")[0])).toEqual([12, 21]);
     vt.write("\x1b[1;1Hstreaming");
     render();
     expect(visible).toBe(true);
     vt.write("\x1b[22;9H中\x1b[7m \x1b[0m");
     render();
-    expect(of("text")[0]!.textContent).toBe("文");
+    expect(text()).toBe("文");
     expect(at(of("cursor")[0])).toEqual([12, 21]);
     vt.write("\x1b[22;11H文\x1b[7m \x1b[0m");
     render();
@@ -120,6 +135,24 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     expect(drawn.get(19)?.trimEnd()).toBe("❯\u00a0你好");
     expect(drawn.get(20)?.trimEnd()).toBe("  第二行中");
     expect(drawn.get(21)).toBe("ab");
+
+    // Composing goes on after the text in flight, not at the old cursor.
+    const compose = (type: string, data: string) =>
+      term.textarea.dispatchEvent(
+        Object.assign(new Event("composition" + type), { data }),
+      );
+    compose("start", "");
+    compose("update", "nin");
+    expect(text("draft")).toBe("nin");
+    expect(at(of("draft")[0])).toEqual([4, 21]);
+    expect(at(of("cursor")[0])).toEqual([7, 21]);
+    expect(preedit).toMatchObject({ cell: { row: 21, col: 4 }, drawn: true });
+    // The page sends what was committed as the composition ends.
+    echo.data("您");
+    compose("end", "您");
+    expect(of("draft")).toEqual([]);
+    expect(text()).toEndWith("ab您");
+    expect(preedit).toMatchObject({ cell: { row: 21, col: 6 }, drawn: false });
   } finally {
     controller.abort();
     setPredictiveEchoMode(previous);

@@ -102,6 +102,7 @@ type ResttyHost = {
   scrollViewport(delta: number): void;
   positionToCell(event: { clientX: number; clientY: number }): Cell;
   requestRender(): void;
+  setPreedit(anchor: Cell | null, drawn: boolean): void;
   mouseActive(): boolean;
   sendMouseEvent(kind: "down" | "move" | "up", event: PointerEvent): boolean;
   bracketedPaste(): boolean;
@@ -1174,6 +1175,14 @@ export class TerminalEngine {
   }
 
   /** Asks the engine to draw on its next frame. */
+  /**
+   * Where text being composed starts, for the candidate window too, when not
+   * at the program's cursor; and whether the page draws that text itself.
+   */
+  setPreedit(anchor: Cell | null, drawn: boolean) {
+    this.host?.setPreedit(anchor, drawn);
+  }
+
   /** Whether `currentRenderState` is ahead of what the canvas shows. */
   get undrawn() {
     return this.drawnGeneration !== this.stateGeneration;

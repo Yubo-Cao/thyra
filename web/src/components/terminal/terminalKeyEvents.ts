@@ -286,6 +286,16 @@ export function createTerminalKeyPresses() {
 }
 
 /**
+ * Whether an input method takes the key. The one that starts a composition
+ * comes before it, so only its code 229 tells: `isComposing` is still false.
+ */
+export function inputMethodKey(
+  event: Pick<KeyboardEvent, "isComposing" | "keyCode" | "key">,
+) {
+  return event.isComposing || event.keyCode === 229 || event.key === "Process";
+}
+
+/**
  * Takes hardware keys on `host` before the terminal engine sees them and
  * sends them as semantic keys, releases included.
  */
@@ -295,7 +305,16 @@ export function installTerminalKeyEvents(
 ) {
   trackKeyboardState();
   const presses = createTerminalKeyPresses();
+  const composed = new Set<string>();
   const onKeyDown = (event: KeyboardEvent) => {
+    // The engine encodes any key by its position for a program that asked for
+    // Kitty keys, as Claude Code does: "nin" would send its "n" as well.
+    if (inputMethodKey(event)) {
+      composed.add(event.code);
+      event.stopPropagation();
+      return;
+    }
+    composed.delete(event.code);
     if (event.defaultPrevented || !handlers.accepts()) return;
     handlers.keydown?.(event);
     if (handlers.shortcut(event)) {
@@ -318,13 +337,23 @@ export function installTerminalKeyEvents(
     handlers.send(key);
   };
   const onKeyUp = (event: KeyboardEvent) => {
+    // The key that picked a candidate comes up after the composition ended.
+    if (composed.delete(event.code) || inputMethodKey(event)) {
+      event.stopPropagation();
+      return;
+    }
     const release = presses.release(event);
     if (release && handlers.accepts()) handlers.send(release);
   };
   const options = { capture: true, signal: handlers.signal };
   host.addEventListener("keydown", onKeyDown, options);
   host.addEventListener("keyup", onKeyUp, options);
-  host.addEventListener("focusout", presses.clear, {
-    signal: handlers.signal,
-  });
+  host.addEventListener(
+    "focusout",
+    () => {
+      presses.clear();
+      composed.clear();
+    },
+    { signal: handlers.signal },
+  );
 }
