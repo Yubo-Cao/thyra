@@ -8,10 +8,11 @@ function fixture(deferred = false) {
   const shown: string[] = [];
   const replies: Array<() => void> = [];
   let lookups = 0;
+  const opened: string[] = [];
   const link = (): TerminalLink => ({
     text: "https://example.com",
     range: { start: { x: 5, y: 2 }, end: { x: 23, y: 2 } },
-    activate() {},
+    activate: (_event, text) => void opened.push(text),
   });
   const hover = new TerminalLinkHover({
     cell: (e) => e as unknown as { x: number; y: number },
@@ -26,7 +27,7 @@ function fixture(deferred = false) {
       else answer();
     },
   });
-  return { hover, shown, replies, lookups: () => lookups };
+  return { hover, shown, replies, opened, lookups: () => lookups };
 }
 
 test("scrolls drop links; only a pointer on a new row looks them up", () => {
@@ -114,4 +115,30 @@ test("a re-evaluation that finds no link under the pointer hides it", () => {
   pending.shift()!();
   expect(hover.hovered).toBeNull();
   expect(shown).toEqual(["a/b.ts", "hidden"]);
+});
+
+test("a click ahead of the lookup opens the link once it is found", () => {
+  const { hover, replies, opened } = fixture(true);
+  hover.activateAt(event(8, 2));
+  expect(opened).toEqual([]);
+  replies.shift()!();
+  expect(opened).toEqual(["https://example.com"]);
+  hover.repaint();
+  for (const reply of replies.splice(0)) reply();
+  expect(opened).toHaveLength(1);
+  // Beside the link there is nothing to open.
+  hover.activateAt(event(40, 2));
+  for (const reply of replies.splice(0)) reply();
+  expect(opened).toHaveLength(1);
+  hover.dispose();
+});
+
+test("a row that seemed empty is asked once more", async () => {
+  const { hover, lookups } = fixture();
+  hover.move(event(8, 1));
+  await Bun.sleep(300);
+  expect(lookups()).toBe(2);
+  await Bun.sleep(300);
+  expect(lookups()).toBe(2);
+  hover.dispose();
 });

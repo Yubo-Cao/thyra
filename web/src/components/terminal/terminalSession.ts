@@ -29,6 +29,7 @@ import { terminalLinkModifierMatches } from "../../shortcutPreferences";
 import { noteTerminalFrame, noteTerminalOutput } from "../../startupGate";
 import { store } from "../../store";
 import {
+  type ClipboardContent,
   copyTextFromUserGesture,
   createTerminalClipboardProvider,
   decodeTerminalClipboard,
@@ -116,6 +117,8 @@ import type { PromptEditorControl } from "../promptEditor/PromptEditor";
 import type { TerminalFileLinkMenuState } from "../TerminalFileLinkMenu";
 import {
   terminalSelectionContent,
+  samePassage,
+  terminalAgentCopyContent,
   terminalMarkdownContent,
 } from "../../terminalRichCopy";
 
@@ -207,7 +210,12 @@ export function terminalClipboardRoot(refs?: TerminalRefs) {
 }
 
 // Start clipboard writes in the release gesture, including on Safari.
-export function copyFinishedSelection(text: string, refs?: TerminalRefs) {
+export function copyFinishedSelection(
+  text: string,
+  refs?: TerminalRefs,
+  write: (content: ClipboardContent) => Promise<void> = (content) =>
+    copyTextFromUserGesture(content.text, { html: content.html }),
+): ClipboardContent | undefined {
   const copied = terminalSelectionContent(
     text,
     refs?.term.current,
@@ -218,7 +226,7 @@ export function copyFinishedSelection(text: string, refs?: TerminalRefs) {
   if (refs)
     refs.localCopyUntil.current =
       performance.now() + TERMINAL_CLIPBOARD_WINDOW_MS;
-  void copyTextFromUserGesture(copied.text, { html: copied.html }).then(
+  void write(copied).then(
     () =>
       store.notify({
         kind: "info",
@@ -229,6 +237,7 @@ export function copyFinishedSelection(text: string, refs?: TerminalRefs) {
       }),
     () => {},
   );
+  return copied;
 }
 
 const box = <T>(current: T): RefObject<T> => ({ current });
@@ -1599,6 +1608,14 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     echoAcks: createEchoAcks((seq) => session.echo.ack(seq)),
     // A clipboard write reserved inside a gesture for a later OSC 52 copy.
     reservedClipboard: null as PendingClipboardWrite | null,
+    // A copy already made from the screen, which the program's own copy of
+    // the same drag (Markdown rather than drawn rows) replaces.
+    refining: null as {
+      copied: ClipboardContent;
+      until: number;
+      reserved: PendingClipboardWrite | null;
+      done(content: ClipboardContent): void;
+    } | null,
     replayingWheel: false,
     echo: installTerminalEcho(
       term,
@@ -1865,6 +1882,25 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     if (!current(clipboard)) return;
     const text = decodeTerminalClipboard(clipboard.data);
     if (text !== null && client.isCurrent()) {
+      const refining = session.refining;
+      if (refining && performance.now() < refining.until) {
+        void terminalAgentCopyContent(text, terminalClipboardRoot(refs))
+          .then((content) => {
+            if (session.refining !== refining) return;
+            session.refining = null;
+            if (!samePassage(refining.copied.text, content.prose)) {
+              // The screen had moved on under the drag. Keep what was seen.
+              refining.reserved?.cancel();
+              return;
+            }
+            refining.done(content);
+            return refining.reserved
+              ? refining.reserved.resolve(text)
+              : copyTextFromUserGesture(content.text, { html: content.html });
+          })
+          .catch(() => {});
+        return;
+      }
       const reserved = session.reservedClipboard;
       session.reservedClipboard = null;
       if (!canWriteClipboard()) {

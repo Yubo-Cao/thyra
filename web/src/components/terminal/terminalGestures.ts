@@ -5,6 +5,9 @@ import {
 } from "../../shortcutPreferences";
 import { store } from "../../store";
 import {
+  type ClipboardContent,
+  copyTextFromUserGesture,
+  type PendingClipboardWrite,
   reserveClipboardWrite,
   TERMINAL_CLIPBOARD_WINDOW_MS,
 } from "../../terminalClipboard";
@@ -19,6 +22,7 @@ import { terminalSelectedText } from "../../terminalTouchSelection";
 import {
   cancelEvent,
   copyFinishedSelection,
+  isSafariBrowser,
   terminalClipboardRoot,
   shouldAvoidVirtualKeyboard,
   swallowEvent,
@@ -28,8 +32,11 @@ import { TouchScroll } from "./terminalTouchScroll";
 import { isEditableElement } from "../../utils";
 import {
   terminalSelectionContent,
-  terminalMarkdownContent,
+  terminalAgentCopyContent,
 } from "../../terminalRichCopy";
+
+/** How long the program's own copy may take to replace the drawn one. */
+const REFINE_COPY_MS = 1500;
 
 const TERMINAL_TOUCH_TAP_SLOP_PX = 8;
 
@@ -227,8 +234,44 @@ export function installTerminalGestures(
     const root = terminalClipboardRoot(refs);
     session.reservedClipboard = reserveClipboardWrite(
       TERMINAL_CLIPBOARD_WINDOW_MS,
-      (text) => terminalMarkdownContent(text, root),
+      (text) => terminalAgentCopyContent(text, root),
     );
+  };
+  // What the screen shows is copied at once. The program gets the drag as well
+  // and copies its own text, which knows the Markdown behind the rows; that
+  // replaces the first copy when it arrives, and its highlight replaces ours.
+  let copied: ClipboardContent | undefined;
+  const copyAgentSelection = (text: string) => {
+    session.refining?.reserved?.cancel();
+    session.refining = null;
+    const root = terminalClipboardRoot(refs);
+    // WebKit writes only what a gesture began: one write waits for the better
+    // text, a moment at most.
+    let reserved: PendingClipboardWrite | null = null;
+    copied = copyFinishedSelection(text, refs, async (content) => {
+      if (isSafariBrowser())
+        reserved = reserveClipboardWrite(
+          REFINE_COPY_MS,
+          (markdown) => terminalAgentCopyContent(markdown, root),
+          content,
+        );
+      if (!reserved)
+        await copyTextFromUserGesture(content.text, { html: content.html });
+    });
+    if (!copied || !agent.replay()) return;
+    const refining = {
+      copied,
+      until: performance.now() + REFINE_COPY_MS,
+      reserved,
+      done(content: ClipboardContent) {
+        copied = content;
+        if (agent.active && !agent.pending) {
+          agent.handOff();
+          presentation.flush();
+        }
+      },
+    };
+    session.refining = refining;
   };
   const onDocumentPointerUp = (e: PointerEvent) => {
     if (agent.owns(e)) {
@@ -236,7 +279,7 @@ export function installTerminalGestures(
       const action = agent.finish(e);
       if (action === "app") reserveAppCopy();
       if (action === "copy" && term.hasSelection())
-        copyFinishedSelection(term.getSelection(), refs);
+        copyAgentSelection(term.getSelection());
       presentation.cancelSelection();
       return;
     }
@@ -303,7 +346,9 @@ export function installTerminalGestures(
         (e.key.toLowerCase() === "c" || e.code === "KeyC")
       ) {
         swallowEvent(e);
-        copyFinishedSelection(term.getSelection(), refs);
+        if (agent.handed && copied)
+          void copyTextFromUserGesture(copied.text, { html: copied.html });
+        else copyFinishedSelection(term.getSelection(), refs);
       } else if (!shortcutMatches(e, "terminal.copy")) clearAgentSelection();
     },
     capture,

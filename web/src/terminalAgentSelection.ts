@@ -28,6 +28,9 @@ export class AgentSelection {
   private press: Press | null = null;
   private previous: { cell: number; at: number; count: number } | null = null;
   private anchor: number | null = null;
+  private drag: { down: PointerEvent; up: PointerEvent } | null = null;
+  /** The program shows the selection now; ours is gone from the screen. */
+  handed = false;
 
   constructor(
     private term: TerminalEngine,
@@ -35,7 +38,7 @@ export class AgentSelection {
   ) {}
 
   get active() {
-    return this.anchor !== null && this.term.hasSelection();
+    return this.anchor !== null && (this.handed || this.term.hasSelection());
   }
   get reporting() {
     return this.press?.dragging && !this.press.local;
@@ -66,7 +69,8 @@ export class AgentSelection {
   }
 
   clear() {
-    this.anchor = null;
+    this.anchor = this.drag = null;
+    this.handed = false;
     this.term.clearSelection();
   }
 
@@ -75,6 +79,23 @@ export class AgentSelection {
       this.report("up", this.press.event);
     this.press = null;
     this.previous = null;
+  }
+
+  /** Gives the program the finished drag, as three reports instead of all. */
+  replay() {
+    const { drag } = this;
+    this.drag = null;
+    if (!drag) return false;
+    this.report("down", drag.down);
+    this.report("move", drag.up);
+    this.report("up", drag.up);
+    return true;
+  }
+
+  /** The program has drawn the same selection: ours would only hold frames. */
+  handOff() {
+    this.handed = true;
+    this.term.clearSelection();
   }
 
   private report(kind: "down" | "move" | "up", event: PointerEvent) {
@@ -143,7 +164,10 @@ export class AgentSelection {
     const p = this.press!;
     this.press = null;
     if (p.dragging) {
-      if (p.local) return "copy";
+      if (p.local) {
+        this.drag = { down: p.event, up: event };
+        return "copy";
+      }
       this.report("up", event);
       return "app";
     }
@@ -151,6 +175,7 @@ export class AgentSelection {
     const prev = this.previous;
     this.previous = null;
     if (down.shiftKey && this.anchor !== null) {
+      this.handed = false;
       this.highlight(this.anchor, p.cell);
       return "copy";
     }

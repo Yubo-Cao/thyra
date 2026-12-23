@@ -345,7 +345,7 @@ try {
     "local highlight in two frames",
   );
   await page.mouse.up();
-  assert.deepEqual(await reports(), [], "no mouse reports from the drag");
+  assert.equal((await reports()).length, 3, "Claude got the drag once, whole");
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
   await until("clipboard", async () => !!(await clipboard()));
   console.log("copied", JSON.stringify(await clipboard()));
@@ -362,7 +362,7 @@ try {
   await page.waitForTimeout(DELAY * 2);
   assert.equal(await clipboard(), "Line");
   assert.deepEqual(
-    await reports(),
+    (await reports()).slice(3),
     [`\x1b[<0;3;${first + 1}M`, `\x1b[<0;3;${first + 1}m`],
     "only the first click reached Claude",
   );
@@ -373,7 +373,7 @@ try {
     "extended selection",
     async () => (await clipboard()) === transcript,
   );
-  assert.equal((await reports()).length, 2);
+  assert.equal((await reports()).length, 5);
   const prompt = screen.lines.findIndex((line) => /^❯\s+a$/.test(line));
   assert(prompt >= 0);
   const caret = point(2, prompt);

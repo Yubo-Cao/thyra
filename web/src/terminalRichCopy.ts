@@ -191,6 +191,40 @@ export function terminalSelectionContent(
   return enrichTerminalClipboard(pre.outerHTML, plain, root);
 }
 
+/**
+ * What a program's copy of a drag puts on the clipboard: its Markdown as plain
+ * text, rendered as rich text. A lone path stays the host path.
+ */
+export async function terminalAgentCopyContent(
+  text: string,
+  root?: string,
+): Promise<ClipboardContent & { prose: string }> {
+  const content = await terminalMarkdownContent(text, root);
+  const markdown = text.trim();
+  return {
+    ...content,
+    prose: content.text,
+    text: /\s/.test(markdown) ? markdown : content.text,
+  };
+}
+
+const EDGE = 12;
+
+/** Whether two copies are of the same passage, whatever their markup. */
+export function samePassage(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((text) =>
+    text.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, ""),
+  ) as [string, string];
+  if (!x || !y) return false;
+  return (
+    x === y ||
+    (Math.min(x.length, y.length) >= EDGE &&
+      y.includes(x.slice(0, EDGE)) &&
+      y.includes(x.slice(-EDGE)) &&
+      Math.abs(x.length - y.length) < Math.max(x.length, y.length) / 2)
+  );
+}
+
 /** Agent-owned selections arrive as Markdown through OSC 52. */
 export async function terminalMarkdownContent(
   text: string,

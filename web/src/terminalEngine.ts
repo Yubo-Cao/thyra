@@ -1589,9 +1589,18 @@ export class TerminalEngine {
     const cell = this.linkHandler && this.pointerCell(event);
     const uri = cell && this.host?.linkUri(cell.row, cell.col);
     if (uri) this.linkHandler?.(uri, event);
-    else link?.activate(event, link.text);
+    else if (link) link.activate(event, link.text);
+    else this.links.activateAt(event);
     this.reportPointer("down", event);
     this.reportPointer("up", event);
+  }
+
+  /** A hyperlink's text rarely is its address: say where it goes. */
+  private showHyperlink(event: PointerEvent) {
+    const cell = this.pointerCell(event);
+    const uri = (cell && this.host?.linkUri(cell.row, cell.col)) || "";
+    if (this.screen.title !== uri) this.screen.title = uri;
+    if (!this.links.hovered) this.screen.style.cursor = uri ? "pointer" : "";
   }
 
   // Selection, in xterm's absolute buffer coordinates.
@@ -1787,8 +1796,10 @@ export class TerminalEngine {
       "pointermove",
       (event) => {
         if (event.pointerType === "touch") return;
-        if (event.buttons === 0) this.links.move(event);
-        else this.links.leave(event);
+        if (event.buttons === 0) {
+          this.links.move(event);
+          this.showHyperlink(event);
+        } else this.links.leave(event);
       },
       { signal },
     );

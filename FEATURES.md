@@ -151,7 +151,10 @@ Cursor always opens in the terminal and defaults to Gemini 4 Neon Extra High wit
 - Releasing a selection copies it with HTML styles and
   links for rich-text destinations and plain text for editors. A path-only
   selection copies an absolute host path when the pane's directory is known. Selection freezes
-  presentation until cleared. In a full-screen agent, selection stops at the
+  presentation until cleared. An agent that copies by itself (Claude Code) gets
+  the finished drag too: its own copy, with the Markdown and unwrapped lines the
+  screen does not show, replaces the first within a moment, and its highlight
+  takes over so the screen moves again. In a full-screen agent, selection stops at the
   viewport edge. Click, type or scroll to clear it. In terminal history, drag
   to the edge or scroll while holding the button to select across screens.
   After release, scroll and Shift-click to extend.

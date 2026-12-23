@@ -15,6 +15,10 @@ type Row = {
 const LOOKUP_EXPIRY_MS = 3000;
 /** Repaints re-evaluate a hovered link at most this often. */
 const REEVALUATE_MS = 200;
+/** A click may come before its link is known, for this long. */
+const CLICK_WAIT_MS = 1500;
+/** A row that seemed to have no link is asked once more after this. */
+const SECOND_LOOK_MS = 250;
 
 const contains = (link: TerminalLink, { x, y }: Cell) =>
   link.range.start.y <= y &&
@@ -44,6 +48,7 @@ export class TerminalLinkHover {
   private row: Row | null = null;
   private pointer: { event: MouseEvent; cell: Cell } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private click: { event: MouseEvent; cell: Cell; until: number } | null = null;
   hovered: TerminalLink | null = null;
 
   constructor(
@@ -82,6 +87,29 @@ export class TerminalLinkHover {
     this.lookup(cell.y);
   }
 
+  /** A click where no link is known yet: opens the one a lookup finds there. */
+  activateAt(event: MouseEvent) {
+    const cell = this.view.cell(event);
+    this.click = cell && {
+      event,
+      cell,
+      until: performance.now() + CLICK_WAIT_MS,
+    };
+    if (!cell || !this.providers.size) return;
+    this.pointer = { event, cell };
+    if (this.row?.y !== cell.y || !this.inFlight(this.row)) this.lookup(cell.y);
+  }
+
+  private activateClicked() {
+    const { click } = this;
+    if (!click) return;
+    if (performance.now() > click.until) this.click = null;
+    const link = this.row?.links.find((item) => contains(item, click.cell));
+    if (!link || !this.click || this.row?.y !== click.cell.y) return;
+    this.click = null;
+    link.activate(click.event, link.text);
+  }
+
   /**
    * The screen repainted: re-evaluate a hovered link (keeping it meanwhile)
    * and keep an in-flight lookup, whose links check their own currency.
@@ -90,7 +118,10 @@ export class TerminalLinkHover {
     const row = this.row;
     if (!row) return;
     if (!this.hovered) {
-      if (!this.inFlight(row)) this.row = null;
+      if (this.inFlight(row)) return;
+      if (this.click && performance.now() < this.click.until)
+        this.lookup(row.y);
+      else this.row = null;
       return;
     }
     if (this.inFlight(row)) {
@@ -135,7 +166,7 @@ export class TerminalLinkHover {
     );
   }
 
-  private lookup(y: number) {
+  private lookup(y: number, again = false) {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     const row: Row = {
@@ -162,6 +193,17 @@ export class TerminalLinkHover {
         }
         row.links = fresh;
         this.pick(true);
+        this.activateClicked();
+        if (!this.hovered && !again && this.pointer?.cell.y === y)
+          this.timer ??= setTimeout(() => {
+            this.timer = null;
+            if (
+              (!this.row || this.row === row) &&
+              !this.hovered &&
+              this.pointer?.cell.y === y
+            )
+              this.lookup(y, true);
+          }, SECOND_LOOK_MS);
         if (row.stale && this.hovered && this.pointer?.cell.y === row.y)
           this.repaint();
       });

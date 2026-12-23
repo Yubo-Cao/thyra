@@ -7,7 +7,7 @@ import {
 } from "./terminalEndpointPresentation";
 import { TerminalEngine } from "./terminalEngine";
 import { headlessTerminal } from "./terminalEngine.fixture";
-import { replyGutters } from "./terminalRichCopy";
+import { replyGutters, samePassage } from "./terminalRichCopy";
 import { terminalSelectedText } from "./terminalTouchSelection";
 
 const pointer = (x: number, y: number, timeStamp = 0, shiftKey = false) =>
@@ -48,7 +48,7 @@ test("sub-threshold release replays restty's press and release at the down cell"
       sendMouseEvent: handler.sendMouseEvent,
       clearSelection() {},
     },
-    links: { hovered: null },
+    links: { hovered: null, activateAt() {} },
     cols: 80,
   });
   const gesture = new AgentSelection(term, false);
@@ -127,4 +127,16 @@ test("drag stays local even after reversing, and selection holds streaming text 
   } finally {
     core.dispose();
   }
+});
+
+test("a program's copy replaces ours only for the same passage", () => {
+  const drawn = "See the docs.\n\n- bold item with code\n│ a │ b │";
+  expect(samePassage(drawn, "See the docs.\n\nbold item with code\na b")).toBe(
+    true,
+  );
+  expect(samePassage("ok", "ok.")).toBe(true);
+  expect(samePassage("ok", "no")).toBe(false);
+  expect(samePassage(drawn, "Another part of the transcript entirely")).toBe(
+    false,
+  );
 });

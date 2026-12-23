@@ -183,6 +183,8 @@ export interface PendingClipboardWrite {
 export function reserveClipboardWrite(
   timeoutMs = TERMINAL_CLIPBOARD_WINDOW_MS,
   format?: (text: string) => Promise<ClipboardContent>,
+  /** What to write when nothing arrives. */
+  otherwise?: ClipboardContent,
 ): PendingClipboardWrite | null {
   if (
     typeof window === "undefined" ||
@@ -198,6 +200,7 @@ export function reserveClipboardWrite(
   });
   const timer = setTimeout(() => settle(null), timeoutMs);
   const formatted = content.then(async (text): Promise<ClipboardContent> => {
+    if (text === null && otherwise) return otherwise;
     if (text === null) throw new Error(t("no terminal clipboard arrived"));
     return format ? format(text) : { text };
   });
