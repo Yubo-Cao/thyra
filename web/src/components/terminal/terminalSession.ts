@@ -482,6 +482,8 @@ export function createTerminalSmoothScroll(options: {
     options.graphics,
   );
   let follower: ScrollFollower<TuiExitedRow> | null = null;
+  /** Where the last gesture found no more rows; wrong, it costs part of one. */
+  let end = 0;
   let carry: FlickCarry | undefined;
   let frame: number | null = null;
   let terminalId: string | null = null;
@@ -623,6 +625,7 @@ export function createTerminalSmoothScroll(options: {
   const snap = () => {
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
+    end = follower?.end ?? end;
     follower = null;
     carry = undefined;
     previousScreen = null;
@@ -965,6 +968,7 @@ export function createTerminalSmoothScroll(options: {
         ? 0
         : (options.roundTripMs ?? medianRoundTrip)(),
       rowsPerWheel: app ? step : 1,
+      end: app ? end : 0,
     });
     return follower;
   };

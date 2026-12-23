@@ -19,6 +19,7 @@ const digest = (hashes: number[], blank?: number) => ({
 class App {
   follower: ScrollFollower<number>;
   oldest = 10000;
+  newest = -10000;
   drop = false;
   position = 0;
   tick = 0;
@@ -41,9 +42,9 @@ class App {
     if (drag) f.drag(drag, this.now);
     const before = this.position;
     while (this.replies.length && this.replies[0].time <= this.now) {
-      this.position = Math.min(
-        this.oldest,
-        this.position + this.replies.shift()!.rows,
+      this.position = Math.max(
+        this.newest,
+        Math.min(this.oldest, this.position + this.replies.shift()!.rows),
       );
     }
     const shift = this.position - before;
@@ -508,4 +509,57 @@ test("a header that takes or returns a row settles without a timeout", () => {
     expect(settled).toBeGreaterThan(0);
     expect(settled).toBeLessThan(3800);
   }
+});
+
+for (const rtt of [20, 80, 200])
+  test(`scrolling hard into the bottom stays there, ${rtt} ms`, () => {
+    for (const gesture of ["trackpad", "notches", "fling"]) {
+      const app = new App(60, rtt, 1);
+      app.newest = 0;
+      const f = app.follower;
+      app.run(120, 0.4);
+      f.release(0, app.now);
+      app.finish();
+      expect(app.position).toBeGreaterThan(40);
+      let reached = false;
+      let back = 0;
+      const push = (frames: number, drag = 0) => {
+        for (let i = 0; i < frames; i++) {
+          if (gesture === "notches" && drag && i % 3 === 0)
+            f.nudge(-3, app.now);
+          app.frame(gesture === "notches" ? 0 : drag);
+          reached ||= app.position === 0;
+          // Once there, the app never leaves the bottom.
+          if (reached) back = Math.max(back, app.position);
+          expect(f.shown).toBeGreaterThanOrEqual(-1);
+        }
+      };
+      f.touch(app.now);
+      push(80, -1.5);
+      f.release(gesture === "fling" ? -200 : 0, app.now);
+      push(300);
+      expect(reached).toBe(true);
+      expect(back).toBe(0);
+      app.finish();
+      expect(app.position).toBe(0);
+      // And turning round starts from the bottom at once.
+      f.touch(app.now);
+      push(60, -1.5);
+      app.run(20, 0.5);
+      expect(app.position).toBeLessThanOrEqual(14);
+      f.release(0, app.now);
+      app.finish();
+      expect(Math.abs(app.position - 10)).toBeLessThanOrEqual(1);
+    }
+  });
+
+test("a gesture at a known end does not leave it", () => {
+  const f = new ScrollFollower({ ...options, roundTripMs: 80, end: -1 });
+  for (let now = 0; now < 2000; now += 16) {
+    if (now < 500) f.drag(-1, now);
+    else if (now < 520) f.release(0, now);
+    f.frame(now);
+    expect(f.shown).toBe(0);
+  }
+  expect(f.end).toBe(-1);
 });

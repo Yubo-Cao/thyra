@@ -353,6 +353,8 @@ export interface ScrollOptions {
   now: number;
   roundTripMs?: number | null;
   rowsPerWheel?: number;
+  /** The `end` of the gesture before, on the same screen. */
+  end?: number;
 }
 
 /** Surplus rows are returned once the gesture has been still this long. */
@@ -369,6 +371,9 @@ export class ScrollFollower<Row> {
   #rowsPerWheel: number;
   #above: Row[] = [];
   #below: Row[] = [];
+  #end: number;
+  /** How much of a row may still show past the app's end. */
+  private lead: number;
   private motion: Motion | null = null;
   private dragging = true;
   private height: number;
@@ -397,7 +402,10 @@ export class ScrollFollower<Row> {
     now,
     roundTripMs,
     rowsPerWheel = 1,
+    end = 0,
   }: ScrollOptions) {
+    this.#end = end;
+    this.lead = end ? 0 : 1;
     this.height = Math.max(1, height);
     this.rowHeight = rowHeight;
     this.scale = scale;
@@ -423,6 +431,10 @@ export class ScrollFollower<Row> {
   }
   get below(): readonly Row[] {
     return this.#below;
+  }
+  /** The way (1 older, -1 newer) the app has stopped answering, or 0. */
+  get end() {
+    return this.#end;
   }
   get rowsPerWheel() {
     return this.#rowsPerWheel;
@@ -460,9 +472,32 @@ export class ScrollFollower<Row> {
     this.lastMove = now;
   }
 
+  /** Whether the app may yet draw more the way it was asked to scroll. */
+  private receives(now: number, waited: number) {
+    return this.requested === this.drawn
+      ? !this.end
+      : !this.end && now - waited < this.latency * 2 + 50;
+  }
+
+  /**
+   * Turning round where the app has stopped answering, at the end of its
+   * content, starts from what is there and not from what was asked for.
+   */
+  private turn(sign: number) {
+    if (this.end !== -sign) return;
+    this.#end = 0;
+    this.lead = 1;
+    if (this.requested === this.drawn) return;
+    this.#requested = this.drawn;
+    this.finishBurst();
+    this.motion = null;
+    this.#wanted = this.lastWanted = this.extreme = this.shown;
+  }
+
   drag(rows: number, now: number) {
     if (!Number.isFinite(rows) || !rows) return;
     const sign = Math.sign(rows);
+    this.turn(sign);
     if (sign === this.blocked) return;
     if (this.blocked) {
       this.motion = null;
@@ -504,6 +539,7 @@ export class ScrollFollower<Row> {
 
   nudge(rows: number, now: number) {
     if (!Number.isFinite(rows) || !rows) return;
+    this.turn(Math.sign(rows));
     const curve = this.motion;
     const from = curve?.position(now) ?? this.wanted;
     const goal =
@@ -542,6 +578,8 @@ export class ScrollFollower<Row> {
       );
     }
     this.#drawn += rows;
+    this.#end = 0;
+    this.lead = 1;
     this.receivedRows = true;
     this.lastProgress = now;
     const sign = Math.sign(rows);
@@ -704,8 +742,19 @@ export class ScrollFollower<Row> {
     // Only previous lag decays. New travel passes through 1:1.
     const next =
       this.wanted + (this.shown - this.lastWanted) * Math.exp(-dt / 50);
-    const lower = this.drawn - Math.max(1, this.below.length);
-    const upper = this.drawn + Math.max(1, this.above.length);
+    // Part of a row may lead the app while it can still answer. Past its first
+    // or last row there is none, and the picture would have to come back.
+    const waited = Math.max(this.lastProgress, this.flights[0]?.sent ?? 0);
+    if (this.receives(now, waited)) this.lead = 1;
+    else {
+      this.#end = Math.sign(this.requested - this.drawn) || this.end;
+      this.lead *= Math.exp(-dt / 50);
+      if (this.lead < this.epsilon) this.lead = 0;
+    }
+    const lower =
+      this.drawn - Math.max(this.end < 0 ? this.lead : 1, this.below.length);
+    const upper =
+      this.drawn + Math.max(this.end > 0 ? this.lead : 1, this.above.length);
     let position =
       Math.abs(next - this.wanted) < this.epsilon ? this.wanted : next;
     if (this.wanted !== this.lastWanted)
@@ -726,10 +775,12 @@ export class ScrollFollower<Row> {
         step,
     );
     wheels = Math.sign(wheels) * Math.min(Math.abs(wheels), available);
+    // Rows asked for ahead go back only once drawn. At the end of its content
+    // an app ignores wheels that way but obeys every one that takes them back.
     const correcting =
-      wheels * this.burstWheels < 0 && Math.sign(wheels) !== this.direction;
-    if (!wheels || this.surplus || this.blocked || (cold && correcting))
-      return 0;
+      Math.sign(wheels) !== this.direction &&
+      (this.requested - this.drawn) * wheels < 0;
+    if (!wheels || this.surplus || this.blocked || correcting) return 0;
     if (!this.inFlight) this.lastProgress = now;
     if (this.burstWheels * wheels < 0) this.mixed = true;
     this.burstWheels += wheels;
