@@ -1,4 +1,5 @@
 import Foundation
+import SessionKit
 import SwiftTerm
 import Testing
 @testable import TerminalKit
@@ -30,15 +31,17 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     #expect(box.currentText == "你好\n第二行")
     #expect(box.inputLeft == 2 && box.inputRight == 79)
     let overlay = echo.update(.insert("中文"), state: state, visible: false, now: 0, rtt: 90)
-    #expect(overlay == .init(row: 21, col: 8, text: "中文", width: 4, eraseCols: 0, cursorCol: 12, blockCursor: true))
+    #expect(overlay == .init(cursorRow: 21, cursorCol: 12, blockCursor: true, rows: [
+        .init(row: 21, source: 21, col: 8, text: "中文", width: 4, eraseCols: 1)
+    ]))
     #expect(echo.deadline == 1600)
     #expect(echo.update(nil, state: state, visible: false, now: 80, rtt: 90) == overlay)
     let partial = echo.update(nil, state: claude("中"), visible: false, now: 100, rtt: 90)
-    #expect(partial?.col == 10 && partial?.text == "文")
+    #expect(partial?.rows.last?.col == 10 && partial?.rows.last?.text == "文")
     #expect(echo.update(nil, state: claude("中文"), visible: false, now: 130, rtt: 90) == nil)
     #expect(echo.deadline == nil)
     let deletion = echo.update(.backspace, state: state, visible: false, now: 150, rtt: 90)
-    #expect(deletion?.eraseCols == 2 && deletion?.cursorCol == 6)
+    #expect(deletion?.rows.last?.eraseCols == 3 && deletion?.cursorCol == 6)
 }
 
 @MainActor @Test func echoWaitsForUnpredictedInputEvenWhenIdle() async throws {
@@ -50,15 +53,15 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     #expect(echo.update(.insert("ab"), state: state, visible: false, now: 500, rtt: 90, seq: 3) == nil)
     #expect(echo.deadline == 10_500)
     echo.ack(2, now: 510)
-    #expect(echo.update(nil, state: state, visible: false, now: 510, rtt: 90)?.text == "ab")
+    #expect(echo.update(nil, state: state, visible: false, now: 510, rtt: 90)?.rows.last?.text == "ab")
     #expect(echo.deadline == 10_500)
     // The cursor disappears for one redraw. More typing still belongs to this line.
     let half = claude("a", block: false)
-    #expect(echo.update(.backspace, state: half, visible: false, now: 600, rtt: 90, seq: 4)?.text == "a")
-    #expect(echo.update(nil, state: nil, visible: false, now: 900, rtt: 90)?.text == "a")
+    #expect(echo.update(.backspace, state: half, visible: false, now: 600, rtt: 90, seq: 4)?.rows.last?.text == "a")
+    #expect(echo.update(nil, state: nil, visible: false, now: 900, rtt: 90)?.rows.last?.text == "a")
     echo.ack(3, now: 950)
     let deletion = echo.update(nil, state: claude("ab"), visible: false, now: 950, rtt: 90)
-    #expect(deletion?.eraseCols == 1 && echo.deadline == 10_600)
+    #expect(deletion?.rows.last?.eraseCols == 2 && echo.deadline == 10_600)
     #expect(echo.update(nil, state: claude("a"), visible: false, now: 990, rtt: 90) == nil)
     #expect(echo.deadline == nil)
 }
@@ -70,7 +73,7 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     echo.reset(now: 100)
     #expect(echo.update(.insert("x"), state: state, visible: false, now: 360, rtt: 90) == nil)
     #expect(echo.deadline != nil)
-    #expect(echo.update(nil, state: state, visible: false, now: 380, rtt: 90)?.text == "x")
+    #expect(echo.update(nil, state: state, visible: false, now: 380, rtt: 90)?.rows.last?.text == "x")
     #expect(echo.update(nil, state: claude("Esc to cancel"), visible: false, now: 390, rtt: 90) == nil)
     #expect(echo.deadline == nil)
 }
@@ -102,4 +105,50 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     #expect(handle.call("frame") == nil)
     #expect(core.failed)
     #expect(core.call("echoEnabled") == nil)
+}
+
+@Test func promptLineBreakKeys() throws {
+    var accessory = AccessoryModifiers()
+    accessory.tap(.shift, at: 0)
+    let enter = TerminalKey(key: "Enter")
+    let shift = try #require(KeyboardLayout.key(usage: 40, characters: "\r", base: "\r",
+                                                modifiers: .shift, optionIsMeta: true))
+    let option = try #require(KeyboardLayout.key(usage: 40, characters: "", base: "\r",
+                                                 modifiers: .option, optionIsMeta: false))
+    let controlJ = try #require(KeyboardLayout.key(usage: 13, characters: "\n", base: "j",
+                                                   modifiers: .control, optionIsMeta: true))
+    for key in [accessory.apply(to: enter), shift, option, controlJ] {
+        let edit = TerminalEcho.Edit(key)
+        #expect(edit == .insert("\n"))
+        #expect(edit?.matches(Array(KeyEncoder.xterm(key).utf8)[...]) == true)
+    }
+    #expect(TerminalEcho.Edit(accessory.apply(to: enter)) == nil)
+    #expect(TerminalEcho.Edit(.init(key: "Enter", modifiers: .control)) == nil)
+}
+
+@MainActor @Test func liftedPromptKeepsStyledCellsWithoutOldBlock() async throws {
+    await TerminalCore.warmUp()
+    let echo = try #require(TerminalEcho())
+    let state = claude("\u{1b}[1;3;4;31;48;2;10;20;30mabc\u{1b}[0m")
+    let split = try #require(echo.update(.insert("\n"), state: state, visible: false, now: 0, rtt: 80))
+    #expect(split.cursorRow == 21 && split.cursorCol == 2 && split.blockCursor)
+    #expect(split.rows.map(\.source) == [19, 20, 21, nil])
+    let runs = split.runs(on: state)
+    #expect(runs.contains { $0.row == 18 && $0.text == String(repeating: "─", count: 80) })
+    #expect(runs.contains { $0.row == 19 && $0.col == 4 && $0.text == "好" && $0.width == 2 })
+    let styled = try #require(runs.first { $0.text == "abc" })
+    #expect(styled.row == 20 && styled.col == 8 && styled.width == 3)
+    #expect(styled.attribute == state.rows[21].cells[8].attribute)
+    #expect(styled.attribute.style.contains([.bold, .italic, .underline]))
+    #expect(!runs.contains { $0.attribute.style.contains(.inverse) })
+    #expect(runs.contains { $0.row == 21 && $0.col == 0 && $0.width == 80 && $0.text.isEmpty })
+    let blank = claude("", block: false)
+    #expect(echo.update(nil, state: blank, visible: false, now: 0.5, rtt: 80) == split)
+    let previous = try #require(echo.sourceScreen)
+    #expect(echo.partial && split.runs(on: previous, restoring: true) == runs)
+    let word = String(repeating: "x", count: 77)
+    let wrap = try #require(echo.update(.insert(word), state: state, visible: false, now: 1, rtt: 80))
+    #expect(wrap.cursorRow == 21 && wrap.cursorCol == 3)
+    #expect(wrap.rows.suffix(2).map(\.width) == [76, 1])
+    #expect(wrap.runs(on: state).last?.text == "x")
 }

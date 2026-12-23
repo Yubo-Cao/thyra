@@ -175,17 +175,35 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
     }
 
-    func testClaudeBlockPreviewPrecedesRemoteEcho() {
+    private func launchSlowPrompt(_ extra: [String] = []) {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let settings = #"{"promptComposer":"off","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
         app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll",
-                               "--slow-echo", "--software-keyboard", "--test-window-style", "--settings-json", settings]
+                               "--slow-echo", "--software-keyboard", "--test-window-style", "--settings-json", settings] + extra
         app.launch()
         XCTAssertTrue(active.waitForExistence(timeout: 20))
         XCTAssertTrue(delivered("\u{276f}"))
         tap(0.5, 0.4)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+    }
+
+    func testClaudeMultilinePreview() {
+        launchSlowPrompt(["--wrap-prompt"])
+        app.typeText("yz")
+        // The full word moves up as the preview wraps. The real grid still
+        // has its block on that word until the first delayed repaint.
+        XCTAssertTrue(delivered("xxx |block-preview=yz|above=\u{276f}\u{a0}xxx"), app.debugDescription)
+        XCTAssertTrue(delivered("  yz "), app.debugDescription)
+        app.buttons["terminal.accessoryShift"].tap()
+        app.typeText("\nk")
+        XCTAssertTrue(delivered("  yz |block-preview=k|above=  yz"), app.debugDescription)
+        XCTAssertTrue(delivered("  k "), app.debugDescription)
+        XCTAssertFalse((element("pane.grid").value as? String ?? "").contains("block-preview"))
+    }
+
+    func testClaudeBlockPreviewPrecedesRemoteEcho() {
+        launchSlowPrompt()
         app.typeText("xyz")
         // The same accessibility snapshot includes the unmodified grid row and the actual overlay.
         let prompt = "\u{276f}\u{a0}"

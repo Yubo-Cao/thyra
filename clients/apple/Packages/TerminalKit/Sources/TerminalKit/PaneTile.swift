@@ -710,10 +710,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         }
         guard !exited, let grid, let connection else { return }
         cancelScroll()
-        let edit: TerminalEcho.Edit?
-        if key.modifiers.isEmpty, key.key == "Backspace" { edit = .backspace }
-        else if key.modifiers.subtracting(.shift).isEmpty, key.key.count == 1 { edit = .insert(key.key) }
-        else { edit = nil }
+        let edit = TerminalEcho.Edit(key)
         if session.prefersSemanticKeys {
             let seq = session.nextInputSequence()
             grid.predict(edit, seq: seq)
@@ -774,6 +771,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         var commands = super.keyCommands ?? []
         var bindings: [(String, String, String, UIKeyModifierFlags, TerminalKey.Modifiers)] = [
             ("\t", "Tab", "Tab", [], []), ("\t", "Tab", "Tab", .shift, .shift),
+            ("\r", "Enter", "Enter", .shift, .shift), ("\r", "Enter", "Enter", .alternate, .option),
+            ("j", "j", "KeyJ", .control, .control),
             (" ", " ", "Space", .control, .control),
         ]
         if toggleMicrophone != nil { bindings.append(("m", "m", "KeyM", .control, .control)) }
@@ -809,6 +808,12 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             if input == "." { send(.init(key: "Escape", code: "Escape")); return }
             if input == "c", grid.hasActiveSelection { grid.cancelPredictions(); grid.copy(nil); return }
             send(.init(key: input, code: "Key" + input.uppercased(), modifiers: .command))
+        } else if input == "\r" {
+            let enter = TerminalKey(key: "Enter", code: "Enter", modifiers: command.modifierFlags == .shift ? .shift : .option)
+            send(grid.accessory?.applyingModifiers(to: enter) ?? enter)
+        } else if input == "j" {
+            let key = TerminalKey(key: "j", code: "KeyJ", modifiers: .control)
+            send(grid.accessory?.applyingModifiers(to: key) ?? key)
         } else if input == "\t" {
             let tab = TerminalKey(key: "Tab", code: "Tab", modifiers: command.modifierFlags.contains(.shift) ? .shift : [])
             send(grid.accessory?.applyingModifiers(to: tab) ?? tab)
@@ -1008,7 +1013,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
         guard source === grid else { return }
         gestures?.frameChanged()
-        grid?.reconcilePrediction()
+        grid?.predictionFrameChanged()
         scheduleScreenSummary()
     }
     public func scrolled(source: TerminalView, position: Double) {

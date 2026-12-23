@@ -52,6 +52,7 @@
         /// scrolls the transcript one line after a simulated round trip.
         nonisolated static let appScroll = ProcessInfo.processInfo.arguments.contains("--app-scroll")
         nonisolated static let slowEcho = ProcessInfo.processInfo.arguments.contains("--slow-echo")
+        private let wrapPrompt = ProcessInfo.processInfo.arguments.contains("--wrap-prompt")
         static let appDelay = slowEcho ? 1200 : 90
         private nonisolated let inputNumber = Mutex(0)
         nonisolated func nextInputSequence() -> Int? {
@@ -140,7 +141,16 @@
 
         private func paintApp() {
             let size = lastSize ?? .default
-            let band = max(4, size.rows - 4)
+            // The wrap fixture types one long ASCII word, then a hard break.
+            let columns = max(1, size.columns - 4)
+            let seed = wrapPrompt ? String(repeating: "x", count: columns) : ""
+            var lines = [""]
+            for ch in seed + input {
+                if ch == "\n" { lines.append(""); continue }
+                if lines[lines.count - 1].count == columns { lines.append("") }
+                lines[lines.count - 1].append(ch)
+            }
+            let band = max(4, size.rows - 3 - lines.count)
             let width = max(8, size.columns - 1)
             var screen = "\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1006h\u{1b}[?25l"
             for row in 0..<band {
@@ -150,10 +160,13 @@
             }
             let rule = String(repeating: "\u{2500}", count: width)
             screen += "\u{1b}[\(band + 1);1H\u{1b}[2K" + rule
-            screen += "\u{1b}[\(band + 3);1H\u{1b}[2K" + rule
-            screen += "\u{1b}[\(band + 4);1H\u{1b}[2K  ? for shortcuts"
+            screen += "\u{1b}[\(band + lines.count + 2);1H\u{1b}[2K" + rule
+            screen += "\u{1b}[\(band + lines.count + 3);1H\u{1b}[2K  ? for shortcuts"
+            for (i, line) in lines.enumerated() {
+                screen += "\u{1b}[\(band + 2 + i);1H\u{1b}[2K" + (i == 0 ? "\u{276f}\u{a0}" : "  ") + line
+            }
             // Leave the hidden terminal cursor on Claude's inverse space.
-            screen += "\u{1b}[\(band + 2);1H\u{1b}[2K\u{276f}\u{a0}" + input + "\u{1b}[7m \u{1b}[0m\u{1b}[D"
+            screen += "\u{1b}[7m \u{1b}[0m\u{1b}[D"
             output.yield(.output(Data(screen.utf8)))
         }
 
@@ -168,7 +181,11 @@
             await send(data, seq: nextInputSequence())
         }
         func send(key: TerminalKey, seq: Int?) async {
-            await send(Data(KeyEncoder.xterm(key).utf8), seq: seq)
+            if Self.appScroll, key.key == "Enter", key.modifiers == .shift || key.modifiers == .option {
+                await send(Data([10]), seq: seq)
+            } else {
+                await send(Data(KeyEncoder.xterm(key).utf8), seq: seq)
+            }
         }
         func send(_ data: Data, seq: Int?) async {
             let text = String(decoding: data, as: UTF8.self)
@@ -188,7 +205,7 @@
                         try? await Task.sleep(for: .milliseconds(65))
                     }
                     for ch in text {
-                        if ch.isNewline { input = "" }
+                        if ch == "\r" { input = "" }
                         else if ch == "\u{7f}" || ch == "\u{8}" { _ = input.popLast() }
                         else { input.append(ch) }
                     }

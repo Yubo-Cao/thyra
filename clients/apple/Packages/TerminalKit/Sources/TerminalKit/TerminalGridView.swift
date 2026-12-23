@@ -13,7 +13,9 @@ final class TerminalGridView: TerminalView {
     private var repeatTask: Task<Void, Never>?
     private let preedit = UILabel()
     private var compositionLink: UIUpdateLink?
-    private let echoLabel = UILabel()
+    private var echoLabels: [UILabel] = []
+    private var echoFrame: TerminalContentSnapshot?
+    private var echoCursorVisible = true
     private let echoCaret = UIView()
     private var echo: TerminalEcho?
     private var echoExpiry: Task<Void, Never>?
@@ -35,14 +37,12 @@ final class TerminalGridView: TerminalView {
         accessibilityLabel = "Terminal"
         accessibilityIdentifier = "terminal.surface"
         notifyUpdateChanges = true
-        for overlay in [echoLabel, echoCaret, preedit] {
+        for overlay in [echoCaret, preedit] {
             overlay.isHidden = true
             overlay.isAccessibilityElement = false
             overlay.isUserInteractionEnabled = false
             addSubview(overlay)
         }
-        echoLabel.lineBreakMode = .byClipping
-        echoLabel.clipsToBounds = true
         preedit.layer.cornerRadius = 3
         preedit.clipsToBounds = true
         touchLinkActivation = .tap
@@ -124,12 +124,12 @@ final class TerminalGridView: TerminalView {
         echo?.reset(now: CACurrentMediaTime() * 1000, seq: seq)
         echoExpiry?.cancel()
         echoExpiry = nil
+        echoFrame = nil
         hidePrediction()
     }
 
     private func hidePrediction() {
-        echoLabel.isHidden = true
-        echoLabel.attributedText = nil
+        for label in echoLabels where !label.isHidden { label.isHidden = true; label.attributedText = nil }
         echoCaret.isHidden = true
     }
 
@@ -145,14 +145,7 @@ final class TerminalGridView: TerminalView {
 
     func predictBytes(_ bytes: ArraySlice<UInt8>, seq: Int?) {
         defer { expectedEdit = nil }
-        switch expectedEdit {
-        case .insert(let text) where bytes.elementsEqual(text.utf8):
-            predict(.insert(text), seq: seq)
-        case .backspace where bytes.elementsEqual([127]) || bytes.elementsEqual([8]):
-            predict(.backspace, seq: seq)
-        default:
-            predict(nil, seq: seq)
-        }
+        predict(expectedEdit?.matches(bytes) == true ? expectedEdit : nil, seq: seq)
     }
 
     func predict(_ edit: TerminalEcho.Edit?, seq: Int?) {
@@ -172,7 +165,24 @@ final class TerminalGridView: TerminalView {
         reconcilePrediction()
     }
 
-    func reconcilePrediction() {
+    // A feed can finish before SwiftTerm submits the corresponding frame.
+    // Only advance the preview's screen from the frame callback. Acks,
+    // deadlines and intervening keys all see the same painted cells.
+    func predictionFrameChanged() {
+        guard host?.canPredictInput == true, isFirstResponder || echo?.deadline != nil else {
+            echoFrame = nil
+            return
+        }
+        captureEchoFrame()
+        reconcilePrediction()
+    }
+
+    private func captureEchoFrame() {
+        echoFrame = terminalContentSnapshot(region: .viewport)
+        echoCursorVisible = cursorShown.withLock { $0 }
+    }
+
+    private func reconcilePrediction() {
         if echo?.deadline != nil { updatePrediction(nil) }
     }
 
@@ -180,9 +190,10 @@ final class TerminalGridView: TerminalView {
         guard let host, host.canPredictInput, !hasActiveSelection,
               bounds.maxY >= contentSize.height - 1 else { cancelPredictions(seq: seq); return }
         guard let echo else { return }
-        let state = terminalContentSnapshot(region: .viewport)
+        if echoFrame == nil { captureEchoFrame() }
+        let state = echoFrame
         let deadline = echo.deadline
-        let overlay = echo.update(edit, state: state, visible: cursorShown.withLock { $0 },
+        let overlay = echo.update(edit, state: state, visible: echoCursorVisible,
                                   now: CACurrentMediaTime() * 1000, rtt: host.measuredLinkRTTMs ?? 0, seq: seq)
         if echo.deadline != deadline {
             echoExpiry?.cancel()
@@ -198,31 +209,92 @@ final class TerminalGridView: TerminalView {
                 }
             }
         }
-        guard let overlay else { hidePrediction(); return }
-        let dimensions = state?.dimensions ?? terminalDimensions
-        let cell = cellSize(dimensions)
-        let top = max(0, contentSize.height - CGFloat(dimensions.rows) * cell.height)
-        // A deletion must also cover the old inverse cursor to the right.
-        let cover = max(overlay.width, overlay.eraseCols + (overlay.blockCursor ? 1 : 0))
-        let rect = CGRect(x: CGFloat(overlay.col) * cell.width,
-                          y: top + CGFloat(overlay.row) * cell.height,
-                          width: CGFloat(cover) * cell.width, height: cell.height)
-        echoLabel.frame = rect
-        echoLabel.backgroundColor = nativeBackgroundColor
-        echoLabel.attributedText = NSAttributedString(string: overlay.text, attributes: [
-            .font: font, .foregroundColor: nativeForegroundColor,
-            .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue,
-            .underlineColor: nativeForegroundColor.withAlphaComponent(0.55),
-        ])
+        guard let overlay, let source = echo.sourceScreen else { hidePrediction(); return }
+        UIView.performWithoutAnimation {
+            paint(overlay, on: source, restoring: echo.partial)
+        }
+    }
+
+    private func paint(_ overlay: TerminalEcho.Overlay, on state: TerminalContentSnapshot, restoring: Bool) {
+        let cell = cellSize(state.dimensions)
+        let top = max(0, contentSize.height - CGFloat(state.dimensions.rows) * cell.height)
+        let runs = overlay.runs(on: state, restoring: restoring)
+        while echoLabels.count < runs.count {
+            let label = UILabel()
+            label.isAccessibilityElement = false
+            label.lineBreakMode = .byClipping
+            label.clipsToBounds = true
+            insertSubview(label, belowSubview: echoCaret)
+            echoLabels.append(label)
+        }
+        for (i, label) in echoLabels.enumerated() {
+            guard i < runs.count else {
+                label.isHidden = true
+                label.attributedText = nil
+                continue
+            }
+            let run = runs[i]
+            label.frame = CGRect(x: CGFloat(run.col) * cell.width, y: top + CGFloat(run.row) * cell.height,
+                                 width: CGFloat(run.width) * cell.width, height: cell.height)
+            style(label, run: run, screen: state)
+            label.isHidden = false
+        }
         let x = CGFloat(overlay.cursorCol) * cell.width
-        echoCaret.frame = CGRect(x: overlay.blockCursor ? x : x - 1, y: rect.minY,
-                                 width: overlay.blockCursor ? cell.width : 1, height: rect.height)
+        echoCaret.frame = CGRect(x: overlay.blockCursor ? x : x - 1,
+                                 y: top + CGFloat(overlay.cursorRow) * cell.height,
+                                 width: overlay.blockCursor ? cell.width : 1, height: cell.height)
         echoCaret.backgroundColor = nativeForegroundColor.withAlphaComponent(overlay.blockCursor ? 1 : 0.7)
-        echoLabel.isHidden = false
         echoCaret.isHidden = false
-        bringSubviewToFront(echoLabel)
         bringSubviewToFront(echoCaret)
         if !preedit.isHidden { bringSubviewToFront(preedit) }
+    }
+
+    private func style(_ label: UILabel, run: TerminalEcho.Overlay.Run, screen: TerminalContentSnapshot) {
+        let attr = run.attribute
+        let flags = run.predicted ? CharacterStyle.none : attr.style
+        func color(_ value: Attribute.Color, foreground: Bool, bold: Bool = false) -> UIColor {
+            let base = foreground ? nativeForegroundColor : nativeBackgroundColor
+            switch value {
+            case .defaultColor: return base
+            case .defaultInvertedColor: return foreground ? nativeBackgroundColor : nativeForegroundColor
+            case .ansi256(let code):
+                let index = Int(code) + (useBrightColors && bold && code < 8 ? 8 : 0)
+                return screen.palette.indices.contains(index) ? screen.palette[index].uiColor : base
+            case let .trueColor(r, g, b):
+                return UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+            }
+        }
+        var fg = run.predicted ? nativeForegroundColor : color(attr.fg, foreground: true, bold: flags.contains(.bold))
+        // SwiftTerm's .empty sentinel uses defaultInvertedColor for its background.
+        var bg = attr == .empty ? nativeBackgroundColor : color(attr.bg, foreground: false)
+        if flags.contains(.inverse) { swap(&fg, &bg) }
+        label.backgroundColor = bg
+        guard !run.text.isEmpty, !flags.contains(.invisible) else { label.attributedText = nil; return }
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if flags.contains(.bold) { traits.insert(.traitBold) }
+        if flags.contains(.italic) { traits.insert(.traitItalic) }
+        var face = font
+        if !traits.isEmpty, let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
+            face = UIFont(descriptor: descriptor, size: font.pointSize)
+        }
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: face, .foregroundColor: flags.contains(.dim) ? fg.withAlphaComponent(0.6) : fg,
+        ]
+        if run.predicted {
+            attributes[.underlineStyle] = NSUnderlineStyle.single.union(.patternDot).rawValue
+            attributes[.underlineColor] = fg.withAlphaComponent(0.55)
+        } else if flags.contains(.underline) {
+            let underline: NSUnderlineStyle = switch attr.underlineStyle {
+            case .double: .double
+            case .dotted: [.single, .patternDot]
+            case .dashed: [.single, .patternDash]
+            default: .single
+            }
+            attributes[.underlineStyle] = underline.rawValue
+            if let ink = attr.underlineColor { attributes[.underlineColor] = color(ink, foreground: true) }
+        }
+        if flags.contains(.crossedOut) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        label.attributedText = NSAttributedString(string: run.text, attributes: attributes)
     }
 
     private func updatePreedit() {
@@ -260,9 +332,14 @@ final class TerminalGridView: TerminalView {
             guard snapshot.visibleRows.indices.contains(snapshot.cursor.row) else { return nil }
             let row = snapshot.visibleRows[snapshot.cursor.row].text
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--slow-echo"), !echoLabel.isHidden,
+            if ProcessInfo.processInfo.arguments.contains("--slow-echo"),
                !echoCaret.isHidden, echoCaret.frame.width > 1 {
-                return row + "|block-preview=" + (echoLabel.text ?? "")
+                let visible = echoLabels.filter { !$0.isHidden }
+                func text(at y: CGFloat) -> String {
+                    visible.filter { abs($0.frame.minY - y) < 0.5 }.compactMap(\.text).joined()
+                }
+                let y = echoCaret.frame.minY
+                return row + "|block-preview=" + text(at: y) + "|above=" + text(at: y - echoCaret.frame.height)
             }
             #endif
             return row
@@ -401,7 +478,7 @@ final class TerminalGridView: TerminalView {
             let language = textInputMode?.primaryLanguage ?? ""
             let ime = ["zh", "ja", "ko"].contains { language.hasPrefix($0) }
             let ordinary = mods.subtracting(.shift).isEmpty && physical.key.count == 1
-            let composingOption = !host.appearance.optionIsMeta && mods.contains(.option) && key.characters.isEmpty
+            let composingOption = physical.key != "Enter" && !host.appearance.optionIsMeta && mods.contains(.option) && key.characters.isEmpty
             if markedTextRange != nil || (ime && ordinary && accessory?.hasModifiers != true) || composingOption || (ordinary && key.characters.isEmpty) {
                 super.pressesBegan([press], with: event)
                 continue

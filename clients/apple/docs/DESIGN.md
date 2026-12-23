@@ -47,10 +47,15 @@ row IDs. Swift releases each snapshot strip when its last row leaves the cache.
 - Automatic predictive echo turns on above 60 ms round-trip time and stays on down to 40 ms.
   With `terminal_input_echo`, the grid and the input writer share a sequence number for each edit.
   Batches carry the newest number. The session reader flushes preceding output to SwiftTerm before
-  delivering an acknowledgement and reconciling the preview. Other sessions use termglide's timing.
-  A partial redraw can leave edits pending with no visible preview. IME preedit stays local until commit.
-  In a detected Claude Code prompt, the hidden cursor's inverse cell moves with the preview, including
-  across wide characters. The overlay never edits the grid.
+  delivering an acknowledgement. Other sessions use termglide's timing. The grid reconciles against
+  the viewport captured at SwiftTerm's frame callback so a reply cannot remove a preview before
+  the grid draws it. During a partial redraw, moved rows retain their last readable cells.
+  IME preedit stays local until commit.
+- In supported full-screen Claude Code and Codex prompts, termglide sees all input rows and the
+  screen height. It predicts wraps and line breaks from Shift-Return, Option-Return and Control-J,
+  including accessory modifiers. Plain Return ends the preview. As the box grows, the overlay
+  copies styled cells and rules, draws predicted text and moves the block or bar cursor.
+  The overlay never edits the grid.
 - The view measures its local `TerminalSize` independently of the remote frame. Opening,
   switching to or previewing a Thyra pane never resizes it: warm the transport
   before layout, then attach with the measured grid and a passive join, which resumes only this device's

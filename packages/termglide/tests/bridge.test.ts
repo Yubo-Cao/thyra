@@ -77,8 +77,73 @@ test("bridge passes prompt geometry and inverse cell through arrays", () => {
       5,
       80,
     ),
-  ).toEqual([1605, [3, 4, "文", 2, 0, 6, 1]]);
+  ).toEqual([1605, [3, 4, "文", 2, 0, 6, 1, 3, [[3, 3, 4, "文", 2, 1]]]]);
   // Hidden, but still on its way: the next screen is not taken as current.
   expect(e.expire(1605)).toEqual([10005, []]);
   expect(e.reset()).toEqual([-1, []]);
+});
+
+const cells = (text: string) =>
+  Array.from(text, (ch): [string, number, number, number] => [ch, 1, 0, 0]);
+
+test("line break lifts the rule and input, leaving a blank cursor row", () => {
+  const b = script().bridge;
+  const rule = "─".repeat(20);
+  const box = b.detect(["answer", rule, "❯ a", "  b", rule], 3, 3, 20);
+  const last = cells("  b");
+  last.push([" ", 1, 0, 1]);
+  expect(
+    b
+      .echo()
+      .insert(
+        "\n",
+        [3, 3, 20, last, 0, "agent", box, 1, 1, [cells("❯ a"), last], 24],
+        0,
+        80,
+      ),
+  ).toEqual([
+    1600,
+    [
+      3,
+      2,
+      "",
+      0,
+      0,
+      2,
+      1,
+      3,
+      [
+        [0, 1, 0, "", 0, 0],
+        [1, 2, 3, "", 0, 0],
+        [2, 3, 3, "", 0, 1],
+        [3, -1, 2, "", 0, 0],
+      ],
+    ],
+  ]);
+});
+
+test("a missing prompt mark prevents shrinking a scrolled box", () => {
+  const b = script().bridge;
+  const erase = (mark: string) =>
+    b
+      .echo()
+      .backspace(
+        [
+          3,
+          2,
+          20,
+          cells("  "),
+          1,
+          "agent",
+          ["claudeRuled", 1, 4, 2, 3, 2, 19, mark, "a\n", 0],
+          1,
+          1,
+          [cells(mark + " a"), cells("  ")],
+          24,
+        ],
+        0,
+        80,
+      );
+  expect(erase("❯")[0]).toBe(1600);
+  expect(erase(" ")).toEqual([-1, []]);
 });

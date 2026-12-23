@@ -1,3 +1,4 @@
+import SessionKit
 import SwiftTerm
 
 public enum PredictiveEchoMode: String, Codable, CaseIterable, Sendable {
@@ -25,14 +26,47 @@ extension TerminalContentRowSnapshot {
 
 @MainActor
 final class TerminalEcho {
-    enum Edit { case insert(String), backspace }
+    enum Edit: Equatable {
+        case insert(String), backspace
+
+        init?(_ key: TerminalKey) {
+            if key.key == "Enter", key.modifiers == .shift || key.modifiers == .option {
+                self = .insert("\n")
+            } else if key.modifiers == .control, key.key.lowercased() == "j" {
+                self = .insert("\n")
+            } else if key.modifiers.isEmpty, key.key == "Backspace" {
+                self = .backspace
+            } else if key.modifiers.subtracting(.shift).isEmpty, key.key.count == 1, key.key.first?.isNewline == false {
+                self = .insert(key.key)
+            } else { return nil }
+        }
+
+        func matches(_ bytes: ArraySlice<UInt8>) -> Bool {
+            switch self {
+            case .backspace: return bytes.elementsEqual([127]) || bytes.elementsEqual([8])
+            // Only a modified Return can set this expectation. Legacy xterm
+            // sends CR for Shift, ESC CR for Option, and LF for Control-J.
+            case .insert("\n"): return bytes.elementsEqual([13]) || bytes.elementsEqual([27, 13]) || bytes.elementsEqual([10])
+            case .insert(let text): return bytes.elementsEqual(text.utf8)
+            }
+        }
+    }
+
+    struct Row: Equatable {
+        let row: Int, source: Int?, col: Int, text: String, width: Int, eraseCols: Int
+    }
+
     struct Overlay: Equatable {
-        let row: Int, col: Int, text: String, width: Int, eraseCols: Int, cursorCol: Int
-        let blockCursor: Bool
+        let cursorRow: Int, cursorCol: Int, blockCursor: Bool
+        let rows: [Row]
     }
 
     private let engine: CoreFunctions
     private(set) var deadline: Double?
+    // Between erasing the prompt and writing it back, the engine still
+    // describes the previous screen. Its row indices refer to those cells.
+    private(set) var sourceScreen: TerminalContentSnapshot?
+    private(set) var partial = false
 
     init?() {
         guard let engine = TerminalCore.bridge?.make("echo", [], methods: ["insert", "backspace", "reconcile", "ack", "reset"])
@@ -42,6 +76,7 @@ final class TerminalEcho {
 
     func reset(now: Double, seq: Int? = nil) {
         deadline = nil
+        sourceScreen = nil
         var args: [Any] = [now]
         if let seq { args.append(seq) }
         engine.call("reset", args)
@@ -76,9 +111,13 @@ final class TerminalEcho {
             (row, col) = block
         }
         guard rows.indices.contains(row), (0..<cols).contains(col) else { return [] }
-        return [row, col, cols, state.rows[row].coreCells, visible ? 1 : 0,
+        if let box, !(box.inputTop...box.inputBottom).contains(row) { return [] }
+        let lines = box.map { state.rows[$0.inputTop...$0.inputBottom].map(\.coreCells) } ?? []
+        let cells = box.map { lines[row - $0.inputTop] } ?? state.rows[row].coreCells
+        return [row, col, cols, cells, visible ? 1 : 0,
                 box == nil ? "shell" : "agent", box?.values ?? [],
-                state.inputState.isAlternateBuffer ? 1 : 0, state.inputState.mouseMode == .off ? 0 : 1]
+                state.inputState.isAlternateBuffer ? 1 : 0, state.inputState.mouseMode == .off ? 0 : 1,
+                lines, state.dimensions.rows]
     }
 
     func update(_ edit: Edit?, state: TerminalContentSnapshot?, visible: Bool,
@@ -100,14 +139,73 @@ final class TerminalEcho {
         }
         guard let result, result.count == 2, let due = result[0] as? Double, due >= 0 else {
             deadline = nil
+            sourceScreen = nil
             return nil
         }
         deadline = due
+        partial = snapshot.isEmpty
+        if !partial { sourceScreen = state }
         // A canceling edit can hide the overlay while acknowledgments are still pending.
-        guard let a = result[1] as? [Any], a.count == 7, let row = a[0] as? Int,
-              let col = a[1] as? Int, let text = a[2] as? String, let width = a[3] as? Int,
-              let erase = a[4] as? Int, let cursor = a[5] as? Int else { return nil }
-        return Overlay(row: row, col: col, text: text, width: width, eraseCols: erase,
-                       cursorCol: cursor, blockCursor: a[6] as? Int == 1)
+        guard let a = result[1] as? [Any], a.count == 9, let cursorCol = a[5] as? Int,
+              let cursorRow = a[7] as? Int, let values = a[8] as? [[Any]] else { return nil }
+        var rows: [Row] = []
+        for value in values {
+            guard value.count == 6, let row = value[0] as? Int, let source = value[1] as? Int,
+                  let col = value[2] as? Int, let text = value[3] as? String,
+                  let width = value[4] as? Int, let erase = value[5] as? Int else { return nil }
+            rows.append(Row(row: row, source: source < 0 ? nil : source, col: col, text: text,
+                            width: width, eraseCols: erase))
+        }
+        return Overlay(cursorRow: cursorRow, cursorCol: cursorCol, blockCursor: a[6] as? Int == 1, rows: rows)
+    }
+}
+
+extension TerminalEcho.Overlay {
+    struct Run: Equatable {
+        let row: Int, col: Int
+        var width: Int, text: String
+        let attribute: Attribute
+        let predicted: Bool
+    }
+
+    /// Back to front. A relocated input row only keeps its unchanged prefix.
+    /// This also leaves the program's inverse caret behind. Rules move whole.
+    func runs(on screen: TerminalContentSnapshot, restoring: Bool = false) -> [Run] {
+        var runs: [Run] = []
+        for line in rows where screen.rows.indices.contains(line.row) {
+            let moved = line.source != line.row
+            if moved || restoring {
+                runs.append(Run(row: line.row, col: 0, width: screen.dimensions.cols, text: "",
+                                attribute: .empty, predicted: false))
+                if let source = line.source, screen.rows.indices.contains(source) {
+                    let cells = screen.rows[source].cells
+                    let limit = line.col == 0 && line.text.isEmpty ? cells.count : line.col
+                    var join = false
+                    for col in 0..<min(limit, cells.count) {
+                        let cell = cells[col]
+                        guard cell.width > 0 else { continue }
+                        let text = cell.isBlank ? " " : cell.text
+                        // Isolate wide and composed glyphs so fallback font
+                        // advances cannot shift the text that comes after.
+                        let single = cell.width == 1 && text.utf16.count == 1
+                        if join, single, runs.last?.attribute == cell.attribute {
+                            runs[runs.count - 1].text += text
+                            runs[runs.count - 1].width += 1
+                        } else {
+                            runs.append(Run(row: line.row, col: col, width: cell.width, text: text,
+                                            attribute: cell.attribute, predicted: false))
+                        }
+                        join = single
+                    }
+                }
+            }
+            let cover = max(line.width, line.eraseCols)
+            guard cover > 0 else { continue }
+            let cells = screen.rows[line.row].cells
+            let look = !moved && !blockCursor && cells.indices.contains(line.col) ? cells[line.col].attribute : .empty
+            runs.append(Run(row: line.row, col: line.col, width: cover, text: line.text,
+                            attribute: look, predicted: true))
+        }
+        return runs
     }
 }

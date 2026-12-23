@@ -5,7 +5,7 @@ import * as core from "./src/index.js";
 
 type Cell = [text: string, width: number, muted: number, inverse: number];
 type Box = [
-  kind: string,
+  kind: core.DetectedPromptBox["kind"],
   top: number,
   bottom: number,
   inputTop: number,
@@ -26,6 +26,8 @@ type Snapshot = [
   box: Box | [],
   alternateScreen?: number,
   mouseReporting?: number,
+  lines?: Cell[][],
+  height?: number,
 ];
 
 function cells(values: Cell[]) {
@@ -46,8 +48,10 @@ function snapshot([
   box,
   alt,
   mouse,
+  lines,
+  height,
 ]: Snapshot): core.EchoSnapshot {
-  let region: core.EchoSnapshot["box"];
+  let region: core.DetectedPromptBox | undefined;
   if (box.length) {
     const [
       name,
@@ -57,11 +61,15 @@ function snapshot([
       inputBottom,
       inputLeft,
       inputRight,
-      ,
-      ,
+      promptChar,
+      currentText,
       selection,
     ] = box;
     region = {
+      kind: name,
+      promptChar,
+      currentText,
+      isEmpty: !currentText.trim(),
       top,
       bottom,
       inputTop,
@@ -77,6 +85,8 @@ function snapshot([
     col,
     cols,
     cells: cells(values),
+    lines: lines?.map(cells),
+    height,
     cursorVisible: !!visible,
     kind,
     box: region,
@@ -190,7 +200,8 @@ export const bridge = {
   echo() {
     const engine = new core.PredictiveEchoEngine();
     // All edits and redraws return [deadline, overlay]. -1 means no deadline.
-    // Overlay is [] or [row, col, text, width, eraseCols, cursorCol, blockCursor].
+    // Overlay is [] or [row, col, text, width, eraseCols, cursorCol, blockCursor, cursorRow, rows].
+    // Rows use -1 for a new, blank source.
     const result = (o: core.EchoOverlay | null) => [
       engine.deadline ?? -1,
       o
@@ -202,6 +213,15 @@ export const bridge = {
             o.eraseCols,
             o.cursorCol,
             +o.blockCursor,
+            o.cursorRow,
+            o.rows.map((r) => [
+              r.row,
+              r.source ?? -1,
+              r.col,
+              r.text,
+              r.width,
+              r.eraseCols,
+            ]),
           ]
         : [],
     ];
