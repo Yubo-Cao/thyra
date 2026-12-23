@@ -11,6 +11,7 @@ import {
   type EditorState,
   type Extension,
   Facet,
+  StateEffect,
   type Range,
 } from "@codemirror/state";
 import {
@@ -29,7 +30,7 @@ import { openImageViewer } from "./imageViewer";
 /**
  * Typora-style live preview for the prompt editor: Markdown renders as it is
  * typed (bold, italic, code, headings, lists, links, images, fenced code with
- * highlighting), and its markers show only on the lines the selection is on.
+ * highlighting), and only the element being edited shows its source.
  * Decorations never touch the document, so the draft stays the exact text
  * typed.
  */
@@ -40,12 +41,9 @@ export type PromptImages = {
   url(source: string): string | null;
   /** The image a draft's `[Image #N]` names (the whole text decides). */
   pasted(ref: number, doc: string): string | null;
-  /**
-   * Pasted images also draw on the lines being edited, each one unit to the
-   * caret and to deletion: for a box where the image is the attachment, not
-   * a placeholder the agent's own box shows as text.
-   */
-  atoms?: boolean;
+  pending?(ref: number): boolean;
+  /** Changes when a pending image acquires a path or is removed. */
+  revision?: unknown;
 };
 
 /** Without a resolver, only web and inline images load. */
@@ -60,11 +58,17 @@ const promptImages = Facet.define<PromptImages, PromptImages>({
 // show in their boxes; and an image file path on its own.
 const IMAGE_TOKEN = /\[image #?(\d+)[^\]\n]*\]/gi;
 const IMAGE_PATH =
-  /(^|\s)((?:\.{1,2})?\/[^\s]*\.(?:png|jpe?g|gif|webp|bmp|avif))(?=$|[\s,;:!?)]|\.(?:\s|$))/gi;
+  /(^|\s)((?:(?:\.{1,2})?\/|[\w-])[^\s<>()[\]]*\.(?:png|jpe?g|gif|webp|bmp|avif))(?=$|[\s,;:!?)]|\.(?:\s|$))/gi;
 // Placeholders in code stay as written, and paths in links too (Markdown
 // reads a placeholder's brackets as a link).
 const CODE_NODES = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
-const LINK_NODES = new Set([...CODE_NODES, "Link", "Image", "Autolink"]);
+const LINK_NODES = new Set([
+  ...CODE_NODES,
+  "Link",
+  "Image",
+  "Autolink",
+  "Table",
+]);
 
 // GitHub-flavoured Markdown as lang-markdown parses it, with fenced code
 // handed to the languages above. Built on markdownLanguage itself (not
@@ -145,50 +149,148 @@ const markdownStyle = HighlightStyle.define([
   { tag: [tags.deleted, tags.invalid], color: color("red") },
 ]);
 
-class BulletWidget extends WidgetType {
-  eq() {
-    return true;
+class MarkerWidget extends WidgetType {
+  constructor(
+    readonly kind: string,
+    readonly text: string,
+  ) {
+    super();
   }
-  toDOM() {
-    const bullet = document.createElement("span");
-    bullet.className = "prompt-md-bullet";
-    bullet.textContent = "•";
-    return bullet;
+  eq(other: MarkerWidget) {
+    return other.kind === this.kind && other.text === this.text;
+  }
+  toDOM(view: EditorView) {
+    const marker = document.createElement("span");
+    marker.className = "prompt-md-" + this.kind;
+    marker.textContent = this.text;
+    if (this.kind === "task") {
+      const checked = this.text !== "☐";
+      marker.setAttribute("role", "checkbox");
+      marker.setAttribute("aria-checked", String(checked));
+      marker.addEventListener("mousedown", (event) => event.preventDefault());
+      marker.addEventListener("click", () => {
+        if (view.state.readOnly || view.composing) return;
+        const from = view.posAtDOM(marker) + 1;
+        view.dispatch({
+          changes: { from, to: from + 1, insert: checked ? " " : "x" },
+          userEvent: "input",
+        });
+        view.focus();
+      });
+    }
+    return marker;
+  }
+  ignoreEvent(event: Event) {
+    return (
+      this.kind === "task" &&
+      (event.type === "mousedown" || event.type === "click")
+    );
   }
 }
 
+const marker = (kind: string, text: string) =>
+  Decoration.replace({ widget: new MarkerWidget(kind, text), atom: true });
+
+// One widget per source row keeps the table on the grid even as it opens.
+// A click places the cursor in the corresponding cell in the source.
+class TableRowWidget extends WidgetType {
+  constructor(
+    readonly line: string,
+    readonly columns: number,
+    readonly heading: boolean,
+  ) {
+    super();
+  }
+  eq(other: TableRowWidget) {
+    return (
+      this.line === other.line &&
+      this.columns === other.columns &&
+      this.heading === other.heading
+    );
+  }
+  toDOM(view: EditorView) {
+    const row = document.createElement("span");
+    row.className =
+      "prompt-md-table" + (this.heading ? " prompt-md-table-heading" : "");
+    row.style.gridTemplateColumns = `repeat(${this.columns},minmax(0,1fr))`;
+    let offset = this.line.match(/^\s*\|/)?.[0].length ?? 0;
+    for (const value of this.line
+      .slice(offset)
+      .replace(/\|\s*$/, "")
+      .split(/(?<!\\)\|/)) {
+      const cell = document.createElement("span");
+      cell.textContent = value.trim().replace(/\\\|/g, "|");
+      const at = offset + value.length - value.trimStart().length;
+      cell.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+        view.dispatch({ selection: { anchor: view.posAtDOM(row) + at } });
+        view.focus();
+      });
+      row.append(cell);
+      offset += value.length + 1;
+    }
+    return row;
+  }
+}
 class ImageWidget extends WidgetType {
   constructor(
     readonly src: string,
     readonly alt: string,
+    readonly pending = false,
+    readonly below = false,
+    readonly markdown = false,
   ) {
     super();
   }
   eq(other: ImageWidget) {
-    return other.src === this.src && other.alt === this.alt;
+    return (
+      other.src === this.src &&
+      other.alt === this.alt &&
+      other.pending === this.pending &&
+      other.below === this.below &&
+      other.markdown === this.markdown
+    );
   }
   toDOM(view: EditorView) {
     const image = document.createElement("img");
     image.className = "prompt-md-image";
-    image.alt = this.alt;
+    if (this.pending) {
+      image.classList.add("prompt-md-uploading");
+      image.setAttribute("aria-busy", "true");
+    }
+    if (this.below) image.classList.add("prompt-md-below");
+    image.alt = this.alt || this.src;
     image.title = this.alt;
     image.draggable = false;
     // A click opens it full size and leaves the caret where it was.
     image.addEventListener("mousedown", (event) => event.preventDefault());
-    image.addEventListener("click", () =>
+    image.addEventListener("click", (event) => {
+      if (this.markdown && event.altKey && !this.below) {
+        view.dispatch({ selection: { anchor: view.posAtDOM(image) + 2 } });
+        view.focus();
+        return;
+      }
       openImageViewer(
         this.src,
         this.alt,
         view.hasFocus ? () => view.focus() : undefined,
-      ),
-    );
+      );
+    });
     // The line grows once the size is known.
-    image.addEventListener("load", () => view.requestMeasure());
+    image.addEventListener("load", () => {
+      if (!image.isConnected) return;
+      view.requestMeasure();
+      if (view.hasFocus && !view.compositionStarted)
+        view.dispatch({
+          effects: EditorView.scrollIntoView(view.state.selection.main.head, {
+            yMargin: 0,
+          }),
+        });
+    });
     image.addEventListener("error", () => {
-      const alt = document.createElement("span");
-      alt.className = "prompt-md-faint";
-      alt.textContent = `[${this.alt || this.src}]`;
-      image.replaceWith(alt);
+      // Keep CodeMirror's widget root intact. Replacing it with a text
+      // node makes the DOM observer treat the fallback as a draft edit.
+      image.classList.add("prompt-md-faint");
       view.requestMeasure();
     });
     image.src = this.src;
@@ -199,33 +301,20 @@ class ImageWidget extends WidgetType {
   }
 }
 
-const hide = Decoration.replace({});
-const bullet = Decoration.replace({ widget: new BulletWidget() });
+const hide = Decoration.replace({ atom: true });
 const codeLine = Decoration.line({ class: "prompt-md-code-line" });
 const inlineCode = Decoration.mark({ class: "prompt-md-code" });
 const faint = Decoration.mark({ class: "prompt-md-faint" });
-
-// Markers that hide off the edited lines, and the node they belong to.
-const INLINE_MARKS = new Set([
+const language = Decoration.mark({ class: "prompt-md-language" });
+const inlineMarks = new Set([
   "EmphasisMark",
   "CodeMark",
   "StrikethroughMark",
   "LinkMark",
   "URL",
   "LinkTitle",
+  "LinkLabel",
 ]);
-
-/** Line numbers any selection range touches; none while unfocused. */
-function editedLines(state: EditorState, focused: boolean): Set<number> {
-  const lines = new Set<number>();
-  if (!focused) return lines;
-  for (const range of state.selection.ranges) {
-    const first = state.doc.lineAt(range.from).number;
-    const last = state.doc.lineAt(range.to).number;
-    for (let line = first; line <= last; line++) lines.add(line);
-  }
-  return lines;
-}
 
 /** Decorations for the visible ranges; exported for tests. */
 export function livePreviewDecorations(
@@ -233,106 +322,150 @@ export function livePreviewDecorations(
   visible: readonly { from: number; to: number }[],
   focused: boolean,
 ): DecorationSet {
-  const edited = editedLines(state, focused);
-  const touches = (from: number, to: number) => {
-    const first = state.doc.lineAt(from).number;
-    const last = state.doc.lineAt(to).number;
-    for (let line = first; line <= last; line++)
-      if (edited.has(line)) return true;
-    return false;
-  };
+  // A caret immediately *after* the closing mark is already outside.
+  const touches = (from: number, to: number, edges = false) =>
+    focused &&
+    state.selection.ranges.some((range) =>
+      edges
+        ? range.from <= to && range.to >= from
+        : range.from < to && range.to > from,
+    );
   const ranges: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
+  const { doc } = state;
+  const images = state.facet(promptImages);
   for (const { from, to } of visible)
     tree.iterate({
       from,
       to,
       enter: (node) => {
-        const { name } = node;
+        const { name, from: start, to: end } = node;
+        const text = () => doc.sliceString(start, end);
         if (name === "FencedCode" || name === "CodeBlock") {
-          for (let pos = state.doc.lineAt(node.from).from; pos <= node.to; ) {
-            const line = state.doc.lineAt(pos);
+          for (let pos = doc.lineAt(start).from; pos <= end; ) {
+            const line = doc.lineAt(pos);
             ranges.push(codeLine.range(line.from));
             pos = line.to + 1;
           }
-          // Fences and the language name stay, faint; the code inside is
-          // the highlighter's alone.
+          const editing = touches(start, end, true);
           for (
             let child = node.node.firstChild;
             child;
             child = child.nextSibling
-          )
+          ) {
             if (child.name === "CodeMark" || child.name === "CodeInfo")
-              ranges.push(faint.range(child.from, child.to));
+              ranges.push(
+                (editing
+                  ? faint
+                  : child.name === "CodeInfo"
+                    ? language
+                    : hide
+                ).range(child.from, child.to),
+              );
+          }
           return false;
         }
-        // A pasted image's placeholder is no link (pastedImages draws it).
-        if (
-          name === "Link" &&
-          /^\[image #?\d+[^\]\n]*\]$/i.test(
-            state.doc.sliceString(node.from, node.to),
-          )
-        )
+        if (name === "Table" && !touches(start, end, true)) {
+          const columns =
+            node.node.firstChild?.getChildren("TableDelimiter").length ?? 0;
+          const header = doc.lineAt(start).text.trim();
+          const count =
+            columns +
+            1 -
+            Number(header.startsWith("|")) -
+            Number(header.endsWith("|"));
+          if (count < 1) return;
+          for (
+            let child = node.node.firstChild;
+            child;
+            child = child.nextSibling
+          ) {
+            const row =
+              child.name === "TableDelimiter"
+                ? marker("rule", "")
+                : Decoration.replace({
+                    widget: new TableRowWidget(
+                      doc.sliceString(child.from, child.to),
+                      count,
+                      child.name === "TableHeader",
+                    ),
+                  });
+            ranges.push(row.range(child.from, child.to));
+          }
+          return false;
+        }
+        if (name === "Link" && /^\[image #?\d+[^\]\n]*\]$/i.test(text()))
           return false;
         if (name === "Image") {
-          if (touches(node.from, node.to)) return;
           const url = node.node.getChild("URL");
           const marks = node.node.getChildren("LinkMark");
-          const source = url && state.doc.sliceString(url.from, url.to);
-          const resolved = source && state.facet(promptImages).url(source);
-          if (!resolved || marks.length < 2) return;
-          const alt = state.doc.sliceString(marks[0]!.to, marks[1]!.from);
+          const source =
+            url && doc.sliceString(url.from, url.to).replace(/^<|>$/g, "");
+          const resolved = source && images.url(source);
+          if (
+            !resolved ||
+            marks.length < 2 ||
+            doc.lineAt(start).number !== doc.lineAt(end).number
+          )
+            return false;
+          const alt = doc.sliceString(marks[0]!.to, marks[1]!.from);
+          const editing =
+            focused &&
+            state.selection.ranges.some(
+              (range) => range.head > start && range.head < end,
+            );
+          const widget = new ImageWidget(resolved, alt, false, editing, true);
           ranges.push(
-            Decoration.replace({
-              widget: new ImageWidget(resolved, alt),
-            }).range(node.from, node.to),
+            editing
+              ? Decoration.widget({ widget, side: 1 }).range(end)
+              : Decoration.replace({ widget, atom: true }).range(start, end),
           );
           return false;
         }
-        if (name === "InlineCode") {
-          ranges.push(inlineCode.range(node.from, node.to));
-          return;
-        }
+        if (name === "InlineCode") ranges.push(inlineCode.range(start, end));
         const parent = node.node.parent;
-        if (name === "HeaderMark") {
-          if (!parent || touches(parent.from, parent.to)) return;
-          // `## ` disappears with its space; a setext underline stays.
-          const end =
-            state.doc.sliceString(node.to, node.to + 1) === " "
-              ? node.to + 1
-              : node.to;
-          if (/^ATXHeading/.test(parent.name))
-            ranges.push(hide.range(node.from, end));
-          return;
+        if (name === "HeaderMark" && !touches(start, end, true)) {
+          const space = doc.sliceString(end, end + 1) === " ";
+          ranges.push(hide.range(start, space ? end + 1 : end));
         }
         if (name === "ListMark") {
-          if (!parent || touches(node.from, node.to)) return;
-          if (/^[-*+]$/.test(state.doc.sliceString(node.from, node.to)))
-            ranges.push(bullet.range(node.from, node.to));
-          return;
+          const ordered = /^\d/.test(text());
+          ranges.push(
+            marker(ordered ? "number" : "bullet", ordered ? text() : "•").range(
+              start,
+              end,
+            ),
+          );
         }
-        if (name === "QuoteMark") {
-          ranges.push(faint.range(node.from, node.to));
-          return;
-        }
-        if (INLINE_MARKS.has(name)) {
-          const owner = parent ?? node.node;
-          if (touches(owner.from, owner.to)) return;
-          // An autolink's `<url>` keeps its address, losing only the brackets.
-          if (name === "URL" && owner.name === "Autolink") return;
-          if (node.from < node.to) ranges.push(hide.range(node.from, node.to));
+        if (name === "QuoteMark")
+          ranges.push(marker("quote", "┃").range(start, end));
+        if (name === "HorizontalRule")
+          ranges.push(marker("rule", "").range(start, end));
+        if (name === "TaskMarker")
+          ranges.push(
+            marker("task", /x/i.test(text()) ? "☑" : "☐").range(start, end),
+          );
+        if (
+          inlineMarks.has(name) &&
+          parent &&
+          !touches(parent.from, parent.to)
+        ) {
+          if (name === "URL" && parent.name === "Autolink") return;
+          if (
+            start < end &&
+            doc.lineAt(start).number === doc.lineAt(end).number
+          )
+            ranges.push(hide.range(start, end));
         }
       },
     });
-  pastedImages(state, visible, edited, tree, ranges);
+  pastedImages(state, visible, tree, ranges);
   return Decoration.set(ranges, true);
 }
-
-/** `[Image #N]` placeholders and bare image paths, off the edited lines. */
+/** `[Image #N]` placeholders and bare image paths, including on the active line. */
 function pastedImages(
   state: EditorState,
   visible: readonly { from: number; to: number }[],
-  edited: Set<number>,
   tree: ReturnType<typeof syntaxTree>,
   ranges: Range<Decoration>[],
 ) {
@@ -352,14 +485,14 @@ function pastedImages(
     src: string | null,
     alt: string,
     literal: Set<string>,
-    atom = false,
+    pending = false,
   ) => {
     if (src && !inside(from, literal))
       ranges.push(
-        Decoration.replace({ widget: new ImageWidget(src, alt), atom }).range(
-          from,
-          to,
-        ),
+        Decoration.replace({
+          widget: new ImageWidget(src, alt, pending),
+          atom: true,
+        }).range(from, to),
       );
   };
   const doc = state.doc.toString();
@@ -367,8 +500,7 @@ function pastedImages(
     for (let pos = from; pos <= to; ) {
       const line = state.doc.lineAt(pos);
       pos = line.to + 1;
-      const editing = edited.has(line.number);
-      if (editing && !images.atoms) continue;
+
       for (const match of line.text.matchAll(IMAGE_TOKEN)) {
         const start = line.from + match.index;
         add(
@@ -377,11 +509,10 @@ function pastedImages(
           images.pasted(Number(match[1]), doc),
           match[0],
           CODE_NODES,
-          images.atoms,
+          images.pending?.(Number(match[1])),
         );
       }
-      // A path still being typed stays text.
-      if (editing) continue;
+
       for (const match of line.text.matchAll(IMAGE_PATH)) {
         const start = line.from + match.index + match[1]!.length;
         const path = match[2]!;
@@ -390,6 +521,7 @@ function pastedImages(
     }
 }
 
+export const refreshPreview = StateEffect.define<null>();
 const livePreviewPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
@@ -401,7 +533,14 @@ const livePreviewPlugin = ViewPlugin.fromClass(
       );
     }
     update(update: ViewUpdate) {
+      if (update.view.compositionStarted) {
+        this.decorations = this.decorations.map(update.changes);
+        return;
+      }
       if (
+        update.transactions.some((tr) =>
+          tr.effects.some((effect) => effect.is(refreshPreview)),
+        ) ||
         update.docChanged ||
         update.selectionSet ||
         update.viewportChanged ||
@@ -417,14 +556,13 @@ const livePreviewPlugin = ViewPlugin.fromClass(
   },
   {
     decorations: (plugin) => plugin.decorations,
-    // Pasted images drawn as units (PromptImages.atoms); none otherwise.
+    // Keep motion, selection and deletion aligned with replaced units.
     provide: (plugin) =>
-      EditorView.atomicRanges.of((view) =>
-        view.state.facet(promptImages).atoms
-          ? (view.plugin(plugin)?.decorations.update({
-              filter: (_from, _to, value) => value.spec.atom === true,
-            }) ?? Decoration.none)
-          : Decoration.none,
+      EditorView.atomicRanges.of(
+        (view) =>
+          view.plugin(plugin)?.decorations.update({
+            filter: (_from, _to, value) => value.spec.atom === true,
+          }) ?? Decoration.none,
       ),
   },
 );
@@ -464,10 +602,40 @@ const livePreviewTheme = EditorView.baseTheme({
   // Six terminal rows tall at most; a click shows it full size.
   ".prompt-md-image": {
     display: "inline-block",
-    maxWidth: "100%",
-    maxHeight: "calc(6 * var(--prompt-editor-row, 1.3em))",
+    maxWidth: "min(100%, 22ch)",
+    height: "calc(6 * var(--prompt-editor-row, 1.3em))",
+    objectFit: "contain",
     verticalAlign: "bottom",
     cursor: "zoom-in",
+  },
+  ".prompt-md-image.prompt-md-faint": { height: "auto" },
+  ".prompt-md-image.prompt-md-below": {
+    display: "block",
+    height: "calc(5 * var(--prompt-editor-row, 1.3em))",
+  },
+  ".prompt-md-uploading": { opacity: "0.6", cursor: "progress" },
+  ".prompt-md-language": { fontSize: "0.8em", color: color("dim") },
+  ".prompt-md-task": { cursor: "pointer", color: color("cyan") },
+  ".prompt-md-number, .prompt-md-quote": { color: color("blue") },
+  ".prompt-md-rule": {
+    display: "inline-block",
+    width: "100%",
+    height: "1px",
+    verticalAlign: "middle",
+    background: color("dim"),
+  },
+  ".prompt-md-table": {
+    display: "inline-grid",
+    width: "100%",
+    verticalAlign: "top",
+    cursor: "text",
+  },
+  ".prompt-md-table-heading": { fontWeight: "bold", color: color("cyan") },
+  ".prompt-md-table span": {
+    padding: "0 1ch",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
   },
   ".prompt-md-code": {
     backgroundColor: `color-mix(in srgb, ${color("fg")} 10%, transparent)`,

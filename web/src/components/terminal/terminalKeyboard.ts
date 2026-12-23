@@ -1,3 +1,7 @@
+import {
+  routePromptPaste,
+  type PromptPasteSource,
+} from "../promptEditor/promptPaste";
 import { t } from "../../i18n";
 import {
   getShortcutSnapshot,
@@ -226,16 +230,25 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   };
   const { run: runPasteOperation, dispose: disposePasteOperations } =
     createTerminalPasteRunner(() => client.isCurrent(), ui.setPasteLoading);
-  const pasteFilesOrClipboard = (
-    blobs: readonly Blob[] | Promise<readonly Blob[] | string>,
+  const pasteAtPane = (
+    source: PromptPasteSource,
     destinationPaneId: string | null,
     inputSession = refs.inputSession.current,
   ) => {
+    if (
+      destinationPaneId !== (refs.paneId.current ?? null) ||
+      inputSession !== refs.inputSession.current
+    )
+      return Promise.resolve();
+    const editorPaste = routePromptPaste(refs.promptEditor.current, source);
+    if (editorPaste) return editorPaste;
+    if (typeof source === "string")
+      return pasteText(source, destinationPaneId, inputSession);
     const terminalId = desiredTerminal.current;
     session.echo.reset();
     // Start Clipboard API reads in the user gesture, but reserve their place
     // immediately. A later screenshot may decode before this one.
-    const payload = Promise.resolve(blobs);
+    const payload = Promise.resolve(source);
     void payload.catch(() => {});
     return images.push(async () => {
       const current = () =>
@@ -310,14 +323,14 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   };
   let suppressChordPaste = false;
   const pasteFromBrowserClipboard = async () => {
-    if (!acceptsInput()) return;
+    if (!acceptsInput() && !refs.promptEditor.current?.hasFocus()) return;
     // Deduplicate only the same gesture. An upload may last for minutes.
     suppressChordPaste = true;
     window.setTimeout(() => {
       suppressChordPaste = false;
     }, 0);
     await runPasteOperation(() =>
-      pasteFilesOrClipboard(readClipboard(), refs.paneId.current ?? null),
+      pasteAtPane(readClipboard(), refs.paneId.current ?? null),
     );
   };
   const appleTouchPlatform = applePlatform && navigator.maxTouchPoints > 0;
@@ -391,6 +404,28 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     }
     return false;
   };
+  // The editor is a sibling of the terminal. Keep custom paste bindings and
+  // silent host reads there too, without taking over find/replace fields.
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      const editor = refs.promptEditor.current;
+      if (
+        !editor?.paste ||
+        !editor.hasFocus() ||
+        !editor.visible() ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        !(event.target instanceof HTMLElement) ||
+        event.target.closest(".cm-panels") ||
+        !shortcutMatches(event, "terminal.paste")
+      )
+        return;
+      handleShortcut(event);
+    },
+    { capture: true, signal },
+  );
+
   // Hardware keys go to Herdr as semantic keys before the engine sees them.
   installTerminalKeyEvents(container, {
     apple: applePlatform,
@@ -465,7 +500,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     }
     cancelPasteRecovery();
     void runPasteOperation(() =>
-      pasteText(pastedText, destinationPaneId),
+      pasteAtPane(pastedText, destinationPaneId),
     ).catch(reportTextPasteError);
   };
   const capture = { capture: true, signal };
@@ -490,12 +525,15 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       target === document ||
       container.contains(target as Node | null) ||
       (active ? container.contains(active) : false);
-    if (!isTerminalPaste && isEditableElement(target)) return;
     // The chord's own Clipboard API read already carries this paste.
-    if (chordReadsClipboard && suppressChordPaste) {
+    if (
+      suppressChordPaste &&
+      (isTerminalPaste || refs.promptEditor.current?.hasFocus())
+    ) {
       cancelEvent(e);
       return;
     }
+    if (!isTerminalPaste && isEditableElement(target)) return;
     const destinationPaneId = refs.paneId.current ?? null;
     if (!img && appleTouchPlatform && isTerminalPaste) {
       cancelNativePasteFallback();
@@ -514,7 +552,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
           pasteTextareaBeforeInput = null;
           pastePaneIdBeforeInput = null;
           void runPasteOperation(() =>
-            pasteText(text, destinationPaneId),
+            pasteAtPane(text, destinationPaneId),
           ).catch(reportTextPasteError);
         }, 0);
       }
@@ -525,9 +563,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     cancelEvent(e);
     try {
       await runPasteOperation(() =>
-        img
-          ? pasteFilesOrClipboard(files, destinationPaneId)
-          : pasteText(text, destinationPaneId),
+        pasteAtPane(img ? files : text, destinationPaneId),
       );
     } catch (err) {
       if (!img) reportTextPasteError(err);
@@ -557,11 +593,12 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
       );
       if (!files.length) return;
       e.preventDefault();
-      if (!acceptsInput()) return;
+      const editor = refs.promptEditor.current;
+      if (!acceptsInput() && !(editor?.paste && editor.visible())) return;
       const pane = refs.paneId.current ?? null;
       const input = refs.inputSession.current;
       void runPasteOperation(async () => {
-        await pasteFilesOrClipboard(files, pane, input);
+        await pasteAtPane(files, pane, input);
       }).catch((e) => ui.setUploadError(String(e)));
     },
     { signal },

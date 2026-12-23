@@ -203,7 +203,6 @@ describe("prompt editor keys", () => {
 
   test("a draft keeps editing keys for the editor", () => {
     for (const event of [
-      key("Escape"),
       key("c", { ctrlKey: true }),
       key("ArrowUp"),
       key("Tab"),
@@ -242,7 +241,6 @@ describe("prompt editor keys", () => {
 
   test("pending images count as content and composition takes precedence", () => {
     for (const event of [
-      key("Escape"),
       key("Tab"),
       key("x", { ctrlKey: true }),
       key("Enter"),
@@ -257,17 +255,44 @@ describe("prompt editor keys", () => {
     }
   });
 
+  test("idle Esc keeps a draft, including an upload, and closes editor UI first", () => {
+    for (const options of [empty, draft, { ...empty, uploadPending: true }]) {
+      expect(promptEditorKeyAction(key("Escape"), options)?.type).toBe(
+        "forward",
+      );
+      for (const state of [
+        { searchOpen: true },
+        { hasSelection: true },
+        { multipleCursors: true },
+      ])
+        expect(
+          promptEditorKeyAction(key("Escape"), { ...options, ...state }),
+        ).toBeNull();
+    }
+  });
+
+  test("an empty draft keeps Thyra's own chords and forwards the rest", () => {
+    for (const char of ["b", "i", "k", "e"])
+      expect(
+        promptEditorKeyAction(key(char, { ctrlKey: true }), empty)?.type,
+      ).toBe("forward");
+    // Command menu and sidebar on macOS.
+    for (const char of ["k", "b"])
+      expect(
+        promptEditorKeyAction(key(char, { metaKey: true }), {
+          ...empty,
+          bindings: mac,
+        }),
+      ).toBeNull();
+  });
+
   test("interrupt a working agent only when the editor can spare the key", () => {
     const working = { ...draft, working: true };
     const esc = key("Escape");
     const copy = key("c", { ctrlKey: true });
     for (const event of [esc, copy]) {
       expect(promptEditorKeyAction(event, working)?.type).toBe("forward");
-      for (const state of [
-        { hasSelection: true },
-        { composing: true },
-        { working: false },
-      ])
+      for (const state of [{ hasSelection: true }, { composing: true }])
         expect(
           promptEditorKeyAction(event, { ...working, ...state }),
         ).toBeNull();

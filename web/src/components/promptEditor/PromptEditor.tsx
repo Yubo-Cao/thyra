@@ -43,6 +43,7 @@ import {
 } from "../../shortcutPreferences";
 import { editorMayTakeFocus } from "../../localEditorPolicy";
 import {
+  clipboardImageFiles,
   readTerminalComposerDraft,
   submitTerminalComposerDraft,
 } from "../../terminalComposer";
@@ -51,6 +52,12 @@ import { frameCoalescer } from "../../utils";
 import { PromptSurface, usePromptDraft } from "./promptDraft";
 import type { PromptEditorFont, PromptEditorSurfaceProps } from "./surface";
 import "./PromptEditor.css";
+import { pastePromptImages } from "./draftImages";
+import {
+  createPromptPasteQueue,
+  pastePromptText,
+  type PromptPasteSource,
+} from "./promptPaste";
 import { ComposerImages } from "../ComposerImages";
 
 // Frames can arrive at display rate; the agent's box moves far less often.
@@ -75,6 +82,7 @@ export type PromptEditorControl = {
   hasFocus(): boolean;
   /** Shown over the pane (not hidden for an agent menu). */
   visible(): boolean;
+  paste?(source: PromptPasteSource): Promise<void>;
   insertText?(text: string, submit: boolean): Promise<void>;
 };
 
@@ -187,19 +195,15 @@ export function PromptEditor({
   onSpanChange,
 }: PromptEditorProps) {
   const draft = usePromptDraft({
+    editorOpen: active,
     draftKey,
     imageUrl,
     onUploadImage,
     onError,
   });
-  const {
-    text,
-    submissionPending,
-    uploadCount,
-    surfaceRef,
-    composingRef,
-    strip,
-  } = draft;
+  const { text, submissionPending, uploadCount, surfaceRef, composingRef } =
+    draft;
+  const strip = draft.rich ? [] : draft.strip;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [placement, setPlacement] = useState<PromptEditorPlacement>({
     mode: "hidden",
@@ -209,6 +213,36 @@ export function PromptEditor({
   const boxSeen = useRef(false);
   const liftedPx = useRef(0);
   const sentAt = useRef(Number.NEGATIVE_INFINITY);
+  const [enqueuePaste] = useState(createPromptPasteQueue);
+  const afterComposition = useRef<(() => void)[]>([]);
+  const paste = (source: PromptPasteSource) => {
+    draft.surface.onUse();
+    surfaceRef.current?.focus();
+    return enqueuePaste(source, async (contents) => {
+      if (composingRef.current)
+        await new Promise<void>((resolve) =>
+          afterComposition.current.push(resolve),
+        );
+      const surface = surfaceRef.current;
+      if (!surface) return;
+      if (typeof contents === "string") pastePromptText(surface, contents);
+      else {
+        const files = contents.map((blob) =>
+          blob instanceof File
+            ? blob
+            : new File([blob], "clipboard-image.png", {
+                type: blob.type || "image/png",
+              }),
+        );
+        void pastePromptImages(draftKey, files, onUploadImage, surface).catch(
+          (error) =>
+            onError(
+              error instanceof Error ? error.message : t("Image upload failed"),
+            ),
+        );
+      }
+    });
+  };
   // The pane asks for a choice: an empty draft passes choice keys to it.
   const selection = useRef(false);
 
@@ -248,6 +282,7 @@ export function PromptEditor({
         );
       }
       agentTextSince = agentText ? (agentTextSince ?? now) : null;
+      const menu = screenShowsSelection(rows);
       const settleAt =
         agentTextSince === null
           ? now
@@ -255,13 +290,24 @@ export function PromptEditor({
               agentTextSince + AGENT_TEXT_SETTLE_MS,
               sentAt.current + SEND_GRACE_MS,
             );
-      if (settleAt > now) schedule(settleAt);
+      // An in-flight send can last longer than the echo grace period.
+      if (settleAt > now)
+        schedule(Number.isFinite(settleAt) ? settleAt : now + SCAN_INTERVAL_MS);
+      if (
+        result.state === "absent" &&
+        now < sentAt.current + SEND_GRACE_MS &&
+        agentStatus !== "blocked" &&
+        !menu
+      ) {
+        schedule(now + SCAN_INTERVAL_MS);
+        return;
+      }
       const decision = decidePromptEditor({
         scan: result,
         boxSeen: boxSeen.current,
         agentHasText: agentText && settleAt <= now,
         status: agentStatus,
-        menu: screenShowsSelection(rows),
+        menu,
       });
       selection.current = decision.selection;
       const next = decision.placement;
@@ -358,7 +404,8 @@ export function PromptEditor({
         );
       },
       hasFocus: () => !!rootRef.current?.contains(document.activeElement),
-      visible: () => !hidden,
+      visible: () => visible,
+      paste,
     };
   });
   useEffect(
@@ -374,9 +421,13 @@ export function PromptEditor({
       await submitTerminalComposerDraft(
         draftKey,
         readTerminalComposerDraft(draftKey),
-        (draft) => {
-          sentAt.current = performance.now();
-          return onSubmit(draft);
+        async (draft) => {
+          sentAt.current = Number.POSITIVE_INFINITY;
+          try {
+            await onSubmit(draft);
+          } finally {
+            sentAt.current = performance.now();
+          }
         },
       );
     } catch (error) {
@@ -409,7 +460,8 @@ export function PromptEditor({
     });
     if (!action) return false;
     if (action.type === "send") void send();
-    else if (action.type === "newline") surfaceRef.current?.insertText("\n");
+    else if (action.type === "newline")
+      surfaceRef.current?.insertText("\n", "newline");
     else if (action.type === "forward") onForward(action.key);
     else if (action.type === "page") onPage(action.direction);
     return true;
@@ -434,6 +486,16 @@ export function PromptEditor({
   };
   const surfaceProps: PromptEditorSurfaceProps = {
     ...draft.surface,
+    onCompositionChange: (active) => {
+      draft.surface.onCompositionChange(active);
+      if (!active) {
+        const waiting = afterComposition.current.splice(0);
+        if (waiting.length)
+          requestAnimationFrame(() => {
+            for (const resume of waiting) resume();
+          });
+      }
+    },
     placeholder: t("Write a prompt for the agent"),
     label: t("Prompt editor"),
     font,
@@ -506,6 +568,34 @@ export function PromptEditor({
       ref={rootRef}
       className="prompt-editor"
       onBlurCapture={keys.reset}
+      onPasteCapture={(event) => {
+        if ((event.target as HTMLElement).closest(".cm-panels")) return;
+        const files = clipboardImageFiles(event.clipboardData);
+        const contents = files.length
+          ? files
+          : event.clipboardData.getData("text/plain");
+        if (!contents) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void paste(contents);
+      }}
+      onDragOverCapture={(event) => {
+        if (
+          Array.from(event.dataTransfer.items).some((item) =>
+            item.type.startsWith("image/"),
+          )
+        )
+          event.preventDefault();
+      }}
+      onDropCapture={(event) => {
+        const files = Array.from(event.dataTransfer.files).filter((file) =>
+          file.type.startsWith("image/"),
+        );
+        if (!files.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void paste(files);
+      }}
       onKeyUpCapture={(event) => {
         const release = keys.keyUp(event.nativeEvent);
         if (release) onForward(release);

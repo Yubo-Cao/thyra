@@ -4,7 +4,7 @@ import type { PromptEditorSurface, PromptEditorSurfaceProps } from "./surface";
 
 /**
  * The prompt editor's instant surface: a plain textarea that is usable
- * before Monaco downloads, and instead of it on Data Saver or 2G links.
+ * before CodeMirror downloads, and instead of it on Data Saver or 2G links.
  */
 export function PromptTextarea({
   surfaceRef,
@@ -62,7 +62,10 @@ export function PromptTextarea({
       },
       insertText: (text) => {
         // execCommand keeps the edit on the textarea's undo stack.
-        if (!document.execCommand("insertText", false, text))
+        if (
+          document.activeElement !== textarea ||
+          !document.execCommand("insertText", false, text)
+        )
           textarea.setRangeText(
             text,
             textarea.selectionStart,
@@ -107,6 +110,7 @@ export function PromptTextarea({
       aria-controls={controls}
       aria-activedescendant={activeDescendant}
       onInput={() => {
+        onUse?.();
         report();
         measure();
       }}
@@ -117,6 +121,16 @@ export function PromptTextarea({
         const empty = event.currentTarget.value === "";
         if (emptyTabMovesFocus && empty && event.key === "Tab") return;
         const { selectionStart, selectionEnd } = event.currentTarget;
+        if (
+          event.key === "Escape" &&
+          !event.nativeEvent.isComposing &&
+          selectionStart !== selectionEnd
+        ) {
+          event.currentTarget.setSelectionRange(selectionEnd, selectionEnd);
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         if (
           onKey(event.nativeEvent, empty, {
             hasSelection: selectionStart !== selectionEnd,
@@ -131,6 +145,7 @@ export function PromptTextarea({
       onCompositionStart={() => onCompositionChange(true)}
       onCompositionEnd={() => onCompositionChange(false)}
       onPaste={(event) => {
+        onUse?.();
         if (onPasteFiles(event.clipboardData)) event.preventDefault();
       }}
     />

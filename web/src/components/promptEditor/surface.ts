@@ -7,7 +7,7 @@ export type PromptEditorSelection = { start: number; end: number };
 
 /**
  * The editing surface under the prompt editor's chrome: the instant textarea
- * or Monaco once loaded. Both are uncontrolled; the editor pushes outside
+ * or CodeMirror once loaded. Both are uncontrolled; the editor pushes outside
  * changes to the draft (uploads, a restored failed send) through `setText`.
  */
 export type PromptEditorSurface = {
@@ -19,7 +19,7 @@ export type PromptEditorSurface = {
   /** Replaces the text if it differs and places the caret. */
   setText(text: string, caret?: number): void;
   /** Types text at the selection, as one undoable edit. */
-  insertText(text: string): void;
+  insertText(text: string, origin?: "newline" | "paste"): void;
 };
 
 export type PromptEditorFont = {
@@ -67,6 +67,6 @@ export type PromptEditorSurfaceProps = {
   onCompositionChange(composing: boolean): void;
   /** Where the draft's images load from; the rich surface renders them. */
   images?: PromptImages;
-  /** The user clicked or typed into the surface (loads Monaco on demand). */
+  /** The user clicked or typed into the surface (loads CodeMirror on demand). */
   onUse?(): void;
 };

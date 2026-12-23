@@ -212,7 +212,6 @@ export function AgentComposer({
     // Numbered within the prompt: its images go with it, not into the pane,
     // and show in the box as the attachments they are.
     paneHistory: false,
-    imageAtoms: true,
     onUploadImage,
     onError: (detail) => notifyError(t("Could not attach the image"), detail),
   });
@@ -326,7 +325,8 @@ export function AgentComposer({
     }
     if (!action) return false;
     if (action.type === "send") void submit(false);
-    else if (action.type === "newline") surfaceRef.current?.insertText("\n");
+    else if (action.type === "newline")
+      surfaceRef.current?.insertText("\n", "newline");
     else if (action.type === "page") onPage(action.direction);
     // Keys the terminal prompt editor hands to the agent. Here an empty
     // box's Enter does nothing, its Escape stops the turn, and the others

@@ -3,6 +3,7 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  isolateHistory,
 } from "@codemirror/commands";
 import {
   highlightSelectionMatches,
@@ -26,7 +27,8 @@ import {
 import { useLayoutEffect, useRef } from "react";
 import { t } from "../../i18n";
 import { PASSWORD_MANAGER_IGNORE } from "../../passwordManagerIgnore";
-import { livePreview, webImageUrl } from "./livePreview";
+import { markdownNewline, wrapMarkdown } from "./markdownEditing";
+import { livePreview, webImageUrl, refreshPreview } from "./livePreview";
 import type {
   PromptEditorFont,
   PromptEditorSurface,
@@ -174,8 +176,13 @@ export function PromptCodeMirror({
                     multipleCursors: selection.ranges.length > 1,
                     searchOpen: searchPanelOpen(view.state),
                   })
-                )
-                  return false;
+                ) {
+                  if (view.compositionStarted || event.defaultPrevented)
+                    return false;
+                  const wrap = wrapMarkdown(view.state, event);
+                  if (!wrap) return false;
+                  view.dispatch(wrap);
+                }
                 event.preventDefault();
                 return true;
               },
@@ -191,6 +198,11 @@ export function PromptCodeMirror({
               },
               compositionend: () => {
                 latest.current.onCompositionChange(false);
+                requestAnimationFrame(() =>
+                  viewRef.current?.dispatch({
+                    effects: refreshPreview.of(null),
+                  }),
+                );
                 return false;
               },
             }),
@@ -209,6 +221,7 @@ export function PromptCodeMirror({
           keymap.of([
             ...searchKeymap,
             ...historyKeymap,
+            { key: "Enter", run: markdownNewline },
             indentWithTab,
             ...defaultKeymap,
           ]),
@@ -242,7 +255,7 @@ export function PromptCodeMirror({
               latest.current.images?.url(source) ?? webImageUrl(source),
             pasted: (ref, doc) =>
               latest.current.images?.pasted(ref, doc) ?? null,
-            atoms: images?.atoms,
+            pending: (ref) => latest.current.images?.pending?.(ref) ?? false,
           }),
           surfaceTheme,
           fontCompartment.current.of(fontTheme(font)),
@@ -282,10 +295,12 @@ export function PromptCodeMirror({
           scrollIntoView: true,
         });
       },
-      insertText: (text) => {
+      insertText: (text, origin) => {
+        if (origin === "newline" && markdownNewline(view)) return;
         view.dispatch(view.state.replaceSelection(text), {
           scrollIntoView: true,
-          userEvent: "input",
+          annotations: isolateHistory.of("full"),
+          userEvent: "input.paste",
         });
       },
     };
@@ -306,6 +321,10 @@ export function PromptCodeMirror({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const imageRevision = images?.revision;
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({ effects: refreshPreview.of(null) });
+  }, [imageRevision]);
   const { family, size, lineHeight } = font;
   useLayoutEffect(() => {
     viewRef.current?.dispatch({

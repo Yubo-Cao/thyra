@@ -48,7 +48,7 @@ function useRichSurface(used: boolean) {
       void promptRichPanel.preload().then(() => {
         if (!cancelled && promptRichPanel.isLoaded()) setReady(true);
       });
-    if (policy === "on-demand") {
+    if (used) {
       load();
       return () => {
         cancelled = true;
@@ -75,17 +75,17 @@ export function usePromptDraft({
   draftKey,
   imageUrl,
   paneHistory = true,
-  imageAtoms = false,
+  editorOpen = false,
   onUploadImage,
   onError,
 }: {
   draftKey: string;
   /** Where local Markdown images and image paths in the draft load from. */
   imageUrl?: (source: string) => string | null;
+  /** Opening the pane editor explicitly counts as first use. */
+  editorOpen?: boolean;
   /** See uploadTerminalComposerImages. */
   paneHistory?: boolean;
-  /** See PromptImages.atoms. */
-  imageAtoms?: boolean;
   onUploadImage: (file: File) => Promise<string>;
   /** An image upload failed. */
   onError: (message: string) => void;
@@ -109,7 +109,9 @@ export function usePromptDraft({
   // Swap the textarea for the rich editor when it arrives, never
   // mid-composition.
   const [used, setUsed] = useState(false);
-  const richReady = useRichSurface(used);
+  const richReady = useRichSurface(
+    editorOpen || used || !!text || uploadCount > 0,
+  );
   const [rich, setRich] = useState(richReady);
   const focusRich = useRef(false);
   useEffect(() => {
@@ -157,7 +159,7 @@ export function usePromptDraft({
         writeTerminalComposerSelection(draftKey, start, end);
       },
       onPasteFiles: (data) => attach(clipboardImageFiles(data)),
-      images: draftPromptImages(draftKey, imageUrl, imageAtoms),
+      images: draftPromptImages(draftKey, imageUrl),
       onUse: () => setUsed(true),
       onCompositionChange: (active) => {
         composingRef.current = active;

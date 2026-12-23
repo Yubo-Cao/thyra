@@ -5,11 +5,16 @@ import {
   composerImageUrl,
   insertIntoTerminalComposerDraft,
   readComposerImages,
+  readTerminalComposerDraft,
+  readTerminalComposerSelection,
+  writeTerminalComposerDraft,
+  writeTerminalComposerSelection,
+  terminalComposerInsertAtCaret,
   resolveComposerImages,
   uploadTerminalComposerImages,
 } from "../../terminalComposer";
 import type { PromptImages } from "./livePreview";
-import type { PromptEditorSelection } from "./surface";
+import type { PromptEditorSelection, PromptEditorSurface } from "./surface";
 
 // The images of a composer-store draft, as the prompt editors use them.
 
@@ -49,7 +54,6 @@ export function attachDraftImages(
 export function draftPromptImages(
   draftKey: string,
   imageUrl?: (source: string) => string | null,
-  atoms = false,
 ): PromptImages {
   return {
     url: (source) => {
@@ -63,7 +67,11 @@ export function draftPromptImages(
       if (pasted?.file) return composerImageUrl({ file: pasted.file });
       return pasted?.path ? (imageUrl?.(pasted.path) ?? null) : null;
     },
-    atoms,
+    revision: readComposerImages(draftKey),
+    pending: (ref) =>
+      readComposerImages(draftKey).some(
+        (image) => image.ref === ref && image.path === null,
+      ),
   };
 }
 
@@ -80,4 +88,70 @@ export function draftImageStrip(
   return images.filter((image) =>
     rich ? image.path === null : composerImageInDraft(image, text),
   );
+}
+
+/** Reserve all placeholders in one undoable paste before any upload finishes.
+ * Later typing, deletion or a surface swap never moves or reinserts them. */
+export async function pastePromptImages(
+  key: string,
+  files: File[],
+  upload: (file: File) => Promise<string>,
+  surface: PromptEditorSurface,
+) {
+  const unfinished = new Set<string>();
+  const before = surface.text();
+  let inserted: string | undefined;
+  try {
+    await uploadTerminalComposerImages(
+      key,
+      files,
+      upload,
+      (_key, _path, image) => {
+        unfinished.delete(composerImageToken(image.ref));
+      },
+      true,
+      (pending) => {
+        for (const image of pending)
+          unfinished.add(composerImageToken(image.ref));
+        const { start, end } = surface.selection() ?? {
+          start: before.length,
+          end: before.length,
+        };
+        const next = terminalComposerInsertAtCaret(
+          before,
+          start,
+          end,
+          [...unfinished].join(" "),
+        );
+        inserted = next.text;
+        surface.insertText(next.text.slice(start, next.caret));
+      },
+    );
+  } catch (error) {
+    if (
+      unfinished.size === files.length &&
+      readTerminalComposerDraft(key) === inserted
+    ) {
+      writeTerminalComposerDraft(key, before);
+      throw error;
+    }
+    // Remove only failed placeholders, keeping edits made during the upload.
+    for (const token of unfinished) {
+      const text = readTerminalComposerDraft(key);
+      const at = text.indexOf(token);
+      if (at < 0) continue;
+      const end = at + token.length;
+      const caret = readTerminalComposerSelection(key);
+      const adjust = (pos: number) =>
+        pos <= at ? pos : Math.max(at, pos - token.length);
+      if (caret)
+        writeTerminalComposerSelection(
+          key,
+          adjust(caret.start),
+          adjust(caret.end),
+        );
+      writeTerminalComposerDraft(key, text.slice(0, at) + text.slice(end));
+    }
+    throw error;
+  }
 }

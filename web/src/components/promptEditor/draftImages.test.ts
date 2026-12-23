@@ -115,9 +115,8 @@ describe("a draft's images", () => {
     expect(images.url("./shot.png")).toBe("/file?path=./shot.png");
     // A number the draft does not have is the pane's latest paste.
     expect(images.pasted(4, "[Image #4]")).toBe(local);
-    expect(images.atoms).toBe(false);
+    expect(images.pending?.(1)).toBe(false);
     expect(draftPromptImages(key).url("./shot.png")).toBeNull();
-    expect(draftPromptImages(key, undefined, true).atoms).toBe(true);
   });
 
   test("the strip holds uploading images, or all the draft names under the plain surface", () => {

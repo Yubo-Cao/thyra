@@ -76,19 +76,17 @@ export function promptEditorKeyAction(
     if (event.shiftKey || event.altKey) return { type: "newline" };
     if (!empty) return enterSends ? { type: "send" } : null;
   }
+  const escape =
+    event.key === "Escape" &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey;
+  if (escape && (hasSelection || multipleCursors || searchOpen)) return null;
   if (!empty) {
     if (shortcut === "Ctrl+S") return { type: "consume" };
-    if (!working || hasSelection) return null;
-    const interrupt =
-      shortcut === "Ctrl+C" ||
-      (event.key === "Escape" &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !multipleCursors &&
-        !searchOpen);
-    if (!interrupt) return null;
+    if (!escape && !(working && !hasSelection && shortcut === "Ctrl+C"))
+      return null;
   } else if (shortcut) {
     if (bindings["terminal.pageUp"].includes(shortcut))
       return { type: "page", direction: "up" };
@@ -98,6 +96,9 @@ export function promptEditorKeyAction(
   if (
     shortcut &&
     SHORTCUT_IDS.some((id) => {
+      // Line end is the pane's own key, not a Thyra command.
+      if (empty && shortcut === "Ctrl+E" && id === "terminal.lineEnd")
+        return false;
       // Ctrl+Enter doubles as Send. Without a draft the pane gets it.
       if (
         shortcut === "Ctrl+Enter" &&

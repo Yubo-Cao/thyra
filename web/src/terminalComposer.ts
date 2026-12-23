@@ -611,6 +611,7 @@ export async function uploadTerminalComposerImages(
   upload: (file: File) => Promise<string>,
   insertPath: (key: string, path: string, image: ComposerImage) => void,
   paneHistory = true,
+  onPending?: (images: readonly ComposerImage[]) => void,
 ): Promise<void> {
   const images = terminalComposerImageFiles(files);
   if (images.length === 0 || !beginTerminalComposerUpload(key)) return;
@@ -630,6 +631,7 @@ export async function uploadTerminalComposerImages(
   );
   setComposerImages(key, [...readComposerImages(key), ...pending]);
   try {
+    onPending?.(pending);
     for (const image of pending) {
       if (!readComposerImages(key).some((item) => item.id === image.id))
         continue;
