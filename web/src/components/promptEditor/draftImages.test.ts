@@ -124,7 +124,7 @@ describe("a draft's images", () => {
     const key = agentComposerDraftKey("local", "p");
     const text = "[Image #5]";
     applyComposerDraft(key, { text, images: [{ ref: 5, path: "/tmp/a.png" }] });
-    const images = draftPromptImages(key, (path) => "/file?path=" + path, true);
+    const images = draftPromptImages(key, (path) => "/file?path=" + path);
     expect(images.pasted(5, text)).toBe("/file?path=/tmp/a.png");
     expect(images.url("/tmp/a.png")).toBe("/file?path=/tmp/a.png");
     expect(draftImageStrip(readComposerImages(key), false, text)).toHaveLength(

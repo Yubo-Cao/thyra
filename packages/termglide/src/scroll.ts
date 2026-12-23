@@ -1,3 +1,7 @@
+/**
+ * Identities of a screen's rows. Hash the text only: programs restyle rows
+ * that stay put or move, as Claude Code does under the mouse pointer.
+ */
 export interface BandDigest {
   hashes: ArrayLike<number>;
   nonBlank: ArrayLike<boolean | number>;
@@ -351,6 +355,11 @@ export interface ScrollOptions {
   rowsPerWheel?: number;
 }
 
+/** Surplus rows are returned once the gesture has been still this long. */
+const REST_MS = 300;
+/** Rows an app may gain or lose by itself while it scrolls. */
+const PINNED_ROWS = 2;
+
 /** Positive travel reveals older rows. Redraws only supply rows under the gesture. */
 export class ScrollFollower<Row> {
   #wanted = 0;
@@ -468,7 +477,8 @@ export class ScrollFollower<Row> {
     ) {
       this.direction = sign;
       this.extreme = this.wanted;
-      this.dragSpeed = speed;
+      // One sample says little about speed. Events may also come in bunches.
+      this.dragSpeed = (rows * 1000) / Math.max(33, dt);
     } else {
       if ((this.wanted - this.extreme) * this.direction > 0)
         this.extreme = this.wanted;
@@ -585,6 +595,14 @@ export class ScrollFollower<Row> {
       (this.drawn - this.requested) * Math.sign(this.burstWheels) > 0
     );
   }
+  /** Takes the app's own position as the one asked for. */
+  private accept(now: number) {
+    this.#requested = this.drawn;
+    if (this.dragging) return;
+    this.#wanted = this.motion?.position(now) ?? this.wanted;
+    this.retarget(this.motion, now);
+  }
+
   private reconcile(now: number) {
     if (!this.burstWheels && !this.mixed) return;
     // Measure only complete, one-way bursts after both wire and screen quiet down.
@@ -596,13 +614,19 @@ export class ScrollFollower<Row> {
         const step = (this.drawn - this.burstOrigin) / this.burstWheels;
         if (Number.isInteger(step) && step >= 1 && step <= 6) {
           this.#rowsPerWheel = step;
-          this.#requested = this.drawn;
-          if (!this.dragging) {
-            this.#wanted = this.motion?.position(now) ?? this.wanted;
-            this.retarget(this.motion, now);
-          }
+          this.accept(now);
         }
       }
+      // Every wheel was answered, yet the app is a row off: Claude Code pins
+      // a question above its transcript, which takes a row or gives it back.
+      if (
+        this.requested !== this.drawn &&
+        (!this.flights.length ||
+          (Math.abs(this.requested - this.drawn) <= PINNED_ROWS &&
+            this.receivedRows &&
+            now - this.lastSent >= this.latency * 2 + 50))
+      )
+        this.accept(now);
       if (this.requested === this.drawn) {
         this.finishBurst();
         return;
@@ -626,6 +650,20 @@ export class ScrollFollower<Row> {
       scale: this.scale,
       target: this.drawn,
     });
+  }
+
+  private goal(now: number, interval: number) {
+    const goal = this.target(now, interval);
+    // Rows asked for ahead stay until the gesture has really ended: a slow
+    // or paused scroll would otherwise send them back and ask again.
+    const sign =
+      this.direction ||
+      Math.sign((this.motion?.destination ?? this.requested) - this.wanted);
+    return now - this.lastMove < REST_MS &&
+      sign * (this.requested - this.wanted) > 0 &&
+      sign * (goal - this.requested) < 0
+      ? this.requested
+      : goal;
   }
 
   private target(now: number, interval: number) {
@@ -678,7 +716,7 @@ export class ScrollFollower<Row> {
     this.#shown = Math.min(upper, Math.max(lower, position));
     this.lastWanted = this.wanted;
 
-    const goal = this.target(now, Math.min(1000 / 30, dt));
+    const goal = this.goal(now, Math.min(1000 / 30, dt));
     const step = this.rowsPerWheel;
     let wheels = (snap(goal, step, this.requested) - this.requested) / step;
     const cold = !this.receivedRows && !this.mixed && step === 1;

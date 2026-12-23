@@ -56,6 +56,7 @@ import {
 } from "../../terminalHistorySelection";
 import {
   type CachedRow,
+  scrollDigest,
   type OverscanView,
   parseHistoryRows,
   snapshotRenderState,
@@ -634,7 +635,9 @@ export function createTerminalSmoothScroll(options: {
     const grid = term.deviceGrid();
     if (previous && f.inFlight) {
       const preferredSign = f.preferredSign;
-      const shift = detectBandShift(previous, current, {
+      const from = scrollDigest(previous.rows);
+      const to = scrollDigest(current.rows);
+      const shift = detectBandShift(from, to, {
         preferredSign,
         expectedShift: f.drawn - f.requested,
       });
@@ -657,9 +660,7 @@ export function createTerminalSmoothScroll(options: {
           regionBottom - regionTop + 1,
           now(),
         );
-      } else if (
-        lostOverlap(previous, current, preferredSign, band ?? undefined)
-      ) {
+      } else if (lostOverlap(from, to, preferredSign, band ?? undefined)) {
         f.lostOverlap(now());
         band = null;
       }

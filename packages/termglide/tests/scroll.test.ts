@@ -225,7 +225,7 @@ test("split redraw keeps wheel size and edge order", () => {
     scale: 2,
     roundTripMs: 80,
   });
-  f.drag(0.64, 10);
+  f.drag(1.8, 10);
   expect(f.frame(20)).toBe(8);
   f.redraw(6, range(0, 6), 36, 100);
   expect(f.inFlight).toBe(true);
@@ -234,10 +234,12 @@ test("split redraw keeps wheel size and edge order", () => {
   expect(f.inFlight).toBe(false);
   expect(f.rowsPerWheel).toBe(1);
   expect(f.below).toEqual([6, 7, 0, 1, 2, 3, 4, 5]);
-  expect(f.frame(250)).toBe(-7);
-  f.redraw(-7, range(10, 7), 36, 330);
-  expect(f.above).toEqual(range(10, 7));
-  expect(f.below).toEqual([5]);
+  // The surplus goes back once the gesture has rested.
+  expect(f.frame(250)).toBe(0);
+  expect(f.frame(320)).toBe(-6);
+  f.redraw(-6, range(10, 6), 36, 400);
+  expect(f.above).toEqual(range(10, 6));
+  expect(f.below).toEqual([4, 5]);
 });
 test("both signs only while opposite wheels outstanding", () => {
   const f = new ScrollFollower({ ...options, scale: 2, roundTripMs: 200 });
@@ -458,4 +460,52 @@ test("equal evidence prefers outstanding direction", () => {
         expectedShift,
       })?.shiftLines,
     ).toBe(expectedShift);
+});
+
+test("a paused scroll does not send rows back and forth", () => {
+  const f = new ScrollFollower({ ...options, scale: 2, roundTripMs: 250 });
+  const replies: { at: number; rows: number }[] = [];
+  let up = 0;
+  let down = 0;
+  // One trackpad step every 160 ms, each ending its own short gesture.
+  for (let now = 0; now < 4000; now += 10) {
+    if (now < 2400 && now % 160 === 0) {
+      if (!f.active || f.velocity === 0) f.touch(now);
+      f.drag(2.35, now);
+    }
+    if (now % 160 === 100) f.release(0, now);
+    while (replies.length && replies[0].at <= now)
+      f.redraw(replies.shift()!.rows, [], 28, now);
+    const wheels = f.frame(now);
+    if (wheels) replies.push({ at: now + 250, rows: wheels });
+    if (wheels > 0) up += wheels;
+    else down -= wheels;
+  }
+  expect(f.active).toBe(false);
+  expect(down).toBeLessThan(up / 3);
+});
+
+test("a header that takes or returns a row settles without a timeout", () => {
+  for (const extra of [1, -1]) {
+    const f = new ScrollFollower({ ...options, scale: 2, roundTripMs: 80 });
+    const replies: { at: number; rows: number }[] = [];
+    let moved = false;
+    let settled = 0;
+    f.release(30, 0);
+    for (let now = 0; now < 6000 && !settled; now += 10) {
+      while (replies.length && replies[0].at <= now)
+        f.redraw(replies.shift()!.rows, [], 28, now);
+      const wheels = f.frame(now);
+      if (wheels) {
+        replies.push({ at: now + 80, rows: wheels + (moved ? 0 : extra) });
+        moved = true;
+      }
+      if (now > 100 && !f.active) settled = now;
+    }
+    expect(f.shown).toBe(f.drawn);
+    expect(f.shown).toBe(15);
+    // The momentum itself needs 3540 ms.
+    expect(settled).toBeGreaterThan(0);
+    expect(settled).toBeLessThan(3800);
+  }
 });

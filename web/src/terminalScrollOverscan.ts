@@ -204,6 +204,19 @@ export function snapshotRenderState(
   return { rows, hashes, nonBlank };
 }
 
+/** The rows' text for termglide, whatever their colours. */
+export function scrollDigest(rows: readonly CachedRow[]) {
+  return {
+    hashes: rows.map(({ key }) => {
+      let hash = 5381;
+      for (let i = 0; i < key.length; i++)
+        hash = (Math.imul(hash, 33) + key.charCodeAt(i)) | 0;
+      return hash;
+    }),
+    nonBlank: rows.map(({ key }) => key.trim() !== ""),
+  };
+}
+
 const cssColorCache = new Map<string, number>();
 
 function cssToPacked(value: string | undefined): number {

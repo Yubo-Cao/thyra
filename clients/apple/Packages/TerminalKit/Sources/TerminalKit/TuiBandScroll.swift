@@ -4,15 +4,15 @@ import SwiftTerm
 /// Row identities of one drawn screen: equal hashes are equal rows.
 struct TuiScreenDigest: Equatable, Sendable {
     var hashes: [Int]
-    /// Whether a row shows anything: a character, a background or inverse.
+    /// Whether a row shows any character.
     var nonBlank: [Bool]
     var columns: Int
     var rows: Int { hashes.count }
 }
 
 extension TuiScreenDigest {
-    /// Hashes each row's text and attributes. A row is nonblank when it
-    /// shows a character, a background or an inverse cell.
+    /// Hashes each row's text, whatever its colors: programs restyle rows
+    /// while they scroll, as Claude Code does under a pointer.
     init(rows snapshot: [TerminalContentRowSnapshot], columns: Int) {
         var hashes = [Int]()
         var nonBlank = [Bool]()
@@ -24,12 +24,7 @@ extension TuiScreenDigest {
             for cell in row.cells {
                 hasher.combine(cell.text)
                 hasher.combine(cell.width)
-                hasher.combine(cell.attribute)
-                if !shows {
-                    let text = !cell.isBlank && cell.text != " "
-                    let background = cell.attribute.bg != .defaultColor && cell.attribute.bg != .defaultInvertedColor
-                    shows = text || background || cell.attribute.style.contains(.inverse)
-                }
+                shows = shows || !cell.isBlank && cell.text != " "
             }
             // Never 0, so a missing row cannot match a present one.
             let hash = hasher.finalize() & ((1 << 53) - 1)
