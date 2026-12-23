@@ -54,3 +54,17 @@ export function columns(text: string) {
   for (const glyph of graphemes(text)) width += cellWidth(glyph);
   return width;
 }
+
+/** One drawn character and the columns it takes. */
+export type Glyph = Pick<TerminalCell, "text" | "width">;
+
+/** Text as glyphs, a line break as one of no width. Null if some have none. */
+export function glyphsOf(text: string): Glyph[] | null {
+  const glyphs: Glyph[] = [];
+  for (const glyph of graphemes(text.normalize())) {
+    const width = cellWidth(glyph);
+    if (!width && glyph !== "\n") return null;
+    glyphs.push({ text: glyph, width });
+  }
+  return glyphs;
+}

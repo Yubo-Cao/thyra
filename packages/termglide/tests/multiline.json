@@ -1,0 +1,3538 @@
+[
+  {
+    "style": "claude",
+    "cols": 40,
+    "steps": [
+      ["p", "p", 0, 1],
+      ["l", "pl", 0, 2],
+      ["e", "ple", 0, 3],
+      ["a", "plea", 0, 4],
+      ["s", "pleas", 0, 5],
+      ["e", "please", 0, 6],
+      [" ", "please", 0, 7],
+      ["f", "please f", 0, 8],
+      ["i", "please fi", 0, 9],
+      ["x", "please fix", 0, 10],
+      [" ", "please fix", 0, 11],
+      ["t", "please fix t", 0, 12],
+      ["h", "please fix th", 0, 13],
+      ["e", "please fix the", 0, 14],
+      [" ", "please fix the", 0, 15],
+      ["预", "please fix the 预", 0, 17],
+      ["测", "please fix the 预测", 0, 19],
+      ["回", "please fix the 预测回", 0, 21],
+      ["显", "please fix the 预测回显", 0, 23],
+      ["的", "please fix the 预测回显的", 0, 25],
+      ["折", "please fix the 预测回显的折", 0, 27],
+      ["行", "please fix the 预测回显的折行", 0, 29],
+      ["问", "please fix the 预测回显的折行问", 0, 31],
+      ["题", "please fix the 预测回显的折行问题", 0, 33],
+      [" ", "please fix the 预测回显的折行问题", 0, 34],
+      ["a", "please fix the 预测回显的折行问题 a", 0, 35],
+      ["n", "please fix the 预测回显的折行问题 an", 0, 36],
+      ["d", "please fix the 预测回显的折行问题\nand", 1, 3],
+      [" ", "please fix the 预测回显的折行问题\nand", 1, 4],
+      ["t", "please fix the 预测回显的折行问题\nand t", 1, 5],
+      ["h", "please fix the 预测回显的折行问题\nand th", 1, 6],
+      ["e", "please fix the 预测回显的折行问题\nand the", 1, 7],
+      ["n", "please fix the 预测回显的折行问题\nand then", 1, 8],
+      [" ", "please fix the 预测回显的折行问题\nand then", 1, 9],
+      ["u", "please fix the 预测回显的折行问题\nand then u", 1, 10],
+      ["p", "please fix the 预测回显的折行问题\nand then up", 1, 11],
+      ["d", "please fix the 预测回显的折行问题\nand then upd", 1, 12],
+      ["a", "please fix the 预测回显的折行问题\nand then upda", 1, 13],
+      ["t", "please fix the 预测回显的折行问题\nand then updat", 1, 14],
+      ["e", "please fix the 预测回显的折行问题\nand then update", 1, 15],
+      [" ", "please fix the 预测回显的折行问题\nand then update", 1, 16],
+      ["w", "please fix the 预测回显的折行问题\nand then update w", 1, 17],
+      ["e", "please fix the 预测回显的折行问题\nand then update we", 1, 18],
+      ["b", "please fix the 预测回显的折行问题\nand then update web", 1, 19],
+      ["/", "please fix the 预测回显的折行问题\nand then update web/", 1, 20],
+      ["s", "please fix the 预测回显的折行问题\nand then update web/s", 1, 21],
+      ["r", "please fix the 预测回显的折行问题\nand then update web/sr", 1, 22],
+      [
+        "c",
+        "please fix the 预测回显的折行问题\nand then update web/src",
+        1,
+        23
+      ],
+      [
+        "/",
+        "please fix the 预测回显的折行问题\nand then update web/src/",
+        1,
+        24
+      ],
+      [
+        "c",
+        "please fix the 预测回显的折行问题\nand then update web/src/c",
+        1,
+        25
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题\nand then update web/src/co",
+        1,
+        26
+      ],
+      [
+        "m",
+        "please fix the 预测回显的折行问题\nand then update web/src/com",
+        1,
+        27
+      ],
+      [
+        "p",
+        "please fix the 预测回显的折行问题\nand then update web/src/comp",
+        1,
+        28
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题\nand then update web/src/compo",
+        1,
+        29
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题\nand then update web/src/compon",
+        1,
+        30
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题\nand then update web/src/compone",
+        1,
+        31
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题\nand then update web/src/componen",
+        1,
+        32
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题\nand then update web/src/component",
+        1,
+        33
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题\nand then update web/src/components",
+        1,
+        34
+      ],
+      [
+        "/",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/",
+        1,
+        35
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t",
+        1,
+        36
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/te",
+        2,
+        21
+      ],
+      [
+        "r",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/ter",
+        2,
+        22
+      ],
+      [
+        "m",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/term",
+        2,
+        23
+      ],
+      [
+        "i",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/termi",
+        2,
+        24
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/termin",
+        2,
+        25
+      ],
+      [
+        "a",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/termina",
+        2,
+        26
+      ],
+      [
+        "l",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal",
+        2,
+        27
+      ],
+      [
+        "/",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/",
+        2,
+        28
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/t",
+        2,
+        29
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/te",
+        2,
+        30
+      ],
+      [
+        "r",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/ter",
+        2,
+        31
+      ],
+      [
+        "m",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/term",
+        2,
+        32
+      ],
+      [
+        "i",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/termi",
+        2,
+        33
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/termin",
+        2,
+        34
+      ],
+      [
+        "a",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/termina",
+        2,
+        35
+      ],
+      [
+        "l",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/terminal",
+        2,
+        36
+      ],
+      [
+        "S",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalS",
+        2,
+        17
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSe",
+        2,
+        18
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSes",
+        2,
+        19
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSess",
+        2,
+        20
+      ],
+      [
+        "i",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSessi",
+        2,
+        21
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSessio",
+        2,
+        22
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession",
+        2,
+        23
+      ],
+      [
+        ".",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.",
+        2,
+        24
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.t",
+        2,
+        25
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts",
+        2,
+        26
+      ],
+      [
+        " ",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts",
+        2,
+        27
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts o",
+        2,
+        28
+      ],
+      [
+        "k",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts ok",
+        2,
+        29
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts o",
+        2,
+        28
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts",
+        2,
+        27
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.ts",
+        2,
+        26
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.t",
+        2,
+        25
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession.",
+        2,
+        24
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSession",
+        2,
+        23
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSessio",
+        2,
+        22
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSessi",
+        2,
+        21
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSess",
+        2,
+        20
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSes",
+        2,
+        19
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalSe",
+        2,
+        18
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminalS",
+        2,
+        17
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/terminal",
+        2,
+        36
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/termina",
+        2,
+        35
+      ],
+      [
+        "d",
+        "please fix the 预测回显的折行问题\nand then update\nweb/src/components/terminal/terminad",
+        2,
+        36
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminado",
+        2,
+        17
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminadon",
+        2,
+        18
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminadone",
+        2,
+        19
+      ],
+      [
+        " ",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminadone",
+        2,
+        20
+      ],
+      [
+        "好",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminadone 好",
+        2,
+        22
+      ],
+      [
+        "了",
+        "please fix the 预测回显的折行问题\nand then update web/src/components/t\nerminal/terminadone 好了",
+        2,
+        24
+      ]
+    ]
+  },
+  {
+    "style": "claude",
+    "cols": 40,
+    "steps": [
+      ["用", "用", 0, 2],
+      ["中", "用中", 0, 4],
+      ["文", "用中文", 0, 6],
+      ["写", "用中文写", 0, 8],
+      ["一", "用中文写一", 0, 10],
+      ["段", "用中文写一段", 0, 12],
+      ["比", "用中文写一段比", 0, 14],
+      ["较", "用中文写一段比较", 0, 16],
+      ["长", "用中文写一段比较长", 0, 18],
+      ["的", "用中文写一段比较长的", 0, 20],
+      ["话", "用中文写一段比较长的话", 0, 22],
+      ["，", "用中文写一段比较长的话，", 0, 24],
+      ["看", "用中文写一段比较长的话，看", 0, 26],
+      ["看", "用中文写一段比较长的话，看看", 0, 28],
+      ["标", "用中文写一段比较长的话，看看标", 0, 30],
+      ["点", "用中文写一段比较长的话，看看标点", 0, 32],
+      ["（", "用中文写一段比较长的话，看看标点（", 0, 34],
+      ["以", "用中文写一段比较长的话，看看标点（以", 0, 36],
+      ["及", "用中文写一段比较长的话，看看标点（以\n及", 1, 2],
+      [" ", "用中文写一段比较长的话，看看标点（以\n及", 1, 3],
+      ["E", "用中文写一段比较长的话，看看标点（以\n及 E", 1, 4],
+      ["n", "用中文写一段比较长的话，看看标点（以\n及 En", 1, 5],
+      ["g", "用中文写一段比较长的话，看看标点（以\n及 Eng", 1, 6],
+      ["l", "用中文写一段比较长的话，看看标点（以\n及 Engl", 1, 7],
+      ["i", "用中文写一段比较长的话，看看标点（以\n及 Engli", 1, 8],
+      ["s", "用中文写一段比较长的话，看看标点（以\n及 Englis", 1, 9],
+      ["h", "用中文写一段比较长的话，看看标点（以\n及 English", 1, 10],
+      [" ", "用中文写一段比较长的话，看看标点（以\n及 English", 1, 11],
+      ["w", "用中文写一段比较长的话，看看标点（以\n及 English w", 1, 12],
+      ["o", "用中文写一段比较长的话，看看标点（以\n及 English wo", 1, 13],
+      ["r", "用中文写一段比较长的话，看看标点（以\n及 English wor", 1, 14],
+      ["d", "用中文写一段比较长的话，看看标点（以\n及 English word", 1, 15],
+      ["s", "用中文写一段比较长的话，看看标点（以\n及 English words", 1, 16],
+      ["）", "用中文写一段比较长的话，看看标点（以\n及 English words）", 1, 18],
+      [
+        "会",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会",
+        1,
+        20
+      ],
+      [
+        "怎",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎",
+        1,
+        22
+      ],
+      [
+        "么",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么",
+        1,
+        24
+      ],
+      [
+        "折",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折",
+        1,
+        26
+      ],
+      [
+        "行",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行",
+        1,
+        28
+      ],
+      [
+        "。",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。",
+        1,
+        30
+      ],
+      [
+        "再",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再",
+        1,
+        32
+      ],
+      [
+        "来",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来",
+        1,
+        34
+      ],
+      [
+        " ",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来",
+        1,
+        35
+      ],
+      [
+        "a",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a",
+        1,
+        36
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-",
+        2,
+        2
+      ],
+      [
+        "h",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-h",
+        2,
+        3
+      ],
+      [
+        "y",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hy",
+        2,
+        4
+      ],
+      [
+        "p",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyp",
+        2,
+        5
+      ],
+      [
+        "h",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyph",
+        2,
+        6
+      ],
+      [
+        "e",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphe",
+        2,
+        7
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphen",
+        2,
+        8
+      ],
+      [
+        "a",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphena",
+        2,
+        9
+      ],
+      [
+        "t",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenat",
+        2,
+        10
+      ],
+      [
+        "e",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenate",
+        2,
+        11
+      ],
+      [
+        "d",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated",
+        2,
+        12
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-",
+        2,
+        13
+      ],
+      [
+        "w",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-w",
+        2,
+        14
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-wo",
+        2,
+        15
+      ],
+      [
+        "r",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-wor",
+        2,
+        16
+      ],
+      [
+        "d",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word",
+        2,
+        17
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-",
+        2,
+        18
+      ],
+      [
+        "t",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-t",
+        2,
+        19
+      ],
+      [
+        "h",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-th",
+        2,
+        20
+      ],
+      [
+        "a",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-tha",
+        2,
+        21
+      ],
+      [
+        "t",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that",
+        2,
+        22
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-",
+        2,
+        23
+      ],
+      [
+        "i",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-i",
+        2,
+        24
+      ],
+      [
+        "s",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is",
+        2,
+        25
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-",
+        2,
+        26
+      ],
+      [
+        "l",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-l",
+        2,
+        27
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-lo",
+        2,
+        28
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-lon",
+        2,
+        29
+      ],
+      [
+        "g",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long",
+        2,
+        30
+      ],
+      [
+        " ",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long",
+        2,
+        31
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long n",
+        2,
+        32
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long no",
+        2,
+        33
+      ],
+      [
+        "w",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long now",
+        2,
+        34
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long no",
+        2,
+        33
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long n",
+        2,
+        32
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long",
+        2,
+        31
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-long",
+        2,
+        30
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-lon",
+        2,
+        29
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-lo",
+        2,
+        28
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-l",
+        2,
+        27
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is-",
+        2,
+        26
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-is",
+        2,
+        25
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-i",
+        2,
+        24
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that-",
+        2,
+        23
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-that",
+        2,
+        22
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-tha",
+        2,
+        21
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-th",
+        2,
+        20
+      ],
+      [
+        "d",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thd",
+        2,
+        21
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thdo",
+        2,
+        22
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thdon",
+        2,
+        23
+      ],
+      [
+        "e",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thdone",
+        2,
+        24
+      ],
+      [
+        " ",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thdone",
+        2,
+        25
+      ],
+      [
+        "好",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thdone 好",
+        2,
+        27
+      ],
+      [
+        "了",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来\na-hyphenated-word-thdone 好了",
+        2,
+        29
+      ]
+    ]
+  },
+  {
+    "style": "claude",
+    "cols": 40,
+    "steps": [
+      ["s", "s", 0, 1],
+      ["e", "se", 0, 2],
+      ["e", "see", 0, 3],
+      [" ", "see", 0, 4],
+      ["h", "see h", 0, 5],
+      ["t", "see ht", 0, 6],
+      ["t", "see htt", 0, 7],
+      ["p", "see http", 0, 8],
+      ["s", "see https", 0, 9],
+      [":", "see https:", 0, 10],
+      ["/", "see https:/", 0, 11],
+      ["/", "see https://", 0, 12],
+      ["e", "see https://e", 0, 13],
+      ["x", "see https://ex", 0, 14],
+      ["a", "see https://exa", 0, 15],
+      ["m", "see https://exam", 0, 16],
+      ["p", "see https://examp", 0, 17],
+      ["l", "see https://exampl", 0, 18],
+      ["e", "see https://example", 0, 19],
+      [".", "see https://example.", 0, 20],
+      ["c", "see https://example.c", 0, 21],
+      ["o", "see https://example.co", 0, 22],
+      ["m", "see https://example.com", 0, 23],
+      ["/", "see https://example.com/", 0, 24],
+      ["a", "see https://example.com/a", 0, 25],
+      ["/", "see https://example.com/a/", 0, 26],
+      ["v", "see https://example.com/a/v", 0, 27],
+      ["e", "see https://example.com/a/ve", 0, 28],
+      ["r", "see https://example.com/a/ver", 0, 29],
+      ["y", "see https://example.com/a/very", 0, 30],
+      ["/", "see https://example.com/a/very/", 0, 31],
+      ["l", "see https://example.com/a/very/l", 0, 32],
+      ["o", "see https://example.com/a/very/lo", 0, 33],
+      ["n", "see https://example.com/a/very/lon", 0, 34],
+      ["g", "see https://example.com/a/very/long", 0, 35],
+      ["/", "see https://example.com/a/very/long/", 0, 36],
+      ["p", "see\nhttps://example.com/a/very/long/p", 1, 33],
+      ["a", "see\nhttps://example.com/a/very/long/pa", 1, 34],
+      ["t", "see\nhttps://example.com/a/very/long/pat", 1, 35],
+      ["h", "see\nhttps://example.com/a/very/long/path", 1, 36],
+      ["/", "see https://example.com/a/very/long/\npath/", 1, 5],
+      ["t", "see https://example.com/a/very/long/\npath/t", 1, 6],
+      ["h", "see https://example.com/a/very/long/\npath/th", 1, 7],
+      ["a", "see https://example.com/a/very/long/\npath/tha", 1, 8],
+      ["t", "see https://example.com/a/very/long/\npath/that", 1, 9],
+      ["/", "see https://example.com/a/very/long/\npath/that/", 1, 10],
+      ["n", "see https://example.com/a/very/long/\npath/that/n", 1, 11],
+      ["e", "see https://example.com/a/very/long/\npath/that/ne", 1, 12],
+      ["v", "see https://example.com/a/very/long/\npath/that/nev", 1, 13],
+      ["e", "see https://example.com/a/very/long/\npath/that/neve", 1, 14],
+      ["r", "see https://example.com/a/very/long/\npath/that/never", 1, 15],
+      ["/", "see https://example.com/a/very/long/\npath/that/never/", 1, 16],
+      ["e", "see https://example.com/a/very/long/\npath/that/never/e", 1, 17],
+      ["n", "see https://example.com/a/very/long/\npath/that/never/en", 1, 18],
+      ["d", "see https://example.com/a/very/long/\npath/that/never/end", 1, 19],
+      [
+        "s",
+        "see https://example.com/a/very/long/\npath/that/never/ends",
+        1,
+        20
+      ],
+      [
+        "/",
+        "see https://example.com/a/very/long/\npath/that/never/ends/",
+        1,
+        21
+      ],
+      [
+        "i",
+        "see https://example.com/a/very/long/\npath/that/never/ends/i",
+        1,
+        22
+      ],
+      [
+        "n",
+        "see https://example.com/a/very/long/\npath/that/never/ends/in",
+        1,
+        23
+      ],
+      [
+        "d",
+        "see https://example.com/a/very/long/\npath/that/never/ends/ind",
+        1,
+        24
+      ],
+      [
+        "e",
+        "see https://example.com/a/very/long/\npath/that/never/ends/inde",
+        1,
+        25
+      ],
+      [
+        "x",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index",
+        1,
+        26
+      ],
+      [
+        ".",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.",
+        1,
+        27
+      ],
+      [
+        "h",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.h",
+        1,
+        28
+      ],
+      [
+        "t",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.ht",
+        1,
+        29
+      ],
+      [
+        "m",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.htm",
+        1,
+        30
+      ],
+      [
+        "l",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html",
+        1,
+        31
+      ],
+      [
+        "?",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?",
+        1,
+        32
+      ],
+      [
+        "x",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x",
+        1,
+        33
+      ],
+      [
+        "=",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=",
+        1,
+        34
+      ],
+      [
+        "1",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=1",
+        1,
+        35
+      ],
+      [
+        "&",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=1&",
+        1,
+        36
+      ],
+      [
+        "y",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y",
+        2,
+        33
+      ],
+      [
+        "=",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=",
+        2,
+        34
+      ],
+      [
+        "2",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2",
+        2,
+        35
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2",
+        2,
+        36
+      ],
+      [
+        "t",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nt",
+        3,
+        1
+      ],
+      [
+        "h",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nth",
+        3,
+        2
+      ],
+      [
+        "e",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthe",
+        3,
+        3
+      ],
+      [
+        "n",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen",
+        3,
+        4
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen",
+        3,
+        5
+      ],
+      [
+        "(",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (",
+        3,
+        6
+      ],
+      [
+        "g",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (g",
+        3,
+        7
+      ],
+      [
+        "o",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go",
+        3,
+        8
+      ],
+      [
+        ")",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go)",
+        3,
+        9
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go)",
+        3,
+        10
+      ],
+      [
+        "—",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) —",
+        3,
+        11
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) —",
+        3,
+        12
+      ],
+      [
+        "e",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e",
+        3,
+        13
+      ],
+      [
+        ".",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.",
+        3,
+        14
+      ],
+      [
+        "g",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g",
+        3,
+        15
+      ],
+      [
+        ".",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.",
+        3,
+        16
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.",
+        3,
+        17
+      ],
+      [
+        "f",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. f",
+        3,
+        18
+      ],
+      [
+        "o",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. fo",
+        3,
+        19
+      ],
+      [
+        "o",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo",
+        3,
+        20
+      ],
+      [
+        "_",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_",
+        3,
+        21
+      ],
+      [
+        "b",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_b",
+        3,
+        22
+      ],
+      [
+        "a",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_ba",
+        3,
+        23
+      ],
+      [
+        "r",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar",
+        3,
+        24
+      ],
+      [
+        ",",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar,",
+        3,
+        25
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar,",
+        3,
+        26
+      ],
+      [
+        "b",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, b",
+        3,
+        27
+      ],
+      [
+        "a",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, ba",
+        3,
+        28
+      ],
+      [
+        "z",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, baz",
+        3,
+        29
+      ],
+      [
+        ";",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, baz;",
+        3,
+        30
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, baz",
+        3,
+        29
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, ba",
+        3,
+        28
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar, b",
+        3,
+        27
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar,",
+        3,
+        26
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar,",
+        3,
+        25
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_bar",
+        3,
+        24
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_ba",
+        3,
+        23
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_b",
+        3,
+        22
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo_",
+        3,
+        21
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. foo",
+        3,
+        20
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. fo",
+        3,
+        19
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g. f",
+        3,
+        18
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.",
+        3,
+        17
+      ],
+      [
+        "",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.",
+        3,
+        16
+      ],
+      [
+        "d",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.d",
+        3,
+        17
+      ],
+      [
+        "o",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.do",
+        3,
+        18
+      ],
+      [
+        "n",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.don",
+        3,
+        19
+      ],
+      [
+        "e",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.done",
+        3,
+        20
+      ],
+      [
+        " ",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.done",
+        3,
+        21
+      ],
+      [
+        "好",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.done 好",
+        3,
+        23
+      ],
+      [
+        "了",
+        "see\nhttps://example.com/a/very/long/path\n/that/never/ends/index.html?x=1&y=2\nthen (go) — e.g.done 好了",
+        3,
+        25
+      ]
+    ]
+  },
+  {
+    "style": "claude",
+    "cols": 40,
+    "steps": [
+      ["a", "a", 0, 1],
+      ["b", "ab", 0, 2],
+      ["\n", "ab\n", 1, 0],
+      ["c", "ab\nc", 1, 1],
+      ["d", "ab\ncd", 1, 2],
+      ["", "ab\nc", 1, 1],
+      ["", "ab\n", 1, 0],
+      ["", "ab", 0, 2],
+      ["", "a", 0, 1],
+      ["e", "ae", 0, 2],
+      ["\n", "ae\n", 1, 0],
+      ["\n", "ae\n\n", 2, 0],
+      ["f", "ae\n\nf", 2, 1],
+      ["", "ae\n\n", 2, 0],
+      ["", "ae\n", 1, 0],
+      ["", "ae", 0, 2]
+    ]
+  },
+  {
+    "style": "claude",
+    "cols": 40,
+    "steps": [
+      ["h", "h", 0, 1],
+      ["e", "he", 0, 2],
+      ["l", "hel", 0, 3],
+      ["l", "hell", 0, 4],
+      ["o", "hello", 0, 5],
+      [" ", "hello", 0, 6],
+      ["w", "hello w", 0, 7],
+      ["r", "hello wr", 0, 8],
+      ["a", "hello wra", 0, 9],
+      ["p", "hello wrap", 0, 10],
+      ["p", "hello wrapp", 0, 11],
+      ["i", "hello wrappi", 0, 12],
+      ["n", "hello wrappin", 0, 13],
+      ["g", "hello wrapping", 0, 14],
+      [" ", "hello wrapping", 0, 15],
+      ["w", "hello wrapping w", 0, 16],
+      ["o", "hello wrapping wo", 0, 17],
+      ["r", "hello wrapping wor", 0, 18],
+      ["d", "hello wrapping word", 0, 19],
+      ["s", "hello wrapping words", 0, 20],
+      [" ", "hello wrapping words", 0, 21],
+      ["g", "hello wrapping words g", 0, 22],
+      ["o", "hello wrapping words go", 0, 23],
+      [" ", "hello wrapping words go", 0, 24],
+      ["p", "hello wrapping words go p", 0, 25],
+      ["a", "hello wrapping words go pa", 0, 26],
+      ["s", "hello wrapping words go pas", 0, 27],
+      ["t", "hello wrapping words go past", 0, 28],
+      [" ", "hello wrapping words go past", 0, 29],
+      ["t", "hello wrapping words go past t", 0, 30],
+      ["h", "hello wrapping words go past th", 0, 31],
+      ["e", "hello wrapping words go past the", 0, 32],
+      [" ", "hello wrapping words go past the", 0, 33],
+      ["r", "hello wrapping words go past the r", 0, 34],
+      ["i", "hello wrapping words go past the ri", 0, 35],
+      ["g", "hello wrapping words go past the rig", 0, 36],
+      ["h", "hello wrapping words go past the\nrigh", 1, 4],
+      ["t", "hello wrapping words go past the\nright", 1, 5],
+      [" ", "hello wrapping words go past the\nright", 1, 6],
+      ["e", "hello wrapping words go past the\nright e", 1, 7],
+      ["d", "hello wrapping words go past the\nright ed", 1, 8],
+      ["g", "hello wrapping words go past the\nright edg", 1, 9],
+      ["e", "hello wrapping words go past the\nright edge", 1, 10],
+      [" ", "hello wrapping words go past the\nright edge", 1, 11],
+      ["h", "hello wrapping words go past the\nright edge h", 1, 12],
+      ["e", "hello wrapping words go past the\nright edge he", 1, 13],
+      ["r", "hello wrapping words go past the\nright edge her", 1, 14],
+      ["e", "hello wrapping words go past the\nright edge here", 1, 15],
+      [" ", "hello wrapping words go past the\nright edge here", 1, 16],
+      ["n", "hello wrapping words go past the\nright edge here n", 1, 17],
+      ["o", "hello wrapping words go past the\nright edge here no", 1, 18],
+      ["w", "hello wrapping words go past the\nright edge here now", 1, 19],
+      ["\n", "hello wrapping words go past the\nright edge here now\n", 2, 0],
+      ["a", "hello wrapping words go past the\nright edge here now\na", 2, 1],
+      ["b", "hello wrapping words go past the\nright edge here now\nab", 2, 2],
+      [" ", "hello wrapping words go past the\nright edge here now\nab", 2, 3],
+      [
+        "c",
+        "hello wrapping words go past the\nright edge here now\nab c",
+        2,
+        4
+      ],
+      [
+        "\n",
+        "hello wrapping words go past the\nright edge here now\nab c\n",
+        3,
+        0
+      ],
+      [
+        "\n",
+        "hello wrapping words go past the\nright edge here now\nab c\n\n",
+        4,
+        0
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\na",
+        4,
+        1
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naa",
+        4,
+        2
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaa",
+        4,
+        3
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaa",
+        4,
+        4
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaa",
+        4,
+        5
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaa",
+        4,
+        6
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaa",
+        4,
+        7
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaa",
+        4,
+        8
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaa",
+        4,
+        9
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaa",
+        4,
+        10
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaa",
+        4,
+        11
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaa",
+        4,
+        12
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaa",
+        4,
+        13
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaa",
+        4,
+        14
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaa",
+        4,
+        15
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaa",
+        4,
+        16
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaa",
+        4,
+        17
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaa",
+        4,
+        18
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaa",
+        4,
+        19
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaa",
+        4,
+        20
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaa",
+        4,
+        21
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        22
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        23
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        24
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        25
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        26
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        27
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        28
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        29
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        30
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        31
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        32
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        33
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        34
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        35
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        36
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\na",
+        5,
+        1
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naa",
+        5,
+        2
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaa",
+        5,
+        3
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaa",
+        5,
+        4
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaa",
+        5,
+        5
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaa",
+        5,
+        6
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaa",
+        5,
+        7
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaa",
+        5,
+        8
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaa",
+        5,
+        9
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaa",
+        5,
+        10
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaa",
+        5,
+        11
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaa",
+        5,
+        12
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaa",
+        5,
+        13
+      ],
+      [
+        " ",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaa",
+        5,
+        14
+      ],
+      [
+        "b",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaa b",
+        5,
+        15
+      ],
+      [
+        "\n",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaaa b\n",
+        6,
+        0
+      ]
+    ]
+  },
+  {
+    "style": "codex",
+    "cols": 40,
+    "steps": [
+      ["p", "p", 0, 1],
+      ["l", "pl", 0, 2],
+      ["e", "ple", 0, 3],
+      ["a", "plea", 0, 4],
+      ["s", "pleas", 0, 5],
+      ["e", "please", 0, 6],
+      [" ", "please", 0, 7],
+      ["f", "please f", 0, 8],
+      ["i", "please fi", 0, 9],
+      ["x", "please fix", 0, 10],
+      [" ", "please fix", 0, 11],
+      ["t", "please fix t", 0, 12],
+      ["h", "please fix th", 0, 13],
+      ["e", "please fix the", 0, 14],
+      [" ", "please fix the", 0, 15],
+      ["预", "please fix the 预", 0, 17],
+      ["测", "please fix the 预测", 0, 19],
+      ["回", "please fix the 预测回", 0, 21],
+      ["显", "please fix the 预测回显", 0, 23],
+      ["的", "please fix the 预测回显的", 0, 25],
+      ["折", "please fix the 预测回显的折", 0, 27],
+      ["行", "please fix the 预测回显的折行", 0, 29],
+      ["问", "please fix the 预测回显的折行问", 0, 31],
+      ["题", "please fix the 预测回显的折行问题", 0, 33],
+      [" ", "please fix the 预测回显的折行问题", 0, 34],
+      ["a", "please fix the 预测回显的折行问题 a", 0, 35],
+      ["n", "please fix the 预测回显的折行问题 an", 0, 36],
+      ["d", "please fix the 预测回显的折行问题 and\n", 1, 0],
+      [" ", "please fix the 预测回显的折行问题 and\n", 1, 1],
+      ["t", "please fix the 预测回显的折行问题 and\nt", 1, 1],
+      ["h", "please fix the 预测回显的折行问题 and\nth", 1, 2],
+      ["e", "please fix the 预测回显的折行问题 and\nthe", 1, 3],
+      ["n", "please fix the 预测回显的折行问题 and\nthen", 1, 4],
+      [" ", "please fix the 预测回显的折行问题 and\nthen", 1, 5],
+      ["u", "please fix the 预测回显的折行问题 and\nthen u", 1, 6],
+      ["p", "please fix the 预测回显的折行问题 and\nthen up", 1, 7],
+      ["d", "please fix the 预测回显的折行问题 and\nthen upd", 1, 8],
+      ["a", "please fix the 预测回显的折行问题 and\nthen upda", 1, 9],
+      ["t", "please fix the 预测回显的折行问题 and\nthen updat", 1, 10],
+      ["e", "please fix the 预测回显的折行问题 and\nthen update", 1, 11],
+      [" ", "please fix the 预测回显的折行问题 and\nthen update", 1, 12],
+      ["w", "please fix the 预测回显的折行问题 and\nthen update w", 1, 13],
+      ["e", "please fix the 预测回显的折行问题 and\nthen update we", 1, 14],
+      ["b", "please fix the 预测回显的折行问题 and\nthen update web", 1, 15],
+      ["/", "please fix the 预测回显的折行问题 and\nthen update web/", 1, 16],
+      ["s", "please fix the 预测回显的折行问题 and\nthen update web/s", 1, 17],
+      ["r", "please fix the 预测回显的折行问题 and\nthen update web/sr", 1, 18],
+      [
+        "c",
+        "please fix the 预测回显的折行问题 and\nthen update web/src",
+        1,
+        19
+      ],
+      [
+        "/",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/",
+        1,
+        20
+      ],
+      [
+        "c",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/c",
+        1,
+        21
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/co",
+        1,
+        22
+      ],
+      [
+        "m",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/com",
+        1,
+        23
+      ],
+      [
+        "p",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/comp",
+        1,
+        24
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/compo",
+        1,
+        25
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/compon",
+        1,
+        26
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/compone",
+        1,
+        27
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/componen",
+        1,
+        28
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/component",
+        1,
+        29
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components",
+        1,
+        30
+      ],
+      [
+        "/",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/",
+        1,
+        31
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/t",
+        1,
+        32
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/te",
+        1,
+        33
+      ],
+      [
+        "r",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/ter",
+        1,
+        34
+      ],
+      [
+        "m",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/term",
+        1,
+        35
+      ],
+      [
+        "i",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/termi",
+        1,
+        36
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/termin\n",
+        2,
+        0
+      ],
+      [
+        "a",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\ntermina",
+        2,
+        7
+      ],
+      [
+        "l",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal",
+        2,
+        8
+      ],
+      [
+        "/",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/",
+        2,
+        9
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/t",
+        2,
+        10
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/te",
+        2,
+        11
+      ],
+      [
+        "r",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/ter",
+        2,
+        12
+      ],
+      [
+        "m",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/term",
+        2,
+        13
+      ],
+      [
+        "i",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/termi",
+        2,
+        14
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/termin",
+        2,
+        15
+      ],
+      [
+        "a",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/termina",
+        2,
+        16
+      ],
+      [
+        "l",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminal",
+        2,
+        17
+      ],
+      [
+        "S",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalS",
+        2,
+        18
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSe",
+        2,
+        19
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSes",
+        2,
+        20
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSess",
+        2,
+        21
+      ],
+      [
+        "i",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSessi",
+        2,
+        22
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSessio",
+        2,
+        23
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession",
+        2,
+        24
+      ],
+      [
+        ".",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.",
+        2,
+        25
+      ],
+      [
+        "t",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.t",
+        2,
+        26
+      ],
+      [
+        "s",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts",
+        2,
+        27
+      ],
+      [
+        " ",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts",
+        2,
+        28
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts o",
+        2,
+        29
+      ],
+      [
+        "k",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts ok",
+        2,
+        30
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts o",
+        2,
+        29
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts",
+        2,
+        28
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.ts",
+        2,
+        27
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.t",
+        2,
+        26
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession.",
+        2,
+        25
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSession",
+        2,
+        24
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSessio",
+        2,
+        23
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSessi",
+        2,
+        22
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSess",
+        2,
+        21
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSes",
+        2,
+        20
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalSe",
+        2,
+        19
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminalS",
+        2,
+        18
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminal",
+        2,
+        17
+      ],
+      [
+        "",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/termina",
+        2,
+        16
+      ],
+      [
+        "d",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminad",
+        2,
+        17
+      ],
+      [
+        "o",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminado",
+        2,
+        18
+      ],
+      [
+        "n",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminadon",
+        2,
+        19
+      ],
+      [
+        "e",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminadone",
+        2,
+        20
+      ],
+      [
+        " ",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminadone",
+        2,
+        21
+      ],
+      [
+        "好",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminadone 好",
+        2,
+        23
+      ],
+      [
+        "了",
+        "please fix the 预测回显的折行问题 and\nthen update web/src/components/\nterminal/terminadone 好了",
+        2,
+        25
+      ]
+    ]
+  },
+  {
+    "style": "codex",
+    "cols": 40,
+    "steps": [
+      ["用", "用", 0, 2],
+      ["中", "用中", 0, 4],
+      ["文", "用中文", 0, 6],
+      ["写", "用中文写", 0, 8],
+      ["一", "用中文写一", 0, 10],
+      ["段", "用中文写一段", 0, 12],
+      ["比", "用中文写一段比", 0, 14],
+      ["较", "用中文写一段比较", 0, 16],
+      ["长", "用中文写一段比较长", 0, 18],
+      ["的", "用中文写一段比较长的", 0, 20],
+      ["话", "用中文写一段比较长的话", 0, 22],
+      ["，", "用中文写一段比较长的话，", 0, 24],
+      ["看", "用中文写一段比较长的话，看", 0, 26],
+      ["看", "用中文写一段比较长的话，看看", 0, 28],
+      ["标", "用中文写一段比较长的话，看看标", 0, 30],
+      ["点", "用中文写一段比较长的话，看看标点", 0, 32],
+      ["（", "用中文写一段比较长的话，看看标点（", 0, 34],
+      ["以", "用中文写一段比较长的话，看看标点（以", 0, 36],
+      ["及", "用中文写一段比较长的话，看看标点（以\n及", 1, 2],
+      [" ", "用中文写一段比较长的话，看看标点（以\n及", 1, 3],
+      ["E", "用中文写一段比较长的话，看看标点（以\n及 E", 1, 4],
+      ["n", "用中文写一段比较长的话，看看标点（以\n及 En", 1, 5],
+      ["g", "用中文写一段比较长的话，看看标点（以\n及 Eng", 1, 6],
+      ["l", "用中文写一段比较长的话，看看标点（以\n及 Engl", 1, 7],
+      ["i", "用中文写一段比较长的话，看看标点（以\n及 Engli", 1, 8],
+      ["s", "用中文写一段比较长的话，看看标点（以\n及 Englis", 1, 9],
+      ["h", "用中文写一段比较长的话，看看标点（以\n及 English", 1, 10],
+      [" ", "用中文写一段比较长的话，看看标点（以\n及 English", 1, 11],
+      ["w", "用中文写一段比较长的话，看看标点（以\n及 English w", 1, 12],
+      ["o", "用中文写一段比较长的话，看看标点（以\n及 English wo", 1, 13],
+      ["r", "用中文写一段比较长的话，看看标点（以\n及 English wor", 1, 14],
+      ["d", "用中文写一段比较长的话，看看标点（以\n及 English word", 1, 15],
+      ["s", "用中文写一段比较长的话，看看标点（以\n及 English words", 1, 16],
+      ["）", "用中文写一段比较长的话，看看标点（以\n及 English words）", 1, 18],
+      [
+        "会",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会",
+        1,
+        20
+      ],
+      [
+        "怎",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎",
+        1,
+        22
+      ],
+      [
+        "么",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么",
+        1,
+        24
+      ],
+      [
+        "折",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折",
+        1,
+        26
+      ],
+      [
+        "行",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行",
+        1,
+        28
+      ],
+      [
+        "。",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。",
+        1,
+        30
+      ],
+      [
+        "再",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再",
+        1,
+        32
+      ],
+      [
+        "来",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来",
+        1,
+        34
+      ],
+      [
+        " ",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来",
+        1,
+        35
+      ],
+      [
+        "a",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a",
+        1,
+        36
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\n",
+        2,
+        0
+      ],
+      [
+        "h",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nh",
+        2,
+        1
+      ],
+      [
+        "y",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhy",
+        2,
+        2
+      ],
+      [
+        "p",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyp",
+        2,
+        3
+      ],
+      [
+        "h",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyph",
+        2,
+        4
+      ],
+      [
+        "e",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphe",
+        2,
+        5
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphen",
+        2,
+        6
+      ],
+      [
+        "a",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphena",
+        2,
+        7
+      ],
+      [
+        "t",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenat",
+        2,
+        8
+      ],
+      [
+        "e",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenate",
+        2,
+        9
+      ],
+      [
+        "d",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated",
+        2,
+        10
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-",
+        2,
+        11
+      ],
+      [
+        "w",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-w",
+        2,
+        12
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-wo",
+        2,
+        13
+      ],
+      [
+        "r",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-wor",
+        2,
+        14
+      ],
+      [
+        "d",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word",
+        2,
+        15
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-",
+        2,
+        16
+      ],
+      [
+        "t",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-t",
+        2,
+        17
+      ],
+      [
+        "h",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-th",
+        2,
+        18
+      ],
+      [
+        "a",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-tha",
+        2,
+        19
+      ],
+      [
+        "t",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that",
+        2,
+        20
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-",
+        2,
+        21
+      ],
+      [
+        "i",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-i",
+        2,
+        22
+      ],
+      [
+        "s",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is",
+        2,
+        23
+      ],
+      [
+        "-",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-",
+        2,
+        24
+      ],
+      [
+        "l",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-l",
+        2,
+        25
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-lo",
+        2,
+        26
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-lon",
+        2,
+        27
+      ],
+      [
+        "g",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long",
+        2,
+        28
+      ],
+      [
+        " ",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long",
+        2,
+        29
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long n",
+        2,
+        30
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long no",
+        2,
+        31
+      ],
+      [
+        "w",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long now",
+        2,
+        32
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long no",
+        2,
+        31
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long n",
+        2,
+        30
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long",
+        2,
+        29
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-long",
+        2,
+        28
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-lon",
+        2,
+        27
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-lo",
+        2,
+        26
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-l",
+        2,
+        25
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is-",
+        2,
+        24
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-is",
+        2,
+        23
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-i",
+        2,
+        22
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that-",
+        2,
+        21
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-that",
+        2,
+        20
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-tha",
+        2,
+        19
+      ],
+      [
+        "",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-th",
+        2,
+        18
+      ],
+      [
+        "d",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thd",
+        2,
+        19
+      ],
+      [
+        "o",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thdo",
+        2,
+        20
+      ],
+      [
+        "n",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thdon",
+        2,
+        21
+      ],
+      [
+        "e",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thdone",
+        2,
+        22
+      ],
+      [
+        " ",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thdone",
+        2,
+        23
+      ],
+      [
+        "好",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thdone 好",
+        2,
+        25
+      ],
+      [
+        "了",
+        "用中文写一段比较长的话，看看标点（以\n及 English words）会怎么折行。再来 a-\nhyphenated-word-thdone 好了",
+        2,
+        27
+      ]
+    ]
+  },
+  {
+    "style": "codex",
+    "cols": 40,
+    "steps": [
+      ["s", "s", 0, 1],
+      ["e", "se", 0, 2],
+      ["e", "see", 0, 3],
+      [" ", "see", 0, 4],
+      ["h", "see h", 0, 5],
+      ["t", "see ht", 0, 6],
+      ["t", "see htt", 0, 7],
+      ["p", "see http", 0, 8],
+      ["s", "see https", 0, 9],
+      [":", "see https:", 0, 10],
+      ["/", "see https:/", 0, 11],
+      ["/", "see https://", 0, 12],
+      ["e", "see https://e", 0, 13],
+      ["x", "see https://ex", 0, 14],
+      ["a", "see https://exa", 0, 15],
+      ["m", "see https://exam", 0, 16],
+      ["p", "see https://examp", 0, 17],
+      ["l", "see https://exampl", 0, 18],
+      ["e", "see https://example", 0, 19],
+      [".", "see https://example.", 0, 20],
+      ["c", "see https://example.c", 0, 21],
+      ["o", "see https://example.co", 0, 22],
+      ["m", "see https://example.com", 0, 23],
+      ["/", "see https://example.com/", 0, 24],
+      ["a", "see https://example.com/a", 0, 25],
+      ["/", "see https://example.com/a/", 0, 26],
+      ["v", "see https://example.com/a/v", 0, 27],
+      ["e", "see https://example.com/a/ve", 0, 28],
+      ["r", "see https://example.com/a/ver", 0, 29],
+      ["y", "see https://example.com/a/very", 0, 30],
+      ["/", "see https://example.com/a/very/", 0, 31],
+      ["l", "see https://example.com/a/very/l", 0, 32],
+      ["o", "see https://example.com/a/very/lo", 0, 33],
+      ["n", "see https://example.com/a/very/lon", 0, 34],
+      ["g", "see https://example.com/a/very/long", 0, 35],
+      ["/", "see https://example.com/a/very/long/", 0, 36],
+      ["p", "see https://example.com/a/very/long/p\n", 1, 0],
+      ["a", "see https://example.com/a/very/long/\npa", 1, 2],
+      ["t", "see https://example.com/a/very/long/\npat", 1, 3],
+      ["h", "see https://example.com/a/very/long/\npath", 1, 4],
+      ["/", "see https://example.com/a/very/long/\npath/", 1, 5],
+      ["t", "see https://example.com/a/very/long/\npath/t", 1, 6],
+      ["h", "see https://example.com/a/very/long/\npath/th", 1, 7],
+      ["a", "see https://example.com/a/very/long/\npath/tha", 1, 8],
+      ["t", "see https://example.com/a/very/long/\npath/that", 1, 9],
+      ["/", "see https://example.com/a/very/long/\npath/that/", 1, 10],
+      ["n", "see https://example.com/a/very/long/\npath/that/n", 1, 11],
+      ["e", "see https://example.com/a/very/long/\npath/that/ne", 1, 12],
+      ["v", "see https://example.com/a/very/long/\npath/that/nev", 1, 13],
+      ["e", "see https://example.com/a/very/long/\npath/that/neve", 1, 14],
+      ["r", "see https://example.com/a/very/long/\npath/that/never", 1, 15],
+      ["/", "see https://example.com/a/very/long/\npath/that/never/", 1, 16],
+      ["e", "see https://example.com/a/very/long/\npath/that/never/e", 1, 17],
+      ["n", "see https://example.com/a/very/long/\npath/that/never/en", 1, 18],
+      ["d", "see https://example.com/a/very/long/\npath/that/never/end", 1, 19],
+      [
+        "s",
+        "see https://example.com/a/very/long/\npath/that/never/ends",
+        1,
+        20
+      ],
+      [
+        "/",
+        "see https://example.com/a/very/long/\npath/that/never/ends/",
+        1,
+        21
+      ],
+      [
+        "i",
+        "see https://example.com/a/very/long/\npath/that/never/ends/i",
+        1,
+        22
+      ],
+      [
+        "n",
+        "see https://example.com/a/very/long/\npath/that/never/ends/in",
+        1,
+        23
+      ],
+      [
+        "d",
+        "see https://example.com/a/very/long/\npath/that/never/ends/ind",
+        1,
+        24
+      ],
+      [
+        "e",
+        "see https://example.com/a/very/long/\npath/that/never/ends/inde",
+        1,
+        25
+      ],
+      [
+        "x",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index",
+        1,
+        26
+      ],
+      [
+        ".",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.",
+        1,
+        27
+      ],
+      [
+        "h",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.h",
+        1,
+        28
+      ],
+      [
+        "t",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.ht",
+        1,
+        29
+      ],
+      [
+        "m",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.htm",
+        1,
+        30
+      ],
+      [
+        "l",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html",
+        1,
+        31
+      ],
+      [
+        "?",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?",
+        1,
+        32
+      ],
+      [
+        "x",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x",
+        1,
+        33
+      ],
+      [
+        "=",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=",
+        1,
+        34
+      ],
+      [
+        "1",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=1",
+        1,
+        35
+      ],
+      [
+        "&",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=1&",
+        1,
+        36
+      ],
+      [
+        "y",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?x=1&y\n",
+        2,
+        0
+      ],
+      [
+        "=",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=",
+        2,
+        6
+      ],
+      [
+        "2",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2",
+        2,
+        7
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2",
+        2,
+        8
+      ],
+      [
+        "t",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 t",
+        2,
+        9
+      ],
+      [
+        "h",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 th",
+        2,
+        10
+      ],
+      [
+        "e",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 the",
+        2,
+        11
+      ],
+      [
+        "n",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then",
+        2,
+        12
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then",
+        2,
+        13
+      ],
+      [
+        "(",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (",
+        2,
+        14
+      ],
+      [
+        "g",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (g",
+        2,
+        15
+      ],
+      [
+        "o",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go",
+        2,
+        16
+      ],
+      [
+        ")",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go)",
+        2,
+        17
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go)",
+        2,
+        18
+      ],
+      [
+        "—",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) —",
+        2,
+        19
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) —",
+        2,
+        20
+      ],
+      [
+        "e",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e",
+        2,
+        21
+      ],
+      [
+        ".",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.",
+        2,
+        22
+      ],
+      [
+        "g",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g",
+        2,
+        23
+      ],
+      [
+        ".",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.",
+        2,
+        24
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.",
+        2,
+        25
+      ],
+      [
+        "f",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. f",
+        2,
+        26
+      ],
+      [
+        "o",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. fo",
+        2,
+        27
+      ],
+      [
+        "o",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo",
+        2,
+        28
+      ],
+      [
+        "_",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_",
+        2,
+        29
+      ],
+      [
+        "b",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_b",
+        2,
+        30
+      ],
+      [
+        "a",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_ba",
+        2,
+        31
+      ],
+      [
+        "r",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar",
+        2,
+        32
+      ],
+      [
+        ",",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar,",
+        2,
+        33
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar,",
+        2,
+        34
+      ],
+      [
+        "b",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar, b",
+        2,
+        35
+      ],
+      [
+        "a",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar, ba",
+        2,
+        36
+      ],
+      [
+        "z",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar, baz\n",
+        3,
+        0
+      ],
+      [
+        ";",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar,\nbaz;",
+        3,
+        4
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar, baz\n",
+        3,
+        0
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar, ba",
+        2,
+        36
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar, b",
+        2,
+        35
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar,",
+        2,
+        34
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar,",
+        2,
+        33
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_bar",
+        2,
+        32
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_ba",
+        2,
+        31
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_b",
+        2,
+        30
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo_",
+        2,
+        29
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. foo",
+        2,
+        28
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. fo",
+        2,
+        27
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g. f",
+        2,
+        26
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.",
+        2,
+        25
+      ],
+      [
+        "",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.",
+        2,
+        24
+      ],
+      [
+        "d",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.d",
+        2,
+        25
+      ],
+      [
+        "o",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.do",
+        2,
+        26
+      ],
+      [
+        "n",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.don",
+        2,
+        27
+      ],
+      [
+        "e",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.done",
+        2,
+        28
+      ],
+      [
+        " ",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.done",
+        2,
+        29
+      ],
+      [
+        "好",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.done 好",
+        2,
+        31
+      ],
+      [
+        "了",
+        "see https://example.com/a/very/long/\npath/that/never/ends/index.html?\nx=1&y=2 then (go) — e.g.done 好了",
+        2,
+        33
+      ]
+    ]
+  },
+  {
+    "style": "codex",
+    "cols": 40,
+    "steps": [
+      ["a", "a", 0, 1],
+      ["b", "ab", 0, 2],
+      ["\n", "ab\n", 1, 0],
+      ["c", "ab\nc", 1, 1],
+      ["d", "ab\ncd", 1, 2],
+      ["", "ab\nc", 1, 1],
+      ["", "ab\n", 1, 0],
+      ["", "ab", 0, 2],
+      ["", "a", 0, 1],
+      ["e", "ae", 0, 2],
+      ["\n", "ae\n", 1, 0],
+      ["\n", "ae\n\n", 2, 0],
+      ["f", "ae\n\nf", 2, 1],
+      ["", "ae\n\n", 2, 0],
+      ["", "ae\n", 1, 0],
+      ["", "ae", 0, 2]
+    ]
+  },
+  {
+    "style": "codex",
+    "cols": 40,
+    "steps": [
+      ["h", "h", 0, 1],
+      ["e", "he", 0, 2],
+      ["l", "hel", 0, 3],
+      ["l", "hell", 0, 4],
+      ["o", "hello", 0, 5],
+      [" ", "hello", 0, 6],
+      ["w", "hello w", 0, 7],
+      ["r", "hello wr", 0, 8],
+      ["a", "hello wra", 0, 9],
+      ["p", "hello wrap", 0, 10],
+      ["p", "hello wrapp", 0, 11],
+      ["i", "hello wrappi", 0, 12],
+      ["n", "hello wrappin", 0, 13],
+      ["g", "hello wrapping", 0, 14],
+      [" ", "hello wrapping", 0, 15],
+      ["w", "hello wrapping w", 0, 16],
+      ["o", "hello wrapping wo", 0, 17],
+      ["r", "hello wrapping wor", 0, 18],
+      ["d", "hello wrapping word", 0, 19],
+      ["s", "hello wrapping words", 0, 20],
+      [" ", "hello wrapping words", 0, 21],
+      ["g", "hello wrapping words g", 0, 22],
+      ["o", "hello wrapping words go", 0, 23],
+      [" ", "hello wrapping words go", 0, 24],
+      ["p", "hello wrapping words go p", 0, 25],
+      ["a", "hello wrapping words go pa", 0, 26],
+      ["s", "hello wrapping words go pas", 0, 27],
+      ["t", "hello wrapping words go past", 0, 28],
+      [" ", "hello wrapping words go past", 0, 29],
+      ["t", "hello wrapping words go past t", 0, 30],
+      ["h", "hello wrapping words go past th", 0, 31],
+      ["e", "hello wrapping words go past the", 0, 32],
+      [" ", "hello wrapping words go past the", 0, 33],
+      ["r", "hello wrapping words go past the r", 0, 34],
+      ["i", "hello wrapping words go past the ri", 0, 35],
+      ["g", "hello wrapping words go past the rig", 0, 36],
+      ["h", "hello wrapping words go past the righ\n", 1, 0],
+      ["t", "hello wrapping words go past the\nright", 1, 5],
+      [" ", "hello wrapping words go past the\nright", 1, 6],
+      ["e", "hello wrapping words go past the\nright e", 1, 7],
+      ["d", "hello wrapping words go past the\nright ed", 1, 8],
+      ["g", "hello wrapping words go past the\nright edg", 1, 9],
+      ["e", "hello wrapping words go past the\nright edge", 1, 10],
+      [" ", "hello wrapping words go past the\nright edge", 1, 11],
+      ["h", "hello wrapping words go past the\nright edge h", 1, 12],
+      ["e", "hello wrapping words go past the\nright edge he", 1, 13],
+      ["r", "hello wrapping words go past the\nright edge her", 1, 14],
+      ["e", "hello wrapping words go past the\nright edge here", 1, 15],
+      [" ", "hello wrapping words go past the\nright edge here", 1, 16],
+      ["n", "hello wrapping words go past the\nright edge here n", 1, 17],
+      ["o", "hello wrapping words go past the\nright edge here no", 1, 18],
+      ["w", "hello wrapping words go past the\nright edge here now", 1, 19],
+      ["\n", "hello wrapping words go past the\nright edge here now\n", 2, 0],
+      ["a", "hello wrapping words go past the\nright edge here now\na", 2, 1],
+      ["b", "hello wrapping words go past the\nright edge here now\nab", 2, 2],
+      [" ", "hello wrapping words go past the\nright edge here now\nab", 2, 3],
+      [
+        "c",
+        "hello wrapping words go past the\nright edge here now\nab c",
+        2,
+        4
+      ],
+      [
+        "\n",
+        "hello wrapping words go past the\nright edge here now\nab c\n",
+        3,
+        0
+      ],
+      [
+        "\n",
+        "hello wrapping words go past the\nright edge here now\nab c\n\n",
+        4,
+        0
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\na",
+        4,
+        1
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naa",
+        4,
+        2
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaa",
+        4,
+        3
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaa",
+        4,
+        4
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaa",
+        4,
+        5
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaa",
+        4,
+        6
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaa",
+        4,
+        7
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaa",
+        4,
+        8
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaa",
+        4,
+        9
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaa",
+        4,
+        10
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaa",
+        4,
+        11
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaa",
+        4,
+        12
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaa",
+        4,
+        13
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaa",
+        4,
+        14
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaa",
+        4,
+        15
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaa",
+        4,
+        16
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaa",
+        4,
+        17
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaa",
+        4,
+        18
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaa",
+        4,
+        19
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaa",
+        4,
+        20
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaa",
+        4,
+        21
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        22
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        23
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        24
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        25
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        26
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        27
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        28
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        29
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        30
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        31
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        32
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        33
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        34
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        35
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        4,
+        36
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+        5,
+        0
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\na",
+        5,
+        1
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naa",
+        5,
+        2
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaa",
+        5,
+        3
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaa",
+        5,
+        4
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaa",
+        5,
+        5
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaa",
+        5,
+        6
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaa",
+        5,
+        7
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaa",
+        5,
+        8
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaa",
+        5,
+        9
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaa",
+        5,
+        10
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaa",
+        5,
+        11
+      ],
+      [
+        "a",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaa",
+        5,
+        12
+      ],
+      [
+        " ",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaa",
+        5,
+        13
+      ],
+      [
+        "b",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaa b",
+        5,
+        14
+      ],
+      [
+        "\n",
+        "hello wrapping words go past the\nright edge here now\nab c\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\naaaaaaaaaaaa b\n",
+        6,
+        0
+      ]
+    ]
+  }
+]

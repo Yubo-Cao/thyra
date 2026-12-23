@@ -8,7 +8,12 @@ import {
 import { stateLine } from "./terminalEngine";
 import { predictiveEchoModeNow } from "./predictiveEchoPreferences";
 import { medianRoundTrip } from "./latencyAuto";
-import { KEY_SHIFT, type TerminalKey } from "../../shared/terminalKey";
+import {
+  KEY_ALT,
+  KEY_CTRL,
+  KEY_SHIFT,
+  type TerminalKey,
+} from "../../shared/terminalKey";
 import type {
   TerminalBufferCell,
   TerminalBufferLine,
@@ -105,6 +110,12 @@ function snapshot(
   }
   if (!lines[row]) return undefined;
   const theme = term.options.theme;
+  const cells = (y: number) =>
+    terminalCells(
+      lines[y],
+      normalizeHexRgb(theme.brightBlack),
+      normalizeHexRgb(theme.foreground),
+    );
   return {
     row,
     col,
@@ -114,12 +125,57 @@ function snapshot(
     cursorVisible: !!cursor?.visible,
     alternateScreen,
     mouseReporting: term.modes.mouseTrackingMode !== "none",
-    cells: terminalCells(
-      lines[row],
-      normalizeHexRgb(theme.brightBlack),
-      normalizeHexRgb(theme.foreground),
-    ),
+    cells: cells(row),
+    height: state.rows,
+    ...(box
+      ? {
+          lines: Array.from(
+            { length: box.inputBottom - box.inputTop + 1 },
+            (_, i) => cells(box.inputTop + i),
+          ),
+        }
+      : {}),
   };
+}
+
+/** A row's cells before `cols`, grouped by look, to draw it elsewhere. */
+function styledRuns(line: TerminalBufferLine, cols: number) {
+  const runs: {
+    col: number;
+    cols: number;
+    text: string;
+    color: string;
+    background: string;
+    bold: boolean;
+    dim: boolean;
+  }[] = [];
+  for (let x = 0; x < Math.min(cols, line.length); x++) {
+    const cell = line.getCell(x);
+    const width = cell?.getWidth();
+    if (!cell || !width) continue;
+    const look = {
+      color: cell.foreground(),
+      background: cell.background(),
+      bold: cell.isBold(),
+      dim: cell.isDim(),
+    };
+    const last = runs.at(-1);
+    // A wide glyph gets its own run: fonts rarely make it exactly two cells.
+    if (
+      last &&
+      width === 1 &&
+      last.cols === last.text.length &&
+      last.color === look.color &&
+      last.background === look.background &&
+      last.bold === look.bold &&
+      last.dim === look.dim
+    ) {
+      last.text += cell.getChars() || " ";
+      last.cols++;
+    } else
+      runs.push({ col: x, cols: width, text: cell.getChars() || " ", ...look });
+  }
+  return runs;
 }
 
 /** A visual overlay only. It never writes to the VT, clipboard or input queue. */
@@ -131,13 +187,14 @@ export function installTerminalEcho(
   const echo = new PredictiveEchoEngine();
   let enabled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let preview: HTMLSpanElement | undefined;
+  let preview: HTMLElement | undefined;
   const read = (rtt: number | null) => {
     enabled = echoEnabled(predictiveEchoModeNow(), rtt, enabled);
     const hint = enabled && mode();
     return hint ? snapshot(term, hint) : null;
   };
-  const paint = () => {
+  let late = false;
+  const paint = (drawing = false) => {
     clearTimeout(timer);
     if (echo.deadline !== null)
       timer = setTimeout(
@@ -147,6 +204,9 @@ export function installTerminalEcho(
         },
         Math.ceil(echo.deadline - performance.now()),
       );
+    // A screen parsed but not drawn yet: change together with the canvas.
+    late = !drawing && term.undrawn;
+    if (late) return term.requestRender();
     const diff = echo.overlay;
     if (!diff) {
       preview?.remove();
@@ -156,63 +216,101 @@ export function installTerminalEcho(
     const cell = term.cellSize();
     const doc = term.element.ownerDocument;
     const { theme, fontSize } = term.options;
+    const surface = theme.background || "var(--terminal-bg)";
     if (!preview) {
-      preview = doc.createElement("span");
+      preview = doc.createElement("div");
       preview.className = "terminal-echo";
       preview.setAttribute("aria-hidden", "true");
-      const text = doc.createElement("span");
-      text.className = "terminal-echo-text";
-      const block = doc.createElement("span");
-      block.className = "terminal-echo-block";
-      preview.append(text, block);
       term.element.append(preview);
     }
-    const text = preview.firstElementChild as HTMLElement;
-    const block = preview.lastElementChild as HTMLElement;
-    const buffer = term.buffer.active;
-    const bg = buffer
-      .getLine(buffer.viewportY + diff.row)
-      ?.getCell(diff.col)
-      ?.background();
     Object.assign(preview.style, {
       left: term.screen.offsetLeft + "px",
       top: term.screen.offsetTop + "px",
       fontSize: fontSize + "px",
       fontFamily: term.cssFontFamily,
       lineHeight: cell.height + "px",
-      height: cell.height + "px",
       color: theme.foreground,
-      background:
-        (diff.blockCursor ? null : bg) ||
-        theme.background ||
-        "var(--terminal-bg)",
-      transform: `translate(${diff.col * cell.width}px,${diff.row * cell.height}px)`,
-      width:
-        (Math.max(diff.width, diff.eraseCols) + Number(diff.blockCursor)) *
-          cell.width +
-        "px",
     });
-    text.textContent = diff.text;
-    text.style.width = diff.width * cell.width + "px";
-    text.style.borderRightWidth = diff.blockCursor ? "0" : "";
-    block.hidden = !diff.blockCursor;
-    block.style.left = (diff.cursorCol - diff.col) * cell.width + "px";
-    block.style.width = cell.width + "px";
+    const place = (
+      className: string,
+      row: number,
+      col: number,
+      cols: number,
+      text: string,
+      style: Partial<CSSStyleDeclaration> = {},
+    ) => {
+      const span = doc.createElement("span");
+      span.className = className;
+      span.textContent = text;
+      Object.assign(span.style, {
+        transform: `translate(${col * cell.width}px,${row * cell.height}px)`,
+        width: cols * cell.width + "px",
+        height: cell.height + "px",
+        ...style,
+      });
+      return span;
+    };
+    const state = term.currentRenderState();
+    const spans: HTMLSpanElement[] = [];
+    for (const { row, source, col, text, width, eraseCols } of diff.rows) {
+      if (source !== row) {
+        spans.push(
+          place("terminal-echo-row", row, 0, term.cols, "", {
+            background: surface,
+          }),
+        );
+        if (source !== null && state)
+          for (const run of styledRuns(
+            stateLine(state, source),
+            col || text ? col : term.cols,
+          ))
+            spans.push(
+              place("terminal-echo-row", row, run.col, run.cols, run.text, {
+                color: run.color,
+                background: run.background,
+                fontWeight: run.bold ? "bold" : "",
+                opacity: run.dim ? "0.6" : "",
+              }),
+            );
+      }
+      const cols = Math.max(width, eraseCols);
+      if (!cols) continue;
+      const bg = diff.blockCursor
+        ? null
+        : state && stateLine(state, row).getCell(col)?.background();
+      spans.push(
+        place("terminal-echo-row", row, col, cols, "", {
+          background: bg || surface,
+        }),
+        place("terminal-echo-text", row, col, width, text),
+      );
+    }
+    spans.push(
+      place(
+        "terminal-echo-cursor",
+        diff.cursorRow,
+        diff.cursorCol,
+        diff.blockCursor ? 1 : 0,
+        "",
+      ),
+    );
+    preview.replaceChildren(...spans);
   };
   const reset = (seq?: number) => {
     echo.reset(performance.now(), seq);
     paint();
   };
-  const reconcile = () => {
-    if (echo.deadline === null) return;
-    const line = read(medianRoundTrip());
-    if (line === null) return reset();
-    echo.reconcile(line ?? null, performance.now());
-    paint();
+  const reconcile = (drawing = false) => {
+    if (echo.deadline !== null) {
+      const line = read(medianRoundTrip());
+      if (line === null) echo.reset(performance.now());
+      else echo.reconcile(line ?? null, performance.now());
+    } else if (!late) return;
+    paint(drawing);
   };
-  const render = term.onSyncRender(reconcile);
+  const render = term.onSyncRender(() => reconcile(true));
   const resize = term.onResize(() => reset());
-  const scroll = term.onScroll(reconcile);
+  const scroll = term.onScroll(() => reconcile());
   const selection = term.onSelectionChange(() => {
     if (term.hasSelection()) reset();
   });
@@ -242,6 +340,7 @@ export function installTerminalEcho(
     reset,
     data(text: string, seq?: number) {
       if (text === "\x7f") edit(null, seq);
+      else if (text === "\n" || text === "\x1b\r") edit("\n", seq);
       else if (!text.startsWith("\x1b")) edit(text, seq);
       else reset(seq);
     },
@@ -250,6 +349,13 @@ export function installTerminalEcho(
       if (key.key === "Backspace" && !key.mods) edit(null, seq);
       else if (key.key === "Char" && !(key.mods & ~KEY_SHIFT) && key.text)
         edit(key.text, seq);
+      // The keys that break a line in an agent's prompt, and nowhere else.
+      else if (
+        (key.key === "Enter" &&
+          (key.mods === KEY_SHIFT || key.mods === KEY_ALT)) ||
+        (key.key === "Char" && key.char === "j" && key.mods === KEY_CTRL)
+      )
+        edit("\n", seq);
       else reset(seq);
     },
     /** The screen shown now reflects the input up to `seq`. */

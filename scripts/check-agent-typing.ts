@@ -153,7 +153,8 @@ try {
     executablePath: process.env.CHROMIUM_PATH || undefined,
   });
   const context = await browser.newContext({
-    viewport: { width: 1200, height: 800 },
+    // Narrow enough for a prompt line to wrap.
+    viewport: { width: 900, height: 800 },
     locale: "en-US",
   });
   const page = await context.newPage();
@@ -270,6 +271,7 @@ try {
       "keydown",
       (e) => {
         if (e.key === "Backspace") w.typed = w.typed.slice(0, -1);
+        else if (e.key === "Enter" && e.shiftKey) w.typed += "\n";
         else if (e.key.length === 1) w.typed += e.key;
         w.last = performance.now();
       },
@@ -279,18 +281,33 @@ try {
       // Within the shortest delay the screen cannot have caught up.
       if (w.typed && performance.now() - w.last < 100) {
         w.frames++;
-        const text = document.querySelector(".terminal-echo-text")?.textContent;
-        if (!text) w.gone++;
-        else if (!w.typed.endsWith(text)) w.bad.push(text + " | " + w.typed);
+        // Rows in order, without the spaces that a wrap or an edge hides.
+        const bare = (text: string) => text.replace(/\s/g, "");
+        const text = [...document.querySelectorAll(".terminal-echo-text")]
+          .map((span) => span.textContent)
+          .join("");
+        if (!document.querySelector(".terminal-echo")) w.gone++;
+        else if (!bare(w.typed).endsWith(bare(text)))
+          w.bad.push(text + " | " + w.typed);
       }
       requestAnimationFrame(poll);
     };
     requestAnimationFrame(() => requestAnimationFrame(poll));
   });
-  for (const ch of "the quick brown fox jumps over the lazy dogg#s back, aaa bbb and away") {
-    await page.keyboard.press(
-      ch === "#" ? "Backspace" : ch === " " ? "Space" : ch,
-    );
+  const keys: Record<string, string> = {
+    "#": "Backspace",
+    " ": "Space",
+    "\n": "Shift+Enter",
+  };
+  const long =
+    "the quick brown fox jumps over the lazy dogg#s back, aaa bbb and away\n" +
+    "- a second line that is long enough to wrap in a narrow pane, as most " +
+    "prompts do, see web/src/components/terminal/terminalSession.ts for it\n" +
+    "\n- and a third onee##e";
+  let typedKeys = 0;
+  for (const ch of long) {
+    await page.keyboard.press(keys[ch] ?? ch);
+    if (++typedKeys % 40 === 0) await shot("lines-" + typedKeys);
     await page.waitForTimeout(20 + Math.random() * 110);
   }
   const line = await page.evaluate(() => {

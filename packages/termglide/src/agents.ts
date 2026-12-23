@@ -108,9 +108,17 @@ function detectClaudeRuledBox(
     }
   }
   if (top < 0 || top === bottom - 1) return null;
+  // A tall prompt scrolls inside its box and names the rows above it.
+  const scrolled = /^─+ ↑ \d+ more ─+$/.test(rows[top].trimEnd());
   if (
     CURSOR_OPTION.test(rows[top + 1]) ||
-    !/^[❯>!#](?:\s|$)/.test(rows[top + 1])
+    !(/^[❯>!#](?:\s|$)/.test(rows[top + 1]) || scrolled)
+  )
+    return null;
+  if (
+    scrolled &&
+    !isBlank(rows[top + 1]) &&
+    !/^(?:[❯>!#]| {2})/.test(rows[top + 1])
   )
     return null;
   for (let row = top + 2; row < bottom; row++) {
@@ -173,6 +181,7 @@ function composer(
   rows: readonly string[],
   cursor: boolean,
   cols?: number,
+  cursorRow = -1,
 ): PromptBoxRegion | null {
   let end = rows.length - 1;
   while (end >= 0 && isBlank(rows[end])) end--;
@@ -202,13 +211,18 @@ function composer(
   const left = line.startsWith("  →") ? 4 : 2;
   const indent = " ".repeat(left);
   let last = marker;
-  while (
-    last < end &&
-    rows[last + 1].startsWith(indent) &&
-    !isBlank(rows[last + 1]) &&
-    !STATUS.test(rows[last + 1])
-  )
-    last++;
+  const text = (row: number) =>
+    rows[row].startsWith(indent) &&
+    !isBlank(rows[row]) &&
+    !STATUS.test(rows[row]);
+  while (last < end && text(last + 1)) last++;
+  // Blank lines belong to the prompt when the cursor stands below them.
+  if (!cursor && cursorRow > last && cursorRow < rows.length) {
+    let row = last + 1;
+    while (row <= cursorRow && (isBlank(rows[row]) || text(row))) row++;
+    if (row > cursorRow) last = cursorRow;
+    while (last < end && text(last + 1)) last++;
+  }
   const pad = (r: string) =>
     isBlank(r) || (!cursor && isFullRule(r, cols ?? r.trimEnd().length));
   const top = marker > 0 && pad(rows[marker - 1]) ? marker - 1 : marker;
@@ -237,8 +251,12 @@ function composer(
   };
 }
 
-export function detectCodexPromptBox(rows: readonly string[], cols?: number) {
-  return composer(rows, false, cols);
+export function detectCodexPromptBox(
+  rows: readonly string[],
+  cols?: number,
+  cursorRow?: number,
+) {
+  return composer(rows, false, cols, cursorRow);
 }
 export function detectCursorPromptBox(rows: readonly string[], cols?: number) {
   return composer(rows, true, cols);
@@ -423,7 +441,7 @@ export function detectPromptBox(
     cols ?? rows.reduce((n, line) => Math.max(n, columns(line)), cursorCol);
   const box =
     detectClaudePromptBox(rows, width) ??
-    detectCodexPromptBox(rows, width) ??
+    detectCodexPromptBox(rows, width, cursorRow) ??
     detectCursorPromptBox(rows, width);
   if (!box) return null;
   const inputLeft = (box.leftCol ?? 0) + (box.textCol ?? 2);

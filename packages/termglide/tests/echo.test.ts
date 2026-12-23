@@ -64,7 +64,7 @@ test("Claude Code full-screen capture, hidden inverse block after wide continuat
   }
   const screen = snapshot(input[1]);
   expect(screen.cells[inverseCol].inverse).toBe(true);
-  expect(echo.insert("中文", screen, 0)).toEqual({
+  expect(echo.insert("中文", screen, 0)).toMatchObject({
     row,
     col,
     text: "中文",

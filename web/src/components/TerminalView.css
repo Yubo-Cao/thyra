@@ -569,19 +569,19 @@
   overflow: visible;
 }
 
-.terminal-echo-block {
+.terminal-echo > span {
   position: absolute;
   top: 0;
-  height: 100%;
-  background: currentColor;
+  left: 0;
 }
 
 .terminal-echo-text {
-  display: inline-block;
-  vertical-align: top;
-  height: 100%;
   text-decoration: underline dotted;
-  border-right: 1px solid currentColor;
+}
+
+.terminal-echo-cursor {
+  background: currentColor;
+  box-shadow: 0 0 0 0.5px currentColor;
 }
 
 /* Only scopes pane-activity listeners; the composer lays out as before. */

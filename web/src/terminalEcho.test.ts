@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { KEY_SHIFT } from "../../shared/terminalKey";
 import { headlessTerminal } from "./terminalEngine.fixture";
 import type { TerminalEngine } from "./terminalEngine";
 import { createEchoAcks, installTerminalEcho } from "./terminalEcho";
@@ -11,29 +12,40 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
   const vt = await headlessTerminal(80, 24);
   const controller = new AbortController();
   const previous = predictiveEchoModeNow();
-  const span = () => ({
-    style: {} as Record<string, string>,
-    textContent: "",
-    hidden: false,
-  });
-  const text = span(),
-    block = span();
+  type Span = {
+    className: string;
+    textContent: string;
+    style: Record<string, string>;
+  };
   let visible = false;
   let render = () => {};
+  let spans: Span[] = [];
   const preview = {
-    ...span(),
-    firstElementChild: text,
-    lastElementChild: block,
-    append() {},
+    style: {},
     setAttribute() {},
     remove() {
       visible = false;
     },
+    replaceChildren(...next: Span[]) {
+      spans = next;
+    },
   };
+  const of = (name: string) =>
+    spans.filter(({ className }) => className === "terminal-echo-" + name);
+  const at = (span?: Span) =>
+    span &&
+    /translate\((\d+)px,(\d+)px\)/
+      .exec(span.style.transform!)!
+      .slice(1)
+      .map((v, k) => Number(v) / (k ? 18 : 8));
   const event = () => ({ dispose() {} });
   const term = {
+    cols: 80,
     element: {
-      ownerDocument: { createElement: () => preview },
+      ownerDocument: {
+        createElement: (tag: string) =>
+          tag === "div" ? preview : { style: {}, textContent: "" },
+      },
       append() {
         visible = true;
       },
@@ -70,23 +82,23 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     expect(vt.mouseTracking()).toBe(true);
     echo.data("中文");
     expect(visible).toBe(true);
-    expect(text.textContent).toBe("中文");
-    expect(preview.style.transform).toBe("translate(64px,378px)");
-    expect(block.style.left).toBe("32px");
-    expect(block.hidden).toBe(false);
+    expect(of("text")[0]!.textContent).toBe("中文");
+    expect(at(of("text")[0])).toEqual([8, 21]);
+    expect(at(of("cursor")[0])).toEqual([12, 21]);
     vt.write("\x1b[1;1Hstreaming");
     render();
     expect(visible).toBe(true);
     vt.write("\x1b[22;9H中\x1b[7m \x1b[0m");
     render();
-    expect(text.textContent).toBe("文");
-    expect(block.style.left).toBe("16px");
+    expect(of("text")[0]!.textContent).toBe("文");
+    expect(at(of("cursor")[0])).toEqual([12, 21]);
     vt.write("\x1b[22;11H文\x1b[7m \x1b[0m");
     render();
     expect(visible).toBe(false);
     echo.key({ key: "Backspace", mods: 0 });
-    expect(preview.style.width).toBe("24px");
-    expect(block.style.left).toBe("0px");
+    // The deleted character and the program's own cursor are covered.
+    expect(of("row").at(-1)!.style.width).toBe("24px");
+    expect(at(of("cursor")[0])).toEqual([10, 21]);
     // Half a redraw is not the answer: only the old block is gone.
     vt.write("\x1b[22;13H ");
     render();
@@ -94,6 +106,20 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     vt.write("\x1b[22;11H\x1b[7m \x1b[0m ");
     render();
     expect(visible).toBe(false);
+
+    // Shift+Enter: the box grows up by a row, its rule and text with it.
+    echo.key({ key: "Enter", mods: KEY_SHIFT });
+    echo.data("ab");
+    expect(at(of("cursor")[0])).toEqual([4, 21]);
+    const drawn = new Map<number, string>();
+    for (const span of spans) {
+      const [, y] = at(span)!;
+      drawn.set(y!, (drawn.get(y!) ?? "") + span.textContent);
+    }
+    expect(drawn.get(18)).toBe(rule);
+    expect(drawn.get(19)?.trimEnd()).toBe("❯\u00a0你好");
+    expect(drawn.get(20)?.trimEnd()).toBe("  第二行中");
+    expect(drawn.get(21)).toBe("ab");
   } finally {
     controller.abort();
     setPredictiveEchoMode(previous);

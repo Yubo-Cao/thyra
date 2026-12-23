@@ -762,6 +762,7 @@ export class TerminalEngine {
   private keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
   // Render state views die with the next write; reread once per change.
   private stateGeneration = 0;
+  private drawnGeneration = 0;
   private stateCache: { generation: number; state: RenderState | null } | null =
     null;
   private links: TerminalLinkHover;
@@ -1154,6 +1155,7 @@ export class TerminalEngine {
   private fireSyncRender() {
     // A throwing listener must not abort the engine's draw.
     try {
+      this.drawnGeneration = this.stateGeneration;
       this.syncRenderEmitter.fire(this.currentRenderState());
     } catch (error) {
       console.error("[term] render listener failed", error);
@@ -1171,6 +1173,11 @@ export class TerminalEngine {
   }
 
   /** Asks the engine to draw on its next frame. */
+  /** Whether `currentRenderState` is ahead of what the canvas shows. */
+  get undrawn() {
+    return this.drawnGeneration !== this.stateGeneration;
+  }
+
   requestRender() {
     this.host?.requestRender();
   }
