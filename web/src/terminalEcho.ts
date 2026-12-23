@@ -1,3 +1,13 @@
+import { detectPromptBox, screenShowsSelection } from "termglide/agents";
+import {
+  echoEnabled,
+  PredictiveEchoEngine,
+  type EchoSnapshot,
+  type TerminalCell,
+} from "termglide/echo";
+import { stateLine } from "./terminalEngine";
+import { predictiveEchoModeNow } from "./predictiveEchoPreferences";
+import { medianRoundTrip } from "./latencyAuto";
 import { KEY_SHIFT, type TerminalKey } from "../../shared/terminalKey";
 import type {
   TerminalBufferCell,
@@ -5,29 +15,6 @@ import type {
   TerminalEngine,
 } from "./terminalEngine";
 
-export type EchoLine = {
-  row: number;
-  col: number;
-  cols: number;
-  prefix: string;
-  agent?: boolean;
-};
-
-export type EchoDiff = {
-  col: number;
-  text: string;
-  eraseCols: number;
-};
-
-type EchoOp = { type: "char"; ch: string } | { type: "bs" };
-
-const SECRET_PROMPT_RE = /password|passphrase|secret|token|\bpin\b/i;
-const CHOICE_PROMPT_RE = /^\s*[›❯] \d+\.\s/u;
-const AGENT_PROMPT_RE = /^\s*[›❯] /u;
-const SHELL_PROMPT_RE =
-  /(?:^|\S)[$#%>❯›] |(?:^|\s)[❯›] |^(?=[^\n]*[~/@:])(?:[\w.~/@:()[\]*+-]+\s+){1,5}[$#%] /u;
-const MAX_PENDING_OPS = 64;
-const RIGHT_PROMPT_GAP = 3;
 const FALLBACK_AUTOSUGGEST_FGS = new Set([
   "rgb(85 85 85)",
   "rgb(102 102 102)",
@@ -55,216 +42,80 @@ function isMutedCell(
   return FALLBACK_AUTOSUGGEST_FGS.has(fg);
 }
 
-/**
- * Returns true when everything to the right of `col` is blank, a muted
- * autosuggestion/placeholder (e.g. `fish` `brblack` or SGR dim), or a
- * right-aligned prompt (`RPROMPT` separated by >= 3 blank cells).
- * Returns false whenever real non-muted user text sits at or right after `col`
- * so mid-line editing is never painted over.
- */
-function tailAllowsEcho(
+export function terminalCells(
   line: TerminalBufferLine,
-  col: number,
-  mutedForeground?: string,
-  defaultForeground?: string,
-): boolean {
-  if (!line.translateToString(true, col)) return true;
-  let blankRun = 0;
-  for (let i = col; i < line.length; i++) {
-    const cell = line.getCell(i);
-    const ch = cell?.getChars() ?? "";
-    if (!ch.trim()) {
-      blankRun++;
-      if (blankRun >= RIGHT_PROMPT_GAP) return true;
-      continue;
-    }
-    blankRun = 0;
-    if (!cell) return false;
-    if (isMutedCell(cell, mutedForeground, defaultForeground)) continue;
-    if (i === col && cell.isInverse()) {
-      const next = line.getCell(i + 1);
-      if (next && isMutedCell(next, mutedForeground, defaultForeground)) {
-        continue;
+  muted?: string,
+  foreground?: string,
+): TerminalCell[] {
+  const cells: TerminalCell[] = [];
+  for (let x = 0; x < line.length; x++) {
+    const c = line.getCell(x);
+    if (!c) continue;
+    cells.push({
+      text: c.getChars(),
+      width: c.getWidth(),
+      inverse: c.isInverse(),
+      muted:
+        muted === undefined ? c.isDim() : isMutedCell(c, muted, foreground),
+    });
+  }
+  return cells;
+}
+
+function snapshot(
+  term: TerminalEngine,
+  hint: "agent" | "shell",
+): EchoSnapshot | null {
+  const state = term.currentRenderState();
+  const buffer = term.buffer.active;
+  const alternateScreen = buffer.type === "alternate";
+  if (
+    !state ||
+    term.hasSelection() ||
+    (!alternateScreen && buffer.viewportY < buffer.baseY)
+  )
+    return null;
+  const { cursor, cols } = state;
+  const lines = Array.from({ length: state.rows }, (_, r) =>
+    stateLine(state, r),
+  );
+  const rows = lines.map((line) => line.translateToString(true));
+  let row = cursor?.row ?? -1,
+    col = cursor?.col ?? -1;
+  const box = detectPromptBox(rows, { cols, cursorRow: row, cursorCol: col });
+  const kind = box ? "agent" : hint;
+  if (!box && kind === "agent" && screenShowsSelection(rows)) return null;
+  // The VT cursor may be parked elsewhere while the program paints its own.
+  if (!cursor?.visible && box) {
+    let block = null;
+    for (let y = box.inputTop; y <= box.inputBottom; y++) {
+      for (let x = box.inputLeft; x < box.inputRight; x++) {
+        const cell = lines[y].getCell(x);
+        if (!cell?.isInverse() || !cell.getWidth()) continue;
+        if (block) return null;
+        block = { row: y, col: x };
       }
     }
-    return false;
+    if (!block) return null;
+    ({ row, col } = block);
   }
-  return true;
-}
-
-function agentPromptFloor(prefix: string): number | null {
-  if (SECRET_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
-    return null;
-  const match = AGENT_PROMPT_RE.exec(prefix);
-  return match ? match[0].length : null;
-}
-
-function shellPromptFloor(prefix: string): number | null {
-  if (SECRET_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
-    return null;
-  const match = SHELL_PROMPT_RE.exec(prefix);
-  return match ? match.index + match[0].length : null;
-}
-
-function applyOps(
-  startPrefix: string,
-  ops: readonly EchoOp[],
-  floor: number,
-): string {
-  let out = startPrefix;
-  for (const op of ops) {
-    if (op.type === "char") {
-      out += op.ch;
-    } else if (out.length > floor) {
-      out = out.slice(0, -1);
-    }
-  }
-  return out;
-}
-
-// Codex, Claude, and other TUI agents can show a dim/muted placeholder or a
-// right-aligned status hint on the prompt row. Never paint over real input.
-export function agentEchoPrefix(
-  line: TerminalBufferLine,
-  col: number,
-  mutedForeground?: string,
-  defaultForeground?: string,
-) {
-  const prefix = line.translateToString(false, 0, col);
-  if (!AGENT_PROMPT_RE.test(prefix) || CHOICE_PROMPT_RE.test(prefix))
-    return null;
-  if (!tailAllowsEcho(line, col, mutedForeground, defaultForeground))
-    return null;
-  return prefix;
-}
-
-// Shells such as fish/zsh with Starship can show muted (`brblack`/dim)
-// autosuggestions immediately after the cursor and/or a right-aligned prompt
-// (`RPROMPT` like `04:33`). Never paint over real mid-line text.
-export function shellEchoPrefix(
-  line: TerminalBufferLine,
-  col: number,
-  mutedForeground?: string,
-  defaultForeground?: string,
-) {
-  const prefix = line.translateToString(false, 0, col);
-  if (shellPromptFloor(prefix) === null) return null;
-  if (!tailAllowsEcho(line, col, mutedForeground, defaultForeground))
-    return null;
-  return prefix;
-}
-
-// Predict printable ASCII and plain Backspace immediately on recognized,
-// non-secret prompts. Server frames reconcile against the in-flight edit
-// queue; any mismatch, control key, wrap, or idle timeout clears the overlay.
-export class TerminalEcho {
-  private base: EchoLine | null = null;
-  private floor = 0;
-  private ops: EchoOp[] = [];
-
-  get active() {
-    return this.base !== null;
-  }
-
-  get diff(): EchoDiff | null {
-    const base = this.base;
-    if (!base || this.ops.length === 0) return null;
-    const predicted = applyOps(base.prefix, this.ops, this.floor);
-    if (predicted === base.prefix) return null;
-    let common = 0;
-    const limit = Math.min(base.prefix.length, predicted.length);
-    while (
-      common < limit &&
-      base.prefix.charCodeAt(common) === predicted.charCodeAt(common)
-    ) {
-      common++;
-    }
-    return {
-      col: common,
-      text: predicted.slice(common),
-      eraseCols: Math.max(0, base.col - common),
-    };
-  }
-
-  get preview() {
-    return this.diff?.text ?? "";
-  }
-
-  reset() {
-    this.base = null;
-    this.floor = 0;
-    this.ops = [];
-  }
-
-  observe(line: EchoLine | null) {
-    const base = this.base;
-    if (!base) return;
-    if (
-      !line ||
-      line.row !== base.row ||
-      line.cols !== base.cols ||
-      line.agent !== base.agent ||
-      line.col !== line.prefix.length
-    )
-      return this.reset();
-
-    let current = base.prefix;
-    for (let k = 0; k <= this.ops.length; k++) {
-      if (current === line.prefix) {
-        this.base = line;
-        this.ops = this.ops.slice(k);
-        return;
-      }
-      const op = this.ops[k];
-      if (!op) break;
-      if (op.type === "char") {
-        current += op.ch;
-      } else if (current.length > this.floor) {
-        current = current.slice(0, -1);
-      }
-    }
-    this.reset();
-  }
-
-  type(line: EchoLine | null, key: TerminalKey) {
-    if (key.kind === "release") return;
-    const isChar =
-      key.key === "Char" &&
-      !(key.mods & ~KEY_SHIFT) &&
-      Boolean(key.text) &&
-      /^[ -~]$/.test(key.text ?? "");
-    const isBackspace = key.key === "Backspace" && key.mods === 0;
-    if (!line || (!isChar && !isBackspace)) return this.reset();
-
-    this.observe(line);
-    if (!this.base) {
-      const floor = line.agent
-        ? agentPromptFloor(line.prefix)
-        : shellPromptFloor(line.prefix);
-      if (floor === null) return;
-      if (
-        isBackspace &&
-        (line.prefix.length <= floor ||
-          (line.agent && line.prefix.endsWith("]")))
-      )
-        return;
-      this.base = line;
-      this.floor = floor;
-      this.ops = [];
-    }
-
-    if (this.ops.length >= MAX_PENDING_OPS) return this.reset();
-    const predicted = applyOps(this.base.prefix, this.ops, this.floor);
-    if (isChar) {
-      if (predicted.length + 1 >= line.cols) return this.reset();
-      this.ops.push({ type: "char", ch: key.text! });
-      return;
-    }
-
-    if (predicted.length <= this.floor) return this.reset();
-    if (line.agent && predicted.endsWith("]")) return this.reset();
-    this.ops.push({ type: "bs" });
-  }
+  if (!lines[row]) return null;
+  const theme = term.options.theme;
+  return {
+    row,
+    col,
+    cols,
+    kind,
+    box,
+    cursorVisible: !!cursor?.visible,
+    alternateScreen,
+    mouseReporting: term.modes.mouseTrackingMode !== "none",
+    cells: terminalCells(
+      lines[row],
+      normalizeHexRgb(theme.brightBlack),
+      normalizeHexRgb(theme.foreground),
+    ),
+  };
 }
 
 /** A visual overlay only. It never writes to the VT, clipboard or input queue. */
@@ -273,101 +124,93 @@ export function installTerminalEcho(
   mode: () => "agent" | "shell" | null,
   signal: AbortSignal,
 ) {
-  const echo = new TerminalEcho();
-  let preview: HTMLSpanElement | undefined;
-  let previewText: HTMLSpanElement | undefined;
+  const echo = new PredictiveEchoEngine();
+  let enabled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const clearOverlay = () => {
-    preview?.remove();
-    preview = undefined;
-    previewText = undefined;
+  let preview: HTMLSpanElement | undefined;
+  const read = (rtt: number | null) => {
+    enabled = echoEnabled(predictiveEchoModeNow(), rtt, enabled);
+    const hint = enabled && mode();
+    return hint ? snapshot(term, hint) : null;
   };
-  const reset = () => {
-    echo.reset();
+  const paint = () => {
     clearTimeout(timer);
-    clearOverlay();
-  };
-  const read = (): EchoLine | null => {
-    const source = mode();
-    if (!source || !term.drawing || term.hasSelection()) return null;
-    const buffer = term.buffer.active;
-    const cursor = term.currentRenderState()?.cursor;
-    if (
-      !cursor?.visible ||
-      (source === "shell" && buffer.type !== "normal") ||
-      buffer.viewportY !== buffer.baseY
-    )
-      return null;
-    const { row, col } = cursor;
-    const line = buffer.getLine(buffer.viewportY + row);
-    if (!line) return null;
-    const mutedFg = normalizeHexRgb(term.options.theme.brightBlack);
-    const defaultFg = normalizeHexRgb(term.options.theme.foreground);
-    if (source === "agent") {
-      const prefix = agentEchoPrefix(line, col, mutedFg, defaultFg);
-      return prefix === null
-        ? null
-        : { row, col, cols: term.cols, prefix, agent: true };
-    }
-    const prefix = shellEchoPrefix(line, col, mutedFg, defaultFg);
-    return prefix === null ? null : { row, col, cols: term.cols, prefix };
-  };
-  const paint = (line: EchoLine | null) => {
-    if (!line || !echo.active) return reset();
-    const diff = echo.diff;
+    if (echo.deadline !== null)
+      timer = setTimeout(
+        () => {
+          echo.expire(performance.now());
+          paint();
+        },
+        Math.ceil(echo.deadline - performance.now()),
+      );
+    const diff = echo.overlay;
     if (!diff) {
-      clearOverlay();
+      preview?.remove();
+      preview = undefined;
       return;
     }
     const cell = term.cellSize();
     const doc = term.element.ownerDocument;
-    if (!preview || !previewText) {
+    const { theme, fontSize } = term.options;
+    if (!preview) {
       preview = doc.createElement("span");
       preview.className = "terminal-echo";
       preview.setAttribute("aria-hidden", "true");
-      previewText = doc.createElement("span");
-      previewText.className = "terminal-echo-text";
-      preview.append(previewText);
-      const { theme, fontSize } = term.options;
-      Object.assign(preview.style, {
-        left: term.screen.offsetLeft + "px",
-        top: term.screen.offsetTop + "px",
-        fontSize: fontSize + "px",
-        fontFamily: term.cssFontFamily,
-        lineHeight: cell.height + "px",
-        height: cell.height + "px",
-        color: theme.foreground,
-      });
+      const text = doc.createElement("span");
+      text.className = "terminal-echo-text";
+      const block = doc.createElement("span");
+      block.className = "terminal-echo-block";
+      preview.append(text, block);
       term.element.append(preview);
     }
-    const bg =
-      term.buffer.active
-        .getLine(term.buffer.active.viewportY + line.row)
-        ?.getCell(diff.col)
-        ?.background() ||
-      term.options.theme.background ||
-      "var(--terminal-bg)";
-    preview.style.background = bg;
-    preview.style.transform =
-      "translate(" +
-      diff.col * cell.width +
-      "px," +
-      line.row * cell.height +
-      "px)";
-    const displayCols = Math.max(diff.text.length, diff.eraseCols);
-    preview.style.width = displayCols * cell.width + "px";
-    previewText.textContent = diff.text;
+    const text = preview.firstElementChild as HTMLElement;
+    const block = preview.lastElementChild as HTMLElement;
+    const buffer = term.buffer.active;
+    const bg = buffer
+      .getLine(buffer.viewportY + diff.row)
+      ?.getCell(diff.col)
+      ?.background();
+    Object.assign(preview.style, {
+      left: term.screen.offsetLeft + "px",
+      top: term.screen.offsetTop + "px",
+      fontSize: fontSize + "px",
+      fontFamily: term.cssFontFamily,
+      lineHeight: cell.height + "px",
+      height: cell.height + "px",
+      color: theme.foreground,
+      background:
+        (diff.blockCursor ? null : bg) ||
+        theme.background ||
+        "var(--terminal-bg)",
+      transform: `translate(${diff.col * cell.width}px,${diff.row * cell.height}px)`,
+      width:
+        (Math.max(diff.width, diff.eraseCols) + Number(diff.blockCursor)) *
+          cell.width +
+        "px",
+    });
+    text.textContent = diff.text;
+    text.style.width = diff.width * cell.width + "px";
+    text.style.borderRightWidth = diff.blockCursor ? "0" : "";
+    block.hidden = !diff.blockCursor;
+    block.style.left = (diff.cursorCol - diff.col) * cell.width + "px";
+    block.style.width = cell.width + "px";
   };
-  const render = term.onSyncRender(() => {
-    if (!echo.active) return;
-    const line = read();
-    echo.observe(line);
-    paint(line);
-  });
+  const reset = () => {
+    echo.reset();
+    paint();
+  };
+  const reconcile = () => {
+    if (echo.deadline === null) return;
+    echo.reconcile(read(medianRoundTrip()), performance.now());
+    paint();
+  };
+  const render = term.onSyncRender(reconcile);
   const resize = term.onResize(reset);
-  const scroll = term.onScroll(reset);
+  const scroll = term.onScroll(reconcile);
+  const selection = term.onSelectionChange(() => {
+    if (term.hasSelection()) reset();
+  });
   term.textarea.addEventListener("blur", reset, { signal });
-  term.textarea.addEventListener("compositionstart", reset, { signal });
   signal.addEventListener(
     "abort",
     () => {
@@ -375,20 +218,31 @@ export function installTerminalEcho(
       render.dispose();
       resize.dispose();
       scroll.dispose();
+      selection.dispose();
     },
     { once: true },
   );
+  const edit = (text: string | null) => {
+    const rtt = medianRoundTrip();
+    const line = read(rtt);
+    if (!line) return reset();
+    if (text === null) echo.backspace(line, performance.now(), rtt ?? 0);
+    else echo.insert(text, line, performance.now(), rtt ?? 0);
+    paint();
+  };
   return {
     reset,
+    data(text: string) {
+      if (text === "\x7f") edit(null);
+      else if (!text.startsWith("\x1b")) edit(text);
+      else reset();
+    },
     key(key: TerminalKey) {
       if (key.kind === "release") return;
-      const line = read();
-      echo.type(line, key);
-      paint(line);
-      if (echo.active) {
-        clearTimeout(timer);
-        timer = setTimeout(reset, 1600);
-      }
+      if (key.key === "Backspace" && !key.mods) edit(null);
+      else if (key.key === "Char" && !(key.mods & ~KEY_SHIFT) && key.text)
+        edit(key.text);
+      else reset();
     },
   };
 }

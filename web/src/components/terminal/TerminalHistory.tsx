@@ -115,9 +115,13 @@ export function TerminalHistory({
       move();
     };
     element.addEventListener("keydown", onKey);
-    const stopTouch = installHistoryTouchScroll(element, (lines) => {
-      if (ready) term.scrollLines(lines);
-    });
+    const stopTouch = installHistoryTouchScroll(
+      element,
+      (lines) => {
+        if (ready) term.scrollLines(lines);
+      },
+      () => term.screenBounds().height / term.rows || term.cellSize().height,
+    );
     return () => {
       disposed = true;
       element.removeEventListener("keydown", onKey);

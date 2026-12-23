@@ -117,9 +117,9 @@ test("a cursor over a dim placeholder is blanked across wide-cell continuation",
     length: cells.length,
     getCell: (col: number) => cells[col],
   } as TerminalBufferLine;
-  expect(undimmedLine(line)).toBe("\u2192    ");
+  expect(undimmedLine(line)).toBe("\u2192");
   cells[4] = cell("x", 1);
-  expect(undimmedLine(line)).toBe("\u2192 \u5f85x ");
+  expect(undimmedLine(line)).toBe("\u2192 \u5f85x");
 
   // The same cursor after the bridge has resolved inverse video to RGB.
   cells.splice(
@@ -132,7 +132,7 @@ test("a cursor over a dim placeholder is blanked across wide-cell continuation",
     cell("a", 1, true),
     cell("n", 1, true),
   );
-  expect(undimmedLine(line)).toBe("      ");
+  expect(undimmedLine(line)).toBe("");
   cells[3] = cell("l", 1);
-  expect(undimmedLine(line)).toBe("  Pl  ");
+  expect(undimmedLine(line)).toBe("  Pl");
 });

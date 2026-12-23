@@ -569,6 +569,13 @@
   overflow: visible;
 }
 
+.terminal-echo-block {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: currentColor;
+}
+
 .terminal-echo-text {
   display: inline-block;
   vertical-align: top;

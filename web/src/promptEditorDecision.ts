@@ -1,4 +1,4 @@
-import type { PromptBoxScan, PromptEditorPlacement } from "./promptBoxDetect";
+import type { PromptBoxScan, PromptEditorPlacement } from "termglide/agents";
 
 /** What the prompt editor knows about its pane at one scan. */
 export type PromptEditorSituation = {

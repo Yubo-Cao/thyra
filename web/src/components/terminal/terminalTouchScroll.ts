@@ -1,3 +1,4 @@
+import { ScrollMomentum, FlickCarry } from "termglide/scroll";
 import {
   PinchTracker,
   type PinchMove,
@@ -15,27 +16,6 @@ type Points = ArrayLike<{
   clientY: number;
 }>;
 
-/** Finger travel that scrolls one line. */
-export const TOUCH_SCROLL_LINE_PX = 24;
-/** Release speed, in px/ms, a fling needs; slower releases stop dead. */
-export const FLING_MIN_SPEED = 0.3;
-/** Share of a fling's speed kept per ms. */
-export const FLING_FRICTION = 0.997;
-/** Speed, in px/ms, at which a fling stops. */
-const FLING_STOP_SPEED = 0.02;
-/** Longest frame a fling integrates at once, so a stall does not lurch. */
-const FLING_MAX_FRAME_MS = 50;
-
-export type Frames = {
-  request(callback: (time: number) => void): number;
-  cancel(id: number): void;
-};
-
-const animationFrames: Frames = {
-  request: (callback) => requestAnimationFrame(callback),
-  cancel: (id) => cancelAnimationFrame(id),
-};
-
 /** Where a touch is: one finger, or the midpoint of the first two. */
 export function touchPoint(points: Points): Point {
   const a = points[0];
@@ -43,96 +23,42 @@ export function touchPoint(points: Points): Point {
   return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
 }
 
-/**
- * Turns a tracked vertical position into whole-line scrolls: `scroll(lines,
- * at)` gets a positive count to scroll down (the fingers moved up) and the
- * point to report them at. A release faster than `FLING_MIN_SPEED` keeps
- * scrolling on animation frames, slowing by `FLING_FRICTION`, until it
- * stops, a new touch begins, or `stop()`.
- */
+/** Positive pixels follow the finger down, revealing older rows. */
 export class TouchScroll {
   private last: number | null = null;
-  private remainder = 0;
   private velocity = new TouchVelocity();
-  private at: Point = { x: 0, y: 0 };
-  private fling = 0;
-
   constructor(
-    private readonly scroll: (lines: number, at: Point) => void,
-    private readonly frames: Frames = animationFrames,
-    /** Pixel scrolling returns the whole lines due, or null for stepped input. */
-    private readonly pixels?: (deltaY: number) => number | null,
+    private readonly target: {
+      touch(time: number): void;
+      drag(pixels: number, point: Point, time: number): void;
+      release(speed: number, time: number): void;
+    },
   ) {}
-
-  /** A touch is driving the scroll. */
   get tracking() {
     return this.last !== null;
   }
-
-  /** A released touch is still scrolling. */
-  get flinging() {
-    return this.fling !== 0;
-  }
-
-  begin(y: number, at: Point, time: number) {
-    this.stop();
+  begin(y: number, time: number) {
+    this.target.touch(time);
     this.last = y;
-    this.at = at;
     this.velocity = new TouchVelocity();
     this.velocity.add(time, y);
   }
-
   move(y: number, at: Point, time: number) {
     if (this.last === null) return;
-    this.at = at;
     this.velocity.add(time, y);
-    this.travel(this.last - y);
+    if (y !== this.last) {
+      this.target.drag(y - this.last, at, time);
+    }
     this.last = y;
   }
-
-  /** The touch lifted: fling at its speed, or stop. */
   release(time: number) {
     if (this.last === null) return;
     this.last = null;
-    let speed = -this.velocity.at(time);
-    if (Math.abs(speed) < FLING_MIN_SPEED) {
-      this.remainder = 0;
-      return;
-    }
-    let previous = time;
-    const step = (now: number) => {
-      const elapsed = Math.min(FLING_MAX_FRAME_MS, Math.max(0, now - previous));
-      previous = now;
-      this.travel(speed * elapsed);
-      speed *= FLING_FRICTION ** elapsed;
-      if (Math.abs(speed) < FLING_STOP_SPEED) {
-        this.fling = 0;
-        this.remainder = 0;
-      } else this.fling = this.frames.request(step);
-    };
-    this.fling = this.frames.request(step);
+    this.target.release(this.velocity.at(time), time);
   }
-
   stop() {
-    if (this.fling) this.frames.cancel(this.fling);
-    this.fling = 0;
+    if (this.tracking) this.target.release(0, performance.now());
     this.last = null;
-    this.remainder = 0;
-  }
-
-  private travel(px: number) {
-    if (!px) return;
-    const linesDue = this.pixels?.(px);
-    if (linesDue != null) {
-      this.remainder = 0;
-      if (linesDue) this.scroll(linesDue, this.at);
-      return;
-    }
-    this.remainder += px;
-    const lines = Math.trunc(this.remainder / TOUCH_SCROLL_LINE_PX);
-    if (!lines) return;
-    this.remainder -= lines * TOUCH_SCROLL_LINE_PX;
-    this.scroll(lines, this.at);
   }
 }
 
@@ -143,16 +69,55 @@ export class TouchScroll {
 export function installHistoryTouchScroll(
   element: HTMLElement,
   scrollLines: (lines: number) => void,
+  rowHeight: () => number,
 ) {
   const controller = new AbortController();
-  const scroll = new TouchScroll(scrollLines);
+  let frame = 0;
+  let curve: ScrollMomentum | null = null;
+  let carry: FlickCarry;
+  let position = 0;
+  let shown = 0;
+  const move = (to: number) => {
+    position = to;
+    const next = Math.round(position);
+    if (next !== shown) scrollLines(shown - next);
+    shown = next;
+  };
+  const tick = (now: number) => {
+    if (!curve) return;
+    move(curve.position(now));
+    if (position !== curve.destination) frame = requestAnimationFrame(tick);
+    else curve = null;
+  };
+  const scroll = new TouchScroll({
+    touch(now) {
+      carry = new FlickCarry(rowHeight());
+      carry.catchFlick(curve?.velocity(now) ?? 0, now);
+      if (curve) cancelAnimationFrame(frame);
+      curve = null;
+    },
+    drag(pixels, _at, now) {
+      carry.move(now);
+      move(position + pixels / rowHeight());
+    },
+    release(speed, now) {
+      curve = new ScrollMomentum({
+        from: position,
+        velocity: carry.release((speed * 1000) / rowHeight()),
+        now,
+        rowHeight: rowHeight(),
+        scale: globalThis.devicePixelRatio ?? 1,
+      });
+      tick(now);
+    },
+  });
   const options = { signal: controller.signal, passive: false };
   element.addEventListener(
     "touchstart",
     (event) => {
       if (event.touches.length !== 1) return scroll.stop();
       const at = touchPoint(event.touches);
-      scroll.begin(at.y, at, performance.now());
+      scroll.begin(at.y, performance.now());
     },
     options,
   );
@@ -174,7 +139,7 @@ export function installHistoryTouchScroll(
   element.addEventListener("touchcancel", () => scroll.stop(), options);
   return () => {
     controller.abort();
-    scroll.stop();
+    if (curve) cancelAnimationFrame(frame);
   };
 }
 
@@ -203,7 +168,7 @@ export class TwoFingerTouch {
     this.pinch.begin(points);
     const at = touchPoint(points);
     this.startY = at.y;
-    this.scroll.begin(at.y, at, time);
+    this.scroll.begin(at.y, time);
   }
 
   /**

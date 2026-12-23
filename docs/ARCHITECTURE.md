@@ -250,19 +250,14 @@ pre-motion size inside its clipping cell, so it refits and sends
 shown split without motion (the pane swipe animates its own), and
 `prefers-reduced-motion` turns the motion off.
 
-When the median round trip rises above 60 ms, the browser can preview
-hardware keyboard input at a shell prompt or a recognized Codex or Claude
-input marker. Agent prompts can retain an image or a dim hint, but the
-preview never covers ordinary text after the cursor. It first waits for two
-literal characters to appear on the remote screen. Up to 32 pending ASCII
-characters appear in a separate overlay outside the terminal buffer.
-The preview clears on a mismatch, control input, focus change, composition,
-scroll, or 1.6 seconds of inactivity. It turns off below 40 ms.
-
-Scrollback waits for twice the largest of the last three round trips plus
-100 ms (bounded between 300 ms and two seconds) before releasing a pending
-scroll offset. Wheel and full-screen scroll animations combine high-frequency
-movement into samples at least 12 ms apart to measure the arrival rate.
+Predictive echo uses `termglide/echo`. Auto mode enables above a median
+round trip of 60 ms and disables below 40 ms. Hardware keys and committed
+IME text appear in a separate overlay, leaving the VT buffer and input
+queue unchanged. The editor and echo share `termglide/agents` prompt
+detection. On a multi-line prompt with a hidden cursor, the overlay moves
+the application's inverse block by the predicted text's cell width.
+Unchanged redraws retain pending edits. Confirmation removes each matching
+prefix. A mismatch, blur, selection or expiry clears the preview.
 
 Root CSS zoom scales the UI. Terminals cancel it and scale their fonts directly,
 keeping cell measurements, IME, selection, and mouse input in viewport CSS pixels.
@@ -347,15 +342,19 @@ requests and invalidates clipboard ownership.
   On herdr-core a viewer scrolls its own local scrollback instead and never reads history.
 - Mouse cells are zero-based and pane-local. Only an in-pane press owns a drag;
   subsequent positions clamp to edges. Reporting changes/closure cancel ownership.
-- Smooth scrolling tracks pixel offsets from the wheel, touch drags and momentum
-  in the same animation loop. It accounts for the scale of a mirrored terminal,
-  translates the live canvas between row updates, and fills exposed edges from
-  cached history. A full-screen app can keep a stationary prompt below the moving rows.
-- History scrolling coalesces wheel intent while awaiting RPC and viewport
-  feedback, without blocking other commands. No-op replies need no repaint.
-  Completed movement is not rebased by history growth; external viewport changes
-  become authoritative when no newer intent is queued. Input, missing metrics or
-  panes, and closure cancel queued movement.
+- The browser uses `termglide/scroll` for local history and full-screen apps.
+  Touch and trackpad pixels follow the displayed cell size, including follow
+  scale. Touch releases use momentum and carry speed into quick repeat flicks.
+  Trackpads supply their own momentum. Stepped wheels ease by about three rows.
+- The gesture sets the visible position. During a gesture the browser matches
+  the scrolling band across app redraws and saves departing rows on both edges.
+  The overscan layer shifts the band's pixels while the prompt stays pinned.
+  Idle panes skip row hashing and canvas capture.
+- Each display tick can send one signed batch of wheel input at the pointer
+  cell, split into ordered `terminal.scroll` requests of at most eight lines
+  each without waiting for replies. Modified wheels can still use the
+  terminal's mouse encoder. Local scrollback reads adjacent rows directly
+  from the engine.
 - Browser selection holds the latest repaint until cleared. Session changes
   retire pending presentation; replay never sends input. Edge-drag, or a wheel
   over an existing selection, promotes it to absolute history rows and reads one

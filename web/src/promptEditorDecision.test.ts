@@ -6,7 +6,7 @@ import {
   agentInputHasText,
   scanPromptBox,
   screenShowsSelection,
-} from "./promptBoxDetect";
+} from "termglide/agents";
 import { decidePromptEditor } from "./promptEditorDecision";
 import {
   type PromptEditorKeyEvent,
@@ -23,7 +23,11 @@ function situation(
   { boxSeen = true, typed = false } = {},
 ) {
   const text = readFileSync(
-    join(import.meta.dir, "promptBoxFixtures", `${name}.txt`),
+    join(
+      import.meta.dir,
+      "../../packages/termglide/tests/promptBoxFixtures",
+      `${name}.txt`,
+    ),
     "utf8",
   );
   const rows = text.replace(/\n$/, "").split("\n");
@@ -229,36 +233,4 @@ describe("prompt editor decision", () => {
         promptEditorKeyAction(key("1"), { ...options, empty: false }),
       ).toBeNull();
     });
-});
-
-describe("selection UI on screen", () => {
-  test("idle, working and finished screens draw no choice", () => {
-    for (const name of [
-      "claude-idle-80",
-      "claude-idle-140",
-      "claude-working-80",
-      "claude-multiline-80",
-      "claude-plan-mode-80",
-      "codex-idle-80",
-      "codex-working-80",
-      "codex-done-80",
-      "codex-multiline-80",
-      "cursor-idle-100",
-      "cursor-working-100",
-      "cursor-multiline-100",
-    ]) {
-      const rows = readFileSync(
-        join(import.meta.dir, "promptBoxFixtures", `${name}.txt`),
-        "utf8",
-      ).split("\n");
-      expect([name, screenShowsSelection(rows)]).toEqual([name, false]);
-    }
-  });
-
-  test("a numbered list without a cursor is not a menu", () => {
-    expect(
-      screenShowsSelection(["Steps:", "1. build", "2. test", "", "› "]),
-    ).toBe(false);
-    expect(screenShowsSelection(["❯ 1. Yes", "  2. No"])).toBe(true);
-  });
 });

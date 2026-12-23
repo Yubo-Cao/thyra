@@ -28,7 +28,7 @@ import {
   scanPromptBox,
   agentInputHasText,
   screenShowsSelection,
-} from "../../promptBoxDetect";
+} from "termglide/agents";
 import { decidePromptEditor } from "../../promptEditorDecision";
 import type { TerminalKey } from "../../../../shared/terminalKey";
 import {

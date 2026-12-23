@@ -14,11 +14,6 @@ export function predictiveEchoModeNow(): PredictiveEchoMode {
   return preferences.getState().mode;
 }
 
-export function predictiveEchoActiveNow(highLatency: boolean): boolean {
-  const mode = preferences.getState().mode;
-  return mode === "on" || (mode === "auto" && highLatency);
-}
-
 export const usePredictiveEchoMode = () => useStore(preferences, (s) => s.mode);
 
 export function setPredictiveEchoMode(mode: PredictiveEchoMode) {

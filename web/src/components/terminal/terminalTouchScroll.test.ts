@@ -3,15 +3,13 @@ import { SwipeTracker } from "./paneSwipeMotion";
 import { terminalTouchScroll } from "./terminalGestures";
 import type { TerminalSession } from "./terminalSession";
 import {
-  type Frames,
   installHistoryTouchScroll,
-  TOUCH_SCROLL_LINE_PX,
   touchPoint,
   TouchScroll,
   TwoFingerTouch,
 } from "./terminalTouchScroll";
 
-const LINE = TOUCH_SCROLL_LINE_PX;
+const LINE = 24;
 
 const at = (identifier: number, clientX: number, clientY: number) => ({
   identifier,
@@ -24,52 +22,29 @@ const pair = (x: number, y: number, spread = 0) => [
   at(1, x + 50 + spread / 2, y),
 ];
 
-/** Animation frames that run only when the test steps them. */
-function manualFrames() {
-  let next = 1;
-  const queued = new Map<number, (time: number) => void>();
-  const frames: Frames = {
-    request(callback) {
-      queued.set(next, callback);
-      return next++;
-    },
-    cancel(id) {
-      queued.delete(id);
-    },
-  };
-  return {
-    frames,
-    get pending() {
-      return queued.size;
-    },
-    /** Runs frames every 16 ms from `from` until none is requested. */
-    runFrom(from: number, limit = 10_000) {
-      let time = from;
-      for (let count = 0; queued.size && count < limit; count++) {
-        time += 16;
-        const callbacks = [...queued.values()];
-        queued.clear();
-        for (const callback of callbacks) callback(time);
-      }
-      return time;
-    },
-  };
-}
-
 function recorder() {
-  const calls: { lines: number; at: { x: number; y: number } }[] = [];
-  const clock = manualFrames();
-  const scroll = new TouchScroll(
-    (lines, point) => calls.push({ lines, at: point }),
-    clock.frames,
-  );
-  const total = () => calls.reduce((sum, call) => sum + call.lines, 0);
-  return { calls, clock, scroll, total };
+  const calls: { pixels: number; at: { x: number; y: number } }[] = [];
+  const speeds: number[] = [];
+  const scroll = new TouchScroll({
+    touch() {},
+    drag(pixels, at) {
+      calls.push({ pixels, at });
+    },
+    release(speed) {
+      speeds.push(speed);
+    },
+  });
+  return {
+    calls,
+    scroll,
+    speeds,
+    total: () => calls.reduce((sum, call) => sum - call.pixels, 0),
+  };
 }
 
 /** Drags one finger from y0 to y1 in `steps` moves 16 ms apart. */
 function dragOne(scroll: TouchScroll, y0: number, y1: number, steps = 10) {
-  scroll.begin(y0, { x: 100, y: y0 }, 0);
+  scroll.begin(y0, 0);
   let time = 0;
   for (let step = 1; step <= steps; step++) {
     time = step * 16;
@@ -92,7 +67,6 @@ function dragTwo(two: TwoFingerTouch, y0: number, y1: number, steps = 10) {
 
 describe("touch scroll driver", () => {
   test("a drag above the composer reaches the app and arms its glide", () => {
-    const calls: unknown[] = [];
     const wheels: number[] = [];
     let resets = 0;
     const presentation = { mouseReporting: true, selectionDrag: false };
@@ -100,11 +74,6 @@ describe("touch scroll driver", () => {
       refs: {
         desiredTerminal: { current: "t" },
         composerOpen: { current: true },
-      },
-      client: {
-        async call(method: string, params: unknown) {
-          calls.push([method, params]);
-        },
       },
       ui: { setFileLinkMenu() {} },
       signal: new AbortController().signal,
@@ -117,62 +86,39 @@ describe("touch scroll driver", () => {
       },
       presentation,
       smoothScroll: {
-        enabled: false,
-        wheel: () => null,
-        noteTuiWheel: (lines: number) => wheels.push(lines),
+        touch() {},
+        drag: (pixels: number) => wheels.push(pixels),
+        release() {},
       },
     } as unknown as TerminalSession;
     const scroll = terminalTouchScroll(session);
     dragOne(scroll, 200, 200 + LINE * 3, 1);
-    expect(calls).toEqual([
-      [
-        "terminal.scroll",
-        {
-          terminal_id: "t",
-          source: "wheel",
-          direction: "up",
-          lines: 3,
-        },
-      ],
-    ]);
-    expect(wheels).toEqual([-3]);
-    expect(resets).toBe(1);
+    expect(wheels).toEqual([LINE * 3]);
+    expect(resets).toBe(0);
     presentation.selectionDrag = true;
     dragOne(scroll, 200, 300);
-    expect(calls).toHaveLength(1);
+    expect(wheels).toHaveLength(1);
   });
 
-  test("smooth drags and inertia use every pixel, without a second line accumulator", () => {
-    const clock = manualFrames();
-    const calls: number[] = [];
-    const pixels: number[] = [];
-    let carried = 0;
-    const scroll = new TouchScroll(
-      (lines) => calls.push(lines),
-      clock.frames,
-      (px) => {
-        pixels.push(px);
-        carried += px;
-        const due = Math.trunc(carried / 16);
-        carried -= due * 16;
-        return due;
-      },
-    );
-    scroll.release(dragOne(scroll, 500, 428, 9));
-    expect(calls).toEqual([1, 1, 1, 1]);
-    expect(pixels).toHaveLength(9);
-    clock.runFrom(144);
-    expect(pixels.length).toBeGreaterThan(9);
-    expect(calls.reduce((a, b) => a + b, 0)).toEqual(
-      Math.floor(pixels.reduce((a, b) => a + b, 0) / 16),
-    );
+  test("one and two fingers supply the same release speed, a pause stops", () => {
+    const one = recorder();
+    one.scroll.release(dragOne(one.scroll, 500, 260, 5));
+    const two = recorder();
+    const pan = new TwoFingerTouch(two.scroll);
+    pan.end(true, dragTwo(pan, 500, 260, 5));
+    expect(one.speeds).toEqual([-3]);
+    expect(two.speeds).toEqual(one.speeds);
+    one.scroll.release(dragOne(one.scroll, 500, 260, 5) + 300);
+    expect(one.speeds.at(-1)).toBe(0);
   });
 
   test("the local history canvas accepts touch drags until disposal", () => {
     const element = new EventTarget() as HTMLElement;
     const steps: number[] = [];
-    const stop = installHistoryTouchScroll(element, (lines) =>
-      steps.push(lines),
+    const stop = installHistoryTouchScroll(
+      element,
+      (lines) => steps.push(lines),
+      () => LINE,
     );
     const send = (type: string, y: number) =>
       element.dispatchEvent(
@@ -190,26 +136,15 @@ describe("touch scroll driver", () => {
     expect(steps).toEqual([-3]);
   });
 
-  test("one finger scrolls a line per 24px, down as it moves up", () => {
-    const { scroll, calls, total } = recorder();
-    dragOne(scroll, 400, 400 - LINE * 5);
-    expect(total()).toBe(5);
-    expect(calls.every((call) => call.lines > 0)).toBe(true);
-    // Partial lines carry over instead of being lost.
-    const down = recorder();
-    dragOne(down.scroll, 100, 100 + LINE * 3 + 10, 7);
-    expect(down.total()).toBe(-3);
-  });
-
   test("two fingers' midpoint scrolls exactly like one finger", () => {
     const one = recorder();
     dragOne(one.scroll, 400, 130, 9);
     const two = recorder();
     dragTwo(new TwoFingerTouch(two.scroll), 400, 130, 9);
-    expect(two.calls.map((call) => call.lines)).toEqual(
-      one.calls.map((call) => call.lines),
+    expect(two.calls.map((call) => call.pixels)).toEqual(
+      one.calls.map((call) => call.pixels),
     );
-    expect(two.total()).toBe(Math.trunc(270 / LINE));
+    expect(two.total()).toBe(270);
     // Two fingers report the scroll at their midpoint.
     expect(two.calls[0].at.x).toBe(200);
     expect(touchPoint(pair(200, 300))).toEqual({ x: 200, y: 300 });
@@ -254,9 +189,9 @@ describe("two-finger classification", () => {
   test("a vertical two-finger move scrolls", () => {
     const up = gesture(path(0, -200));
     expect(up.two.mode).toBe("pan");
-    expect(up.total()).toBe(Math.trunc(200 / LINE));
+    expect(up.total()).toBe(200);
     const down = gesture(path(4, 150));
-    expect(down.total()).toBe(-Math.trunc(150 / LINE));
+    expect(down.total()).toBe(-150);
   });
 
   test("a pinch never scrolls", () => {
@@ -279,7 +214,7 @@ describe("two-finger classification", () => {
   test("without the swipe a sideways pan scrolls only its vertical part", () => {
     const pan = gesture(path(-240, -60), 3);
     expect(pan.two.mode).toBe("pan");
-    expect(pan.total()).toBe(Math.trunc(60 / LINE));
+    expect(pan.total()).toBe(60);
   });
 
   test("a magnified view pans to its edge, then scrolls", () => {
@@ -300,73 +235,6 @@ describe("two-finger classification", () => {
     }
     expect(panned[panned.length - 1]).toBe(0);
     // 200px of travel: 50 panned the view, 150 scrolled back through history.
-    expect(total()).toBe(-Math.trunc(150 / LINE));
-  });
-});
-
-describe("touch scroll inertia", () => {
-  test("a fast release keeps scrolling, slowing to a stop", () => {
-    const { scroll, clock, calls, total } = recorder();
-    // 240px up in 80ms: 3px/ms.
-    const end = dragOne(scroll, 500, 260, 5);
-    expect(total()).toBe(10);
-    scroll.release(end);
-    expect(scroll.flinging).toBe(true);
-    const stoppedAt = clock.runFrom(end);
-    expect(scroll.flinging).toBe(false);
-    expect(total()).toBeGreaterThan(20);
-    // A fling keeps the drag's direction.
-    const flung = calls.slice(10).map((call) => call.lines);
-    expect(flung.every((lines) => lines > 0)).toBe(true);
-    expect(stoppedAt - end).toBeGreaterThan(500);
-    expect(stoppedAt - end).toBeLessThan(3000);
-  });
-
-  test("two fingers fling the same way", () => {
-    const one = recorder();
-    one.scroll.release(dragOne(one.scroll, 500, 260, 5));
-    one.clock.runFrom(80);
-    const two = recorder();
-    const fingers = new TwoFingerTouch(two.scroll);
-    fingers.end(true, dragTwo(fingers, 500, 260, 5));
-    two.clock.runFrom(80);
-    expect(two.total()).toBe(one.total());
-  });
-
-  test("a slow or rested release, a tap or a new touch stops", () => {
-    const slow = recorder();
-    // 0.1px/ms, under FLING_MIN_SPEED.
-    const end = dragOne(slow.scroll, 300, 284, 10);
-    slow.scroll.release(end);
-    expect(slow.scroll.flinging).toBe(false);
-
-    const rested = recorder();
-    rested.scroll.release(dragOne(rested.scroll, 500, 260, 5) + 300);
-    expect(rested.scroll.flinging).toBe(false);
-
-    const caught = recorder();
-    caught.scroll.release(dragOne(caught.scroll, 500, 260, 5));
-    caught.clock.runFrom(80, 3);
-    const before = caught.total();
-    caught.scroll.begin(200, { x: 0, y: 200 }, 200);
-    expect(caught.scroll.flinging).toBe(false);
-    expect(caught.clock.pending).toBe(0);
-    expect(caught.total()).toBe(before);
-  });
-
-  test("a pinch or a cancelled pan does not fling", () => {
-    const pinch = recorder();
-    const fingers = new TwoFingerTouch(pinch.scroll);
-    fingers.begin(pair(200, 300), 0);
-    for (let step = 1; step <= 5; step++)
-      fingers.move(pair(200, 300 - step * 40, step * 40), step * 16);
-    fingers.end(true, 80);
-    expect(pinch.scroll.flinging).toBe(false);
-    expect(pinch.calls).toEqual([]);
-
-    const cancelled = recorder();
-    const pan = new TwoFingerTouch(cancelled.scroll);
-    pan.end(false, dragTwo(pan, 500, 260, 5));
-    expect(cancelled.scroll.flinging).toBe(false);
+    expect(total()).toBe(-150);
   });
 });

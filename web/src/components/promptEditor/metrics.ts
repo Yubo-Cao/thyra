@@ -1,10 +1,8 @@
+import { undimmedLine as undimmed } from "termglide/agents";
+import { terminalCells } from "../../terminalEcho";
 import { type RefObject, useLayoutEffect } from "react";
 import { SHELL_GEOMETRY_CHANGE_EVENT } from "../../app/shellLayout";
-import type {
-  TerminalBufferCell,
-  TerminalBufferLine,
-  TerminalEngine,
-} from "../../terminalEngine";
+import type { TerminalBufferLine, TerminalEngine } from "../../terminalEngine";
 
 export type TerminalMetrics = {
   left: number;
@@ -105,24 +103,7 @@ export function observeTerminalGeometry(
 
 /** Blank dim hints, including a reverse-video cursor over their first glyph. */
 export function undimmedLine(line: TerminalBufferLine | undefined): string {
-  const cells: TerminalBufferCell[] = [];
-  for (let col = 0; line && col < line.length; col++) {
-    const cell = line.getCell(col);
-    if (cell && cell.getWidth() !== 0) cells.push(cell);
-  }
-  return cells
-    .map((cell, index) =>
-      cell.isDim() ||
-      (cells[index + 1]?.isDim() &&
-        (cell.isInverse?.() ||
-          // Herdr may resolve Cursor's inverse first glyph to RGB colors.
-          (cells[index - 2]?.getChars() === "\u2192" &&
-            cells[index - 2].isDim() &&
-            cells[index - 1].isDim())))
-        ? " "
-        : cell.getChars() || " ",
-    )
-    .join("");
+  return line ? undimmed(terminalCells(line)) : "";
 }
 
 /** Rows a local editor covers, in the pane's coordinates. */

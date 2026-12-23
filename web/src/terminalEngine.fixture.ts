@@ -22,6 +22,7 @@ export async function headlessTerminal(cols: number, rows: number) {
       core.write(text);
       if (parsed) queueMicrotask(parsed);
     },
+    state,
     line: (row: number) => stateLine(state(), row),
     cursor: () => state().cursor,
     mouseTracking: () => modes.isMouseActive(),

@@ -7,12 +7,7 @@ import {
   terminalTapOpensInput,
   terminalTouchShouldDismissInput,
 } from "../../terminalFocus";
-import {
-  WheelLineAccumulator,
-  createWheelScrollBatcher,
-  terminalCellAtPoint,
-  terminalWheelScroll,
-} from "../../terminalScroll";
+import { terminalWheelScroll } from "../../terminalScroll";
 import { terminalSelectedText } from "../../terminalTouchSelection";
 import {
   cancelEvent,
@@ -31,13 +26,6 @@ import {
 
 const TERMINAL_TOUCH_TAP_SLOP_PX = 8;
 
-/** Only application mouse input needs a hit test after moving the canvas. */
-function scrollCell(session: TerminalSession, point: { x: number; y: number }) {
-  return session.presentation.mouseReporting === false
-    ? {}
-    : terminalCellAtPoint(session.term, point.x, point.y);
-}
-
 /**
  * The terminal's touch scroll, shared by one-finger drags and two-finger
  * pans (terminalPinch): the engine's own scrollback moves on a herdr-core
@@ -46,43 +34,24 @@ function scrollCell(session: TerminalSession, point: { x: number; y: number }) {
  * request opens its local history view (paneControl).
  */
 export function terminalTouchScroll(session: TerminalSession): TouchScroll {
-  const { client, refs, ui, term, presentation, signal } = session;
-  const { smoothScroll } = session;
-  const scroll = new TouchScroll(
-    (lines, at) => {
-      const terminalId = refs.desiredTerminal.current;
-      if (!terminalId) return;
-      if (!smoothScroll.enabled) smoothScroll.noteTuiWheel(lines);
-      client
-        .call("terminal.scroll", {
-          terminal_id: terminalId,
-          direction: lines < 0 ? "up" : "down",
-          lines: Math.min(term.rows, Math.abs(lines)),
-          source: "wheel",
-          ...scrollCell(session, at),
-        })
-        .catch(() => {});
-    },
-    undefined,
-    (deltaY) => {
-      // The composer owns its own touches. A drag on the visible terminal
-      // above it must still scroll, including on an input-only phone.
-      const terminalId = refs.desiredTerminal.current;
+  const { refs, ui, term, presentation, signal, smoothScroll } = session;
+  const scroll = new TouchScroll({
+    touch: smoothScroll.touch,
+    drag(pixels, at, time) {
+      const id = refs.desiredTerminal.current;
       if (
-        !terminalId ||
+        !id ||
         presentation.selectionDrag ||
         term.hasSelection() ||
-        store.terminalScrollReason(terminalId, presentation.mouseReporting)
+        store.terminalScrollReason(id, presentation.mouseReporting)
       )
-        return 0;
-      session.echo.reset();
+        return;
       session.invalidateLinks(true);
       ui.setFileLinkMenu(null);
-      const lines = smoothScroll.wheel(deltaY, 0, true);
-      // The engine counts toward older history, TouchScroll toward newer.
-      return lines === null ? null : -lines;
+      smoothScroll.drag(pixels, at, time);
     },
-  );
+    release: smoothScroll.release,
+  });
   signal.addEventListener("abort", () => scroll.stop());
   return scroll;
 }
@@ -93,11 +62,10 @@ export function installTerminalGestures(
   session: TerminalSession,
   scroll: TouchScroll,
 ): () => void {
-  const { client, refs, ui, container, term } = session;
+  const { refs, ui, container, term } = session;
   const { desiredTerminal } = refs;
   const { signal, applePlatform, presentation, history, touch } = session;
   const { smoothScroll } = session;
-  const wheelAccumulator = new WheelLineAccumulator();
   const { openTerminalInput, closeTerminalInput } = session;
   let lastPointerType = "";
   // WebKit lacks sourceCapabilities. Compatibility mouse events retain the
@@ -125,7 +93,6 @@ export function installTerminalGestures(
     ui.setFileLinkMenu(null);
     touch.reset();
     history.reset();
-    wheelAccumulator.reset();
     smoothScroll.reset();
     if (presentation.selectionDrag) onSelectionBlur();
     term.clearSelection();
@@ -200,7 +167,7 @@ export function installTerminalGestures(
     if (e.button !== 0) return;
     selectionDragActive = true;
     // A selection maps cells as drawn: unshift before it starts.
-    smoothScroll.snap(false);
+    smoothScroll.snap();
     history.reset();
     // Frames hold while the drag selects, so it copies what was displayed.
     presentation.beginSelection(() => {});
@@ -265,16 +232,8 @@ export function installTerminalGestures(
   document.addEventListener("pointerup", onSelectionReleased, { signal });
   document.addEventListener("pointermove", onDocumentPointerMove, capture);
 
-  // A trackpad sends many wheel events per frame: one request per frame.
-  const wheelScroll = createWheelScrollBatcher(
-    (request) => {
-      client.call("terminal.scroll", request).catch(() => {});
-    },
-    (point) => scrollCell(session, point),
-  );
   const onWheel = (e: WheelEvent) => {
     if (session.replayingWheel) return;
-    session.echo.reset();
     session.invalidateLinks(true);
     ui.setFileLinkMenu(null);
     touch.cancelPending();
@@ -295,8 +254,7 @@ export function installTerminalGestures(
         (e.buttons & 1) === 1 || presentation.selectionDrag,
       )
     ) {
-      wheelAccumulator.reset();
-      smoothScroll.snap(false);
+      smoothScroll.snap();
       cancelEvent(e);
       return;
     }
@@ -309,29 +267,31 @@ export function installTerminalGestures(
         cancelEvent(e);
         return;
       }
-      // Let the engine produce pane-local SGR coordinates and modifiers. It
-      // carries a trackpad's sub-cell travel over, one report per cell.
+      // Only modified wheels still need the engine's mouse encoder.
       if (
         presentation.mouseReporting &&
         !refs.composerOpen.current &&
         !refs.viewOnly.current &&
         term.modes.mouseTrackingMode !== "none"
       ) {
-        if (session.acceptsInput()) {
-          smoothScroll.noteTuiWheel(e.deltaY);
+        if (!session.acceptsEndpointInput()) {
+          swallowEvent(e);
           return;
         }
-        swallowEvent(e);
-        if (!session.acceptsEndpointInput()) return;
-        smoothScroll.noteTuiWheel(e.deltaY);
-        // Let the engine encode only this wheel event, not keyboard input.
-        session.replayingWheel = true;
-        try {
-          term.screen.dispatchEvent(new WheelEvent("wheel", e));
-        } finally {
-          session.replayingWheel = false;
+        if (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
+          smoothScroll.snap();
+          if (session.acceptsInput()) return;
+          swallowEvent(e);
+
+          // Let the engine encode only this wheel event, not keyboard input.
+          session.replayingWheel = true;
+          try {
+            term.screen.dispatchEvent(new WheelEvent("wheel", e));
+          } finally {
+            session.replayingWheel = false;
+          }
+          return;
         }
-        return;
       }
     }
     const terminalId = desiredTerminal.current;
@@ -339,42 +299,15 @@ export function installTerminalGestures(
       !terminalId ||
       store.terminalScrollReason(terminalId, presentation.mouseReporting)
     ) {
-      smoothScroll.snap(false);
-      return;
-    }
-    if (e.deltaY === 0) return;
-    const point = { x: e.clientX, y: e.clientY };
-    // Scrollback glides by the pixel; full-screen apps take whole lines.
-    const lines = smoothScroll.wheel(e.deltaY, e.deltaMode);
-    if (lines !== null) {
-      wheelAccumulator.reset();
-      if (lines)
-        wheelScroll.push(
-          terminalId,
-          {
-            direction: lines > 0 ? "up" : "down",
-            lines: Math.abs(lines),
-            source: "wheel",
-          },
-          point,
-        );
+      smoothScroll.snap();
       cancelEvent(e);
       return;
     }
-    const scroll = wheelAccumulator.push(
-      e.deltaY,
-      e.deltaMode,
-      term.cellSize().height,
-      term.rows,
-    );
-    if (scroll) {
-      smoothScroll.noteTuiWheel(e.deltaY);
-      wheelScroll.push(terminalId, scroll, point);
-    }
+    if (e.deltaY === 0) return;
+    smoothScroll.wheel(e.deltaY, e.deltaMode, { x: e.clientX, y: e.clientY });
     cancelEvent(e);
   };
   container.addEventListener("wheel", onWheel, { ...capture, passive: false });
-  signal.addEventListener("abort", () => wheelScroll.dispose());
 
   const onTouchSelectionEscape = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !touch.active) return;
@@ -414,8 +347,7 @@ export function installTerminalGestures(
     touchScrolls = true;
     touchMoved = false;
     touchSelectionBeforeTouch = touch.active;
-    wheelAccumulator.reset();
-    scroll.begin(at.y, at, performance.now());
+    scroll.begin(at.y, performance.now());
     touch.start(at);
   };
   const onTouchMove = (e: TouchEvent) => {

@@ -115,7 +115,6 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     // Until its first modes apply, the engine may report a click to a
     // program that never asked for the mouse: a shell would print it.
     if (presentation.mouseReporting !== true && isMouseReport(data)) return;
-    session.echo.reset();
     if (!isMouseWheelReport(data)) session.invalidateLinks();
     if (session.replayingWheel && session.acceptsEndpointInput()) {
       if (isMousePressReport(data)) session.takeControlOnInput();
@@ -136,7 +135,12 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     if (!terminalId) return;
     // A click or scroll the program receives is input like a key is.
     if (isMousePressReport(data)) session.takeControlOnInput();
-    sendInput(applyModifiers(data), terminalId);
+    const modified = applyModifiers(data);
+    sendInput(modified, terminalId);
+    if ("key" in modified) session.echo.key(modified.key);
+    else if (!isMouseReport(data)) session.echo.data(modified.bytes);
+    else if (isMousePressReport(data) && !isMouseWheelReport(data))
+      session.echo.reset();
   });
 
   const sendInput = (input: TerminalModifiedInput, terminalId: string) => {

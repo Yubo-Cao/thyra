@@ -154,7 +154,7 @@ export function useTerminalBindings(
         ui.setFileLinkMenu(null);
         return;
       }
-      refs.smoothScroll.current?.snap(false);
+      refs.smoothScroll.current?.snap();
       const targetTerminalId =
         refs.desiredTerminal.current ?? refs.paneTerminalId.current;
       if (
