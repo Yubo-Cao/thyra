@@ -70,11 +70,12 @@ import {
 import { detectPromptBox } from "termglide/agents";
 import {
   detectBandShift,
+  type BandShift,
   FlickCarry,
+  locateScreen,
   lostOverlap,
   ScrollFollower,
   wheelBatches,
-  type BandShift,
 } from "termglide/scroll";
 import { terminalCellAtPoint } from "../../terminalScroll";
 import {
@@ -210,6 +211,11 @@ export function terminalClipboardRoot(refs?: TerminalRefs) {
 }
 
 // Start clipboard writes in the release gesture, including on Safari.
+/** Rows of an agent's transcript remembered above and below its screen. */
+const SEEN_ROWS = 2000;
+/** Of those, how many keep the pixels the engine drew. */
+const ROWS_WITH_PIXELS = 100;
+
 export function copyFinishedSelection(
   text: string,
   refs?: TerminalRefs,
@@ -493,6 +499,52 @@ export function createTerminalSmoothScroll(options: {
   let follower: ScrollFollower<TuiExitedRow> | null = null;
   /** Where the last gesture found no more rows; wrong, it costs part of one. */
   let end = 0;
+  /**
+   * An agent's transcript as far as it has been seen: its band when the last
+   * gesture ended, with the rows above and below. A scroll over them needs no
+   * answer from the agent, which catches up behind.
+   */
+  let seen: {
+    cols: number;
+    band: Pick<BandShift, "regionTop" | "regionBottom">;
+    rows: CachedRow[];
+    above: readonly TuiExitedRow[];
+    below: readonly TuiExitedRow[];
+  } | null = null;
+  const remember = () => {
+    if (!app || !follower || !band || !previousScreen) return;
+    seen = {
+      cols: previousScreen.rows[0].cols,
+      band,
+      rows: previousScreen.rows.slice(band.regionTop, band.regionBottom + 1),
+      above: follower.above,
+      below: follower.below,
+    };
+  };
+  /** What was seen around the screen as it is now, which may have moved. */
+  const recall = (rows: readonly CachedRow[]) => {
+    const last = seen;
+    seen = null;
+    if (!last || last.cols !== rows[0].cols) return null;
+    const { regionTop, regionBottom } = last.band;
+    const screen = rows.slice(regionTop, regionBottom + 1);
+    const text = [
+      ...last.above,
+      ...last.rows.map((row) => ({ row, pixels: null })),
+      ...last.below,
+    ];
+    const at = locateScreen(
+      scrollDigest(text.map(({ row }) => row)),
+      scrollDigest(screen),
+      last.above.length,
+    );
+    if (at === null || screen.length !== last.rows.length) return null;
+    band = last.band;
+    return {
+      above: text.slice(0, Math.max(0, at)),
+      below: text.slice(at + screen.length),
+    };
+  };
   let carry: FlickCarry | undefined;
   let frame: number | null = null;
   let terminalId: string | null = null;
@@ -635,6 +687,7 @@ export function createTerminalSmoothScroll(options: {
     if (frame !== null) cancelAnimationFrame(frame);
     frame = null;
     end = follower?.end ?? end;
+    remember();
     follower = null;
     carry = undefined;
     previousScreen = null;
@@ -680,6 +733,10 @@ export function createTerminalSmoothScroll(options: {
           regionBottom - regionTop + 1,
           now(),
         );
+        // Far rows are drawn from their cells again when they return.
+        for (const row of f.above.slice(0, -ROWS_WITH_PIXELS))
+          row.pixels = null;
+        for (const row of f.below.slice(ROWS_WITH_PIXELS)) row.pixels = null;
       } else if (lostOverlap(from, to, preferredSign, band ?? undefined)) {
         f.lostOverlap(now());
         band = null;
@@ -696,6 +753,7 @@ export function createTerminalSmoothScroll(options: {
   };
 
   const clearRows = () => {
+    seen = null;
     cache.clear();
     layer.invalidate();
     prefetchKey = "";
@@ -968,7 +1026,10 @@ export function createTerminalSmoothScroll(options: {
       cache.captureViewport(committedHistory, committedRows);
       if (!localHistory()) schedulePrefetch(false);
     }
+    const around = app && previousScreen ? recall(previousScreen.rows) : null;
     follower = new ScrollFollower({
+      ...around,
+      keep: app ? SEEN_ROWS : 0,
       now: at,
       height: band ? band.regionBottom + 1 : term.rows,
       rowHeight: rowHeight(),
@@ -977,7 +1038,8 @@ export function createTerminalSmoothScroll(options: {
         ? 0
         : (options.roundTripMs ?? medianRoundTrip)(),
       rowsPerWheel: app ? step : 1,
-      end: app ? end : 0,
+      // Rows known past an end mean that the text has grown there.
+      end: !app || (end < 0 ? around?.below : around?.above)?.length ? 0 : end,
     });
     return follower;
   };
@@ -1084,6 +1146,8 @@ export function createTerminalSmoothScroll(options: {
     },
     reset() {
       snap();
+      seen = null;
+      end = 0;
       pendingCommit = null;
       scrolled = 0;
       ready = false;

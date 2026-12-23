@@ -4,6 +4,7 @@ import {
   ScrollMomentum,
   FlickCarry,
   detectBandShift,
+  locateScreen,
   lostOverlap,
   wheelBatches,
 } from "termglide/scroll";
@@ -33,8 +34,9 @@ class App {
     readonly hz: number,
     readonly rtt: number,
     public step: number,
+    private keep = 0,
   ) {
-    this.follower = new ScrollFollower({ ...options, roundTripMs: rtt });
+    this.follower = new ScrollFollower({ ...options, roundTripMs: rtt, keep });
   }
   frame(drag = 0) {
     this.tick++;
@@ -67,7 +69,8 @@ class App {
           this.now,
         );
         expect(f.shown).toBe(shown);
-        expect(f.above.length + f.below.length).toBeLessThanOrEqual(28);
+        if (!this.keep)
+          expect(f.above.length + f.below.length).toBeLessThanOrEqual(28);
       } else {
         expect(Math.abs(shift)).toBeGreaterThan(22);
         f.lostOverlap(this.now);
@@ -562,4 +565,98 @@ test("a gesture at a known end does not leave it", () => {
     expect(f.shown).toBe(0);
   }
   expect(f.end).toBe(-1);
+});
+
+/** Frames in which a row shows that nobody has drawn yet. */
+function blanks(app: App, frames: number, drag: number) {
+  let blank = 0;
+  for (let i = 0; i < frames; i++) {
+    app.frame(drag);
+    const { offset, above, below } = app.follower;
+    if (offset > above.length + 0.01 || -offset > below.length + 0.01) blank++;
+  }
+  return blank;
+}
+
+test("remembered rows serve a scroll at once, both ways and in the next gesture", () => {
+  for (const rtt of [80, 200]) {
+    const app = new App(60, rtt, 1, 500);
+    const f = app.follower;
+    app.run(180, 0.5);
+    f.release(0, app.now);
+    app.finish();
+    const top = app.position;
+    expect(top).toBeGreaterThan(80);
+    // All that was passed is below, and what was read ahead above.
+    expect(f.below.length).toBe(top);
+    expect(f.above.length).toBeGreaterThanOrEqual(10);
+
+    // Down three times as fast as the app could be asked: never blank.
+    f.touch(app.now);
+    expect(blanks(app, 50, -1.5)).toBe(0);
+    expect(f.shown).toBeCloseTo(top - 75, 5);
+    f.release(0, app.now);
+    app.finish();
+    f.touch(app.now);
+    expect(blanks(app, 40, 1.5)).toBe(0);
+    f.release(0, app.now);
+    app.finish();
+
+    // The next gesture has another follower with the same rows.
+    const next = new ScrollFollower<number>({
+      ...options,
+      roundTripMs: rtt,
+      now: app.now,
+      keep: 500,
+      above: f.above,
+      below: f.below,
+    });
+    next.drag(8, app.now);
+    next.frame(app.now + 16);
+    expect(next.shown).toBe(8);
+  }
+});
+
+test("reading ahead leaves fewer blank rows and goes back", () => {
+  const swipe = (keep: number) => {
+    const app = new App(60, 200, 1, keep);
+    let blank = 0;
+    for (const speed of [0.1, 0.2, 0.5, 1, 1, 0.8, 0.5])
+      blank += blanks(app, 10, speed);
+    app.follower.release(0, app.now);
+    app.finish();
+    expect(app.position).toBe(41);
+    return blank;
+  };
+  expect(swipe(500)).toBeLessThan(swipe(0));
+});
+
+test("rows remembered past the end are forgotten there", () => {
+  const f = new ScrollFollower<number>({
+    ...options,
+    roundTripMs: 40,
+    keep: 500,
+    below: range(0, 5),
+  });
+  for (let now = 0; now < 3000; now += 16) {
+    if (now < 400) f.drag(-0.5, now);
+    else if (now < 416) f.release(0, now);
+    f.frame(now);
+  }
+  expect(f.end).toBe(-1);
+  expect(f.below).toEqual([]);
+  expect(f.shown).toBe(0);
+});
+
+test("a screen that moved is found again in the remembered text", () => {
+  const text = digest([...range(100, 60), 7, 7, 7], 7);
+  const screen = (from: number, length = 20) => digest(range(from, length), 7);
+  expect(locateScreen(text, screen(130))).toBe(30);
+  // New output below the text, and a changed line on the screen.
+  expect(locateScreen(text, screen(148))).toBe(48);
+  const edited = range(120, 20);
+  edited[4] = 9999;
+  expect(locateScreen(text, digest(edited, 7))).toBe(20);
+  expect(locateScreen(text, screen(158))).toBeNull();
+  expect(locateScreen(text, screen(5000))).toBeNull();
 });

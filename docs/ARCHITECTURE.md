@@ -250,6 +250,15 @@ pre-motion size inside its clipping cell, so it refits and sends
 shown split without motion (the pane swipe animates its own), and
 `prefers-reduced-motion` turns the motion off.
 
+A full-screen agent keeps its own transcript, so a scroll asks it for rows by
+wheel. `detectBandShift` compares successive screens to find which rows scroll
+and by how many; the rest (prompt, status, pinned header) is chrome. Rows that
+leave the band are remembered on both sides of it for the life of the pane, and
+`locateScreen` finds the screen in them again when a later gesture starts, after
+new output or another client's scroll. A scroll over remembered rows is drawn at
+once and the agent follows behind; into older text it is asked half a screen
+ahead.
+
 Predictive echo uses `termglide/echo` and is on by default. Auto mode enables
 above a median round trip of 60 ms and disables below 40 ms. Text on its way
 is underlined only above 60 ms. Claude Code, Codex and Cursor prompts wrap by

@@ -677,6 +677,8 @@ export class WebScrollOverscanLayer {
   private regionStyleKey = "";
   private regionLayout = "";
   private regionExtra = 0;
+  /** The rows of a long strip that are painted, `[from, to)`. */
+  private regionWindow: [number, number] = [0, 0];
   private frame: RowCanvas | null = null;
   private frameVersion = 0;
   private frameHashes?: Uint32Array;
@@ -1014,19 +1016,41 @@ export class WebScrollOverscanLayer {
       exiting.length,
       Math.ceil(Math.abs(rounded) / cell),
     );
-    const extra =
-      this.tuiActive && layout === this.regionLayout
-        ? Math.max(needed, this.regionExtra)
-        : needed;
+    const sameLayout =
+      this.tuiActive &&
+      layout === this.regionLayout &&
+      needed <= this.regionExtra;
+    const extra = sameLayout ? this.regionExtra : needed;
     this.regionLayout = layout;
     this.regionExtra = extra;
+    // The whole strip has the exited rows and the band. Of a long one only the
+    // part around what shows is painted, and again when the glide leaves it.
+    const total = extra + band;
+    const first = (above ? extra : 0) - rounded / cell;
+    let [from, to] = this.regionWindow;
+    if (total <= band * 3) [from, to] = [0, total];
+    else if (
+      sameLayout === false ||
+      from > first ||
+      to < Math.min(total, first + band)
+    ) {
+      from = Math.max(0, Math.floor(first) - band);
+      to = Math.min(total, Math.ceil(first) + band * 2);
+    }
+    this.regionWindow = [from, to];
     const strip: (CachedRow | TuiExitedRow | undefined)[] = [];
-    if (above)
-      for (let i = 0; i < extra; i++)
-        strip.push(exiting[exiting.length - extra + i]);
-    const bandAt = strip.length;
-    for (let r = regionTop; r <= regionBottom; r++) strip.push(view.rows[r]);
-    if (!above) for (let i = 0; i < extra; i++) strip.push(exiting[i]);
+    const bandStart = above ? extra : 0;
+    for (let i = from; i < to; i++) {
+      const r = i - bandStart;
+      strip.push(
+        r >= 0 && r < band
+          ? view.rows[regionTop + r]
+          : above
+            ? exiting[exiting.length - extra + i]
+            : exiting[r - band],
+      );
+    }
+    const bandAt = bandStart - from;
 
     const canvas = (this.regionCanvas ??= this.createRegionCanvas());
     const width = Math.max(1, Math.round(cols * cellW));
@@ -1036,9 +1060,9 @@ export class WebScrollOverscanLayer {
     style.top = `${this.screen.offsetTop}px`;
     style.width = `${(cols * cellW) / dpr}px`;
     style.height = `${(strip.length * cellH) / dpr}px`;
-    const stripTop = (above ? regionTop - extra : regionTop) * cell;
+    const stripTop = (regionTop - bandAt) * cell;
     style.transform = `translate3d(0px, ${stripTop + rounded}px, 0px)`;
-    const clipTop = Math.max(0, (above ? extra * cell : 0) - rounded);
+    const clipTop = Math.max(0, bandAt * cell - rounded);
     const clipBottom = Math.max(0, (strip.length - band) * cell - clipTop);
     style.clipPath = `inset(${clipTop}px 0px ${clipBottom}px 0px)`;
     canvas.hidden = false;

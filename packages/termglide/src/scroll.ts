@@ -187,6 +187,52 @@ export function lostOverlap(
   );
 }
 
+/**
+ * Finds a changed screen in a remembered text (rows above, on and below the
+ * screen it was remembered with): the row of the text its first row stands on.
+ * New output, or another client's scroll, moves the screen between gestures.
+ */
+export function locateScreen(
+  text: BandDigest,
+  screen: BandDigest,
+  near = 0,
+): number | null {
+  const rows = screen.hashes.length;
+  let best: { at: number; score: number } | null = null;
+  const places = new Map<number, number[]>();
+  for (let i = 0; i < text.hashes.length; i++)
+    if (text.nonBlank[i]) {
+      const list = places.get(text.hashes[i]!);
+      if (list) list.push(i);
+      else places.set(text.hashes[i]!, [i]);
+    }
+  // Rows that occur once in the text say where the screen could be.
+  const votes = new Set<number>();
+  for (let r = 0; r < rows; r++) {
+    const list = screen.nonBlank[r] && places.get(screen.hashes[r]!);
+    if (list && list.length <= 3) for (const i of list) votes.add(i - r);
+  }
+  for (const at of votes) {
+    let ink = 0;
+    let same = 0;
+    for (let r = Math.max(0, -at); r < rows; r++) {
+      const i = at + r;
+      if (i >= text.hashes.length) break;
+      if (!screen.nonBlank[r] && !text.nonBlank[i]) continue;
+      ink++;
+      if (screen.hashes[r] === text.hashes[i]) same++;
+    }
+    if (same < TUI_MIN_REGION_ROWS || same < ink * 0.8) continue;
+    if (
+      !best ||
+      same > best.score ||
+      (same === best.score && Math.abs(at - near) < Math.abs(best.at - near))
+    )
+      best = { at, score: same };
+  }
+  return best && best.at;
+}
+
 export function wheelBatches(lines: number, max = 8): number[] {
   if (
     !Number.isSafeInteger(lines) ||
@@ -355,6 +401,17 @@ export interface ScrollOptions {
   rowsPerWheel?: number;
   /** The `end` of the gesture before, on the same screen. */
   end?: number;
+  /**
+   * Rows to remember on each side of the app's screen, for a host that carries
+   * them over to the next gesture. It then also reads further ahead.
+   */
+  keep?: number;
+}
+
+/** Rows a gesture left around the screen, for the next one on the same screen. */
+export interface KeptRows<Row> {
+  above: readonly Row[];
+  below: readonly Row[];
 }
 
 /** Surplus rows are returned once the gesture has been still this long. */
@@ -372,6 +429,7 @@ export class ScrollFollower<Row> {
   #above: Row[] = [];
   #below: Row[] = [];
   #end: number;
+  private readonly keep: number;
   /** How much of a row may still show past the app's end. */
   private lead: number;
   private motion: Motion | null = null;
@@ -403,7 +461,13 @@ export class ScrollFollower<Row> {
     roundTripMs,
     rowsPerWheel = 1,
     end = 0,
-  }: ScrollOptions) {
+    keep = 0,
+    above = [],
+    below = [],
+  }: ScrollOptions & Partial<KeptRows<Row>>) {
+    this.keep = keep;
+    this.#above = [...above];
+    this.#below = [...below];
     this.#end = end;
     this.lead = end ? 0 : 1;
     this.height = Math.max(1, height);
@@ -564,17 +628,20 @@ export class ScrollFollower<Row> {
       this.#below = [];
       this.height = height;
     }
+    // Rows already seen, on both sides of the app's screen, as one text: a
+    // scroll back over them needs no answer from the app.
+    const keep = this.keep || height;
     if (rows > 0) {
       this.#above.splice(Math.max(0, this.above.length - rows));
       this.#below = [...exited, ...this.below].slice(
         0,
-        height - this.above.length,
+        this.keep || height - this.above.length,
       );
     } else {
       this.#below.splice(0, -rows);
       const above = [...this.above, ...exited];
       this.#above = above.slice(
-        Math.max(0, above.length + this.below.length - height),
+        Math.max(0, above.length + (this.keep ? 0 : this.below.length) - keep),
       );
     }
     this.#drawn += rows;
@@ -704,6 +771,18 @@ export class ScrollFollower<Row> {
       : goal;
   }
 
+  /**
+   * Rows to have ready beyond the top while scrolling into older ones. The
+   * speed alone asks for too few when a flick follows a slow start. What a
+   * gesture leaves unused goes back, but stays in `above` for the next.
+   */
+  private readAhead(needed: number) {
+    if (!this.keep) return Math.min(this.height / 3, needed);
+    const known = this.drawn + this.above.length - this.wanted;
+    const kept = this.end > 0 || known >= this.height ? 0 : this.height / 2;
+    return Math.min(this.height * 0.6, Math.max(needed, kept));
+  }
+
   private target(now: number, interval: number) {
     const margin = this.height / 3;
     const horizon = this.latency + interval;
@@ -711,6 +790,8 @@ export class ScrollFollower<Row> {
       const remaining = this.motion.destination - this.wanted;
       const travel =
         Math.abs(this.motion.position(now + horizon) - this.wanted) + 1;
+      if (remaining > 0 && this.keep)
+        return this.wanted + this.readAhead(travel);
       return (
         this.wanted +
         Math.sign(remaining) * Math.min(margin, travel, Math.abs(remaining))
@@ -719,10 +800,8 @@ export class ScrollFollower<Row> {
     if (!this.dragging || now - this.lastMove >= 120 || !this.direction)
       return this.wanted;
     const sign = this.direction;
-    const ahead = Math.min(
-      margin,
-      (Math.max(0, this.dragSpeed * sign) * horizon) / 1000 + 1,
-    );
+    const needed = (Math.max(0, this.dragSpeed * sign) * horizon) / 1000 + 1;
+    const ahead = sign > 0 ? this.readAhead(needed) : Math.min(margin, needed);
     return sign * Math.max(sign * this.requested, sign * this.wanted + ahead);
   }
 
@@ -747,14 +826,23 @@ export class ScrollFollower<Row> {
     const waited = Math.max(this.lastProgress, this.flights[0]?.sent ?? 0);
     if (this.receives(now, waited)) this.lead = 1;
     else {
-      this.#end = Math.sign(this.requested - this.drawn) || this.end;
+      const end = Math.sign(this.requested - this.drawn) || this.end;
+      if (end !== this.end) {
+        this.#end = end;
+        this.lead = Math.max(1, (this.shown - this.drawn) * end);
+      }
       this.lead *= Math.exp(-dt / 50);
-      if (this.lead < this.epsilon) this.lead = 0;
+      if (this.lead < this.epsilon) {
+        this.lead = 0;
+        // Rows remembered past the end are not there any more.
+        if (end > 0) this.#above = [];
+        else this.#below = [];
+      }
     }
     const lower =
-      this.drawn - Math.max(this.end < 0 ? this.lead : 1, this.below.length);
+      this.drawn - (this.end < 0 ? this.lead : Math.max(1, this.below.length));
     const upper =
-      this.drawn + Math.max(this.end > 0 ? this.lead : 1, this.above.length);
+      this.drawn + (this.end > 0 ? this.lead : Math.max(1, this.above.length));
     let position =
       Math.abs(next - this.wanted) < this.epsilon ? this.wanted : next;
     if (this.wanted !== this.lastWanted)
@@ -769,7 +857,10 @@ export class ScrollFollower<Row> {
     const step = this.rowsPerWheel;
     let wheels = (snap(goal, step, this.requested) - this.requested) / step;
     const cold = !this.receivedRows && !this.mixed && step === 1;
-    const limit = cold ? Math.max(1, Math.floor(this.height / 4)) : this.height;
+    // More at once could leave two screens without rows in common.
+    const limit = cold
+      ? Math.max(1, Math.floor(this.height / 4))
+      : this.height - (this.keep ? TUI_MIN_REGION_ROWS + 2 : 0);
     const available = Math.floor(
       Math.max(0, limit - (this.requested - this.drawn) * Math.sign(wheels)) /
         step,
