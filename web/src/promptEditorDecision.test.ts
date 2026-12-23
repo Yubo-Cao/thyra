@@ -40,6 +40,8 @@ function situation(
 
 function key(name: string): PromptEditorKeyEvent {
   return {
+    type: "keydown",
+    repeat: false,
     key: name,
     code: name,
     ctrlKey: false,
@@ -51,14 +53,13 @@ function key(name: string): PromptEditorKeyEvent {
   };
 }
 
-const ESC = "\x1b";
 type Expected = {
   mode: "overlay" | "dock" | "hidden";
   /** What an empty editor does with "1", "y", Up, Left and Esc (null: types it). */
   keys?: (string | null)[];
 };
-const PROMPT_KEYS = [null, null, `${ESC}[A`, null, ESC];
-const CHOICE_KEYS = ["1", "y", `${ESC}[A`, `${ESC}[D`, ESC];
+const PROMPT_KEYS = [null, null, "Up", "Left", "Esc"];
+const CHOICE_KEYS = ["1", "y", "Up", "Left", "Esc"];
 
 const cases: [string, ReturnType<typeof situation>, Expected][] = [
   [
@@ -211,7 +212,6 @@ describe("prompt editor decision", () => {
       if (!expected.keys) return;
       const options = {
         empty: true,
-        applicationCursor: false,
         bindings: defaultShortcutBindings("linux"),
         enterSends: true,
         selection: decision.selection,
@@ -219,7 +219,9 @@ describe("prompt editor decision", () => {
       expect(
         ["1", "y", "ArrowUp", "ArrowLeft", "Escape"].map((name) => {
           const action = promptEditorKeyAction(key(name), options);
-          return action?.type === "forward" ? action.data : null;
+          return action?.type === "forward"
+            ? (action.key.text ?? action.key.key)
+            : null;
         }),
       ).toEqual(expected.keys);
       // A draft keeps every one of them as text or editing.

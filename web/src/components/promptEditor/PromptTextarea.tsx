@@ -116,7 +116,17 @@ export function PromptTextarea({
         onUse?.();
         const empty = event.currentTarget.value === "";
         if (emptyTabMovesFocus && empty && event.key === "Tab") return;
-        if (onKey(event.nativeEvent, empty)) event.preventDefault();
+        const { selectionStart, selectionEnd } = event.currentTarget;
+        if (
+          onKey(event.nativeEvent, empty, {
+            hasSelection: selectionStart !== selectionEnd,
+            multipleCursors: false,
+            searchOpen: false,
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
       }}
       onCompositionStart={() => onCompositionChange(true)}
       onCompositionEnd={() => onCompositionChange(false)}

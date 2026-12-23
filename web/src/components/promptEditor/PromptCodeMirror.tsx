@@ -8,6 +8,7 @@ import {
   highlightSelectionMatches,
   search,
   searchKeymap,
+  searchPanelOpen,
 } from "@codemirror/search";
 import {
   Compartment,
@@ -164,7 +165,16 @@ export function PromptCodeMirror({
           Prec.highest(
             EditorView.domEventHandlers({
               keydown: (event, view) => {
-                if (!latest.current.onKey(event, view.state.doc.length === 0))
+                const { doc, selection } = view.state;
+                if (
+                  !latest.current.onKey(event, doc.length === 0, {
+                    hasSelection: selection.ranges.some(
+                      (range) => !range.empty,
+                    ),
+                    multipleCursors: selection.ranges.length > 1,
+                    searchOpen: searchPanelOpen(view.state),
+                  })
+                )
                   return false;
                 event.preventDefault();
                 return true;

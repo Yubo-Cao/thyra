@@ -314,7 +314,6 @@ export function AgentComposer({
   const onKey = (event: KeyboardEvent, empty: boolean) => {
     const action = promptEditorKeyAction(event, {
       empty,
-      applicationCursor: false,
       bindings: getShortcutSnapshot().preset.bindings,
       // An on-screen keyboard's Return has no Shift: it breaks the line.
       enterSends: !coarse || keyboard === "hardware",
@@ -332,8 +331,11 @@ export function AgentComposer({
     // Keys the terminal prompt editor hands to the agent. Here an empty
     // box's Enter does nothing, its Escape stops the turn, and the others
     // stay the editor's own.
-    else if (action.data === "\x1b" && busy) onInterrupt();
-    else if (action.data !== "\r") return false;
+    else if (action.type === "forward") {
+      if (action.key.mods) return false;
+      if (action.key.key === "Esc" && busy) onInterrupt();
+      else if (action.key.key !== "Enter") return false;
+    }
     return true;
   };
 

@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  createPromptEditorKeys,
   type PromptEditorKeyEvent,
   promptEditorKeyAction,
 } from "./promptEditorKeys";
+import { KEY_CTRL, KEY_ALT, KEY_SHIFT } from "../../shared/terminalKey";
 import { defaultShortcutBindings } from "./shortcutBindings";
 
 const linux = defaultShortcutBindings("linux");
@@ -13,6 +15,8 @@ function key(
   modifiers: Partial<PromptEditorKeyEvent> = {},
 ): PromptEditorKeyEvent {
   return {
+    type: "keydown",
+    repeat: false,
     key: keyName,
     code: /^[a-z]$/i.test(keyName) ? `Key${keyName.toUpperCase()}` : keyName,
     ctrlKey: false,
@@ -27,7 +31,7 @@ function key(
 
 const draft = {
   empty: false,
-  applicationCursor: false,
+  context: { apple: false, optionAsAlt: "left" as const },
   bindings: linux,
   enterSends: true,
 };
@@ -52,12 +56,6 @@ describe("prompt editor keys", () => {
     expect(
       promptEditorKeyAction(key("Enter", { shiftKey: true }), empty),
     ).toEqual({ type: "newline" });
-  });
-
-  test("an empty draft sends nothing", () => {
-    expect(
-      promptEditorKeyAction(key("Enter", { ctrlKey: true }), empty),
-    ).toBeNull();
   });
 
   test("Ctrl+Enter (Cmd+Enter on macOS) sends", () => {
@@ -87,32 +85,109 @@ describe("prompt editor keys", () => {
     ).toBeNull();
   });
 
-  test("an empty draft forwards agent control keys", () => {
-    const cases: [PromptEditorKeyEvent, string][] = [
-      [key("Enter"), "\r"],
-      [key("Escape"), "\x1b"],
-      [key("c", { ctrlKey: true }), "\x03"],
-      [key("ArrowUp"), "\x1b[A"],
-      [key("ArrowDown"), "\x1b[B"],
-      [key("Tab"), "\t"],
-      [key("Tab", { shiftKey: true }), "\x1b[Z"],
-      [key("r", { ctrlKey: true }), "\x12"],
-      [key("l", { ctrlKey: true }), "\x0c"],
-    ];
-    for (const [event, data] of cases)
+  test("empty drafts use semantic terminal presses for non-text keys", () => {
+    for (const [name, expected] of Object.entries({
+      Enter: "Enter",
+      Escape: "Esc",
+      Tab: "Tab",
+      ArrowUp: "Up",
+      ArrowDown: "Down",
+      ArrowLeft: "Left",
+      ArrowRight: "Right",
+      Home: "Home",
+      End: "End",
+      Backspace: "Backspace",
+      Delete: "Delete",
+      Insert: "Insert",
+    } as const))
+      expect(promptEditorKeyAction(key(name), empty)).toEqual({
+        type: "forward",
+        key: { key: expected, mods: 0, kind: "press" },
+      });
+    for (const [event, expected] of [
+      [key("Enter", { ctrlKey: true }), { key: "Enter", mods: KEY_CTRL }],
+      [key("Tab", { shiftKey: true }), { key: "Tab", mods: KEY_SHIFT }],
+      [key("F24"), { key: "F", fn: 24, mods: 0 }],
+      [key("f", { altKey: true }), { key: "Char", char: "f", mods: KEY_ALT }],
+      [
+        key("/", { code: "Slash", ctrlKey: true }),
+        { key: "Char", char: "/", mods: KEY_CTRL },
+      ],
+    ] as const)
       expect(promptEditorKeyAction(event, empty)).toEqual({
         type: "forward",
-        data,
+        key: { ...expected, kind: "press" },
+      });
+    for (const char of "cdfhlrsxz")
+      expect(
+        promptEditorKeyAction(key(char, { ctrlKey: true }), empty),
+      ).toEqual({
+        type: "forward",
+        key: { key: "Char", char, mods: KEY_CTRL, kind: "press" },
       });
   });
 
-  test("arrows follow the terminal's cursor key mode", () => {
-    expect(
-      promptEditorKeyAction(key("ArrowUp"), {
-        ...empty,
-        applicationCursor: true,
+  test("typing, dead keys, AltGr and composing Option stay local", () => {
+    for (const event of [
+      key("a"),
+      key(" "),
+      key("G", { shiftKey: true }),
+      key("Dead"),
+      key("Process"),
+      key("Shift"),
+      key("Unidentified"),
+      key("@", {
+        code: "KeyQ",
+        ctrlKey: true,
+        altKey: true,
+        getModifierState: (name) => name === "AltGraph",
       }),
-    ).toEqual({ type: "forward", data: "\x1bOA" });
+    ])
+      expect(promptEditorKeyAction(event, empty)).toBeNull();
+    const event = key("ƒ", { code: "KeyF", altKey: true });
+    const context = { ...empty.context, apple: true };
+    expect(
+      promptEditorKeyAction(event, {
+        ...empty,
+        context: { ...context, altSide: "right" },
+      }),
+    ).toBeNull();
+    expect(
+      promptEditorKeyAction(event, {
+        ...empty,
+        context: { ...context, altSide: "left" },
+      }),
+    ).toEqual({
+      type: "forward",
+      key: { key: "Char", char: "f", mods: KEY_ALT, kind: "press" },
+    });
+  });
+
+  test("paste stays local even with the paste shortcut disabled", () => {
+    const options = { ...empty, bindings: { ...linux, "terminal.paste": [] } };
+    for (const event of [
+      key("v", { ctrlKey: true }),
+      key("v", { metaKey: true }),
+      key("V", { ctrlKey: true, shiftKey: true }),
+      key("Insert", { shiftKey: true }),
+    ])
+      expect(promptEditorKeyAction(event, options)).toBeNull();
+  });
+
+  test("selection prompts also take digits and yes/no, never ordinary text", () => {
+    for (const char of "0123456789yYnN") {
+      const event = key(char, { shiftKey: /[YN]/.test(char) });
+      expect(promptEditorKeyAction(event, empty)).toBeNull();
+      expect(
+        promptEditorKeyAction(event, { ...empty, selection: true }),
+      ).toMatchObject({ type: "forward", key: { text: char } });
+      expect(
+        promptEditorKeyAction(event, { ...draft, selection: true }),
+      ).toBeNull();
+    }
+    expect(
+      promptEditorKeyAction(key("q"), { ...empty, selection: true }),
+    ).toBeNull();
   });
 
   test("page keys page the agent through the terminal bindings", () => {
@@ -139,13 +214,170 @@ describe("prompt editor keys", () => {
       expect(promptEditorKeyAction(event, draft)).toBeNull();
   });
 
-  test("editor shortcuts are never forwarded, even when empty", () => {
+  test("configured shortcuts and browser commands are reserved", () => {
+    const bindings = {
+      ...linux,
+      "promptEditor.toggle": ["Ctrl+X"],
+      "command.2": ["Alt+P"],
+      "composer.send": ["Ctrl+G"],
+    };
     for (const event of [
-      key("d", { ctrlKey: true }),
-      key("f", { ctrlKey: true }),
-      key("l", { ctrlKey: true, shiftKey: true }),
-      key("c", { metaKey: true }),
+      key("F11"),
+      key("x", { ctrlKey: true }),
+      key("g", { ctrlKey: true }),
+      key("p", { altKey: true }),
+      key("a", { ctrlKey: true }),
+      key("m", { ctrlKey: true }),
     ])
-      expect(promptEditorKeyAction(event, empty)).toBeNull();
+      expect(promptEditorKeyAction(event, { ...empty, bindings })).toBeNull();
+    for (const name of ["r", "l", "a", "f", "c", "Enter"])
+      expect(
+        promptEditorKeyAction(key(name, { metaKey: true }), {
+          ...empty,
+          bindings: mac,
+          context: { ...draft.context, apple: true },
+        }),
+      ).toBeNull();
+  });
+
+  test("pending images count as content and composition takes precedence", () => {
+    for (const event of [
+      key("Escape"),
+      key("Tab"),
+      key("x", { ctrlKey: true }),
+      key("Enter"),
+      key("Enter", { ctrlKey: true }),
+    ]) {
+      expect(
+        promptEditorKeyAction(event, { ...empty, uploadPending: true })?.type,
+      ).not.toBe("forward");
+      expect(
+        promptEditorKeyAction(event, { ...empty, composing: true }),
+      ).toBeNull();
+    }
+  });
+
+  test("interrupt a working agent only when the editor can spare the key", () => {
+    const working = { ...draft, working: true };
+    const esc = key("Escape");
+    const copy = key("c", { ctrlKey: true });
+    for (const event of [esc, copy]) {
+      expect(promptEditorKeyAction(event, working)?.type).toBe("forward");
+      for (const state of [
+        { hasSelection: true },
+        { composing: true },
+        { working: false },
+      ])
+        expect(
+          promptEditorKeyAction(event, { ...working, ...state }),
+        ).toBeNull();
+    }
+    for (const state of [{ searchOpen: true }, { multipleCursors: true }]) {
+      expect(promptEditorKeyAction(esc, { ...working, ...state })).toBeNull();
+      expect(promptEditorKeyAction(copy, { ...working, ...state })?.type).toBe(
+        "forward",
+      );
+    }
+    for (const event of [
+      key("Escape", { shiftKey: true }),
+      key("c", { metaKey: true }),
+      key("x", { ctrlKey: true }),
+      key("ArrowLeft"),
+    ])
+      expect(promptEditorKeyAction(event, working)).toBeNull();
+  });
+});
+
+function press(
+  name: string,
+  timeStamp: number,
+  modifiers: Partial<KeyboardEvent> = {},
+) {
+  const { type, ...fields } = key(name, modifiers);
+  const event = new Event(type, { cancelable: true });
+  Object.defineProperty(event, "timeStamp", { value: timeStamp });
+  return Object.assign(event, fields) as KeyboardEvent;
+}
+
+describe("prompt editor key sequences", () => {
+  const ctrl = { ctrlKey: true };
+  test("Ctrl+X Ctrl+S forwards both keys and suppresses browser actions", () => {
+    const keys = createPromptEditorKeys();
+    for (const name of ["x", "s"]) {
+      const event = press(name, 25, ctrl);
+      expect(keys.keyDown(event, empty)).toMatchObject({
+        type: "forward",
+        key: { char: name, mods: KEY_CTRL },
+      });
+      expect(event.defaultPrevented).toBe(true);
+      expect(event.cancelBubble).toBe(true);
+    }
+    const save = press("s", 40, ctrl);
+    expect(keys.keyDown(save, draft)?.type).toBe("consume");
+    expect(save.defaultPrevented).toBe(true);
+  });
+
+  test("one printable continuation, including repeats and release without text", () => {
+    const keys = createPromptEditorKeys();
+    keys.keyDown(press("x", 10, ctrl), empty);
+    keys.keyDown(press("Shift", 300), empty);
+    const event = press("A", 400, { shiftKey: true });
+    expect(keys.keyDown(event, empty)).toMatchObject({
+      type: "forward",
+      key: { text: "A" },
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(event.cancelBubble).toBe(true);
+    expect(keys.keyDown(press("b", 500), empty)).toBeNull();
+    expect(
+      keys.keyDown(press("A", 1600, { repeat: true, shiftKey: true }), empty),
+    ).toMatchObject({ type: "forward", key: { kind: "repeat" } });
+    const release = press("a", 1700);
+    expect(keys.keyUp(release)).toEqual({
+      key: "Char",
+      char: "a",
+      shifted: "A",
+      mods: KEY_SHIFT,
+      kind: "release",
+    });
+    expect(release.defaultPrevented).toBe(true);
+    expect(release.cancelBubble).toBe(true);
+    expect(keys.keyDown(press("b", 1800), empty)).toBeNull();
+    expect(keys.keyUp(press("b", 1801))).toBeNull();
+  });
+
+  test("the prefix is per editor and only starts on a forwarded Ctrl+X", () => {
+    const keys = createPromptEditorKeys();
+    expect(keys.keyDown(press("x", 5, ctrl), draft)).toBeNull();
+    expect(keys.keyDown(press("a", 6), empty)).toBeNull();
+    keys.keyDown(press("x", 10, ctrl), empty);
+    expect(createPromptEditorKeys().keyDown(press("b", 15), empty)).toBeNull();
+    expect(keys.keyDown(press("a", 1509), empty)?.type).toBe("forward");
+  });
+
+  test("timeout, blur, composition and local commands end the chord", () => {
+    const keys = createPromptEditorKeys();
+    keys.keyDown(press("x", 10, ctrl), empty);
+    expect(keys.keyDown(press("a", 1511), empty)).toBeNull();
+    keys.keyDown(press("x", 2000, ctrl), empty);
+    keys.reset();
+    expect(keys.keyUp(press("x", 2050))).toBeNull();
+    expect(keys.keyDown(press("a", 2100), empty)).toBeNull();
+    for (const event of [
+      press("a", 2250, { isComposing: true }),
+      press("v", 2250, ctrl),
+      press("F11", 2250),
+    ]) {
+      keys.keyDown(press("x", 2200, ctrl), empty);
+      expect(keys.keyDown(event, empty)).toBeNull();
+      expect(event.defaultPrevented).toBe(false);
+      expect(keys.keyDown(press("b", 2300), empty)).toBeNull();
+    }
+  });
+
+  test("a key claimed by a capture listener is not sent again", () => {
+    const event = press("Escape", 10);
+    event.preventDefault();
+    expect(createPromptEditorKeys().keyDown(event, empty)).toBeNull();
   });
 });

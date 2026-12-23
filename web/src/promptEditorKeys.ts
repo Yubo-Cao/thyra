@@ -1,112 +1,155 @@
+import { KEY_CTRL, type TerminalKey } from "../../shared/terminalKey";
 import {
-  matchesShortcut,
+  browserKeepsKey,
+  createTerminalKeyPresses,
+  type TerminalKeyContext,
+  terminalKeyContext,
+  type TerminalKeyEventLike,
+  terminalKeyFromEvent,
+} from "./components/terminal/terminalKeyEvents";
+import {
+  detectShortcutPlatform,
+  SHORTCUT_IDS,
   type ShortcutBindings,
-  type ShortcutEvent,
+  shortcutFromEvent,
 } from "./shortcutBindings";
 
-export type PromptEditorKeyEvent = ShortcutEvent &
-  Pick<KeyboardEvent, "isComposing" | "keyCode">;
+export type PromptEditorKeyEvent = TerminalKeyEventLike;
 
 export type PromptEditorKeyAction =
-  /** Send the draft and press Enter. */
   | { type: "send" }
-  /** Insert a line break into the draft. */
   | { type: "newline" }
-  /** Pass the key to the agent: the draft is empty, so it is not text. */
-  | { type: "forward"; data: string }
-  /** Page through the agent's view, like the terminal's own paging keys. */
-  | { type: "page"; direction: "up" | "down" };
+  | { type: "forward"; key: TerminalKey }
+  | { type: "page"; direction: "up" | "down" }
+  | { type: "consume" };
 
-function plain(event: PromptEditorKeyEvent) {
-  return !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
-}
+export type PromptEditorKeyState = {
+  hasSelection: boolean;
+  multipleCursors: boolean;
+  searchOpen: boolean;
+};
 
-function ctrlOnly(event: PromptEditorKeyEvent, key: string) {
-  return (
-    event.ctrlKey &&
-    !event.altKey &&
-    !event.metaKey &&
-    !event.shiftKey &&
-    (event.key.toLowerCase() === key ||
-      event.code === `Key${key.toUpperCase()}`)
-  );
-}
+type PromptKeyOptions = Partial<PromptEditorKeyState> & {
+  empty: boolean;
+  uploadPending?: boolean;
+  bindings: ShortcutBindings;
+  enterSends: boolean;
+  selection?: boolean;
+  working?: boolean;
+  composing?: boolean;
+  context?: TerminalKeyContext;
+};
 
-/**
- * What a key press in the prompt editor does, or null to leave it to the
- * editor. Enter sends and Shift+Enter or Alt+Enter break the line, except
- * with an on-screen keyboard (`enterSends` false), whose Return has no
- * Shift and so breaks the line. The composer send shortcut (Ctrl+Enter,
- * Cmd+Enter on macOS) always sends. With an empty draft
- * the keys an agent reads outside its text (interrupt, history, mode toggle,
- * menus) go straight to the terminal, so they keep working with the editor
- * on top. While the pane asks for a choice (`selection`, see
- * decidePromptEditor), an empty draft also passes digits, y/n and
- * Left/Right, so a numbered menu or a yes/no prompt answers as in the
- * terminal. IME composition always belongs to the editor.
- */
+const CHORD_TIMEOUT_MS = 1500;
+const PASTE_SHORTCUTS = new Set([
+  "Ctrl+V",
+  "Meta+V",
+  "Ctrl+Shift+V",
+  "Meta+Shift+V",
+  "Shift+Insert",
+]);
+
+/** Leave typing and local commands to the surface. Only the terminal
+ * decides how a forwarded key is encoded for the current pane. */
 export function promptEditorKeyAction(
   event: PromptEditorKeyEvent,
-  {
-    empty,
-    applicationCursor,
+  options: PromptKeyOptions,
+  chord = false,
+): PromptEditorKeyAction | null {
+  if (options.composing || event.isComposing || event.keyCode === 229)
+    return null;
+  const {
     bindings,
     enterSends,
-    selection = false,
-  }: {
-    empty: boolean;
-    applicationCursor: boolean;
-    bindings: ShortcutBindings;
-    enterSends: boolean;
-    selection?: boolean;
-  },
-): PromptEditorKeyAction | null {
-  if (event.isComposing || event.keyCode === 229) return null;
-  if (matchesShortcut(event, "composer.send", bindings))
-    return empty ? null : { type: "send" };
-  if (event.key === "Enter") {
-    if (plain(event)) {
-      if (empty) return { type: "forward", data: "\r" };
-      // Without enterSends, Return is the editor's own line break.
-      return enterSends ? { type: "send" } : null;
-    }
-    if (!event.ctrlKey && !event.metaKey) return { type: "newline" };
+    selection,
+    working,
+    hasSelection,
+    multipleCursors,
+    searchOpen,
+  } = options;
+  const empty = options.empty && !options.uploadPending;
+  const shortcut = shortcutFromEvent(event);
+  if (shortcut && PASTE_SHORTCUTS.has(shortcut)) return null;
+  if (!empty && shortcut && bindings["composer.send"].includes(shortcut))
+    return { type: "send" };
+  if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) {
+    if (event.shiftKey || event.altKey) return { type: "newline" };
+    if (!empty) return enterSends ? { type: "send" } : null;
   }
-  if (!empty) return null;
-  if (matchesShortcut(event, "terminal.pageUp", bindings))
-    return { type: "page", direction: "up" };
-  if (matchesShortcut(event, "terminal.pageDown", bindings))
-    return { type: "page", direction: "down" };
-  const arrow = (final: string) =>
-    applicationCursor ? `\x1bO${final}` : `\x1b[${final}`;
-  if (plain(event)) {
-    if (event.key === "Escape") return { type: "forward", data: "\x1b" };
-    if (event.key === "ArrowUp") return { type: "forward", data: arrow("A") };
-    if (event.key === "ArrowDown") return { type: "forward", data: arrow("B") };
-    if (event.key === "Tab") return { type: "forward", data: "\t" };
-    if (selection && event.key === "ArrowLeft")
-      return { type: "forward", data: arrow("D") };
-    if (selection && event.key === "ArrowRight")
-      return { type: "forward", data: arrow("C") };
+  if (!empty) {
+    if (shortcut === "Ctrl+S") return { type: "consume" };
+    if (!working || hasSelection) return null;
+    const interrupt =
+      shortcut === "Ctrl+C" ||
+      (event.key === "Escape" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !multipleCursors &&
+        !searchOpen);
+    if (!interrupt) return null;
+  } else if (shortcut) {
+    if (bindings["terminal.pageUp"].includes(shortcut))
+      return { type: "page", direction: "up" };
+    if (bindings["terminal.pageDown"].includes(shortcut))
+      return { type: "page", direction: "down" };
   }
   if (
-    selection &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    !event.metaKey &&
-    /^[0-9yYnN]$/.test(event.key)
+    shortcut &&
+    SHORTCUT_IDS.some((id) => {
+      // Ctrl+Enter doubles as Send. Without a draft the pane gets it.
+      if (
+        shortcut === "Ctrl+Enter" &&
+        (id === "composer.send" || id === "terminal.ctrlEnter")
+      )
+        return false;
+      return bindings[id].includes(shortcut);
+    })
   )
-    return { type: "forward", data: event.key };
-  if (
-    event.key === "Tab" &&
-    event.shiftKey &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    !event.metaKey
-  )
-    return { type: "forward", data: "\x1b[Z" };
-  if (ctrlOnly(event, "c")) return { type: "forward", data: "\x03" };
-  if (ctrlOnly(event, "r")) return { type: "forward", data: "\x12" };
-  if (ctrlOnly(event, "l")) return { type: "forward", data: "\x0c" };
-  return null;
+    return shortcut === "Ctrl+S" ? { type: "consume" } : null;
+  const context =
+    options.context ?? terminalKeyContext(detectShortcutPlatform() === "mac");
+  if (browserKeepsKey(event, context.apple)) return null;
+  const key = terminalKeyFromEvent(event, context);
+  if (!key) return null;
+  if (key.text !== undefined) {
+    // Composing Option and AltGr produce text even with modifiers down.
+    if (event.altKey || event.ctrlKey || event.metaKey) return null;
+    if (!chord && !(selection && /^[0-9yYnN]$/.test(key.text))) return null;
+  }
+  return { type: "forward", key };
+}
+
+/** One prefix and set of held keys per editor, across React renders. */
+export function createPromptEditorKeys() {
+  const presses = createTerminalKeyPresses();
+  let chordUntil = 0;
+  return {
+    keyDown(event: KeyboardEvent, options: PromptKeyOptions) {
+      if (event.defaultPrevented) return null;
+      const chord =
+        event.timeStamp < chordUntil ||
+        (event.repeat && presses.has(event.code));
+      const action = promptEditorKeyAction(event, options, chord);
+      if (!["Control", "Shift", "Alt", "Meta", "AltGraph"].includes(event.key))
+        chordUntil = 0;
+      if (action?.type === "forward") {
+        const { key } = action;
+        presses.press(event, key);
+        if (key.key === "Char" && key.char === "x" && key.mods === KEY_CTRL)
+          chordUntil = event.timeStamp + CHORD_TIMEOUT_MS;
+      }
+      if (action?.type === "consume") {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return action;
+    },
+    keyUp: presses.release,
+    reset() {
+      chordUntil = 0;
+      presses.clear();
+    },
+  };
 }

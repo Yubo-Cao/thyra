@@ -30,7 +30,12 @@ import {
   screenShowsSelection,
 } from "../../promptBoxDetect";
 import { decidePromptEditor } from "../../promptEditorDecision";
-import { promptEditorKeyAction } from "../../promptEditorKeys";
+import type { TerminalKey } from "../../../../shared/terminalKey";
+import {
+  createPromptEditorKeys,
+  type PromptEditorKeyState,
+} from "../../promptEditorKeys";
+import { shortcutFromEvent } from "../../shortcutBindings";
 import {
   getShortcutSnapshot,
   shortcutLabel,
@@ -94,7 +99,7 @@ export type PromptEditorProps = {
   imageUrl?: (source: string) => string | null;
   controlRef: RefObject<PromptEditorControl | null>;
   onSubmit: (text: string) => Promise<void>;
-  onForward: (data: string) => void;
+  onForward: (key: TerminalKey) => void;
   onPage: (direction: "up" | "down") => void;
   onUploadImage: (file: File) => Promise<string>;
   onError: (message: string) => void;
@@ -151,7 +156,7 @@ function sendKeys() {
 
 /**
  * A local prompt editor laid over a coding agent's own input box. Typing is
- * instant because nothing reaches the pane until the draft is sent: on slow
+ * instant because the draft stays local until sent: on slow
  * links every keystroke into the agent's box would wait for a round trip and
  * a repaint. The terminal grid is scanned as frames arrive to find the box;
  * the editor covers it in the terminal's font and colours, grows upward with
@@ -380,12 +385,24 @@ export function PromptEditor({
       );
     }
   };
-  const onKey = (event: KeyboardEvent, empty: boolean) => {
-    const action = promptEditorKeyAction(event, {
+  const [keys] = useState(createPromptEditorKeys);
+  useEffect(() => {
+    window.addEventListener("blur", keys.reset);
+    return () => window.removeEventListener("blur", keys.reset);
+  }, [keys]);
+  const onKey = (
+    event: KeyboardEvent,
+    empty: boolean,
+    state: PromptEditorKeyState,
+  ) => {
+    const action = keys.keyDown(event, {
+      ...state,
+      composing: composingRef.current,
+      working: agentStatus === "working",
       // Pending images count as content even if Backspace just removed the
       // last letter. Never forward Enter to the pane during the upload.
-      empty: empty && uploadCount === 0,
-      applicationCursor: term.modes.applicationCursorKeysMode,
+      empty,
+      uploadPending: uploadCount > 0,
       bindings: getShortcutSnapshot().preset.bindings,
       enterSends,
       selection: selection.current,
@@ -393,8 +410,8 @@ export function PromptEditor({
     if (!action) return false;
     if (action.type === "send") void send();
     else if (action.type === "newline") surfaceRef.current?.insertText("\n");
-    else if (action.type === "forward") onForward(action.data);
-    else onPage(action.direction);
+    else if (action.type === "forward") onForward(action.key);
+    else if (action.type === "page") onPage(action.direction);
     return true;
   };
   const frame =
@@ -488,6 +505,16 @@ export function PromptEditor({
     <div
       ref={rootRef}
       className="prompt-editor"
+      onBlurCapture={keys.reset}
+      onKeyUpCapture={(event) => {
+        const release = keys.keyUp(event.nativeEvent);
+        if (release) onForward(release);
+      }}
+      onKeyDown={(event) => {
+        // The search panel and toolbar are outside the editing surface.
+        if (event.ctrlKey && shortcutFromEvent(event.nativeEvent) === "Ctrl+S")
+          event.preventDefault();
+      }}
       role="group"
       aria-label={t("Prompt editor")}
       data-mode={placement.mode}

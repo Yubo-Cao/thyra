@@ -182,7 +182,10 @@ const BROWSER_COMMAND_CODES = new Set([
   ...Array.from({ length: 10 }, (_, digit) => `Digit${digit}`),
 ]);
 
-function browserKeepsKey(event: KeyboardEvent, apple: boolean): boolean {
+export function browserKeepsKey(
+  event: TerminalKeyEventLike,
+  apple: boolean,
+): boolean {
   if (exclusiveKeyboardActive()) return false;
   return apple && event.metaKey && BROWSER_COMMAND_CODES.has(event.code);
 }
@@ -253,6 +256,35 @@ export type TerminalKeyHandlers = {
   send: (key: TerminalKey) => void;
 };
 
+/** Shared by the terminal and the local editor covering it. */
+export function terminalKeyContext(apple: boolean): TerminalKeyContext {
+  return { apple, optionAsAlt: optionAsAltNow(), altSide, layout };
+}
+
+/** Match releases to forwarded presses even if the modifiers changed. */
+export function createTerminalKeyPresses() {
+  const pressed = new Map<string, TerminalKey>();
+  return {
+    press(event: KeyboardEvent, key: TerminalKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      pressed.set(event.code, key);
+    },
+    release(event: KeyboardEvent): TerminalKey | null {
+      const key = pressed.get(event.code);
+      if (!key) return null;
+      pressed.delete(event.code);
+      event.preventDefault();
+      event.stopPropagation();
+      const release: TerminalKey = { ...key, kind: "release" };
+      delete release.text;
+      return release;
+    },
+    has: (code: string) => pressed.has(code),
+    clear: () => pressed.clear(),
+  };
+}
+
 /**
  * Takes hardware keys on `host` before the terminal engine sees them and
  * sends them as semantic keys, releases included.
@@ -262,13 +294,7 @@ export function installTerminalKeyEvents(
   handlers: TerminalKeyHandlers,
 ) {
   trackKeyboardState();
-  const pressed = new Map<string, TerminalKey>();
-  const context = (): TerminalKeyContext => ({
-    apple: handlers.apple,
-    optionAsAlt: optionAsAltNow(),
-    altSide,
-    layout,
-  });
+  const presses = createTerminalKeyPresses();
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || !handlers.accepts()) return;
     handlers.keydown?.(event);
@@ -285,30 +311,20 @@ export function installTerminalKeyEvents(
     )
       return;
     if (browserKeepsKey(event, handlers.apple)) return;
-    const key = terminalKeyFromEvent(event, context());
+    const key = terminalKeyFromEvent(event, terminalKeyContext(handlers.apple));
     if (!key) return;
-    event.preventDefault();
-    event.stopPropagation();
+    presses.press(event, key);
     clearStaleInputText(event.target);
-    pressed.set(event.code, key);
     handlers.send(key);
   };
   const onKeyUp = (event: KeyboardEvent) => {
-    const key = pressed.get(event.code);
-    if (!key) return;
-    pressed.delete(event.code);
-    event.preventDefault();
-    event.stopPropagation();
-    if (handlers.accepts()) {
-      const release: TerminalKey = { ...key, kind: "release" };
-      delete release.text;
-      handlers.send(release);
-    }
+    const release = presses.release(event);
+    if (release && handlers.accepts()) handlers.send(release);
   };
   const options = { capture: true, signal: handlers.signal };
   host.addEventListener("keydown", onKeyDown, options);
   host.addEventListener("keyup", onKeyUp, options);
-  host.addEventListener("focusout", () => pressed.clear(), {
+  host.addEventListener("focusout", presses.clear, {
     signal: handlers.signal,
   });
 }

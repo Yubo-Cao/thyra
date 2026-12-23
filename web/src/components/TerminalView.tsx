@@ -118,6 +118,7 @@ import {
   useTerminalInput,
   useTerminalRefs,
 } from "./terminal/terminalSession";
+import { sendPromptKey } from "./terminal/terminalKeyboard";
 import { bytesToB64 } from "../utils";
 import { queueTerminalCall, queueTerminalInput } from "../terminalInputBatcher";
 import {
@@ -1186,16 +1187,10 @@ export function TerminalView({
                 imageUrl={promptImageUrl}
                 controlRef={refs.promptEditor}
                 onSubmit={(text) => submitTerminalComposer(text, true)}
-                onForward={(data) => {
-                  const terminalId =
-                    refs.desiredTerminal.current ?? pane.terminal_id;
-                  if (control.access.viewOnly || !terminalId) return;
-                  queueTerminalInput(
-                    connectionClient,
-                    new TextEncoder().encode(data),
-                    terminalId,
-                  );
-                  if (framesPaused) setInputEpoch((value) => value + 1);
+                onForward={(key) => {
+                  sendPromptKey(termInstance, key);
+                  if (framesPaused && key.kind !== "release")
+                    setInputEpoch((value) => value + 1);
                 }}
                 onPage={(direction) => sessionBindings.scrollPage(direction)}
                 onUploadImage={async (file) => {

@@ -1,4 +1,5 @@
 import type { RefObject } from "react";
+import type { PromptEditorKeyState } from "../../promptEditorKeys";
 import type { PromptImages } from "./livePreview";
 
 /** A text range as string offsets into the draft. */
@@ -55,7 +56,11 @@ export type PromptEditorSurfaceProps = {
    */
   emptyTabMovesFocus?: boolean;
   /** Handles a key for the editor; true when the surface must not. */
-  onKey(event: KeyboardEvent, empty: boolean): boolean;
+  onKey(
+    event: KeyboardEvent,
+    empty: boolean,
+    state: PromptEditorKeyState,
+  ): boolean;
   /** Uploads clipboard images; true when the paste was taken. */
   onPasteFiles(data: DataTransfer | null): boolean;
   onContentHeight(pixels: number): void;

@@ -17,6 +17,7 @@ import {
   isMouseReport,
   isMouseWheelReport,
 } from "../../terminalSmoothScroll";
+import type { TerminalEngine } from "../../terminalEngine";
 import type { TerminalKey } from "../../../../shared/terminalKey";
 import type { TerminalModifiedInput } from "../../terminalModifiers";
 import { installTerminalKeyEvents } from "./terminalKeyEvents";
@@ -58,6 +59,13 @@ function withClipboardTimeout<T>(promise: Promise<T>, message: string) {
       (err) => (settle(), reject(err)),
     );
   });
+}
+
+// The editor mounts independently of the keyboard session it overlays.
+const promptSenders = new WeakMap<TerminalEngine, (key: TerminalKey) => void>();
+
+export function sendPromptKey(term: TerminalEngine, key: TerminalKey) {
+  promptSenders.get(term)?.(key);
 }
 
 /**
@@ -153,6 +161,16 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     queueTerminalInput(client, [modified], terminalId);
     session.echo.key(modified);
   };
+  promptSenders.set(term, (key) => {
+    // A focused editor can accept a hardware keyboard on a tablet even
+    // when the terminal's hidden input is closed.
+    if (
+      session.acceptsEndpointInput() &&
+      refs.isActivePane.current &&
+      !refs.viewOnly.current
+    )
+      sendKey(key);
+  });
   const pasteText = async (
     text: string,
     destinationPaneId: string | null = refs.paneId.current ?? null,
@@ -552,6 +570,7 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
   document.addEventListener("paste", onPaste, capture);
 
   return () => {
+    promptSenders.delete(term);
     data.dispose();
     for (const { src } of refs.pastedImages.values()) URL.revokeObjectURL(src);
     refs.pastedImages.clear();
