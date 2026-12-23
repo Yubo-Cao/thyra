@@ -129,10 +129,17 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         textContainerInset = UIEdgeInsets(top: 0, left: cell * CGFloat(offset), bottom: 0, right: cell)
         marker.frame = CGRect(x: cell * CGFloat(offset - 2), y: 0, width: cell * 2, height: lineHeight)
         if text != tab.composerDraft, markedTextRange == nil {
-            let selection = tab.draftSelection
-            text = tab.composerDraft
-            if let selection, NSMaxRange(selection) <= text.utf16.count { selectedRange = selection }
-            else { selectedRange = NSRange(location: text.utf16.count, length: 0) }
+            let replacement = tab.composerDraft
+            var selection = tab.draftSelection
+            // An explicit insertion (dictation or image) already moved the model
+            // caret. Otherwise anchor an active selection to unchanged text.
+            if isFirstResponder, selection == selectedRange {
+                selection = DraftContent.selection(selectedRange, from: text, to: replacement)
+            }
+            text = replacement
+            if let selection, Range(selection, in: replacement) != nil { selectedRange = selection }
+            else { selectedRange = NSRange(location: replacement.utf16.count, length: 0) }
+            tab.draftSelection = selectedRange
         }
         if let microphone { VoiceButton(tab: tab).updateButton(microphone) }
         sendButton?.isEnabled = !tab.composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -162,8 +169,20 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         tab?.composerEditing = true
         tab?.requestComposerFocus = false
     }
-    func textViewDidEndEditing(_ textView: UITextView) { tab?.composerEditing = false }
+    func textViewDidEndEditing(_ textView: UITextView) {
+        tab?.composing = false
+        tab?.composerEditing = false
+    }
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        tab?.composing = markedTextRange != nil
+    }
+    override func unmarkText() {
+        super.unmarkText()
+        tab?.composing = false
+    }
     func textViewDidChange(_ textView: UITextView) {
+        tab?.composing = markedTextRange != nil
         tab?.composerDraft = text
         tab?.draftSelection = selectedRange
     }

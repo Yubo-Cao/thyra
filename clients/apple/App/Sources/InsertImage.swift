@@ -10,6 +10,13 @@ enum PaneImage {
     static let maxBytes = 3_670_016
     static let limit = 10
 
+    @concurrent static func thumbnail(_ data: Data) async -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 96]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+    }
+
     @concurrent static func encoded(_ data: Data) async throws -> Data {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { throw URLError(.cannotDecodeContentData) }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -102,6 +109,7 @@ enum PaneImage {
 
     private func deliver(to tab: OpenTerminal, paneID: String, forDraft: Bool, count: Int, caption: String? = nil,
                          read: (Int) async throws -> Data, checkTarget: () throws -> Void) async throws {
+        let draft = forDraft ? tab.draftSync : nil
         var paths: [String] = []
         var chips: [PromptImage] = []
         for index in 0..<count {
@@ -109,20 +117,21 @@ enum PaneImage {
             progress = "Uploading \(index + 1) of \(count)"
             let image = try await read(index)
             try checkTarget()
-            let path = PaneImage.quote(try await attach(image, to: tab, paneID: paneID))
+            let path = if let draft { try await draft.uploadImage(image) }
+                else { try await attach(image, to: tab, paneID: paneID) }
             paths.append(path)
             if forDraft, let bitmap = UIImage(data: image),
                let thumbnail = await bitmap.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) {
-                chips.append(PromptImage(path: path, image: thumbnail))
+                chips.append(PromptImage(path: PaneImage.quote(path), image: thumbnail))
             }
         }
         try checkTarget()
-        var text = paths.joined(separator: " ")
+        var text = paths.map(PaneImage.quote).joined(separator: " ")
         if let caption, !caption.isEmpty { text += " " + caption }
         Logger.log("composer.image", session: tab.session.id, code: paths.count, reason: forDraft ? "draft" : "pane")
         if forDraft {
-            tab.insertDraft(text, separate: true)
-            tab.thumbnails += chips
+            guard draft === tab.draftSync else { throw ThyraClient.Failure.disconnected }
+            tab.insertImages(paths, caption: caption, chips: chips)
         } else if let pane = tab.pane {
             await pane.paste(text)
         } else {

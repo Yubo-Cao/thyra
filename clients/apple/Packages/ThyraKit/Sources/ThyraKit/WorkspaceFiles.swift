@@ -149,11 +149,6 @@ public struct WorkspaceFiles: Sendable {
 
     static func uploadRequest(workspace: String, directory: String, filename: String, filesystem: Bool,
                               upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {
-        guard let origin = upgrade.value(forHTTPHeaderField: "Origin"), var parts = URLComponents(string: origin),
-              !scope.id.isEmpty, ![".", ".."].contains(scope.id),
-              let id = scope.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
-        else { throw ThyraClient.Failure.invalidOrigin }
-        parts.percentEncodedPath = "/api/connections/" + id + "/file/upload"
         var query = [
             URLQueryItem(name: "workspace_id", value: workspace),
             URLQueryItem(name: "directory", value: directory),
@@ -161,29 +156,28 @@ public struct WorkspaceFiles: Sendable {
         ]
         if let generation = scope.generation { query.append(.init(name: "connection_generation", value: String(generation))) }
         if filesystem { query.append(.init(name: "scope", value: "filesystem")) }
-        parts.queryItems = query
-        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        guard let url = parts.url else { throw ThyraClient.Failure.invalidOrigin }
-        var request = URLRequest(url: url)
+        var request = try scopedRequest("file/upload", query: query, upgrade: upgrade, scope: scope)
         request.httpMethod = "POST"
-        request.httpShouldHandleCookies = false
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        request.setValue(upgrade.value(forHTTPHeaderField: "Cookie"), forHTTPHeaderField: "Cookie")
-        request.setValue(origin, forHTTPHeaderField: "Origin")
         return request
     }
 
     static func request(_ preview: ThyraRPC.FilePreview, pane: String?, upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {
-        guard let origin = upgrade.value(forHTTPHeaderField: "Origin"), var parts = URLComponents(string: origin),
-              !scope.id.isEmpty, ![".", ".."].contains(scope.id),
-              let id = scope.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
-        else { throw ThyraClient.Failure.invalidOrigin }
-        parts.percentEncodedPath = "/api/connections/" + id + "/file/download"
         var query = [URLQueryItem(name: "workspace_id", value: preview.workspace_id), .init(name: "path", value: preview.path)]
         if let generation = scope.generation { query.append(.init(name: "connection_generation", value: String(generation))) }
         if let pane { query.append(.init(name: "pane_id", value: pane)) }
         if preview.scope == .filesystem || (preview.scope == nil && absolute(preview.path)) { query.append(.init(name: "scope", value: "filesystem")) }
         if let revision = preview.resource_revision { query.append(.init(name: "resource_revision", value: String(revision))) }
+        return try scopedRequest("file/download", query: query, upgrade: upgrade, scope: scope)
+    }
+
+    static func scopedRequest(_ endpoint: String, query: [URLQueryItem], upgrade: URLRequest,
+                              scope: ThyraConnection.Context) throws -> URLRequest {
+        guard let origin = upgrade.value(forHTTPHeaderField: "Origin"), var parts = URLComponents(string: origin),
+              !scope.id.isEmpty, ![".", ".."].contains(scope.id),
+              let id = scope.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+        else { throw ThyraClient.Failure.invalidOrigin }
+        parts.percentEncodedPath = "/api/connections/" + id + "/" + endpoint
         parts.queryItems = query
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw ThyraClient.Failure.invalidOrigin }
@@ -195,7 +189,7 @@ public struct WorkspaceFiles: Sendable {
     }
 }
 
-private final class DownloadPolicy: NSObject, URLSessionTaskDelegate {
+final class DownloadPolicy: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 }

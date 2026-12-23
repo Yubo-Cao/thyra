@@ -87,8 +87,45 @@ final class OpenTerminal: Identifiable {
     var prompt = PromptScan()
     @ObservationIgnored var promptSettle: Task<Void, Never>?
     @ObservationIgnored var keyboardTransitionUntil: ContinuousClock.Instant?
-    var composerDraft = "" {
-        didSet { thumbnails.removeAll { !composerDraft.contains($0.path) } }
+    var draftSync: PromptDraftSync?
+    private var localDraft: String?
+    var composing = false {
+        didSet { draftSync?.composing = composing }
+    }
+    var composerDraft: String {
+        get { draftSync?.content.text ?? localDraft ?? "" }
+        set {
+            if let draftSync {
+                draftSync.edit(.init(text: newValue, images: draftSync.content.images))
+            } else {
+                localDraft = newValue
+            }
+            if !thumbnails.isEmpty {
+                let expanded = expandedDraft
+                thumbnails.removeAll { !expanded.contains($0.path) }
+            }
+        }
+    }
+    var expandedDraft: String {
+        draftSync?.content.expanded(quote: PaneImage.quote) ?? localDraft ?? ""
+    }
+
+    func bindDraft(_ tree: ThyraWorkspaceModel) {
+        guard !gone, let paneID, tree.hasLiveSnapshot else { return }
+        let next = tree.promptDraft(paneID: paneID)
+        guard next !== draftSync else { return }
+        if let draftSync {
+            draftSync.flush()
+            draftSelection = nil
+            thumbnails = []
+        }
+        draftSync = next
+        if composing { next?.composing = true }
+        // An edit or send may have preceded the first live sidebar snapshot.
+        if let next, let localDraft {
+            next.edit(.init(text: localDraft))
+            self.localDraft = nil
+        }
     }
     var thumbnails: [PromptImage] = []
     @ObservationIgnored var draftSelection: NSRange?
@@ -185,6 +222,7 @@ final class OpenTerminal: Identifiable {
     }
 
     func markGone() {
+        draftSync?.flush()
         gone = true
         ended = true
         controlsPane = false
@@ -211,13 +249,14 @@ final class OpenTerminal: Identifiable {
     var composerMode: PromptComposerMode { settings?.value.promptComposer ?? .automatic }
 
     func submitDraft() {
-        let text = composerDraft
-        guard !ended, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = expandedDraft
+        guard !ended, !composing, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let hasNewlines = text.contains(where: \.isNewline)
         Logger.log("composer.send", session: session.id)
         draftSelection = nil
         outbox.enqueue(text, kind: hasNewlines ? .paste : .textLine)
         composerDraft = ""
+        draftSync?.flush()
     }
 
     // During a window transfer UIKit can dismantle the old host after
@@ -695,6 +734,7 @@ final class AppEnvironment {
     func take(_ id: UUID, selectNext: Bool = true) -> OpenTerminal? {
         guard let i = tabs.firstIndex(where: { $0.id == id && !$0.gone }) else { return nil }
         let old = tabs.remove(at: i)
+        old.draftSync?.flush()
         old.stage?.finish(with: old, controlled: false)
         previews.forget(id)
         if selected == id {
@@ -798,7 +838,14 @@ final class AppEnvironment {
                 == true
         }
     }
+    private func flushDrafts() {
+        for tab in tabs { tab.draftSync?.flush() }
+        for stage in stages.values {
+            for member in stage.members.values where member !== stage.current { member.draftSync?.flush() }
+        }
+    }
     func foreground(_ active: Bool) {
+        if !active { flushDrafts() }
         let returning = !self.active && active
         self.active = active
         WindowDirectory.shared.refreshIdleTimer()
@@ -809,6 +856,7 @@ final class AppEnvironment {
         for tab in tabs where !tab.ended { Task { await tab.session.foreground() } }
     }
     isolated deinit {
+        flushDrafts()
         WindowDirectory.shared.windows.remove(self)
         WindowDirectory.shared.refreshIdleTimer()
         credentials.cancelAll()

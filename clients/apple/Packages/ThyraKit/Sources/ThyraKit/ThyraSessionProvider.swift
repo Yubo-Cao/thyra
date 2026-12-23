@@ -55,6 +55,7 @@ public final class ThyraWorkspaceModel {
     public struct Pane: Identifiable, Equatable, Sendable, Codable {
         public var id: String           // terminal id used as SessionDescriptor.target
         public var title: String
+        public var terminalCreatedMS: Int?
         public var paneID: String       // stable Herdr pane used for mutations
         public var agent: String?       // agent name when herdr knows it ("claude", "codex"...)
         /// The stable agent identity can differ from the customized display name.
@@ -141,6 +142,27 @@ public final class ThyraWorkspaceModel {
     public private(set) var layouts: [String: PaneLayoutHistory] = [:]
     public private(set) var refreshRevision = 0
     @ObservationIgnored private var liveTree = false
+    @ObservationIgnored private var draftOwner: String?
+    @ObservationIgnored private let drafts = NSMapTable<NSString, PromptDraftSync>.strongToWeakObjects()
+    @ObservationIgnored var draftDirectory = URL.applicationSupportDirectory.appending(component: "PromptDrafts")
+
+    public var hasLiveSnapshot: Bool { liveTree }
+
+    /// Never derive a write address from the sidebar's disk cache.
+    public func promptDraft(paneID: String) -> PromptDraftSync? {
+        guard liveTree, let context, let draftOwner else { return nil }
+        for workspace in workspaces where workspace.canEdit != false {
+            guard let pane = workspace.tabs.lazy.flatMap(\.panes).first(where: { $0.paneID == paneID }),
+                  !pane.id.isEmpty, let created = pane.terminalCreatedMS else { continue }
+            let target = ThyraRPC.DraftTarget(pane_id: paneID, terminal_id: pane.id,
+                                              terminal_created_ms: created, kind: .terminal)
+            let draft = PromptDraftSync.open(.init(connection: connection, scope: context, profile: serverID,
+                owner: draftOwner, workspace: workspace.id, target: target, directory: draftDirectory))
+            drafts.setObject(draft, forKey: paneID as NSString)
+            return draft
+        }
+        return nil
+    }
     @ObservationIgnored private var layoutVersion = 0
     @ObservationIgnored private var layoutVersions: [String: Int] = [:]
     @ObservationIgnored private var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -150,6 +172,8 @@ public final class ThyraWorkspaceModel {
             layouts = [:]
             layoutVersions = [:]
             liveTree = false
+            draftOwner = nil
+            drafts.removeAllObjects()
             removalEvidence = []
             finishWaiters()
         }
@@ -218,6 +242,12 @@ public final class ThyraWorkspaceModel {
                 case .push(let push):
                     if case .notificationPush(let notice) = push { onNotification?(notice); continue }
                     guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
+                    if event.name == "draft.changed" {
+                        if let change = try? convert(event.data, to: ThyraRPC.DraftChangedEvent.self) {
+                            drafts.object(forKey: change.pane_id as NSString)?.receive(change, in: context)
+                        }
+                        continue
+                    }
                     applyTopologyEvent(event)
                     let name = event.name
                     if applyAgentEvent(event), refresh == nil { continue }
@@ -495,13 +525,16 @@ public final class ThyraWorkspaceModel {
             let (workspaces, tabs, panes) = try await (ws.workspaces, ts.tabs, ps)
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
+            let owner = await connection.draftOwner(in: scope)
             let snapshot = await Self.treeOffMain(workspaces, tabs, panes, agents)
             guard !Task.isCancelled, context == scope else { throw CancellationError() }
             let tree = applyingLayouts(snapshot, since: version)
+            let firstSnapshot = !liveTree
+            draftOwner = owner
             liveTree = true
             refreshRevision += 1
             finishWaiters()
-            if self.workspaces != tree || state != .connected {
+            if firstSnapshot || self.workspaces != tree || state != .connected {
                 self.workspaces = tree
                 onSnapshot?(tree)
             }
@@ -547,6 +580,7 @@ public final class ThyraWorkspaceModel {
                                     agent: agent?.display_agent ?? agent?.name ?? p.display_agent ?? agent?.agent ?? p.agent,
                                     state: agent?.agent_status ?? p.agent_status, focused: p.focused)
                     pane.paneID = p.pane_id
+                    pane.terminalCreatedMS = p.terminal_created_ms
                     pane.label = p.label
                     pane.agentID = agent?.agent ?? p.agent
                     pane.cwd = p.foreground_cwd ?? p.cwd

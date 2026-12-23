@@ -46,6 +46,7 @@ extension AppEnvironment {
                 // A restored tab or a moved pane may now share a stage.
                 if selected == tab.id { selected = stage.id; stage.activate(id) }
                 tabs.removeAll { $0 === tab }
+                tab.draftSync?.flush()
                 Task { await tab.session.close() }
                 continue
             }

@@ -532,26 +532,27 @@ struct IncomingShareSheet: View {
                 var paths: [String] = []
                 var chips: [PromptImage] = []
                 let forDraft = tab.isComposerVisible
+                let draft = forDraft ? tab.draftSync : nil
                 for (index, item) in fileItems.enumerated() {
                     guard let fileURL = ShareInbox.fileURL(for: item, in: manifest) else { continue }
                     progress = "Uploading image \(index + 1) of \(fileItems.count)…"
                     let raw = try Data(contentsOf: fileURL, options: .mappedIfSafe)
                     let encoded = try await PaneImage.encoded(raw)
-                    let remote = try await pane.uploadImage(encoded, to: paneID)
+                    let remote = if let draft { try await draft.uploadImage(encoded) }
+                        else { try await pane.uploadImage(encoded, to: paneID) }
                     let quoted = PaneImage.quote(remote)
-                    paths.append(quoted)
+                    paths.append(remote)
                     if forDraft, let bitmap = UIImage(data: encoded),
                        let thumb = await bitmap.byPreparingThumbnail(ofSize: CGSize(width: 96, height: 96)) {
                         chips.append(PromptImage(path: quoted, image: thumb))
                     }
                 }
                 if !paths.isEmpty {
-                    let joined = paths.joined(separator: " ")
                     if forDraft {
-                        tab.insertDraft(joined, separate: true)
-                        tab.thumbnails += chips
+                        guard !tab.ended, draft === tab.draftSync else { throw ThyraClient.Failure.disconnected }
+                        tab.insertImages(paths, chips: chips)
                     } else {
-                        await pane.paste(joined)
+                        await pane.paste(paths.map(PaneImage.quote).joined(separator: " "))
                     }
                 }
                 dismissAndClean()

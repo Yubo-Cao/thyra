@@ -327,6 +327,7 @@ final class TabStage {
     }
 
     private func retire(_ member: OpenTerminal, id: String) {
+        member.draftSync?.flush()
         member.recorder.cancel()
         members[id] = nil
         if let presenter { member.present(false, from: presenter) }
@@ -349,7 +350,7 @@ final class TabStage {
         let pending = dead.outbox.entries.filter { $0.state != .delivered }
         for item in pending { model?.stash(item.text, for: dead.id) }
         for item in pending.reversed() { dead.outbox.cancel(item.id) }
-        model?.stash(dead.composerDraft, for: dead.id)
+        model?.stash(dead.expandedDraft, for: dead.id)
         dead.recorder.paneClosed { [weak model, id = dead.id] text in
             model?.stash(text, for: id, transcript: true)
         }

@@ -124,7 +124,15 @@ extension OpenTerminal {
         }
     }
 
-    func insertDraft(_ text: String, separate: Bool = false) {
+    func insertImages(_ paths: [String], caption: String? = nil, chips: [PromptImage]) {
+        var content = draftSync?.content ?? DraftContent(text: composerDraft)
+        var text = draftSync == nil ? paths.map(PaneImage.quote).joined(separator: " ") : content.attach(paths)
+        if let caption, !caption.isEmpty { text += " " + caption }
+        insertDraft(text, separate: true, images: content.images)
+        thumbnails += chips
+    }
+
+    func insertDraft(_ text: String, separate: Bool = false, images: [ThyraRPC.DraftImage]? = nil) {
         let range = draftSelection.flatMap { Range($0, in: composerDraft) } ?? composerDraft.endIndex..<composerDraft.endIndex
         let before = composerDraft[..<range.lowerBound]
         let after = composerDraft[range.upperBound...]
@@ -132,7 +140,9 @@ extension OpenTerminal {
         let trailing = separate && after.first?.isWhitespace != true ? " " : ""
         let text = leading + text + trailing
         let offset = range.lowerBound.utf16Offset(in: composerDraft)
-        composerDraft.replaceSubrange(range, with: text)
+        let result = composerDraft.replacingCharacters(in: range, with: text)
+        if let draftSync, let images { draftSync.edit(.init(text: result, images: images)) }
+        else { composerDraft = result }
         draftSelection = NSRange(location: offset + text.utf16.count, length: 0)
     }
 

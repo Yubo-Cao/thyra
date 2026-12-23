@@ -88,6 +88,27 @@ row IDs. Swift releases each snapshot strip when its last row leaves the cache.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs, without taking
   the display. With focus, a tap can also send a mouse click, which takes control. Starting a recording takes the display. Microphone warmup and late transcript delivery leave it alone.
 
+### Prompt drafts
+
+For editable Thyra panes on a bridge advertising `prompt_drafts`, windows share a
+terminal draft per server, connection, principal, terminal ID and creation time.
+The live pane ID routes requests. A new socket or pane move reads the draft again
+using the current connection generation. Older bridges, SSH and local shells
+keep drafts in memory. See [Prompt drafts](../../../docs/PROTOCOL.md#prompt-drafts).
+
+The composer saves after 300 ms of inactivity and flushes on backgrounding or
+close. It ignores echoes and old revisions. A push updates an idle editor while
+preserving its selection. Marked text and unsaved local edits take precedence.
+Each edit atomically replaces a recovery file in Application Support with
+complete protection until first unlock. After a restart, the newer timestamp
+wins. Sending queues the expanded prompt and replaces the file with a pending
+clear. The server acknowledgement removes the file.
+
+Draft images use numbered `[Image #N]` references and uploaded host paths.
+Previews use the scoped prompt-image download route. Sending or copying a
+closed pane's unsent text expands known references to quoted paths and leaves
+literal paths and unknown references intact.
+
 ## Extension points
 
 - New session kind: implement `TerminalSession` + `SessionProvider`, register it in `AppEnvironment`.

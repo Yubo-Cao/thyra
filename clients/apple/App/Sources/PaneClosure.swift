@@ -69,7 +69,7 @@ extension AppEnvironment {
         let pending = tab.outbox.entries.filter { $0.state != .delivered }
         for item in pending { stash(item.text, for: tab.id) }
         for item in pending.reversed() { tab.outbox.cancel(item.id) }
-        stash(tab.composerDraft, for: tab.id)
+        stash(tab.expandedDraft, for: tab.id)
         if let screen = tab.controller as? TerminalViewController, screen.session === tab.session {
             screen.stopPaneInput { [weak self, id = tab.id] text in self?.stash(text, for: id, keystrokes: true) }
         }
@@ -295,6 +295,9 @@ extension AppEnvironment {
                         break
                     }
                 }
+                for member in stage.members.values where !member.gone && member !== tab {
+                    if let id = member.paneID, ids.contains(id) { member.bindDraft(tree) }
+                }
                 if !tab.gone { rememberWorkspace(tab) }
                 continue
             }
@@ -307,6 +310,7 @@ extension AppEnvironment {
 
     func rememberWorkspace(_ tab: OpenTerminal) {
         guard let item = destination(for: tab) else { return }
+        if let tree = workspaces[item.server.id] { tab.bindDraft(tree) }
         tab.lastWorkspace = item
         tab.workspaceIndex = workspaces[item.server.id]?.workspaces.firstIndex { $0.id == item.workspace.id } ?? 0
     }
@@ -322,7 +326,8 @@ extension AppEnvironment {
             #if DEBUG
             if fake { installExit(on: next) }
             #endif
-            next.composerDraft = tab.composerDraft
+            if let draft = tab.draftSync { next.draftSync = draft }
+            else if !tab.composerDraft.isEmpty { next.composerDraft = tab.composerDraft }
             tabs[index] = next
             rememberWorkspace(next)
             Task { await tab.session.close() }

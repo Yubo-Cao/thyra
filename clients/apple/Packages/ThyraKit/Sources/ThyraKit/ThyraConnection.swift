@@ -498,6 +498,28 @@ public actor ThyraConnection {
         return request
     }
 
+    // A profile can be edited in place to point at a different bridge.
+    func draftOwner(in scope: Context) -> String? {
+        guard (try? context()) == scope, let owner = PromptDraftSync.owner(hello),
+              let origin = socket?.originalRequest?.value(forHTTPHeaderField: "Origin") else { return nil }
+        return origin + "|" + owner
+    }
+
+    func draftImageRequest(path: String? = nil, workspace: String? = nil, pane: String? = nil,
+                           in scope: Context) throws -> URLRequest {
+        guard try context(scope.id) == scope, let upgrade = socket?.originalRequest,
+              hello?.capabilities.prompt_drafts == true else { throw Failure.disconnected }
+        var query: [URLQueryItem] = []
+        if let generation = scope.generation { query.append(.init(name: "connection_generation", value: String(generation))) }
+        if let path {
+            query += [.init(name: "workspace_id", value: workspace), .init(name: "pane_id", value: pane),
+                      .init(name: "path", value: path), .init(name: "scope", value: "prompt-image"),
+                      .init(name: "inline", value: "1")]
+        }
+        return try WorkspaceFiles.scopedRequest(path == nil ? "upload-image" : "file/download",
+                                                query: query, upgrade: upgrade, scope: scope)
+    }
+
     func downloadRequest(_ file: ThyraRPC.FilePreview, pane: String?, in scope: Context) throws -> URLRequest {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
         return try WorkspaceFiles.request(file, pane: pane, upgrade: upgrade, scope: scope)

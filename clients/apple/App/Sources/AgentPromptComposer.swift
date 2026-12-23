@@ -34,6 +34,7 @@ struct AgentPromptComposer: View {
                     .position(x: rect.midX, y: rect.midY)
                     .onAppear { Logger.log("composer.show", session: tab.session.id) }
                     .onDisappear {
+                        tab.composing = false
                         tab.composerEditing = false
                         Logger.log("composer.hide", session: tab.session.id, reason: tab.hideReason)
                     }
@@ -53,15 +54,7 @@ struct AgentPromptComposer: View {
                         .background(.regularMaterial, in: .rect(cornerRadius: 16))
                         .accessibilityIdentifier("composer.preview")
                     }
-                    if !tab.thumbnails.isEmpty {
-                        HStack {
-                            ForEach(tab.thumbnails) { item in
-                                Image(uiImage: item.image).resizable().scaledToFill()
-                                    .frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 6))
-                                    .accessibilityLabel("Inserted image")
-                            }
-                        }.allowsHitTesting(false)
-                    }
+                    DraftThumbnails(tab: tab)
                     if !tab.composerDraft.isEmpty && (!tab.composerEditing || !tab.composerHasTools) {
                         HStack {
                             Button("Preview Markdown", systemImage: "doc.richtext") { preview.toggle() }
@@ -87,6 +80,36 @@ struct AgentPromptComposer: View {
             tab.keyboardTransitionUntil = .now + .seconds(duration) + .milliseconds(500)
         }
         .transaction { $0.animation = nil }
+    }
+}
+
+private struct DraftThumbnails: View {
+    let tab: OpenTerminal
+
+    var body: some View {
+        let paths = tab.draftSync?.content.visiblePaths ?? []
+        HStack {
+            ForEach(tab.thumbnails) { item in
+                Image(uiImage: item.image).resizable().scaledToFill()
+                    .frame(width: 36, height: 36).clipShape(.rect(cornerRadius: 6))
+                    .accessibilityLabel("Inserted image")
+            }
+        }
+        .allowsHitTesting(false)
+        .task(id: paths) {
+            guard let draft = tab.draftSync else { return }
+            let visible = Set(paths.map(PaneImage.quote))
+            tab.thumbnails.removeAll { !visible.contains($0.path) }
+            for path in paths {
+                guard !Task.isCancelled else { return }
+                let quoted = PaneImage.quote(path)
+                guard !tab.thumbnails.contains(where: { $0.path == quoted }),
+                      let data = try? await draft.previewImage(path),
+                      let thumbnail = await PaneImage.thumbnail(data),
+                      !Task.isCancelled, draft === tab.draftSync else { continue }
+                tab.thumbnails.append(.init(path: quoted, image: thumbnail))
+            }
+        }
     }
 }
 
