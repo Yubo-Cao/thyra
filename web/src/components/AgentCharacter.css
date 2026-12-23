@@ -633,7 +633,7 @@
     transform: translateY(6.25%);
   }
   92% {
-    transform: translateY(-12.5%);
+    transform: translateY(-6.25%);
   }
 }
 

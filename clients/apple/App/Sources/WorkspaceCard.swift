@@ -100,7 +100,9 @@ struct WorkspaceCard: View {
             if !expanded {
                 ForEach(Array(item.workspace.tabs.enumerated()), id: \.element.id) { index, tab in
                     HStack(spacing: 4) {
-                        ForEach(tab.panes) { pane in AgentMark(brand: pane.brand) }
+                        ForEach(tab.panes) { pane in
+                            AgentCharacter(brand: pane.brand, activity: live ? .classify(pane.state) : .unknown, id: pane.paneID)
+                        }
                         Text(tab.name(at: index)).font(.subheadline)
                         Spacer(minLength: 0)
                         // One mark per tab: its most urgent agent.

@@ -215,7 +215,7 @@ struct SessionRow: View {
             else { model.showPane(pane, on: server) }
         } label: {
             HStack(spacing: 7) {
-                AgentMark(brand: pane.brand)
+                AgentCharacter(brand: pane.brand, activity: live ? activity : .unknown, id: pane.paneID)
                 Text(name).fontWeight(selected ? .semibold : .regular)
                 Spacer(minLength: 0)
                 if live, agent ? activity != .unknown : ![.idle, .unknown].contains(activity) {

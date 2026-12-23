@@ -125,7 +125,8 @@ struct Sidebar: View {
                     model.select(tab.id)
                 } label: {
                     HStack {
-                        AgentMark(brand: model.pane(for: tab)?.brand ?? .shell)
+                        let pane = model.pane(for: tab)
+                        AgentCharacter(brand: pane?.brand ?? .shell, activity: .classify(pane?.state), id: pane?.paneID ?? "")
                         Text(tab.title).lineLimit(1)
                         Spacer()
                         if model.selected == tab.id {
@@ -433,7 +434,7 @@ struct SessionPicker: View {
                                         model.showPane(pane, on: server)
                                     } label: {
                                         HStack {
-                                            AgentMark(brand: pane.brand)
+                                            AgentCharacter(brand: pane.brand, activity: .classify(pane.state), id: pane.paneID)
                                             VStack(alignment: .leading) {
                                                 Text(pane.sessionName)
                                                 Text("\(server.name) / \(sidebarText(ws.title)) / \(tabName)").font(.caption)

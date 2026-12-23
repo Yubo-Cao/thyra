@@ -64,6 +64,7 @@
     "clean": "rm -rf web/dist server/public server/src/public-files.gen.ts server/thyra server/thyra.exe server/thyra-* && bun run clean:bun-build",
     "start:server": "bun run --filter thyra-server start",
     "core:gen": "bun scripts/terminal-core.ts",
+    "motion:gen": "bun scripts/agent-motion.ts",
     "core:check": "bun scripts/terminal-core.ts --check",
     "protocol:gen": "bun scripts/protocol/generate.ts",
     "protocol:check": "bun scripts/protocol/generate.ts --check"

@@ -154,6 +154,11 @@ literal paths and unknown references intact.
 - Statuses rank needs input, error, attention, working, background, done, sleeping and idle.
   Background means the turn ended while shells or helpers it started keep running.
   A status the app does not know shows no mark.
+- In session rows an agent's icon acts out its status, as on the web: the same creatures, moods and
+  timing. `AgentCharacterView` builds each from layers and gives the render server its keyframes, so
+  the app does no work per frame. The keyframes come from the web's `AgentCharacter.css`: after
+  changing it run `bun run motion:gen` and commit `AgentCharacterMotion.swift` with it. Icons hold
+  still off screen, in an inactive window, and with Reduce Motion, Low Power Mode or Low-Bandwidth Mode.
 - Both devices open the terminal full screen. The glass pane bar has a back button,
   session status, file inspector, workspace overview and session menu. Swipe from the
   left edge to return home. Local shells and SSH use the native navigation bar.

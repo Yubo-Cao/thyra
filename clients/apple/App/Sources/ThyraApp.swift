@@ -167,6 +167,7 @@ struct TerminalWindow: View {
             .modifier(UpdateCheckBanner(model: model))
             .modifier(NotificationHost(model: model))
             .environment(\.windowLayout, model.layout)
+            .environment(\.agentsMove, model.agentsMove)
             .onGeometryChange(for: WindowLayout.self) {
                 WindowLayout(width: $0.size.width, height: $0.size.height, horizontal: horizontal, vertical: vertical, phone: phone)
             } action: { model.layout = $0 }

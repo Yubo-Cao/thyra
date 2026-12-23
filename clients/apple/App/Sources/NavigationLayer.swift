@@ -51,6 +51,7 @@ private struct LayerContent<Content: View>: View {
     let content: Content
     var body: some View {
         content.tint(.terminalAccent).environment(\.windowLayout, driver.model?.layout ?? WindowLayout())
+            .environment(\.agentsMove, driver.model?.agentsMove ?? false)
     }
 }
 

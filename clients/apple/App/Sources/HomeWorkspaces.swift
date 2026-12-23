@@ -83,7 +83,8 @@ struct HomeWorkspace: View {
                                 Spacer(minLength: 0)
                                 HStack(spacing: 4) {
                                     ForEach(panes.prefix(3)) { pane in
-                                        AgentMark(brand: pane.brand).accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
+                                        AgentCharacter(brand: pane.brand, activity: .classify(pane.state), id: pane.paneID)
+                                            .accessibilityHidden(false).accessibilityLabel(pane.agentDescription)
                                     }
                                     if panes.count > 3 { Text("+\(panes.count - 3)").font(.caption) }
                                 }

@@ -567,6 +567,8 @@ final class AppEnvironment {
     var unsent: [UnsentText] = []
     var homeSearchRequest = 0
     var sceneActive = false
+    /// Agents' icons hold still in an inactive window and in Low-Bandwidth Mode.
+    var agentsMove: Bool { sceneActive && !settings.value.lowBandwidthMode }
     var paneSize = CGSize.zero
     var previewCanvasSize: CGSize {
         let width = layout.width > 1 ? max(1, layout.width - (docked ? 320 : 0)) : 0
