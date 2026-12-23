@@ -1,3 +1,4 @@
+import GameController
 import SessionKit
 import SwiftUI
 import TerminalKit
@@ -23,8 +24,10 @@ struct PromptField: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PromptTextView, context: Context) {
+        let returned = enabled && !view.isUserInteractionEnabled
         view.isUserInteractionEnabled = enabled
         view.configure(tab, lineHeight: lineHeight)
+        if returned { view.takeTyping() }
         if enabled && tab.requestComposerFocus { view.requestFocus() }
     }
 
@@ -60,6 +63,30 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         inputAssistantItem.trailingBarButtonGroups = []
         marker.isAccessibilityElement = false
         addSubview(marker)
+        NotificationCenter.default.addObserver(self, selector: #selector(takeTyping), name: .GCKeyboardDidConnect, object: nil)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        takeTyping()
+    }
+
+    private var hasKeyboard: Bool {
+        #if DEBUG
+        // The simulator pairs a software keyboard with its hardware one.
+        if ProcessInfo.processInfo.arguments.contains("--typing-keyboard") { return true }
+        #endif
+        return tab?.grid?.hasHardwareKeyboard == true
+    }
+
+    /// A shown composer gets what a hardware keyboard types, the first letter of
+    /// an input method included, unless the user is typing somewhere else.
+    @objc func takeTyping() {
+        Task { [weak self] in
+            guard let self, isUserInteractionEnabled, let window, let tab, tab.isComposerVisible,
+                  tab.composerTakesTyping, hasKeyboard, !window.isEditingText else { return }
+            _ = becomeFirstResponder()
+        }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -260,4 +287,8 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         tab.forwardPromptKey(.init(key: key, modifiers: command.modifierFlags == .control ? .control :
                                     command.modifierFlags == .shift ? .shift : []))
     }
+}
+
+private extension UIView {
+    var isEditingText: Bool { isFirstResponder && self is any UITextInput || subviews.contains(where: \.isEditingText) }
 }

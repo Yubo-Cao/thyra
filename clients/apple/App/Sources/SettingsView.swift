@@ -98,6 +98,8 @@ struct SettingsView: View {
                 Text("Manual").tag(PromptComposerMode.manual)
                 Text("Off").tag(PromptComposerMode.off)
             }
+            Toggle("Composer Gets Typing First", isOn: preference(\.composerTakesTyping))
+                .disabled(store.value.promptComposer == .off)
             Picker("Voice Input Mode", selection: preference(\.voiceInputMode)) {
                 Text("Automatic").tag(VoiceInputMode.automatic)
                 Text("Fast Upload").tag(VoiceInputMode.fastUpload)
@@ -112,7 +114,7 @@ struct SettingsView: View {
         } header: {
             Text("Network & Input")
         } footer: {
-            Text("Fast Upload records locally and uploads when you stop. Low-Bandwidth Mode uses smaller chunks and less frequent updates.")
+            Text("With a hardware keyboard, a shown composer takes what you type until you tap the terminal. Fast Upload records locally and uploads when you stop. Low-Bandwidth Mode uses smaller chunks and less frequent updates.")
         }
     }
 

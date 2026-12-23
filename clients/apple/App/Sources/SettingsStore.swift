@@ -71,6 +71,9 @@ struct AppSettings: Codable, Equatable {
     var hapticBell = true
     var microphone = MicrophoneChoice.automatic
     var promptComposer = PromptComposerMode.automatic
+    /// With a hardware keyboard, a shown composer takes what is typed while
+    /// nothing else has the keyboard.
+    var composerTakesTyping = true
     var predictiveEcho = PredictiveEchoMode.always
     var lowBandwidthMode = false
     var voiceInputMode = VoiceInputMode.automatic
@@ -81,7 +84,7 @@ struct AppSettings: Codable, Equatable {
         case serverSeedVersion, softKeysVersion, servers, hosts, appearance, softKeys, keybindings, prefix, keepAwake, hapticBell
         case microphone, showSessionTabs
         case predictiveEcho = "localEcho"
-        case promptComposer, lowBandwidthMode, voiceInputMode, connectionIndicator
+        case promptComposer, composerTakesTyping, lowBandwidthMode, voiceInputMode, connectionIndicator
     }
     private enum LegacyKey: CodingKey { case useHeadsetMicrophone, predictiveEcho }
     init(from decoder: Decoder) throws {
@@ -133,6 +136,7 @@ struct AppSettings: Codable, Equatable {
         }
         hapticBell = try values.decodeIfPresent(Bool.self, forKey: .hapticBell) ?? hapticBell
         promptComposer = try values.decodeIfPresent(PromptComposerMode.self, forKey: .promptComposer) ?? promptComposer
+        composerTakesTyping = try values.decodeIfPresent(Bool.self, forKey: .composerTakesTyping) ?? composerTakesTyping
         // Earlier builds wrote their default, automatic, as if it were a choice.
         let old = try decoder.container(keyedBy: LegacyKey.self)
             .decodeIfPresent(PredictiveEchoMode.self, forKey: .predictiveEcho)

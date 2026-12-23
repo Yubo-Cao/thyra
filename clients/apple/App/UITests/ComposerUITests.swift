@@ -15,10 +15,10 @@ final class ComposerUITests: XCTestCase {
 
     private var live = false
 
-    private func launch(_ mode: String, port: UInt16? = nil) {
+    private func launch(_ mode: String, port: UInt16? = nil, extra: String = "", keyboard: Bool = false) {
         let origin = port.map { "http://127.0.0.1:\($0)" } ?? "https://example.invalid"
-        app.launchArguments = ["--software-keyboard", "--composer-probe", "-debug.checkForUpdates", "NO", "--settings-json",
-            #"{"promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
+        app.launchArguments = (keyboard ? ["--typing-keyboard"] : []) + ["--software-keyboard", "--composer-probe", "-debug.checkForUpdates", "NO", "--settings-json",
+            #"{\#(extra)"promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
         live = port != nil
         if live {
             app.launchArguments.append("--composer-live-probe")
@@ -146,6 +146,24 @@ final class ComposerUITests: XCTestCase {
         waitValue("|1|voice fixture")
         XCTAssertFalse(field.exists)
         unchanged()
+    }
+
+    /// With a hardware keyboard, a composer that shows takes the typing
+    /// without a tap, unless the setting is off.
+    func testShownComposerTakesTyping() {
+        for takes in [true, false] {
+            launch("automatic", extra: #""composerTakesTyping":\#(takes),"#, keyboard: true)
+            XCTAssertTrue(field.waitForExistence(timeout: 8), "\(values)")
+            waitValue(takes ? "|field|" : "|idle|")
+            if takes {
+                app.typeText("typed")
+                XCTAssertEqual(field.value as? String, "typed")
+                // Tapping the terminal still gives it the keyboard.
+                focusGrid()
+            }
+            attachScreen(takes ? "composer-takes" : "composer-idle")
+            app.terminate()
+        }
     }
 
     func testImagePasteTargets() {

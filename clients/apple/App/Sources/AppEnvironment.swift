@@ -248,6 +248,8 @@ final class OpenTerminal: Identifiable {
 
     var composerMode: PromptComposerMode { settings?.value.promptComposer ?? .automatic }
 
+    var composerTakesTyping: Bool { settings?.value.composerTakesTyping ?? true }
+
     func submitDraft() {
         let text = expandedDraft
         guard !ended, !composing, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
