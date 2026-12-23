@@ -15,7 +15,7 @@ final class TerminalGridView: TerminalView {
     private var compositionLink: UIUpdateLink?
     private let echoLabel = UILabel()
     private let echoCaret = UIView()
-    private var echo = PredictiveEchoEngine()
+    private var echo: TerminalEcho?
     private var echoExpiry: Task<Void, Never>?
     // SwiftTerm 1.99.6 omits DECTCEM from its copied snapshots. The parser
     // invokes these two delegates under its lock, off the main actor.
@@ -61,6 +61,16 @@ final class TerminalGridView: TerminalView {
         compositionLink = link
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { cancelPredictions(); return }
+        Task { [weak self] in
+            await TerminalCore.warmUp()
+            self?.host?.updateEchoPolicy()
+            self?.host?.scheduleScreenSummary()
+        }
+    }
+
     private var liveCursor: Bool {
         cursorShown.withLock { $0 } && bounds.maxY >= contentSize.height - 1
     }
@@ -92,13 +102,7 @@ final class TerminalGridView: TerminalView {
                 inputBackground = UIColor(red: CGFloat(red) / 255, green: CGFloat(green) / 255,
                                           blue: CGFloat(blue) / 255, alpha: 1)
             }
-            return input.rows.map { line in
-                PromptBoxDetector.undimmedLine(line.cells.compactMap { cell in
-                    guard cell.width != 0 else { return nil }
-                    let style = cell.attribute.style
-                    return (cell.isBlank ? " " : cell.text, style.contains(.dim), style.contains(.inverse))
-                })
-            }
+            return input.rows.map { $0.undimmedLine }
         }
         let frame = box.map { box in
             let cell = cellSize(snapshot.dimensions)
@@ -117,10 +121,14 @@ final class TerminalGridView: TerminalView {
     }
 
     func cancelPredictions() {
-        guard echoExpiry != nil || echo.expiresAt != nil else { return }
-        echo.cancelAll()
+        guard echoExpiry != nil || echo?.deadline != nil else { return }
+        echo?.reset()
         echoExpiry?.cancel()
         echoExpiry = nil
+        hidePrediction()
+    }
+
+    private func hidePrediction() {
         echoLabel.isHidden = true
         echoLabel.attributedText = nil
         echoCaret.isHidden = true
@@ -133,69 +141,38 @@ final class TerminalGridView: TerminalView {
     }
 
     func reconcilePrediction() {
-        if echo.expiresAt != nil { updatePrediction(nil) }
+        if echo?.deadline != nil { updatePrediction(nil) }
     }
 
-    private enum Edit {
-        case insert(String), backspace
-    }
-
-    private func updatePrediction(_ edit: Edit?) {
-        guard let host, host.canPredictInput,
-              liveCursor, !hasActiveSelection,
-              // An empty range copies just cursor coordinates and modes.
-              let cursor = terminalContentSnapshot(region: .rows(0..<0)),
-              cursor.inputState.mouseMode == .off else { cancelPredictions(); return }
-        // Capture the row together with its input modes. If the parser moved
-        // between reads, never paint against a different row or buffer.
-        let alternate = cursor.inputState.isAlternateBuffer
-        let range = cursor.cursorRow..<(cursor.cursorRow + 1)
-        guard let state = terminalContentSnapshot(region: .rows(range)), cursor.cursorRow == state.cursorRow,
-              alternate == state.inputState.isAlternateBuffer else { cancelPredictions(); return }
-        let row = state.cursorRow - state.liveTopRow, col = state.cursorColumn
-        let cols = state.dimensions.cols
-        guard (0..<state.dimensions.rows).contains(row), let line = state.rows.first?.text else {
-            cancelPredictions()
-            return
-        }
-        var box: DetectedPromptBox?
-        if alternate {
-            let rows = visibleRowsText(0..<state.dimensions.rows)
-            guard rows.indices.contains(row), rows[row] == line,
-                  let active = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: cols),
-                  (active.inputTop...active.inputBottom).contains(row),
-                  (active.inputLeft...active.inputRight).contains(col) else { cancelPredictions(); return }
-            box = active
-        }
-        guard PredictiveEchoEngine.shouldPredict(mode: host.predictiveEchoMode, rttMs: host.measuredLinkRTTMs,
-              cursorVisible: liveCursor, mouseReporting: state.inputState.mouseMode != .off,
-              alternateScreen: alternate, rowText: line, promptBox: box),
-              !PromptBoxDetector.screenShowsSelection(rows: [line], belowRow: nil) else { cancelPredictions(); return }
-
-        let deadline = echo.expiresAt
-        echo.reconcile(rowText: line, cursorRow: row, cursorCol: col, cursorVisible: true)
-        switch edit {
-        case .insert(let text):
-            echo.predictInsert(text, cursorRow: row, cursorCol: col, maxCols: box?.inputRight ?? cols, rowText: line)
-        case .backspace:
-            echo.predictBackspace(cursorRow: row, cursorCol: col)
-        case nil: break
-        }
-        guard let overlay = echo.overlay, let expires = echo.expiresAt else { cancelPredictions(); return }
-        if expires != deadline {
+    private func updatePrediction(_ edit: TerminalEcho.Edit?) {
+        guard let host, host.canPredictInput, !hasActiveSelection,
+              bounds.maxY >= contentSize.height - 1,
+              let state = terminalContentSnapshot(region: .viewport) else { cancelPredictions(); return }
+        if echo == nil { echo = TerminalEcho() }
+        guard let echo else { return }
+        let deadline = echo.deadline
+        let overlay = echo.update(edit, state: state, visible: cursorShown.withLock { $0 },
+                                  now: CACurrentMediaTime() * 1000, rtt: host.measuredLinkRTTMs ?? 0)
+        if echo.deadline != deadline {
             echoExpiry?.cancel()
-            echoExpiry = Task { [weak self] in
-                do { try await Task.sleep(until: expires, clock: .continuous) } catch { return }
-                guard let self, echo.expiresAt == expires else { return }
-                cancelPredictions()
+            echoExpiry = nil
+            if let expires = echo.deadline {
+                echoExpiry = Task { [weak self] in
+                    let delay = max(0, expires - CACurrentMediaTime() * 1000)
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                    guard let self, self.echo?.deadline == expires else { return }
+                    cancelPredictions()
+                }
             }
         }
+        guard let overlay else { hidePrediction(); return }
         let cell = cellSize(state.dimensions)
         let top = max(0, contentSize.height - CGFloat(state.dimensions.rows) * cell.height)
-        let rect = CGRect(x: CGFloat(overlay.startCol) * cell.width,
+        // A deletion must also cover the old inverse cursor to the right.
+        let cover = max(overlay.width, overlay.eraseCols + (overlay.blockCursor ? 1 : 0))
+        let rect = CGRect(x: CGFloat(overlay.col) * cell.width,
                           y: top + CGFloat(overlay.row) * cell.height,
-                          width: CGFloat(overlay.predictedCursorCol - overlay.startCol) * cell.width, height: cell.height)
-        if !echoLabel.isHidden, echoLabel.frame == rect, echoLabel.text == overlay.text { return }
+                          width: CGFloat(cover) * cell.width, height: cell.height)
         echoLabel.frame = rect
         echoLabel.backgroundColor = nativeBackgroundColor
         echoLabel.attributedText = NSAttributedString(string: overlay.text, attributes: [
@@ -203,8 +180,10 @@ final class TerminalGridView: TerminalView {
             .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue,
             .underlineColor: nativeForegroundColor.withAlphaComponent(0.55),
         ])
-        echoCaret.frame = CGRect(x: rect.maxX - 1, y: rect.minY, width: 1, height: rect.height)
-        echoCaret.backgroundColor = nativeForegroundColor.withAlphaComponent(0.7)
+        let x = CGFloat(overlay.cursorCol) * cell.width
+        echoCaret.frame = CGRect(x: overlay.blockCursor ? x : x - 1, y: rect.minY,
+                                 width: overlay.blockCursor ? cell.width : 1, height: rect.height)
+        echoCaret.backgroundColor = nativeForegroundColor.withAlphaComponent(overlay.blockCursor ? 1 : 0.7)
         echoLabel.isHidden = false
         echoCaret.isHidden = false
         bringSubviewToFront(echoLabel)
@@ -245,7 +224,14 @@ final class TerminalGridView: TerminalView {
         get {
             let snapshot = terminalStateSnapshot()
             guard snapshot.visibleRows.indices.contains(snapshot.cursor.row) else { return nil }
-            return snapshot.visibleRows[snapshot.cursor.row].text
+            let row = snapshot.visibleRows[snapshot.cursor.row].text
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--slow-echo"), !echoLabel.isHidden,
+               !echoCaret.isHidden, echoCaret.frame.width > 1 {
+                return row + "|block-preview=" + (echoLabel.text ?? "")
+            }
+            #endif
+            return row
         }
         set { super.accessibilityValue = newValue }
     }
@@ -369,7 +355,7 @@ final class TerminalGridView: TerminalView {
                 switch physical.key.lowercased() {
                 case "c" where hasActiveSelection: copy(nil); continue
                 case "v": paste(nil); continue
-                case "a": selectAll(nil); continue
+                case "a": cancelPredictions(); selectAll(nil); continue
                 case ".": host.send(.init(key: "Escape", code: "Escape")); continue
                 default: break
                 }

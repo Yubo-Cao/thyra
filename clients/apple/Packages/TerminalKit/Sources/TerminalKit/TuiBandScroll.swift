@@ -1,18 +1,6 @@
 import Foundation
 import SwiftTerm
 
-/// One scroll of a full-screen app's own scrolling band.
-struct TuiScrollRegionShift: Equatable, Sendable {
-    /// Inclusive first scrolling row.
-    var regionTop: Int
-    /// Inclusive last scrolling row.
-    var regionBottom: Int
-    /// Negative: scrolled into older history (the band's lines moved down and
-    /// new lines entered at `regionTop`). Positive: scrolled toward newer
-    /// content (lines moved up and entered at the bottom).
-    var shiftLines: Int
-}
-
 /// Row identities of one drawn screen: equal hashes are equal rows.
 struct TuiScreenDigest: Equatable, Sendable {
     var hashes: [Int]
@@ -44,7 +32,7 @@ extension TuiScreenDigest {
                 }
             }
             // Never 0, so a missing row cannot match a present one.
-            let hash = hasher.finalize()
+            let hash = hasher.finalize() & ((1 << 53) - 1)
             hashes.append(hash == 0 ? 1 : hash)
             nonBlank.append(shows)
         }
@@ -52,112 +40,61 @@ extension TuiScreenDigest {
     }
 }
 
-enum TuiBand {
-    static let minimumRegionRows = 6
-    static let minimumNonBlankMatches = 3
-    static let minimumNonBlankRatio = 0.55
-    static let minimumTotalRatio = 0.5
+enum BandChange: Equatable {
+    case shift(ClosedRange<Int>, Int), lost, unchanged
+}
 
-    /// Finds a whole-line scroll inside the band of rows that changed between
-    /// two screens while the rows above and below it stayed put. A nonzero
-    /// `preferredSign` (the wheel's way: -1 into history, +1 toward newer
-    /// content) accepts only shifts that way, so streaming output never
-    /// reads as the scroll.
-    static func detect(_ previous: TuiScreenDigest, _ current: TuiScreenDigest,
-                       preferredSign: Int = 0, expectedShift: Int = 0) -> TuiScrollRegionShift? {
-        detect(prevHashes: previous.hashes, currHashes: current.hashes, prevNonBlank: previous.nonBlank,
-               currNonBlank: current.nonBlank, preferredSign: preferredSign, expectedShift: expectedShift)
+@MainActor
+final class ScrollFollower {
+    private let core: CoreFunctions
+    private let follower: CoreFunctions
+    private var sign = 0, expected = 0
+    private(set) var offset = 0.0, velocity = 0.0
+    private(set) var rowsPerWheel = 1
+    private(set) var active = true, inFlight = false
+    private(set) var above: [Int] = [], below: [Int] = []
+
+    init?(height: Int, rowHeight: Double, scale: Double, now: Double, roundTripMs: Int?, rowsPerWheel: Int) {
+        guard let core = TerminalCore.bridge,
+              let follower = core.make("follower", [height, rowHeight, scale, now * 1000, roundTripMs ?? 60, rowsPerWheel],
+                methods: ["touch", "drag", "release", "redraw", "lostOverlap", "frame"]) else { return nil }
+        self.core = core
+        self.follower = follower
     }
 
-    static func detect(prevHashes: [Int], currHashes: [Int], prevNonBlank: [Bool], currNonBlank: [Bool],
-                       preferredSign: Int = 0, expectedShift: Int = 0) -> TuiScrollRegionShift? {
-        let rows = prevHashes.count
-        guard rows >= 8, currHashes.count == rows, prevNonBlank.count == rows, currNonBlank.count == rows else { return nil }
-        var regionBottom = rows - 1
-        while regionBottom >= 0, currHashes[regionBottom] == prevHashes[regionBottom] { regionBottom -= 1 }
-        guard regionBottom >= 0 else { return nil }
-        var regionTop = 0
-        while currHashes[regionTop] == prevHashes[regionTop] { regionTop += 1 }
-        // A blank line that sits still is no evidence of pinned chrome:
-        // paragraph gaps land on the band's edge rows in both frames of many
-        // scrolls. Only nonblank rows pin, so the band keeps its bounds.
-        func blank(_ row: Int) -> Bool { !currNonBlank[row] && !prevNonBlank[row] }
-        while regionTop > 0, blank(regionTop - 1) { regionTop -= 1 }
-        while regionBottom < rows - 1, blank(regionBottom + 1) { regionBottom += 1 }
-        let height = regionBottom - regionTop + 1
-        guard height >= minimumRegionRows else { return nil }
+    func touch(now: Double) { follower.call("touch", [now * 1000]) }
+    func drag(_ rows: Double, now: Double) { follower.call("drag", [rows, now * 1000]) }
+    func release(velocity: Double, now: Double) { follower.call("release", [velocity, now * 1000]) }
+    func redraw(_ rows: Int, exited: [Int], height: Int, now: Double) {
+        follower.call("redraw", [rows, exited, height, now * 1000])
+    }
+    func lostOverlap(now: Double) { follower.call("lostOverlap", [now * 1000]) }
 
-        let limit = height - minimumRegionRows
-        let sign = preferredSign.signum()
-        var best: (shift: Int, nonBlank: Int)?
-        if limit >= 1 {
-            for k in 1...limit {
-                for shift in [-k, k] {
-                    if sign != 0, shift.signum() != sign { continue }
-                    let score = scoreShift(prevHashes: prevHashes, currHashes: currHashes, prevNonBlank: prevNonBlank,
-                                           currNonBlank: currNonBlank, regionTop: regionTop,
-                                           regionBottom: regionBottom, shift: shift)
-                    guard score > 0 else { continue }
-                    if let best, score < best.nonBlank || (score == best.nonBlank &&
-                        abs(shift - expectedShift) >= abs(best.shift - expectedShift)) { continue }
-                    best = (shift, score)
-                }
-            }
+    func change(_ previous: TuiScreenDigest, _ current: TuiScreenDigest, region: ClosedRange<Int>?) -> BandChange {
+        let bounds = region.map { [$0.lowerBound, $0.upperBound] } ?? []
+        guard let a = core.call("band", [[previous.hashes, previous.nonBlank] as [Any],
+            [current.hashes, current.nonBlank] as [Any], sign, expected, bounds])?.toArray() as? [Int] else {
+            active = false
+            return .lost
         }
-        guard let best else { return nil }
-
-        // Check both ends of the overlap. A spinner can change above or below
-        // the transcript in either direction. The incoming edge has no match
-        // in the new frame, so check its corresponding row in the old frame.
-        let k = abs(best.shift)
-        let up = best.shift < 0
-        func moved(_ row: Int) -> Bool {
-            up ? prevHashes[row] == currHashes[row + k] : currHashes[row] == prevHashes[row + k]
-        }
-        while regionTop + k <= regionBottom, !moved(regionTop), !(up && blank(regionTop)) { regionTop += 1 }
-        while regionBottom - k >= regionTop, !moved(regionBottom - k), !(!up && blank(regionBottom)) { regionBottom -= 1 }
-        guard regionBottom - regionTop + 1 >= minimumRegionRows, regionTop + k <= regionBottom else { return nil }
-        return TuiScrollRegionShift(regionTop: regionTop, regionBottom: regionBottom, shiftLines: best.shift)
+        if a.count == 3, a[0] >= 0, a[0] <= a[1], a[1] < current.rows { return .shift(a[0]...a[1], a[2]) }
+        return a.isEmpty ? .unchanged : .lost
     }
 
-    /// A large replacement can lose all overlap. Ignore isolated edits,
-    /// text filling blank rows and output moving against the wheel.
-    static func lostOverlap(_ previous: TuiScreenDigest, _ current: TuiScreenDigest,
-                            region: ClosedRange<Int>?, preferredSign: Int) -> Bool {
-        let rows = region ?? 0...(current.rows - 1)
-        let changed = rows.filter { previous.nonBlank[$0] && previous.hashes[$0] != current.hashes[$0] }
-        guard changed.count >= minimumNonBlankMatches,
-              rows.filter({ previous.hashes[$0] != current.hashes[$0] }).count >= minimumRegionRows
-        else { return false }
-        return preferredSign == 0 || detect(previous, current, preferredSign: -preferredSign) == nil
-    }
-
-    /// Nonblank rows `shift` explains, or 0 when the match is not convincing.
-    private static func scoreShift(prevHashes: [Int], currHashes: [Int], prevNonBlank: [Bool], currNonBlank: [Bool],
-                                   regionTop: Int, regionBottom: Int, shift: Int) -> Int {
-        let k = abs(shift)
-        // Scrolled up, curr[r] shows prev[r - k]; scrolled down, prev[r + k].
-        let first = shift < 0 ? regionTop + k : regionTop
-        let last = shift < 0 ? regionBottom : regionBottom - k
-        let overlap = last - first + 1
-        guard overlap > 0 else { return 0 }
-        var totalMatches = 0, nonBlankOverlap = 0, nonBlankMatches = 0
-        var distinct = Set<Int>()
-        for row in first...last {
-            let source = row + (shift < 0 ? -k : k)
-            let same = currHashes[row] == prevHashes[source]
-            if same { totalMatches += 1 }
-            if !currNonBlank[row] && !prevNonBlank[source] { continue }
-            nonBlankOverlap += 1
-            if same && currNonBlank[row] && prevNonBlank[source] {
-                nonBlankMatches += 1
-                if distinct.count < 2 { distinct.insert(currHashes[row]) }
-            }
-        }
-        // Repeated identical rows (a box border) alone never make a scroll.
-        guard nonBlankMatches >= minimumNonBlankMatches, distinct.count >= 2,
-              Double(nonBlankMatches) >= Double(nonBlankOverlap) * minimumNonBlankRatio,
-              Double(totalMatches) >= Double(overlap) * minimumTotalRatio else { return 0 }
-        return nonBlankMatches
+    func frame(now: Double) -> Int {
+        guard active, let a = follower.call("frame", [now * 1000])?.toArray(), a.count == 13,
+              let wheels = a[0] as? Int, let offset = a[2] as? Double, let step = a[4] as? Int,
+              let velocity = a[7] as? Double, let sign = a[8] as? Int, let expected = a[9] as? Int,
+              let above = a[10] as? [Int], let below = a[11] as? [Int] else { active = false; return 0 }
+        self.offset = offset
+        rowsPerWheel = step
+        active = a[5] as? Int == 1
+        self.velocity = velocity
+        self.sign = sign
+        self.expected = expected
+        self.above = above
+        self.below = below
+        inFlight = a[12] as? Int == 1
+        return wheels
     }
 }

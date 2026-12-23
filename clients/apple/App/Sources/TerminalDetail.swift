@@ -639,6 +639,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         surface.accessoryKeys = model.settings.value.accessoryKeys
         surface.predictiveEchoMode = model.settings.value.predictiveEcho
         surface.measuredLinkRTTMs = target.linkQuality.rttMs
+        #if DEBUG
+        if FakeSession.appScroll { surface.measuredLinkRTTMs = FakeSession.appDelay }
+        #endif
         surface.onOpenURL = { [weak target, weak model] url in
             if let target { model?.openTerminalLink(url, in: target) }
         }

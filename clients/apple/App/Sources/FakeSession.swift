@@ -50,6 +50,7 @@
         /// prompt box, on the alternate screen with mouse reporting. A wheel
         /// scrolls the transcript one line after a simulated round trip.
         nonisolated static let appScroll = ProcessInfo.processInfo.arguments.contains("--app-scroll")
+        static let appDelay = ProcessInfo.processInfo.arguments.contains("--slow-echo") ? 1200 : 90
         var appTop = 120
         func start(size: TerminalSize) async throws {
             output.yield(.status(nil))
@@ -111,7 +112,7 @@
             while remaining > 0 {
                 let count = min(remaining, 8)
                 remaining -= count
-                let due = ContinuousClock.now + .milliseconds(90)
+                let due = ContinuousClock.now + .milliseconds(Self.appDelay)
                 lastRedraw = Task { [weak self, lastRedraw] in
                     await lastRedraw?.value
                     try? await ContinuousClock().sleep(until: due)
@@ -139,9 +140,10 @@
             }
             let rule = String(repeating: "\u{2500}", count: width)
             screen += "\u{1b}[\(band + 1);1H\u{1b}[2K" + rule
-            screen += "\u{1b}[\(band + 2);1H\u{1b}[2K\u{276f} " + input
             screen += "\u{1b}[\(band + 3);1H\u{1b}[2K" + rule
             screen += "\u{1b}[\(band + 4);1H\u{1b}[2K  ? for shortcuts"
+            // Leave the hidden terminal cursor on Claude's inverse space.
+            screen += "\u{1b}[\(band + 2);1H\u{1b}[2K\u{276f}\u{a0}" + input + "\u{1b}[7m \u{1b}[0m\u{1b}[D"
             output.yield(.output(Data(screen.utf8)))
         }
 
@@ -154,6 +156,22 @@
         }
         func send(_ data: Data) async {
             let text = String(decoding: data, as: UTF8.self)
+            if Self.appScroll {
+                guard !text.hasPrefix("\u{1b}") else { return }
+                let due = ContinuousClock.now + .milliseconds(Self.appDelay)
+                lastRedraw = Task { [weak self, lastRedraw] in
+                    await lastRedraw?.value
+                    try? await ContinuousClock().sleep(until: due)
+                    guard let self else { return }
+                    for ch in text {
+                        if ch.isNewline { input = "" }
+                        else if ch == "\u{7f}" || ch == "\u{8}" { _ = input.popLast() }
+                        else { input.append(ch) }
+                    }
+                    paintApp()
+                }
+                return
+            }
             if composerTest, let lastSize {
                 if text.hasPrefix("\u{1b}[200~"), text.hasSuffix("\u{1b}[201~\r") {
                     submissions.append(String(text.dropFirst(6).dropLast(7)))

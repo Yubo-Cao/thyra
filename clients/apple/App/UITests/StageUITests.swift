@@ -158,6 +158,24 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(delivered("history "), String(describing: element("pane.grid").value))
     }
 
+    func testClaudeBlockPreviewPrecedesRemoteEcho() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let settings = #"{"promptComposer":"off","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
+        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll",
+                               "--slow-echo", "--software-keyboard", "--test-window-style", "--settings-json", settings]
+        app.launch()
+        XCTAssertTrue(active.waitForExistence(timeout: 20))
+        XCTAssertTrue(delivered("\u{276f}"))
+        tap(0.5, 0.4)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        app.typeText("x")
+        // The same accessibility snapshot includes the unmodified grid row and the actual overlay.
+        XCTAssertTrue(delivered("\u{276f}\u{a0} |block-preview=x"), app.debugDescription)
+        XCTAssertTrue(delivered("\u{276f}\u{a0}x"))
+        XCTAssertFalse((element("pane.grid").value as? String ?? "").contains("block-preview"))
+    }
+
     /// A full-screen app (Claude Code) scrolls its own transcript band and
     /// redraws a round trip later. The cover leaves when the rows agree.
     func testFullScreenAppScrollFollowsFlicks() {
@@ -168,8 +186,8 @@ final class StageUITests: XCTestCase {
                                "--software-keyboard", "--test-window-style", "--settings-json", settings]
         app.launch()
         XCTAssertTrue(active.waitForExistence(timeout: 20), app.debugDescription)
-        // The app hides the cursor on its footer row.
-        XCTAssertTrue(delivered("? for shortcuts"), app.debugDescription)
+        // The hidden cursor sits on the inverse cell in the prompt.
+        XCTAssertTrue(delivered("\u{276f}"), app.debugDescription)
         let probe = element("app.scrolls")
         XCTAssertTrue(probe.waitForExistence(timeout: 5))
         func state() -> (shifts: Int, top: Int, covers: Int) {
@@ -191,7 +209,7 @@ final class StageUITests: XCTestCase {
         XCTAssertGreaterThan(final.shifts, 0, String(describing: probe.value))
         // The live grid takes over at rest.
         XCTAssertEqual(final.covers, 0, String(describing: probe.value))
-        XCTAssertTrue(delivered("? for shortcuts"))
+        XCTAssertTrue(delivered("\u{276f}"))
         // Catch the first flick with a second one toward newer lines.
         let flick = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.6))
         let destination = flick.withOffset(.init(dx: 0, dy: -surface.frame.height * 0.2))
@@ -206,7 +224,7 @@ final class StageUITests: XCTestCase {
         XCTAssertGreaterThan(state().shifts, final.shifts)
         XCTAssertGreaterThan(state().top, final.top)
         XCTAssertEqual(state().covers, 0)
-        XCTAssertTrue(delivered("? for shortcuts"))
+        XCTAssertTrue(delivered("\u{276f}"))
     }
 
     func testThreePaneReflow() {

@@ -147,24 +147,29 @@ final class TuiBandScroller {
     private var previous: TuiScreenDigest?
     private var region: ClosedRange<Int>?
     private var frameDue = false
-    private var follower: AppScrollFollower<TuiExitRow>?
+    private var follower: ScrollFollower?
+    private var exits: [Int: TuiExitRow] = [:]
+    private var nextID = 0
+    private var exitsChanged = false
     private var rowsPerWheel = 1
 
     init(grid: TerminalGridView) { self.grid = grid }
 
     var active: Bool { follower != nil }
-    func velocity(_ now: Double) -> Double { follower?.momentum?.velocity(now) ?? 0 }
+    var velocity: Double { follower?.velocity ?? 0 }
     func touch(now: Double) { follower?.touch(now: now) }
     func release(velocity: Double, now: Double) { follower?.release(velocity: velocity, now: now) }
 
-    func drag(_ rows: Double, now: Double, rowHeight: CGFloat) {
+    func drag(_ rows: Double, now: Double, rowHeight: CGFloat) -> Bool {
         if follower == nil {
-            follower = AppScrollFollower(height: grid.terminalDimensions.rows, rowHeight: rowHeight,
+            follower = ScrollFollower(height: grid.terminalDimensions.rows, rowHeight: rowHeight,
                 scale: grid.traitCollection.displayScale, now: now, roundTripMs: grid.host?.measuredLinkRTTMs,
                 rowsPerWheel: rowsPerWheel)
+            guard follower != nil else { return false }
             begin()
         }
         follower?.drag(rows, now: now)
+        return true
     }
 
     func frameChanged() { frameDue = overlay != nil }
@@ -176,6 +181,9 @@ final class TuiBandScroller {
 
     private func finish() {
         follower = nil
+        exits.removeAll()
+        exitsChanged = false
+        nextID = 0
         previous = nil
         frameDue = false
         region = nil
@@ -216,6 +224,11 @@ final class TuiBandScroller {
             process(now)
         }
         guard let wheels = follower?.frame(now: now), let follower else { return 0 }
+        if exitsChanged {
+            let retained = Set(follower.above + follower.below)
+            exits = exits.filter { retained.contains($0.key) }
+            exitsChanged = false
+        }
         rowsPerWheel = follower.rowsPerWheel
         if !follower.active { finish() }
         else if let overlay, let region, follower.offset != 0 {
@@ -224,7 +237,8 @@ final class TuiBandScroller {
             let offset = (CGFloat(follower.offset) * cellHeight * pixels).rounded() / pixels
             let above = offset > 0
             overlay.layoutBand(top: region.lowerBound, bottom: region.upperBound, cell: cellHeight, offset: offset,
-                               exiting: above ? follower.above : follower.below, exitAbove: above,
+                               exiting: (above ? follower.above : follower.below).compactMap { exits[$0] },
+                               exitAbove: above,
                                background: grid.nativeBackgroundColor)
         } else { overlay?.hideBand() }
         return wheels
@@ -239,14 +253,13 @@ final class TuiBandScroller {
             overlay.replaceBase(shot)
         }
         guard previous != current else { return }
-        if follower.inFlight, let shift = TuiBand.detect(previous, current, preferredSign: follower.preferredSign,
-                                                         expectedShift: follower.drawn - follower.requested) {
-            var band = shift.regionTop...shift.regionBottom
+        let change = follower.inFlight ? follower.change(previous, current, region: region) : .unchanged
+        if case .shift(var band, let shift) = change {
             // A paragraph gap can hide an edge for one frame.
             if let region, abs(region.lowerBound - band.lowerBound) <= 2,
                abs(region.upperBound - band.upperBound) <= 2 { band = region }
-            let count = abs(shift.shiftLines)
-            let first = shift.shiftLines < 0 ? band.upperBound - count + 1 : band.lowerBound
+            let count = abs(shift)
+            let first = shift < 0 ? band.upperBound - count + 1 : band.lowerBound
             let cell = cellHeight
             func rect(_ start: Int, _ length: Int) -> CGRect {
                 CGRect(x: 0, y: CGFloat(start) * cell, width: grid.bounds.width, height: CGFloat(length) * cell)
@@ -256,8 +269,13 @@ final class TuiBandScroller {
                let piece = overlay.base?.resizableSnapshotView(from: rect(first, count),
                                                                afterScreenUpdates: false, withCapInsets: .zero) {
                 let strip = TuiExitStrip(shot: piece, rows: count)
-                let exited = (0..<count).map { TuiExitRow(strip: strip, index: $0) }
-                self.follower?.redraw(-shift.shiftLines, exited: exited, height: band.count, now: now)
+                let exited = (0..<count).map { index in
+                    nextID += 1
+                    exits[nextID] = TuiExitRow(strip: strip, index: index)
+                    return nextID
+                }
+                exitsChanged = true
+                self.follower?.redraw(-shift, exited: exited, height: band.count, now: now)
                 region = band
                 overlay.replaceBand(bandShot)
                 #if DEBUG
@@ -267,12 +285,12 @@ final class TuiBandScroller {
             }
         } else {
             if follower.inFlight {
-                guard TuiBand.lostOverlap(previous, current, region: region, preferredSign: follower.preferredSign)
-                else { return }
+                guard change == .lost else { return }
             } else {
                 guard let region, region.contains(where: { previous.hashes[$0] != current.hashes[$0] }) else { return }
             }
         }
+        exitsChanged = true
         self.follower?.lostOverlap(now: now)
         region = nil
         overlay.clearBand()

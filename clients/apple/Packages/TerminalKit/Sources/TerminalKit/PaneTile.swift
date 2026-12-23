@@ -29,10 +29,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     private var reportedGrid: TerminalSize?
     public var onFontSizeChange: (Double) -> Void = { _ in }
     public var predictiveEchoMode: PredictiveEchoMode = .automatic {
-        didSet { if oldValue != predictiveEchoMode { grid?.reconcilePrediction() } }
+        didSet { if oldValue != predictiveEchoMode { updateEchoPolicy() } }
     }
     public var measuredLinkRTTMs: Int? = nil {
-        didSet { if oldValue != measuredLinkRTTMs { grid?.reconcilePrediction() } }
+        didSet { if oldValue != measuredLinkRTTMs { updateEchoPolicy() } }
     }
     public var onScreenSummaryChange: ((TerminalScreenSummary) -> Void)? {
         didSet {
@@ -638,8 +638,15 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
     public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
 
+    private var echoEnabled = false
+
+    func updateEchoPolicy() {
+        echoEnabled = predictiveEchoMode.enabled(rttMs: measuredLinkRTTMs, previous: echoEnabled)
+        if !echoEnabled { grid?.cancelPredictions() }
+    }
+
     var canPredictInput: Bool {
-        !inputSuspended && !exited && connection != nil && predictiveEchoMode.enabled(rttMs: measuredLinkRTTMs)
+        !inputSuspended && !exited && connection != nil && echoEnabled && TerminalCore.bridge != nil
     }
 
     public func replaceSession(_ replacement: any TerminalSession) {

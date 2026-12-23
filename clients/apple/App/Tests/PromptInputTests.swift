@@ -50,8 +50,9 @@ import ThyraKit
 import TerminalKit
 import UIKit
 
-@MainActor @Test func promptRulesAndResponderExclusion() throws {
+@MainActor @Test func promptRulesAndResponderExclusion() async throws {
     let tab = OpenTerminal(FakeSession(.localShell))
+    await TerminalCore.warmUp()
     let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
     tab.voiceAgent = "codex"
     tab.compose()
@@ -110,7 +111,7 @@ import UIKit
 #endif
 
 #if DEBUG
-@MainActor @Test func manualComposeAfterAgentExitsOrSSHBoxDisappears() throws {
+@MainActor @Test func manualComposeAfterAgentExitsOrSSHBoxDisappears() async throws {
     let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "/settings.json")
     defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
     let store = SettingsStore(file: file, seed: Data(#"{"servers":[],"promptComposer":"manual"}"#.utf8))
@@ -122,6 +123,7 @@ import UIKit
     #expect(!tab.prompt.seen && tab.canCompose)
     tab.compose()
     #expect(tab.isComposerVisible && tab.promptDecision.placement == .dock)
+    await TerminalCore.warmUp()
     let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
     tab.prompt = PromptScan(seen: true, box: box, occupied: true)
     tab.screenSummary = nil
@@ -165,6 +167,7 @@ import UIKit
 @MainActor @Test func recorderLocksTheRouteAtMicDownAndRestoresAnEmptyPrompt() async throws {
     let tab = OpenTerminal(FakeSession(.localShell))
     tab.voiceAgent = "claude"
+    await TerminalCore.warmUp()
     let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
     tab.prompt = PromptScan(seen: true, box: box)
     let recorder = tab.recorder

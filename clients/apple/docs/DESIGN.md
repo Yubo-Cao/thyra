@@ -22,6 +22,20 @@ App (SwiftUI shell: sidebar, windows, settings, VS Code view)
 Packages depend only on `SessionKit` (and their third-party library). The app wires them together through
 `SessionRegistry`; nothing outside a provider switches on `SessionDescriptor.Kind`.
 
+### Shared terminal behavior
+
+TerminalKit runs [termglide](../../../packages/termglide/README.md) in one JavaScriptCore context.
+The first grid to enter a window starts loading the bundled script on a background executor.
+The main actor takes ownership when loading finishes, refreshes prompt detection and reuses cached
+function handles. Each grid has its own echo and gesture state. Input goes directly to the session
+during warmup. A script exception disables the context and leaves plain wheel scrolling and typing
+available. Logs identify the failing operation without including terminal content.
+
+The core owns prompt detection, typing previews, momentum and scroll-band tracking.
+SwiftTerm supplies rendered rows, cell widths, styles and modes. UIKit supplies gesture samples,
+converts its monotonic clock to milliseconds and paints the result. The follower retains integer
+row IDs. Swift releases each snapshot strip when its last row leaves the cache.
+
 ## Contracts
 
 - Every backend is a `TerminalSession` that emits `SessionEvent.output(Data)` VT bytes. Thyra frames become
@@ -30,6 +44,10 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   (Thyra) receive keys through `terminal.key` so Ctrl+/ arrives as Ctrl+/; others get `KeyEncoder` bytes.
 - Text input (soft keyboard, IME, dictation, paste) arrives as `send(Data)` UTF-8, bracketed when the remote
   enabled bracketed paste.
+- Automatic predictive echo turns on above 60 ms round-trip time and stays on down to 40 ms.
+  A preview uses the live viewport and reconciles against the next rendered cells. IME preedit
+  stays local until commit. In a detected Claude Code prompt, the hidden cursor's inverse cell
+  moves with the preview, including across wide characters. The overlay never edits the grid.
 - The view measures its local `TerminalSize` independently of the remote frame. Opening,
   switching to or previewing a Thyra pane never resizes it: warm the transport
   before layout, then attach with the measured grid and a passive join, which resumes only this device's

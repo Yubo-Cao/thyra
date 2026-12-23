@@ -1,69 +1,7 @@
 import Foundation
 import SessionKit
 
-/// UIScrollView's normal deceleration, evaluated from the release sample.
-struct ScrollMomentum {
-    static let decay = -1000 * log(0.998)
-    let destination: Double
-    private let distance: Double
-    private let start: Double
-    private let rate: Double
-    private let threshold: Double
-
-    init(from origin: Double, velocity: Double, now: Double, rowHeight: Double,
-         scale: Double, step: Int = 1, anchor: Int = 0, target: Double? = nil) {
-        let limit = 8000 / max(1, rowHeight)
-        let travel = velocity.isFinite ? min(limit, max(-limit, velocity)) / Self.decay : 0
-        let slow = abs(travel) < 0.5
-        let end = origin + (slow ? 0 : travel)
-        let base = Double(anchor % step)
-        destination = target ?? (base + ((end - base) / Double(step)).rounded() * Double(step))
-        distance = destination - origin
-        rate = slow ? 1 / 0.060 : Self.decay
-        start = now
-        threshold = 0.5 / max(1, rowHeight * scale)
-    }
-
-    private func remaining(_ now: Double) -> Double {
-        distance * exp(-rate * max(0, now - start))
-    }
-
-    func position(_ now: Double) -> Double {
-        let left = remaining(now)
-        return abs(left) < threshold ? destination : destination - left
-    }
-
-    func velocity(_ now: Double) -> Double {
-        remaining(now) * rate
-    }
-}
-
-/// A quick second flick inherits part of the speed at touch down, in points/s.
-struct FlickCarry {
-    private var caught = 0.0
-    private var touched = 0.0
-    private var moved = false
-
-    mutating func catchFlick(_ speed: Double, now: Double) {
-        caught = speed
-        touched = now
-        moved = false
-    }
-
-    mutating func move(now: Double) {
-        guard !moved else { return }
-        moved = true
-        if now - touched > 0.1 { caught = 0 }
-    }
-
-    mutating func release(_ speed: Double) -> Double {
-        defer { caught = 0 }
-        guard moved, speed * caught > 0, abs(speed) >= abs(caught) / 2 else { return speed }
-        let extra = min(0.000816 * pow(abs(caught), 1.967), 40000)
-        return speed + (speed < 0 ? -extra : extra)
-    }
-}
-
+@MainActor
 struct PaneScroll {
     private var position: TerminalScrollPosition?
     private var remainder = 0.0
@@ -71,12 +9,12 @@ struct PaneScroll {
     private var lastRequest = 0.0
     private var dragging = false
     private var predicting = false
-    private var momentum: ScrollMomentum?
+    private var momentum: CoreMomentum?
     private var sample = 0.0
     private(set) var offset = 0.0
 
     var moving: Bool { momentum != nil }
-    func velocity(_ now: Double) -> Double { momentum?.velocity(now) ?? 0 }
+    func velocity(_ now: Double) -> Double { momentum?.frame(now)?.velocity ?? 0 }
     /// Travel past the last whole row, in rows.
     var fraction: Double { remainder }
     var needsFrame: Bool { moving || pending != 0 || offset != target }
@@ -90,8 +28,9 @@ struct PaneScroll {
     mutating func end(velocity: Double, now: Double, rowHeight: Double, scale: Double) {
         dragging = false
         sample = remainder
-        let curve = ScrollMomentum(from: sample, velocity: velocity, now: now, rowHeight: rowHeight, scale: scale)
-        momentum = curve.destination == sample ? nil : curve
+        momentum = CoreMomentum(from: sample, velocity: velocity, now: now, rowHeight: rowHeight, scale: scale)
+        if momentum?.frame(now)?.destination == sample { momentum = nil }
+        if TerminalCore.bridge == nil { cancel() }
     }
 
     mutating func cancel() {
@@ -110,8 +49,8 @@ struct PaneScroll {
         if abs(remainder - remainder.rounded()) < 1e-9 { remainder = remainder.rounded() }
         let whole = Int(remainder)
         remainder -= Double(whole)
-        predicting = history
-        guard history, let position else { pending = 0; offset = 0; return whole }
+        predicting = history && TerminalCore.bridge != nil
+        guard predicting, let position else { pending = 0; offset = 0; return whole }
         // At a boundary the bridge can still route the wheel to a full-screen
         // app (e.g. less). Limit prediction, not the actual wheel command.
         let available = (position.top - position.maximum)...position.top
@@ -136,9 +75,9 @@ struct PaneScroll {
     }
 
     mutating func coast(now: Double) -> Double {
-        guard let momentum else { return 0 }
-        let next = momentum.position(now)
-        if next == momentum.destination { self.momentum = nil }
+        guard let result = momentum?.frame(now) else { momentum = nil; return 0 }
+        let next = result.position
+        if next == result.destination { momentum = nil }
         defer { sample = next }
         return next - sample
     }

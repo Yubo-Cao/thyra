@@ -27,7 +27,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var dragMode = Terminal.MouseMode.off
     private let clock = FrameClock()
     private var motion = PaneScroll()
-    private var carry = FlickCarry()
+    private var carry: CoreFlick?
     private var interrupted = false
     private var historyLines = 0
     private lazy var band = TuiBandScroller(grid: grid)
@@ -96,8 +96,8 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         if gestureRecognizer === scroll && tracking && scroll.numberOfTouches >= 2 { return false }
         if gestureRecognizer === scroll, !tracking, !interrupted, let viewport = grid.host?.viewport {
             let now = CACurrentMediaTime()
-            let speed = band.active ? band.velocity(now) : motion.velocity(now)
-            carry.catchFlick(speed * viewport.rowHeight, now: now)
+            let speed = band.active ? band.velocity : motion.velocity(now)
+            carry = CoreFlick(speed: speed, now: now, rowHeight: viewport.rowHeight)
             if motion.active || band.active {
                 interrupted = true
                 if band.active { band.touch(now: now) } else { motion.begin() }
@@ -299,6 +299,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             var last = position
             if Position.compare(last, first) == .before { swap(&first, &last) }
             last.col += 1
+            grid.cancelPredictions()
             grid.setSelectionRange(start: first, end: last)
             grid.requestRedraw()
         case .ended:
@@ -369,6 +370,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         if band.active {
             band.release(velocity: velocity, now: now)
         } else {
+            if TerminalCore.bridge == nil { localOffset = 0 }
             motion.end(velocity: velocity, now: now, rowHeight: viewport.rowHeight, scale: grid.traitCollection.displayScale)
         }
     }
@@ -386,6 +388,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             interrupted = false
+            grid.cancelPredictions()
             tracking = true
             lastTranslation = 0
             directTouch = gesture.numberOfTouches > 0
@@ -410,15 +413,16 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             // Resetting UIPanGestureRecognizer's translation also resets its
             // velocity estimate, including on the final touch sample.
             let translation = gesture.translation(in: viewport).y
-            if translation != lastTranslation { carry.move(now: now) }
+            if translation != lastTranslation { carry?.move(now: now) }
             move(translation - lastTranslation, in: viewport, now: now)
             lastTranslation = translation
             if gesture.state == .ended {
                 tracking = false
                 // Trackpads already supply their own deceleration.
                 let coast = directTouch && !UIAccessibility.isReduceMotionEnabled
-                let speed = carry.release(coast ? gesture.velocity(in: viewport).y : 0)
-                end(velocity: speed / viewport.rowHeight, in: viewport, now: now)
+                let speed = coast ? gesture.velocity(in: viewport).y / viewport.rowHeight : 0
+                end(velocity: carry?.release(speed) ?? speed, in: viewport, now: now)
+                carry = nil
             }
             present(in: viewport)
         default: grid.host?.cancelScroll()
@@ -433,7 +437,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             guard let ends = grid.host?.scrollLocally(lines) else { return }
             // Never translate past the oldest row or below the live screen.
             let fraction = motion.fraction
-            localOffset = (fraction > 0 && ends.top) || (fraction < 0 && ends.bottom) ? 0 : fraction
+            localOffset = TerminalCore.bridge == nil || (fraction > 0 && ends.top) || (fraction < 0 && ends.bottom) ? 0 : fraction
             return
         }
         let state = grid.terminalInputStateSnapshot()
@@ -441,8 +445,11 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         if app || band.active {
             // A coast can cross the edge of a shared viewport.
             let speed = motion.velocity(now)
+            guard band.drag(excess / viewport.rowHeight, now: now, rowHeight: viewport.rowHeight) else {
+                historyLines += motion.travel(excess / viewport.rowHeight, history: false, now: now)
+                return
+            }
             motion.cancel()
-            band.drag(excess / viewport.rowHeight, now: now, rowHeight: viewport.rowHeight)
             if !tracking { band.release(velocity: speed, now: now) }
         } else {
             historyLines += motion.travel(excess / viewport.rowHeight, history: true, now: now)

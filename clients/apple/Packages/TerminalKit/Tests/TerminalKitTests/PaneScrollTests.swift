@@ -3,36 +3,8 @@ import SessionKit
 import Testing
 @testable import TerminalKit
 
-@Test func momentumIsBoundedAndRefreshIndependent() {
-    let curve = ScrollMomentum(from: 0, velocity: 100, now: 1, rowHeight: 20, scale: 2)
-    #expect(curve.destination == 50)
-    #expect(abs(curve.position(2) - 50 * (1 - pow(0.998, 1000))) < 1e-9)
-    #expect(curve.position(5) < 50)
-    #expect(curve.position(5.2) == 50)
-    #expect(ScrollMomentum(from: 0, velocity: -10000, now: 0, rowHeight: 20, scale: 3).destination == -200)
-    let slow = ScrollMomentum(from: 0.7, velocity: -0.9, now: 0, rowHeight: 20, scale: 3)
-    #expect(slow.destination == 1)
-    #expect(abs(slow.position(0.06) - (1 - 0.3 / exp(1.0))) < 1e-9)
-}
-
-@Test func doubleFlickCarriesOnlyQuickSameWayTravel() {
-    let single = ScrollMomentum(from: 0, velocity: 90, now: 0, rowHeight: 20, scale: 3)
-    let caught = single.velocity(0.1) * 20
-    func release(_ speed: Double, delay: Double = 0.04) -> Double {
-        var carry = FlickCarry()
-        carry.catchFlick(caught, now: 0.1)
-        carry.move(now: 0.1 + delay)
-        return carry.release(speed)
-    }
-    let second = ScrollMomentum(from: 0, velocity: release(1800) / 20, now: 0, rowHeight: 20, scale: 3)
-    #expect(second.destination > single.destination)
-    #expect(release(1800) == 1800 + 0.000816 * pow(caught, 1.967))
-    #expect(release(-1800) == -1800)
-    #expect(release(1800, delay: 0.11) == 1800)
-    #expect(release(500) == 500)
-}
-
-@Test func fractionalTravelSurvivesRepaintsAndReversal() {
+@MainActor @Test func fractionalTravelSurvivesRepaintsAndReversal() async {
+    await TerminalCore.warmUp()
     var scroll = PaneScroll()
     scroll.receive(.init(top: 50, maximum: 100))
     scroll.begin()
@@ -55,7 +27,8 @@ import Testing
     #expect(scroll.offset == 0)
 }
 
-@Test func lateAndUnrelatedRepaintsCannotMoveAnIdlePane() {
+@MainActor @Test func lateAndUnrelatedRepaintsCannotMoveAnIdlePane() async {
+    await TerminalCore.warmUp()
     var scroll = PaneScroll()
     scroll.receive(.init(top: 5, maximum: 5))
     scroll.begin()
@@ -82,7 +55,8 @@ import Testing
     #expect(!scroll.active)
 }
 
-@Test func flingStartsWithFingerRemainderAndEndsAtSameRowAcrossRefreshRates() {
+@MainActor @Test func flingStartsWithFingerRemainderAndEndsAtSameRowAcrossRefreshRates() async {
+    await TerminalCore.warmUp()
     func fling(_ rate: Double) -> Int {
         var scroll = PaneScroll()
         scroll.receive(.init(top: 100, maximum: 100))
