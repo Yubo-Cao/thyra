@@ -1,3 +1,4 @@
+import { composerComposition } from "../../composerPersistence";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { richEditorLoadPolicy } from "../../idlePrefetch";
@@ -5,6 +6,7 @@ import { lazyPanel } from "../../lazyWithReload";
 import { useStartupSettled } from "../../startupGate";
 import {
   clipboardImageFiles,
+  remoteComposerEdit,
   readTerminalComposerDraft,
   readTerminalComposerSelection,
   writeTerminalComposerDraft,
@@ -96,6 +98,7 @@ export function usePromptDraft({
   const surfaceRef = useRef<PromptEditorSurface | null>(null);
   const [composing, setComposing] = useState(false);
   const composingRef = useRef(false);
+  useEffect(() => () => composerComposition(draftKey, false), [draftKey]);
 
   // Outside changes to the draft (a send clearing it, a failed send or an
   // upload restoring text) reach the surface; local typing is already there.
@@ -103,6 +106,7 @@ export function usePromptDraft({
     surfaceRef.current?.setText(
       text,
       readTerminalComposerSelection(draftKey)?.end,
+      remoteComposerEdit(draftKey),
     );
   }, [draftKey, text]);
 
@@ -163,6 +167,7 @@ export function usePromptDraft({
       onUse: () => setUsed(true),
       onCompositionChange: (active) => {
         composingRef.current = active;
+        composerComposition(draftKey, active);
         setComposing(active);
       },
     } satisfies Partial<PromptEditorSurfaceProps>,

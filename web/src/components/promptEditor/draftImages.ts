@@ -60,7 +60,9 @@ export function draftPromptImages(
       const pasted = readComposerImages(draftKey).find(
         (image) => image.path === source,
       );
-      return pasted ? composerImageUrl(pasted) : (imageUrl?.(source) ?? null);
+      return pasted?.file
+        ? composerImageUrl({ file: pasted.file })
+        : (imageUrl?.(source) ?? null);
     },
     pasted: (ref, doc) => {
       const pasted = resolveComposerImages(draftKey, doc).get(ref);

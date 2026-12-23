@@ -1,5 +1,8 @@
+import { DraftSync } from "./draftSync";
+import { openComposerCopy } from "./composerPersistence";
 import { useEffect, useState } from "react";
 import {
+  applyComposerDraft,
   readTerminalComposerDraft,
   subscribeTerminalComposerDraft,
   subscribeTerminalComposerSubmission,
@@ -7,6 +10,17 @@ import {
   terminalComposerSubmissionPending,
   terminalComposerUploadCount,
 } from "./terminalComposer";
+
+/** Loaded with the first terminal or agent view, even if the editor is hidden. */
+export function openComposerDraft(key: string) {
+  openComposerCopy(
+    key,
+    (clientId) =>
+      new DraftSync(key, clientId, (content) =>
+        applyComposerDraft(key, content),
+      ),
+  );
+}
 
 /**
  * A pane draft's text and its in-flight send and uploads, kept in sync with

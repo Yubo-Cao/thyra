@@ -1,3 +1,11 @@
+import type { DraftContent } from "./draftSync";
+import {
+  AGENT_DRAFT_PREFIX,
+  discardComposerCopy,
+  draftRouteActive,
+  draftRouteKey,
+  composerCopy,
+} from "./composerPersistence";
 import { thyraLocalStorage } from "./browserStorage";
 import { t } from "./i18n";
 import { prepareTerminalPasteText } from "./terminalPaste";
@@ -6,10 +14,10 @@ import { prepareTerminalPasteText } from "./terminalPaste";
  * Draft storage shared by the terminal composers: the mobile bottom composer
  * and the desktop prompt editor edit the same per-pane draft.
  *
- * Drafts live only in memory: terminal input can contain secrets, so they
- * must never reach localStorage. Keys are scoped by connection identity
- * (including the reconnect generation) and pane ID, so a reconnect or a pane
- * switch never mixes drafts or sends text to the wrong pane.
+ * With prompt_drafts, the account database and a tab session mirror follow
+ * the terminal address and creation time. Never put text in localStorage.
+ * A legacy bridge lacks that identity, so its drafts stay in the page and
+ * use the connection generation as a guard against reused pane IDs.
  */
 const drafts = new Map<string, string>();
 const selections = new Map<string, { start: number; end: number }>();
@@ -29,7 +37,7 @@ const uploadListeners = new Map<string, Set<TerminalComposerUploadListener>>();
 /** A pasted image: `ref` numbers it in the draft, `path` once uploaded. */
 export type ComposerImage = {
   id: string;
-  file: File;
+  file?: File;
   path: string | null;
   ref: number;
 };
@@ -50,7 +58,7 @@ export function subscribeComposerImages(key: string, listener: () => void) {
 }
 function setComposerImages(key: string, images: readonly ComposerImage[]) {
   for (const image of imagesByDraft.get(key) ?? [])
-    if (!images.some((kept) => kept.file === image.file))
+    if (image.file && !images.some((kept) => kept.file === image.file))
       revokeComposerImageUrl(image.file);
   if (images.length) imagesByDraft.set(key, [...images]);
   else imagesByDraft.delete(key);
@@ -240,22 +248,63 @@ function terminalComposerDraftKeyIsActive(key: string): boolean {
     !retiredDraftKeys.has(key) &&
     (activeDraftScopePrefix === null ||
       key.startsWith(activeDraftScopePrefix) ||
-      key.startsWith(AGENT_DRAFT_PREFIX))
+      draftRouteActive(key) ||
+      (key.startsWith(AGENT_DRAFT_PREFIX) && !persistentKey(key)))
   );
 }
 
-const AGENT_DRAFT_PREFIX = "agent:";
+function persistentKey(key: string) {
+  return (
+    key.startsWith("draft:") || key.startsWith(AGENT_DRAFT_PREFIX + "draft:")
+  );
+}
+const remoteEdits = new Set<string>();
 
-/**
- * The key of the prompt drafted for a pane's agent session, apart from the
- * draft of the pane's terminal. It is outside the routing scope: the prompt
- * goes to the session by RPC, not into a terminal, so it stays through
- * reconnects for as long as the page is open.
- */
+export function remoteComposerEdit(key: string) {
+  return remoteEdits.has(key);
+}
+
+export function applyComposerDraft(
+  key: string,
+  { text, images }: DraftContent,
+) {
+  if (retiredDraftKeys.has(key)) return;
+  // Do not drop local files still uploading when a clean copy arrives.
+  const pending = readComposerImages(key).filter(
+    (image) => image.path === null,
+  );
+  setComposerImages(key, [
+    ...images.map((image) => ({ ...image, id: crypto.randomUUID() })),
+    ...pending,
+  ]);
+  remoteEdits.add(key);
+  if (text) {
+    drafts.set(key, text);
+    const selection = selections.get(key);
+    if (selection)
+      writeTerminalComposerSelection(key, selection.start, selection.end);
+    notifyTerminalComposerDraft(key, text);
+  } else clearDraftText(key);
+}
+
+function saveComposerDraft(key: string) {
+  const sync = composerCopy(key);
+  if (!sync) return;
+  const text = readTerminalComposerDraft(key);
+  const images = readComposerImages(key).flatMap((image) =>
+    image.path && composerImageInDraft(image, text)
+      ? [{ ref: image.ref, path: image.path }]
+      : [],
+  );
+  sync.edit({ text, images });
+}
+
 export function agentComposerDraftKey(
   connectionId: string,
   paneId: string,
 ): string {
+  const stable = draftRouteKey(connectionId, paneId);
+  if (stable) return AGENT_DRAFT_PREFIX + stable;
   return `${AGENT_DRAFT_PREFIX}${JSON.stringify([connectionId, paneId])}`;
 }
 
@@ -264,6 +313,8 @@ export function terminalComposerDraftKey(
   connectionGeneration: number,
   paneId: string,
 ): string {
+  const stable = draftRouteKey(connectionId, paneId, connectionGeneration);
+  if (stable) return stable;
   // Structured key: plain concatenation would let a digit-ending connection
   // ID collide across generations ("srv1"+2 vs "srv"+12).
   return JSON.stringify([connectionId, connectionGeneration, paneId]);
@@ -298,6 +349,8 @@ export function writeTerminalComposerSelection(
 
 export function writeTerminalComposerDraft(key: string, text: string): void {
   if (!terminalComposerDraftKeyIsActive(key)) return;
+  if (readTerminalComposerDraft(key) === text) return;
+  remoteEdits.delete(key);
   if (!text) {
     // Backspacing to empty edits the text only. An upload has no token to
     // delete yet; its completion still belongs at the latest caret.
@@ -308,16 +361,19 @@ export function writeTerminalComposerDraft(key: string, text: string): void {
         images.filter((image) => image.path === null),
       );
     clearDraftText(key);
+    saveComposerDraft(key);
     return;
   }
-  if (drafts.get(key) === text) return;
   drafts.set(key, text);
+  saveComposerDraft(key);
   notifyTerminalComposerDraft(key, text);
 }
 
 export function clearTerminalComposerDraft(key: string): void {
+  remoteEdits.delete(key);
   setComposerImages(key, []);
   clearDraftText(key);
+  saveComposerDraft(key);
 }
 
 function clearDraftText(key: string) {
@@ -421,7 +477,8 @@ export function activateTerminalComposerDraftScope(
     connectionGeneration,
   );
   for (const key of drafts.keys()) {
-    if (!terminalComposerDraftKeyIsActive(key)) clearTerminalComposerDraft(key);
+    if (!persistentKey(key) && !terminalComposerDraftKeyIsActive(key))
+      clearDraftText(key);
   }
   for (const key of selections.keys()) {
     if (!terminalComposerDraftKeyIsActive(key)) selections.delete(key);
@@ -437,7 +494,8 @@ export function activateTerminalComposerDraftScope(
     }
   }
   for (const key of imagesByDraft.keys()) {
-    if (!terminalComposerDraftKeyIsActive(key)) setComposerImages(key, []);
+    if (!persistentKey(key) && !terminalComposerDraftKeyIsActive(key))
+      setComposerImages(key, []);
   }
 }
 
@@ -552,6 +610,7 @@ export async function submitComposerDraft(
   writeTerminalComposerDraft(key, rest);
   try {
     await send();
+    void composerCopy(key)?.flush();
     setComposerImages(
       key,
       readComposerImages(key).filter((image) =>
@@ -572,6 +631,7 @@ export async function submitComposerDraft(
         ),
         ...currentImages,
       ]);
+      saveComposerDraft(key);
     }
     throw error;
   } finally {
@@ -621,14 +681,12 @@ export async function uploadTerminalComposerImages(
     ...readComposerImages(key).map((image) => image.ref),
     ...(paneHistory ? pastedImageHistory(key) : []).map((image) => image.ref),
   );
-  const pending = images.map(
-    (file): ComposerImage => ({
-      id: crypto.randomUUID(),
-      file,
-      path: null,
-      ref: ++ref,
-    }),
-  );
+  const pending = images.map((file) => ({
+    id: crypto.randomUUID(),
+    file,
+    path: null,
+    ref: ++ref,
+  }));
   setComposerImages(key, [...readComposerImages(key), ...pending]);
   try {
     onPending?.(pending);
@@ -681,7 +739,8 @@ export function terminalComposerDraftPaneIds(
     (paneId) =>
       readTerminalComposerDraft(
         terminalComposerDraftKey(connectionId, connectionGeneration, paneId),
-      ) !== "",
+      ) !== "" ||
+      !!readTerminalComposerDraft(agentComposerDraftKey(connectionId, paneId)),
   );
 }
 
@@ -692,15 +751,16 @@ export function clearTerminalComposerDrafts(
   paneIds: readonly string[],
 ): void {
   for (const paneId of paneIds) {
-    const key = terminalComposerDraftKey(
-      connectionId,
-      connectionGeneration,
-      paneId,
-    );
-    retiredDraftKeys.add(key);
-    clearTerminalComposerDraft(key);
-    finishTerminalComposerSubmission(key);
-    clearTerminalComposerUploads(key);
+    for (const key of [
+      terminalComposerDraftKey(connectionId, connectionGeneration, paneId),
+      agentComposerDraftKey(connectionId, paneId),
+    ]) {
+      if (persistentKey(key)) discardComposerCopy(key);
+      retiredDraftKeys.add(key);
+      clearTerminalComposerDraft(key);
+      finishTerminalComposerSubmission(key);
+      clearTerminalComposerUploads(key);
+    }
   }
 }
 
@@ -834,6 +894,7 @@ export function commitTextComposition(
 
 /** Forgets every draft, scope and pending state. Tests only. */
 export function resetTerminalComposerForTest(): void {
+  remoteEdits.clear();
   activeDraftScopePrefix = null;
   drafts.clear();
   selections.clear();

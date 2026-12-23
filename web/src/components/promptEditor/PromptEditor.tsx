@@ -164,7 +164,7 @@ function sendKeys() {
 
 /**
  * A local prompt editor laid over a coding agent's own input box. Typing is
- * instant because the draft stays local until sent: on slow
+ * instant because draft saves happen in the background. On slow
  * links every keystroke into the agent's box would wait for a round trip and
  * a repaint. The terminal grid is scanned as frames arrive to find the box;
  * the editor covers it in the terminal's font and colours, grows upward with
@@ -618,7 +618,7 @@ export function PromptEditor({
       <div className="prompt-editor-body">
         <PromptSurface rich={draft.rich} {...surfaceProps} />
       </div>
-      <ComposerImages images={strip} />
+      <ComposerImages imageUrl={imageUrl} images={strip} />
       <div className="prompt-editor-actions">
         <span
           className="prompt-editor-hint"

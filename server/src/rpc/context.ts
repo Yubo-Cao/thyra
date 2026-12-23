@@ -1,3 +1,4 @@
+import type { AccountStore } from "../accounts/store";
 import type { createNotifications } from "../notifications/pipeline";
 import type { ServerWebSocket } from "bun";
 import type { AgentSessionService } from "../app/agent-sessions";
@@ -37,6 +38,7 @@ export type RpcServices = Pick<
   accessControl: AccessControl;
   authzDeps: AuthzDeps;
   notifications: ReturnType<typeof createNotifications>;
+  drafts: AccountStore["drafts"];
   messageBoard: ReturnType<typeof createMessageBoard>;
   connectionManager: ConnectionManager<LegacyConnectionRuntime>;
   connectionProfiles: ConnectionProfileService<LegacyConnectionRuntime>;

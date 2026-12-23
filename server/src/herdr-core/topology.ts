@@ -704,6 +704,9 @@ export function projectTopology(args: {
     return {
       pane_id: paneId,
       terminal_id: terminalId,
+      ...(term?.state === "live" && Number.isSafeInteger(term.created_ms)
+        ? { terminal_created_ms: term.created_ms }
+        : {}),
       workspace_id: workspaceId,
       tab_id: tabId,
       focused,

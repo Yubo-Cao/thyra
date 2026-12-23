@@ -1,3 +1,4 @@
+import { openComposerDraft } from "../useTerminalComposerDraft";
 import { selectPanesWithoutActivity } from "../agentOrder";
 import type { AgentPaneView } from "../agentSessions";
 import { keepFocus } from "./ui/keepFocus";
@@ -619,6 +620,10 @@ export function TerminalView({
         pane.pane_id,
       )
     : "";
+  useEffect(() => {
+    if (promptEditorKey && !control.access.viewOnly && !closingPane)
+      openComposerDraft(promptEditorKey);
+  }, [promptEditorKey, control.access.viewOnly, closingPane]);
   const promptEditorAvailable =
     !!pane &&
     promptAgent !== "unknown" &&
@@ -674,9 +679,15 @@ export function TerminalView({
   const promptImageUrl = useCallback(
     (source: string) =>
       workspaceId && paneCwd
-        ? promptDraftImageUrl(connectionClient, workspaceId, paneCwd, source)
+        ? promptDraftImageUrl(
+            connectionClient,
+            workspaceId,
+            paneCwd,
+            source,
+            pane?.pane_id,
+          )
         : null,
-    [connectionClient, paneCwd, workspaceId],
+    [connectionClient, paneCwd, workspaceId, pane?.pane_id],
   );
   const setPromptEditorOpen = useCallback(
     (open: boolean) => {
@@ -828,14 +839,38 @@ export function TerminalView({
 
   const submitTerminalComposer = async (text: string, submit: boolean) => {
     const targetPaneId = refs.paneId.current;
+    const checkTarget = () => {
+      const live = store.get();
+      if (
+        !pane ||
+        !connectionClient.isCurrent() ||
+        live.activeConnectionId !== s.activeConnectionId ||
+        live.connectionGeneration !== s.connectionGeneration ||
+        pane.pane_id !== refs.paneId.current ||
+        !live.panes.some(
+          (p) =>
+            p.pane_id === pane.pane_id &&
+            p.terminal_id === pane.terminal_id &&
+            p.terminal_created_ms === pane.terminal_created_ms,
+        ) ||
+        (refs.desiredTerminal.current ?? refs.paneTerminalId.current) !==
+          pane.terminal_id
+      )
+        throw new Error(t("No active pane"));
+      assertInputAllowed();
+    };
     if (!targetPaneId) throw new Error(t("No active pane"));
+    checkTarget();
     const send = terminalComposerSend(targetPaneId, text, submit);
     const terminalId =
       refs.desiredTerminal.current ?? refs.paneTerminalId.current;
     // Composer sends take their turn behind keys already typed into the pane.
     const ordered = <T,>(call: () => Promise<T>) =>
       terminalId
-        ? queueTerminalCall(connectionClient, terminalId, call)
+        ? queueTerminalCall(connectionClient, terminalId, () => {
+            checkTarget();
+            return call();
+          })
         : call();
     if (send.kind === "paste") {
       await ordered(() =>
@@ -1351,6 +1386,8 @@ export function TerminalView({
             <LazyBoundary fallback={<LazyPendingStatus />}>
               <TerminalComposer
                 textareaRef={composerInput}
+                key={composerDraftKey}
+                imageUrl={promptImageUrl}
                 draftKey={composerDraftKey}
                 shortcutRows={mobileShortcuts}
                 onRunShortcut={shortcuts.run}

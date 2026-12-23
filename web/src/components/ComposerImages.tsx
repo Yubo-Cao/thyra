@@ -16,8 +16,10 @@ export function useComposerImages(draftKey: string) {
 
 export function ComposerImages({
   images,
+  imageUrl,
 }: {
   images: readonly ComposerImage[];
+  imageUrl?: (source: string) => string | null;
 }) {
   if (!images.length) return null;
   return (
@@ -25,9 +27,13 @@ export function ComposerImages({
       {images.map((image) => (
         <img
           key={image.id}
-          src={composerImageUrl(image)}
-          alt={image.file.name}
-          title={image.path ?? image.file.name}
+          src={
+            image.file
+              ? composerImageUrl({ file: image.file })
+              : (image.path && imageUrl?.(image.path)) || undefined
+          }
+          alt={image.file?.name ?? image.path ?? ""}
+          title={image.path ?? image.file?.name}
           data-uploading={!image.path || undefined}
         />
       ))}

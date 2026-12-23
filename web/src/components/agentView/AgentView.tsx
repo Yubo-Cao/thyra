@@ -1,3 +1,4 @@
+import { openComposerDraft } from "../../useTerminalComposerDraft";
 import { GitBranchPlus } from "lucide-react";
 import { uiScaleFactor } from "../../appearance";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -363,6 +364,9 @@ export function AgentView({
   const workspaceId = pane?.workspace_id;
   const cwd = info?.cwd;
   const draftKey = agentComposerDraftKey(s.connectionId, paneId);
+  useEffect(() => {
+    if (canEdit) openComposerDraft(draftKey);
+  }, [draftKey, canEdit]);
   // Files open in the Inspector, which instance admins have.
   const host = useHostCapable();
   const block = info ? promptActionBlock(info, canEdit) : "unsupported";
@@ -379,13 +383,12 @@ export function AgentView({
     () => async (item?: UserItem) => {
       const created = await actions.fork(item?.id).catch(() => null);
       if (!created) return;
-      if (item)
-        await putPromptInDraft(
-          agentComposerDraftKey(s.connectionId, created),
-          item,
-          promptImageUrl,
-        );
       await store.refresh();
+      if (item) {
+        const key = agentComposerDraftKey(s.connectionId, created);
+        openComposerDraft(key);
+        await putPromptInDraft(key, item, promptImageUrl);
+      }
       await store.focusPane(created);
     },
     [actions, promptImageUrl, s.connectionId],
@@ -555,10 +558,25 @@ export function AgentView({
                           workspaceId,
                           info.cwd,
                           source,
+                          paneId,
                         )
                       : null
                   }
                   onSend={(text, images) => {
+                    const live = store.get();
+                    if (
+                      !client.isCurrent() ||
+                      live.activeConnectionId !== s.connectionId ||
+                      live.connectionGeneration !== s.connectionGeneration ||
+                      !pane ||
+                      !live.panes.some(
+                        (p) =>
+                          p.pane_id === paneId &&
+                          p.terminal_id === pane.terminal_id &&
+                          p.terminal_created_ms === pane.terminal_created_ms,
+                      )
+                    )
+                      throw new Error(t("No active pane"));
                     transcript.current?.showLatest();
                     return actions.send(text, images);
                   }}

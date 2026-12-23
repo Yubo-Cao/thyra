@@ -5,6 +5,8 @@ public enum ThyraRPC {
     public struct Method: RawRepresentable, Codable, Hashable, Sendable {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `draftGet` = Self(rawValue: "draft.get")
+        public static let `draftSet` = Self(rawValue: "draft.set")
         public static let `launcherLaunch` = Self(rawValue: "launcher.launch")
         public static let `agentSessionSubscribe` = Self(rawValue: "agent_session.subscribe")
         public static let `agentSessionUnsubscribe` = Self(rawValue: "agent_session.unsubscribe")
@@ -222,6 +224,7 @@ public enum ThyraRPC {
         public let `connection_scoped_http`: Bool?
         public let `connection_runtime_generation`: Bool?
         public let `agent_sessions`: Bool?
+        public let `prompt_drafts`: Bool?
         public let `terminal_input_pipeline`: Bool?
         public let `terminal_frame_ack_notify`: Bool?
         public let `terminal_frame_resume`: Bool?
@@ -239,11 +242,12 @@ public enum ThyraRPC {
         public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
             self.`agent_sessions` = `agent_sessions`
+            self.`prompt_drafts` = `prompt_drafts`
             self.`terminal_input_pipeline` = `terminal_input_pipeline`
             self.`terminal_frame_ack_notify` = `terminal_frame_ack_notify`
             self.`terminal_frame_resume` = `terminal_frame_resume`
@@ -740,6 +744,63 @@ public enum ThyraRPC {
         }
     }
 
+    public struct DraftTargetKind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `terminal` = Self(rawValue: "terminal")
+        public static let `agent` = Self(rawValue: "agent")
+    }
+
+    public struct DraftTarget: Codable, Sendable {
+        public let `pane_id`: String
+        public let `terminal_id`: String
+        public let `terminal_created_ms`: Int
+        public let `kind`: DraftTargetKind
+        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int, `kind`: DraftTargetKind) {
+            self.`pane_id` = `pane_id`
+            self.`terminal_id` = `terminal_id`
+            self.`terminal_created_ms` = `terminal_created_ms`
+            self.`kind` = `kind`
+        }
+    }
+
+    public struct DraftImage: Codable, Sendable {
+        public let `ref`: Int
+        public let `path`: String
+        public init(`ref`: Int, `path`: String) {
+            self.`ref` = `ref`
+            self.`path` = `path`
+        }
+    }
+
+    public struct PromptDraftKind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `terminal` = Self(rawValue: "terminal")
+        public static let `agent` = Self(rawValue: "agent")
+    }
+
+    public struct PromptDraft: Codable, Sendable {
+        public let `text`: String
+        public let `images`: [DraftImage]
+        public let `revision`: Int
+        public let `updated_at`: Int
+        public let `pane_id`: String
+        public let `terminal_id`: String
+        public let `terminal_created_ms`: Int
+        public let `kind`: PromptDraftKind
+        public init(`text`: String, `images`: [DraftImage], `revision`: Int, `updated_at`: Int, `pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int, `kind`: PromptDraftKind) {
+            self.`text` = `text`
+            self.`images` = `images`
+            self.`revision` = `revision`
+            self.`updated_at` = `updated_at`
+            self.`pane_id` = `pane_id`
+            self.`terminal_id` = `terminal_id`
+            self.`terminal_created_ms` = `terminal_created_ms`
+            self.`kind` = `kind`
+        }
+    }
+
     public struct AgentSessionRef: Codable, Sendable {
         public let `source`: String
         public let `agent`: String
@@ -767,6 +828,7 @@ public enum ThyraRPC {
     public struct Pane: Codable, Sendable {
         public let `pane_id`: String
         public let `terminal_id`: String
+        public let `terminal_created_ms`: Int?
         public let `workspace_id`: String
         public let `tab_id`: String
         public let `focused`: Bool
@@ -788,9 +850,10 @@ public enum ThyraRPC {
         public let `state_change_seq`: Int?
         public let `last_activity_at`: Int?
         public let `revision`: Int
-        public init(`pane_id`: String, `terminal_id`: String, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: PaneScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int) {
+        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int? = nil, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: PaneScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int) {
             self.`pane_id` = `pane_id`
             self.`terminal_id` = `terminal_id`
+            self.`terminal_created_ms` = `terminal_created_ms`
             self.`workspace_id` = `workspace_id`
             self.`tab_id` = `tab_id`
             self.`focused` = `focused`
@@ -1793,6 +1856,7 @@ public enum ThyraRPC {
     public struct AgentInfo: Codable, Sendable {
         public let `pane_id`: String
         public let `terminal_id`: String
+        public let `terminal_created_ms`: Int?
         public let `workspace_id`: String
         public let `tab_id`: String
         public let `focused`: Bool
@@ -1819,9 +1883,10 @@ public enum ThyraRPC {
         public let `launch_pending`: Bool?
         public let `interactive_ready`: Bool?
         public let `completion_seq`: Int?
-        public init(`pane_id`: String, `terminal_id`: String, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: AgentInfoScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int, `name`: String? = nil, `screen_detection_skipped`: Bool? = nil, `launch_pending`: Bool? = nil, `interactive_ready`: Bool? = nil, `completion_seq`: Int? = nil) {
+        public init(`pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int? = nil, `workspace_id`: String, `tab_id`: String, `focused`: Bool, `cwd`: String? = nil, `foreground_cwd`: String? = nil, `agent`: String? = nil, `agent_status`: String, `display_agent`: String? = nil, `title`: String? = nil, `terminal_title`: String? = nil, `restore_error`: String? = nil, `state_labels`: [String: String]? = nil, `tokens`: [String: String]? = nil, `agent_session`: AgentSessionRef? = nil, `scroll`: AgentInfoScroll? = nil, `label`: String? = nil, `terminal_title_stripped`: String? = nil, `memory_incident`: PaneMemoryIncident? = nil, `state_change_seq`: Int? = nil, `last_activity_at`: Int? = nil, `revision`: Int, `name`: String? = nil, `screen_detection_skipped`: Bool? = nil, `launch_pending`: Bool? = nil, `interactive_ready`: Bool? = nil, `completion_seq`: Int? = nil) {
             self.`pane_id` = `pane_id`
             self.`terminal_id` = `terminal_id`
+            self.`terminal_created_ms` = `terminal_created_ms`
             self.`workspace_id` = `workspace_id`
             self.`tab_id` = `tab_id`
             self.`focused` = `focused`
@@ -1988,6 +2053,36 @@ public enum ThyraRPC {
             self.`is_prunable` = `is_prunable`
             self.`is_linked_worktree` = `is_linked_worktree`
             self.`open_workspace_id` = `open_workspace_id`
+        }
+    }
+
+    public struct DraftChangedEventKind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `terminal` = Self(rawValue: "terminal")
+        public static let `agent` = Self(rawValue: "agent")
+    }
+
+    public struct DraftChangedEvent: Codable, Sendable {
+        public let `client_id`: String
+        public let `text`: String
+        public let `images`: [DraftImage]
+        public let `revision`: Int
+        public let `updated_at`: Int
+        public let `pane_id`: String
+        public let `terminal_id`: String
+        public let `terminal_created_ms`: Int
+        public let `kind`: DraftChangedEventKind
+        public init(`client_id`: String, `text`: String, `images`: [DraftImage], `revision`: Int, `updated_at`: Int, `pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int, `kind`: DraftChangedEventKind) {
+            self.`client_id` = `client_id`
+            self.`text` = `text`
+            self.`images` = `images`
+            self.`revision` = `revision`
+            self.`updated_at` = `updated_at`
+            self.`pane_id` = `pane_id`
+            self.`terminal_id` = `terminal_id`
+            self.`terminal_created_ms` = `terminal_created_ms`
+            self.`kind` = `kind`
         }
     }
 
@@ -2270,6 +2365,32 @@ public enum ThyraRPC {
         public let `surface_codecs`: Bool
         public init(`surface_codecs`: Bool) {
             self.`surface_codecs` = `surface_codecs`
+        }
+    }
+
+    public struct DraftSetParamsKind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `terminal` = Self(rawValue: "terminal")
+        public static let `agent` = Self(rawValue: "agent")
+    }
+
+    public struct DraftSetParams: Codable, Sendable {
+        public let `text`: String
+        public let `images`: [DraftImage]
+        public let `client_id`: String
+        public let `pane_id`: String
+        public let `terminal_id`: String
+        public let `terminal_created_ms`: Int
+        public let `kind`: DraftSetParamsKind
+        public init(`text`: String, `images`: [DraftImage], `client_id`: String, `pane_id`: String, `terminal_id`: String, `terminal_created_ms`: Int, `kind`: DraftSetParamsKind) {
+            self.`text` = `text`
+            self.`images` = `images`
+            self.`client_id` = `client_id`
+            self.`pane_id` = `pane_id`
+            self.`terminal_id` = `terminal_id`
+            self.`terminal_created_ms` = `terminal_created_ms`
+            self.`kind` = `kind`
         }
     }
 

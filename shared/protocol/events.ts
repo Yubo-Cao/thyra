@@ -6,6 +6,7 @@ import type {
   CollaborationFocus,
   CollaborationSnapshot,
   Integer,
+  PromptDraft,
   Pane,
   PaneLayout,
   Tab,
@@ -14,6 +15,7 @@ import type {
 
 /** Known payloads inside HerdrEventMsg.data. Additional event names can arrive. */
 export interface Events {
+  "draft.changed": PromptDraft & { client_id: string };
   "agent_session.event": {
     pane_id: string;
     seq: Integer;

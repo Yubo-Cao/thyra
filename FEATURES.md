@@ -163,7 +163,7 @@ See [link contracts](docs/ARCHITECTURE.md#links).
 
 ### Prompt Editor
 
-In the desktop layout, including tablets such as the iPad, agent panes (Claude Code, Codex, and other detected agents; never plain shells) can get a local prompt editor laid over the agent's own input box, so typing never waits for the connection. The draft stays local until you send it.
+In the desktop layout, including tablets such as the iPad, agent panes (Claude Code, Codex, and other detected agents; never plain shells) can get a local prompt editor laid over the agent's own input box, so typing never waits for the connection. Only Send or Insert delivers the text to the terminal.
 By default you type directly in the terminal, even on a slow connection. Turn on **Configuration > Behavior > Prompt editor** to use the local draft editor, or press Ctrl+Alt+P to toggle it for one pane.
 It finds Claude Code's and Codex's input box on screen and takes its place in the terminal's font and colors, one line tall when empty and growing upward with the draft to eight lines or 30% of the pane, whichever is smaller, before it scrolls; for other agents it docks at the pane bottom.
 As it grows past the agent's box, the terminal moves up by the same rows, so the agent's newest output stays in view just above the editor (the oldest rows and the footer under the box go out of view instead); it settles back when the draft shrinks, is sent, or the editor hides. The pane keeps its size, so the agent does not reflow.
@@ -178,7 +178,8 @@ While the agent asks for a choice (a permission prompt, a question form, a picke
 - With a draft, hold Ctrl or Cmd and press `B`, `I`, `K` or `E` to wrap text in bold, italic, a link or inline code. Brackets, backticks and asterisks also wrap selected text. Paste a URL over selected text to make a link. A line break continues lists and quotes, and another on an empty item exits. Tab and Shift+Tab indent and outdent. Multiple cursors (`Cmd/Ctrl+D`, Alt+click, Shift+Alt+drag, `Ctrl+Shift+L`) and find (`Cmd/Ctrl+F`) stay available.
 - `Cmd/Ctrl+Click` opens a link. Markdown images and bare image paths resolve from the pane's directory. Click a picture for full size or Alt+click a Markdown image to edit its source. Images move, copy and delete as single units. Pasted images use `[Image #N]` placeholders, numbered per pane, and sending replaces each with its uploaded path. Codex's `[image N …]` form works too. The browser remembers each pane's last 30 pastes so recalled placeholders find their images again. Unknown numbers refer to the most recent pastes in order.
 - `Ctrl+Alt+P` or the pane's button in the tab row shows or hides it for the pane, and `Ctrl+Alt+I` moves focus between the terminal and the editor; clicking the terminal types into the terminal.
-  Drafts stay in memory, shared with the mobile composer, and viewers without control see no editor.
+  The desktop editor and mobile composer share a draft for each terminal. Thyra saves unsent text and uploaded image paths in your tab and in the server account database. Drafts follow you across devices signed in as the same user. An open editor with a draft reopens on refresh.
+  Sending or clearing removes the draft across devices. The server also removes drafts when the terminal closes or after 30 days without edits. Viewers and guests have no stored drafts. An upload still in progress may be lost on refresh.
 - On a touch-first device the editor takes focus only when tapped, and a send button stands in for the shortcut; once a hardware keyboard is detected (a shortcut, a navigation key, or a key press outside a text field), it focuses itself as on a desktop.
 
 ### Shell Command Line
@@ -234,7 +235,7 @@ The view appears only where the bridge runs agent sessions, and its code loads w
   A prompt sent while a turn runs waits until the turn ends: it shows above the box, where it can be taken back into the box to edit (one without images) or removed, and it is kept through page reloads. The menu beside the send button sends it into the running turn instead, or stops the turn and sends it.
   The stop button, or Esc in the box, interrupts the turn; Page Up/Down in an empty box page the transcript.
   Tab leaves an empty box; in a draft the live preview indents with it, and Esc then Tab leaves.
-  The microphone dictates at the caret, and an unsent draft is kept per pane, with its images, while the page is open.
+  The microphone dictates at the caret, and each agent view saves its own draft and uploaded image paths separately from the terminal composer.
 - **Images.** Paste an image, drop image files on the box, or use the image button, which on a phone opens the camera or the photo library.
   Each image uploads to the host and shows as a picture in the text, in place of an `[Image #N]` placeholder; while it uploads it waits in a strip under the text, and sending waits for it. Deleting the picture removes the attachment.
   An image over 3.5 MiB, or in a format other than PNG, JPEG, GIF or WebP, is redrawn in the browser first: long edge at most 2000 pixels, JPEG unless it has transparency, and smaller again while it is still too large. One the browser cannot read is refused.
@@ -423,8 +424,7 @@ that another fetch could change.
   own voice typing instead.
 - The composer supports IME, dictation, voice input, multiline text, and images.
   Its microphone dictates into the draft instead of the terminal. **Insert**
-  does not execute; **Send** adds one Enter. Drafts are in-memory per
-  connection/pane; closing their pane/tab/workspace asks before discarding.
+  does not execute; **Send** adds one Enter. Drafts sync with the desktop prompt editor. Closing a pane, tab or workspace with an unsent draft asks before discarding it.
 - Install as a PWA for an app window; a bundled Nerd Font supplies terminal
   icons. **PWA is not offline access**: Thyra must remain reachable.
   See [installation steps](README.en.md#install-as-a-pwa).

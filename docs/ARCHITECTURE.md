@@ -681,8 +681,26 @@ coalescing, so skipped repaints and reconnects cannot drop image uploads.
 The browser presents the scene with its matching text frame, decodes RGB/RGBA/PNG
 assets with bounded pixel counts, and releases images when placements disappear.
 Printed image paths use the existing connection-scoped file preview RPC. Composer
-attachments retain local files only for the lifetime of their in-memory drafts;
-thumbnail object URLs are revoked on unmount, and failed sends restore attachments.
+attachments use object URLs for local files and the connection's image resolver
+for uploaded paths after a refresh. Failed sends restore attachments.
+Because uploads live outside the workspace, the bridge records the uploader,
+connection, path hash and content digest for 30 days, renewed on draft saves.
+An editor without host access can preview only their own matching upload from
+a pane they can type into. Supplying a path in a draft grants no file access.
+
+Prompt drafts use the [draft protocol](PROTOCOL.md#prompt-drafts) and the private
+account database. The key contains the authenticated principal, connection,
+core terminal address, creation time and composer kind. A layout pane can move
+and a terminal address can be reused. The server checks the live mapping and
+input rights without claiming the pane. A clear deletes the content and leaves
+only version metadata. Terminal closure and the 30-day expiry sweep remove both.
+
+The web client mirrors edits in tab-scoped sessionStorage, clears that cache on
+sign-out and sends changes after 300 ms of inactivity or when leaving the page.
+It compares restored edits by timestamp and live updates by server revision.
+A pending edit or IME composition takes precedence over an incoming change and
+is saved when editing settles. Submission still checks the current connection
+lease and live terminal. Older bridges keep page-local behavior.
 
 Images are inert elements; SVG is never inserted into the app DOM, and direct
 SVG responses carry a sandbox CSP blocking scripts and external resources.

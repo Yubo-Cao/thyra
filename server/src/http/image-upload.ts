@@ -37,7 +37,10 @@ export function createImageUploadHandler(args: {
   directory?: string;
 }) {
   const directory = args.directory ?? IMAGE_UPLOAD_DIRECTORY;
-  return async function handleImageUpload(req: Request): Promise<Response> {
+  return async function handleImageUpload(
+    req: Request,
+    stored?: (path: string, bytes: Uint8Array) => void,
+  ): Promise<Response> {
     try {
       const buf = await readBodyBytes(req, IMAGE_UPLOAD_MAX_BYTES);
       if (buf.length === 0) {
@@ -74,6 +77,7 @@ export function createImageUploadHandler(args: {
             { status: 502 },
           );
         }
+        stored?.(remotePath, buf);
         return Response.json({ path: remotePath, remote: true });
       }
 
@@ -84,6 +88,7 @@ export function createImageUploadHandler(args: {
       } finally {
         await file.close();
       }
+      stored?.(localPath, buf);
       return Response.json({ path: localPath, remote: false });
     } catch (e) {
       if (e instanceof RequestError && e.status === 413) {

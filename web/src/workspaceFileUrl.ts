@@ -4,14 +4,14 @@ import { relativePathWithinCheckout } from "./workspaceResource";
 
 type FileUrlClient = Pick<
   ConnectionClient,
-  "connectionId" | "serverRuntimeGeneration"
+  "connectionId" | "serverRuntimeGeneration" | "supports"
 >;
 
 export function workspaceFileUrl(
   client: FileUrlClient,
   workspaceId: string,
   path: string,
-  options: { inline?: boolean; revision?: number } = {},
+  options: { inline?: boolean; revision?: number; promptPane?: string } = {},
 ) {
   const url = new URL(
     connectionHttpPath(
@@ -23,7 +23,14 @@ export function workspaceFileUrl(
   );
   url.searchParams.set("workspace_id", workspaceId);
   url.searchParams.set("path", path);
-  if (/^(?:\/|[a-z]:[\\/])/i.test(path))
+  if (
+    options.promptPane &&
+    client.supports?.("prompt_drafts") &&
+    path.startsWith("/tmp/herdr-img-")
+  ) {
+    url.searchParams.set("scope", "prompt-image");
+    url.searchParams.set("pane_id", options.promptPane);
+  } else if (/^(?:\/|[a-z]:[\\/])/i.test(path))
     url.searchParams.set("scope", "filesystem");
   if (options.inline) url.searchParams.set("inline", "1");
   if (options.revision !== undefined) {
@@ -105,10 +112,11 @@ export function promptDraftImageUrl(
   workspaceId: string,
   cwd: string,
   source: string,
+  promptPane?: string,
 ): string | null {
   const path = resolveWorkspaceMarkdownPath(source, `${cwd}/prompt.md`);
   return path
-    ? workspaceFileUrl(client, workspaceId, path, { inline: true })
+    ? workspaceFileUrl(client, workspaceId, path, { inline: true, promptPane })
     : null;
 }
 

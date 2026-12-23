@@ -385,6 +385,13 @@ export function createConnectionWiring(deps: {
             }
           : undefined,
       });
+      runtime.herdr.on(
+        "terminal-ended",
+        (terminal: string, created: number) => {
+          if (context.isCurrent() && Number.isSafeInteger(created))
+            accountStore.drafts.closeTerminal(identity.id, terminal, created);
+        },
+      );
       return runtime;
     };
   }

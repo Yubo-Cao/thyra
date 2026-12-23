@@ -87,6 +87,7 @@ export interface BridgeCapabilities {
   connection_runtime_generation?: boolean;
   /** The bridge serves agent sessions (shared/agentSession.ts). */
   agent_sessions?: boolean;
+  prompt_drafts?: boolean;
   terminal_input_pipeline?: boolean;
   terminal_frame_ack_notify?: boolean;
   terminal_frame_resume?: boolean;
@@ -287,9 +288,31 @@ export interface PaneMemoryIncident {
   limit_bytes: Integer;
 }
 
+export type DraftTarget = {
+  pane_id: string;
+  terminal_id: string;
+  terminal_created_ms: Integer;
+  kind: "terminal" | "agent";
+};
+
+export interface DraftImage {
+  ref: Integer;
+  path: string;
+}
+
+export type PromptDraft = DraftTarget & {
+  text: string;
+  images: DraftImage[];
+  revision: Integer;
+  /** Unix milliseconds. Zero for a never-written draft. */
+  updated_at: Integer;
+};
+
 export interface Pane {
   pane_id: string;
   terminal_id: string;
+  /** Pair with terminal_id to distinguish reused core addresses. */
+  terminal_created_ms?: Integer;
   workspace_id: string;
   tab_id: string;
   focused: boolean;

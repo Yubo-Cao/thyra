@@ -8,6 +8,12 @@
   },
   "x-events": [
     {
+      "event": "draft.changed",
+      "data": {
+        "$ref": "#/components/schemas/DraftChangedEvent"
+      }
+    },
+    {
       "event": "agent_session.event",
       "data": {
         "$ref": "#/components/schemas/AgentSessionEventEvent"
@@ -201,6 +207,134 @@
     "$ref": "#/components/schemas/RpcFailure"
   },
   "methods": [
+    {
+      "name": "draft.get",
+      "description": "Read the caller's prompt for a live terminal. Missing drafts have empty text and images.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_created_ms",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": true
+        },
+        {
+          "name": "kind",
+          "schema": {
+            "type": "string",
+            "enum": ["terminal", "agent"]
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DraftGetResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/DraftGetParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Requires input access and a matching terminal instance."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "draft.set",
+      "description": "Replace the caller's prompt. Empty text clears the draft.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "text",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "images",
+          "schema": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftImage"
+            }
+          },
+          "required": true
+        },
+        {
+          "name": "client_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "terminal_created_ms",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": true
+        },
+        {
+          "name": "kind",
+          "schema": {
+            "type": "string",
+            "enum": ["terminal", "agent"]
+          },
+          "required": true
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DraftSetResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/DraftSetParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. Requires input access, a matching terminal, valid images and at most 256 KiB of UTF-8 text."
+      },
+      "x-scope": "connection"
+    },
     {
       "name": "launcher.launch",
       "description": "Start a configured agent in a folder, optionally targeting a specific open workspace.",
@@ -3215,6 +3349,9 @@
             "type": "boolean",
             "description": "The bridge serves agent sessions (shared/agentSession.ts)."
           },
+          "prompt_drafts": {
+            "type": "boolean"
+          },
           "terminal_input_pipeline": {
             "type": "boolean"
           },
@@ -3910,6 +4047,81 @@
         "required": ["processes", "limit_bytes"],
         "description": "What a memory limit did to a pane's process tree."
       },
+      "DraftTarget": {
+        "type": "object",
+        "properties": {
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "terminal_created_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["terminal", "agent"]
+          }
+        },
+        "required": ["pane_id", "terminal_id", "terminal_created_ms", "kind"]
+      },
+      "DraftImage": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": ["ref", "path"]
+      },
+      "PromptDraft": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftImage"
+            }
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Unix milliseconds. Zero for a never-written draft."
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "terminal_created_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["terminal", "agent"]
+          }
+        },
+        "required": [
+          "images",
+          "kind",
+          "pane_id",
+          "revision",
+          "terminal_created_ms",
+          "terminal_id",
+          "text",
+          "updated_at"
+        ]
+      },
       "Pane": {
         "type": "object",
         "properties": {
@@ -3918,6 +4130,10 @@
           },
           "terminal_id": {
             "type": "string"
+          },
+          "terminal_created_ms": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Pair with terminal_id to distinguish reused core addresses."
           },
           "workspace_id": {
             "type": "string"
@@ -5403,6 +5619,10 @@
           "terminal_id": {
             "type": "string"
           },
+          "terminal_created_ms": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Pair with terminal_id to distinguish reused core addresses."
+          },
           "workspace_id": {
             "type": "string"
           },
@@ -5711,6 +5931,54 @@
           "is_detached",
           "is_prunable",
           "is_linked_worktree"
+        ]
+      },
+      "DraftChangedEvent": {
+        "type": "object",
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftImage"
+            }
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Integer",
+            "description": "Unix milliseconds. Zero for a never-written draft."
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "terminal_created_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["terminal", "agent"]
+          }
+        },
+        "required": [
+          "client_id",
+          "images",
+          "kind",
+          "pane_id",
+          "revision",
+          "terminal_created_ms",
+          "terminal_id",
+          "text",
+          "updated_at"
         ]
       },
       "AgentSessionEventEvent": {
@@ -6116,6 +6384,54 @@
           }
         },
         "required": ["surface_codecs"]
+      },
+      "DraftGetParams": {
+        "$ref": "#/components/schemas/DraftTarget"
+      },
+      "DraftGetResult": {
+        "$ref": "#/components/schemas/PromptDraft"
+      },
+      "DraftSetParams": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftImage"
+            }
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "type": "string"
+          },
+          "terminal_created_ms": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["terminal", "agent"]
+          }
+        },
+        "required": [
+          "client_id",
+          "images",
+          "kind",
+          "pane_id",
+          "terminal_created_ms",
+          "terminal_id",
+          "text"
+        ]
+      },
+      "DraftSetResult": {
+        "$ref": "#/components/schemas/PromptDraft"
       },
       "LauncherLaunchParams": {
         "type": "object",

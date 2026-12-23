@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import type { AccountStore } from "../accounts/store";
+import { imageMimeForPath } from "../../../shared/filePreview";
+import { isUploadedImagePath } from "./image-upload";
 import type { FileAccess } from "../authz/authorize";
 import {
   connectionRoutingErrorResponse,
@@ -16,6 +20,7 @@ import type { LegacyConnectionRuntime } from "../connections/runtime";
 export function createConnectionHttpHandler(deps: {
   connectionManager: ConnectionManager<LegacyConnectionRuntime>;
   legacyRoutingLogger: LegacyRoutingLogger;
+  drafts: AccountStore["drafts"];
 }) {
   const { connectionManager, legacyRoutingLogger } = deps;
   return async function handleConnectionHttpRequest(
@@ -24,6 +29,7 @@ export function createConnectionHttpHandler(deps: {
     req: Request,
     previewDirectory?: string,
     input?: FileAccess,
+    owner?: string,
   ): Promise<Response> {
     if (route.kind === "error") {
       return connectionRoutingErrorResponse(route.error);
@@ -66,13 +72,28 @@ export function createConnectionHttpHandler(deps: {
       if (endpoint === "herdr-info") {
         response = await connection.handleHerdrInfo();
       } else if (endpoint === "upload-image") {
-        response = await connection.handleImageUpload(req);
+        response = await connection.handleImageUpload(req, (path, bytes) => {
+          if (owner)
+            deps.drafts.uploaded(owner, resolved.connectionId, path, bytes);
+        });
       } else if (route.rawFile) {
         response = await connection.files.rawWorkspaceFile(
           route.rawFile,
           req,
           previewDirectory,
           input,
+        );
+      } else if (
+        endpoint === "file-download" &&
+        url.searchParams.get("scope") === "prompt-image"
+      ) {
+        response = await previewDraftImage(
+          connection,
+          resolved.connectionId,
+          url.searchParams,
+          deps.drafts,
+          input,
+          owner,
         );
       } else if (endpoint === "file-download") {
         try {
@@ -147,4 +168,63 @@ export function createConnectionHttpHandler(deps: {
       );
     }
   };
+}
+
+// Temporary uploads are outside the checkout. For a non-admin, only serve
+// the original uploader's bytes, even if the host file has been replaced.
+export async function previewDraftImage(
+  connection: Pick<LegacyConnectionRuntime, "files" | "herdr">,
+  connectionId: string,
+  query: URLSearchParams,
+  drafts: AccountStore["drafts"],
+  input?: FileAccess,
+  owner?: string,
+): Promise<Response> {
+  const path = query.get("path");
+  const pane_id = query.get("pane_id");
+  const workspace_id = query.get("workspace_id");
+  const unavailable = () => new Response("Image unavailable", { status: 404 });
+  if (
+    !owner ||
+    !input?.write ||
+    !pane_id ||
+    !workspace_id ||
+    !isUploadedImagePath(path)
+  )
+    return unavailable();
+  const mime = imageMimeForPath(path);
+  if (!mime) return unavailable();
+  const digest = drafts.uploadDigest(owner, connectionId, path);
+  if (!digest && !input.admin) return unavailable();
+  try {
+    const { pane } = await connection.herdr.call("pane.get", { pane_id });
+    if (
+      pane.pane_id !== pane_id ||
+      pane.workspace_id !== workspace_id ||
+      !input.canUsePane(pane_id)
+    )
+      return unavailable();
+    const preview = await connection.files.downloadWorkspaceFile(
+      { workspace_id, path, scope: "filesystem", inline: true },
+      input,
+    );
+    if (!preview.ok) return unavailable();
+    if (input.admin) return preview;
+    const bytes = await preview.arrayBuffer();
+    if (
+      createHash("sha256").update(new Uint8Array(bytes)).digest("hex") !==
+      digest
+    )
+      return unavailable();
+    return new Response(bytes, {
+      headers: {
+        "content-type": mime,
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "sandbox; default-src 'none'",
+      },
+    });
+  } catch {
+    return unavailable();
+  }
 }

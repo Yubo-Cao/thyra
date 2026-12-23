@@ -7,6 +7,7 @@ import {
   type ConnectionSummary,
   parseConnectionSummary,
 } from "../api";
+import { flushComposerDrafts } from "../composerPersistence";
 import { thyraLocalStorage } from "../browserStorage";
 import {
   LEGACY_DEFAULT_CONNECTION_ID,
@@ -271,6 +272,7 @@ function forgetLeaseCaches() {
 }
 
 function detachActiveConnection(sendRemoteDetach: boolean) {
+  flushComposerDrafts();
   stopPolling();
   disposeTerminalConnection(
     {

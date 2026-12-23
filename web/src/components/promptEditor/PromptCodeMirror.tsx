@@ -15,6 +15,7 @@ import {
   Compartment,
   EditorSelection,
   EditorState,
+  Transaction,
   Prec,
 } from "@codemirror/state";
 import {
@@ -285,13 +286,14 @@ export function PromptCodeMirror({
         const main = view.state.selection.main;
         return { start: main.from, end: main.to };
       },
-      setText: (text, caret) => {
+      setText: (text, caret, remote) => {
         if (view.state.doc.toString() === text) return;
-        // One undoable edit, so Ctrl+Z brings back a sent or restored draft.
+        // Local sends stay undoable. A remote replacement is one history-free edit.
         const at = Math.min(caret ?? text.length, text.length);
         view.dispatch({
           changes: { from: 0, to: view.state.doc.length, insert: text },
           selection: { anchor: at },
+          annotations: remote ? Transaction.addToHistory.of(false) : undefined,
           scrollIntoView: true,
         });
       },

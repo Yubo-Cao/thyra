@@ -1,3 +1,4 @@
+import { composerComposition } from "../composerPersistence";
 import { thyraLocalStorage } from "../browserStorage";
 import {
   shortcutMatches,
@@ -66,7 +67,7 @@ const TERMINAL_COMPOSER_SHORTCUTS_OPEN_STORAGE_KEY =
  * (IME, dictation, selection, autocorrect, multiline paste) and text only
  * reaches the PTY when the user explicitly chooses Insert or Send, which
  * sidesteps the xterm helper-textarea races described in the IME recovery
- * code. Drafts are write-through to the in-memory store so pane switches and
+ * code. Drafts are written through to the shared store so pane switches and
  * virtual-keyboard resizes never lose text.
  *
  * The configurable mobile shortcut keys live at the top of the dock so the
@@ -81,6 +82,7 @@ const TERMINAL_COMPOSER_SHORTCUTS_OPEN_STORAGE_KEY =
 export function TerminalComposer({
   textareaRef,
   draftKey,
+  imageUrl,
   shortcutRows,
   onRunShortcut,
   shortcutDisabledReason,
@@ -91,6 +93,7 @@ export function TerminalComposer({
 }: {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   draftKey: string;
+  imageUrl: (source: string) => string | null;
   shortcutRows: (MobileTerminalShortcut | null)[][];
   onRunShortcut: (shortcut: MobileTerminalShortcut) => void;
   shortcutDisabledReason?: (shortcut: MobileTerminalShortcut) => string | null;
@@ -112,6 +115,7 @@ export function TerminalComposer({
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
+  useEffect(() => () => composerComposition(draftKey, false), [draftKey]);
   const focusSelectionAfterInsertRef = useRef(false);
   const activeDraftKeyRef = useRef(draftKey);
   activeDraftKeyRef.current = draftKey;
@@ -288,6 +292,7 @@ export function TerminalComposer({
       } else {
         composingRef.current = false;
       }
+      composerComposition(draftKey, false);
     }
     try {
       await submitTerminalComposerDraft(draftKey, draft, (draft) =>
@@ -391,9 +396,11 @@ export function TerminalComposer({
           }
           onCompositionStart={() => {
             composingRef.current = true;
+            composerComposition(draftKey, true);
           }}
           onCompositionEnd={() => {
             composingRef.current = false;
+            composerComposition(draftKey, false);
           }}
           onPaste={(e) => {
             const images = clipboardImageFiles(e.clipboardData);
@@ -414,6 +421,7 @@ export function TerminalComposer({
           }}
         />
         <ComposerImages
+          imageUrl={imageUrl}
           images={images.filter((image) => composerImageInDraft(image, text))}
         />
         <input

@@ -268,6 +268,29 @@ const MIGRATIONS: readonly Migration[] = [
      profile_id TEXT NOT NULL, keys TEXT NOT NULL, preferences TEXT NOT NULL,
      UNIQUE(owner,device_id)
    );`,
+  `CREATE TABLE IF NOT EXISTS draft_versions (
+    id INTEGER PRIMARY KEY,
+    owner TEXT NOT NULL, connection TEXT NOT NULL, terminal TEXT NOT NULL,
+    created_ms INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('terminal','agent')),
+    revision INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    UNIQUE(owner,connection,terminal,created_ms,kind)
+  );
+  CREATE INDEX IF NOT EXISTS draft_expiry ON draft_versions(updated_at);
+  CREATE INDEX IF NOT EXISTS draft_terminal ON draft_versions(connection,terminal,created_ms);
+  CREATE TABLE IF NOT EXISTS prompt_drafts (
+    id INTEGER PRIMARY KEY REFERENCES draft_versions(id) ON DELETE CASCADE,
+    text TEXT NOT NULL, images TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS draft_uploads (
+    owner TEXT NOT NULL, connection TEXT NOT NULL, path_hash TEXT NOT NULL,
+    digest TEXT NOT NULL, updated_at INTEGER NOT NULL,
+    PRIMARY KEY(owner,connection,path_hash)
+  );
+  CREATE INDEX IF NOT EXISTS draft_upload_expiry ON draft_uploads(updated_at);
+  CREATE TRIGGER IF NOT EXISTS user_drafts AFTER DELETE ON users BEGIN
+    DELETE FROM draft_versions WHERE owner='user:' || OLD.id;
+    DELETE FROM draft_uploads WHERE owner='user:' || OLD.id;
+  END;`,
 ];
 
 export function defaultDatabasePath(

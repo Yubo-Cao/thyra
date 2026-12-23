@@ -22,6 +22,9 @@ import type {
   Integer,
   NotificationPreferences,
   RelaySubscription,
+  DraftTarget,
+  DraftImage,
+  PromptDraft,
   Pane,
   PaneLayout,
   StreamEncoding,
@@ -70,6 +73,26 @@ type SnapshotResult = {
  * returned as RpcFailure (including authorization, routing and Herdr errors).
  */
 export interface Methods {
+  /**
+   * Read the caller's prompt for a live terminal. Missing drafts have empty text and images.
+   * @throws Requires input access and a matching terminal instance.
+   */
+  "draft.get": {
+    params: DraftTarget;
+    result: PromptDraft;
+  };
+  /**
+   * Replace the caller's prompt. Empty text clears the draft.
+   * @throws Requires input access, a matching terminal, valid images and at most 256 KiB of UTF-8 text.
+   */
+  "draft.set": {
+    params: DraftTarget & {
+      text: string;
+      images: DraftImage[];
+      client_id: string;
+    };
+    result: PromptDraft;
+  };
   /** Start a configured agent in a folder, optionally targeting a specific open workspace. */
   "launcher.launch": {
     params: {

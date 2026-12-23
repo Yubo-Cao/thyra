@@ -66,6 +66,7 @@ export const TERMINAL_RPC_CAPABILITIES = {
 export const BRIDGE_RPC_CAPABILITIES = {
   /** `agent_session.*` is served (see `shared/agentSession.ts`). */
   agent_sessions: true,
+  prompt_drafts: true,
   remote_mic_channel: true,
   remote_mic_start: true,
   compact_events: true,

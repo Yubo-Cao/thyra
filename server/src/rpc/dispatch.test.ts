@@ -1,3 +1,5 @@
+import { openAccountDatabase } from "../accounts/database";
+import { createDraftStore } from "../accounts/drafts";
 import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -22,6 +24,7 @@ function harness(
   claimed = false,
 ) {
   const sent: any[] = [];
+  const recipients: Ws[] = [];
   const acks: unknown[][] = [];
   const terminalRpcs: unknown[][] = [];
   const forgotten: string[] = [];
@@ -78,6 +81,7 @@ function harness(
     participantIds: new WeakMap([[ws, "web-1"]]),
     socketPresence,
     safeSend: (_ws: Ws, payload: string) => {
+      recipients.push(_ws);
       sent.push(JSON.parse(payload));
       return true;
     },
@@ -113,6 +117,8 @@ function harness(
   return {
     ws,
     runtime,
+    services,
+    recipients,
     sent,
     micChannels,
     micEvents,
@@ -450,4 +456,81 @@ test("taking a pane's display moves this person's protected claim to the page", 
     "terminal.display",
     "terminal.display",
   ]);
+});
+
+test("draft RPCs scope content and pushes to the authenticated writer and live terminal", async () => {
+  const db = openAccountDatabase(":memory:");
+  const target = {
+    pane_id: "w1:p1",
+    terminal_id: "t",
+    terminal_created_ms: 1,
+    kind: "terminal",
+  };
+  const write = {
+    id: "a",
+    method: "draft.set",
+    connection_id: "local",
+    connection_generation: 1,
+    params: { ...target, text: "test", images: [], client_id: "a" },
+  };
+  const read = { ...write, method: "draft.get", params: target };
+  const h = harness(PRINCIPALS.editor, "editor");
+  h.services.drafts = createDraftStore(db);
+  Object.assign(h.runtime, {
+    herdr: { call: async () => ({ pane: { ...target, workspace_id: "w1" } }) },
+  });
+  const add = (principal: Principal) => {
+    const peer = {} as Ws;
+    h.clients.add(peer);
+    h.services.socketPrincipals.set(peer, principal);
+    return peer;
+  };
+  const otherTab = add(PRINCIPALS.editor);
+  add(PRINCIPALS.owner);
+  add(PRINCIPALS.guest);
+  await h.send(write);
+  expect(h.recipients).toHaveLength(2);
+  expect(h.recipients[0]).toBe(h.ws);
+  expect(h.recipients[1]).toBe(otherTab);
+  expect(h.sent[0].result).toMatchObject({ text: "test", revision: 1 });
+  expect(h.sent[1]).toMatchObject({
+    connection_id: "local",
+    connection_generation: 1,
+    event: "draft.changed",
+    data: { ...write.params, revision: 1 },
+  });
+  h.services.socketPrincipals.set(h.ws, PRINCIPALS.owner);
+  await h.send({
+    ...read,
+    params: { ...target, owner: PRINCIPALS.editor.key },
+  });
+  expect(h.sent.at(-1).result.text).toBe("");
+  h.services.socketPrincipals.set(h.ws, LOCAL_PRINCIPAL);
+  await h.send(write);
+  expect(h.sent.at(-1).result.text).toBe("test");
+  await h.send({ ...read, params: { ...target, terminal_created_ms: 2 } });
+  expect(h.sent.at(-1).error).toBeDefined();
+  db.close();
+});
+test("viewers, guests and writers blocked by another claim cannot read or write drafts", async () => {
+  for (const h of [
+    harness(PRINCIPALS.viewer, "viewer"),
+    harness(PRINCIPALS.guest, "viewer"),
+    harness(PRINCIPALS.editor, "editor", true),
+  ]) {
+    for (const method of ["draft.get", "draft.set"]) {
+      await h.send({
+        id: "x",
+        method,
+        connection_id: "local",
+        params: {
+          pane_id: "w1:p1",
+          terminal_id: "t",
+          terminal_created_ms: 1,
+          kind: "terminal",
+        },
+      });
+      expect(h.sent.at(-1).error.message).toMatch(/role|control/);
+    }
+  }
 });

@@ -125,6 +125,7 @@ const handleRpc = createRpcDispatcher({
   accessControl: accounts.accessControl,
   authzDeps: accounts.authzDeps,
   notifications: accounts.notifications,
+  drafts: accounts.accountStore.drafts,
   messageBoard: accounts.messageBoard,
   connectionManager,
   connectionProfiles: connections.connectionProfiles,
@@ -159,6 +160,7 @@ const routeAuthenticated = createAuthenticatedRouter({
   connectionManager,
   rtcTransport,
   handleConnectionHttpRequest: createConnectionHttpHandler({
+    drafts: accounts.accountStore.drafts,
     connectionManager,
     legacyRoutingLogger,
   }),

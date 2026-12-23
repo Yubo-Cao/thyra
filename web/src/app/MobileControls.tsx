@@ -15,7 +15,6 @@ import { IconButton } from "../components/ui/IconButton";
 import { t } from "../i18n";
 import { shortcutTitle } from "../shortcutPreferences";
 import {
-  activateTerminalComposerDraftScope,
   readTerminalComposerDraft,
   subscribeTerminalComposerDraft,
   terminalComposerDraftKey,
@@ -45,12 +44,6 @@ export function useMobileControls(
   connectionGeneration: number,
   activePane: Pane | undefined,
 ) {
-  useEffect(() => {
-    activateTerminalComposerDraftScope(
-      activeConnectionId,
-      connectionGeneration,
-    );
-  }, [activeConnectionId, connectionGeneration]);
   const [collapsed, setCollapsed] = useState(false);
   const drag = useMobileControlsDrag(mobile, collapsed, mobileView);
   const [tabSheetOpen, setTabSheetOpen] = useState(false);

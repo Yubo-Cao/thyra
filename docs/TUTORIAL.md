@@ -137,7 +137,7 @@ services, or VPN loss interrupts access. [Notifications](./DEPLOYMENT.md#web-pus
 are best-effort, not reliable alerts.
 
 **Multiple browsers are not separate permission roles.** Profiles are shared,
-selection is per browser, and preferences/drafts may stay local. Anyone admitted
+selection is per browser, and prompt drafts sync across devices for each user. Anyone admitted
 has terminal/file authority; do not share this URL like a read-only document.
 
 ## 4. Remote access: choose the right connection

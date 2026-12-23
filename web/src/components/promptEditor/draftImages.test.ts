@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   agentComposerDraftKey,
+  applyComposerDraft,
   activateTerminalComposerDraftScope,
   clearTerminalComposerDraft,
   composerImageUrl,
@@ -117,6 +118,18 @@ describe("a draft's images", () => {
     expect(images.pasted(4, "[Image #4]")).toBe(local);
     expect(images.pending?.(1)).toBe(false);
     expect(draftPromptImages(key).url("./shot.png")).toBeNull();
+  });
+
+  test("a restored image uses the host resolver without a local File", () => {
+    const key = agentComposerDraftKey("local", "p");
+    const text = "[Image #5]";
+    applyComposerDraft(key, { text, images: [{ ref: 5, path: "/tmp/a.png" }] });
+    const images = draftPromptImages(key, (path) => "/file?path=" + path, true);
+    expect(images.pasted(5, text)).toBe("/file?path=/tmp/a.png");
+    expect(images.url("/tmp/a.png")).toBe("/file?path=/tmp/a.png");
+    expect(draftImageStrip(readComposerImages(key), false, text)).toHaveLength(
+      1,
+    );
   });
 
   test("the strip holds uploading images, or all the draft names under the plain surface", () => {

@@ -197,3 +197,35 @@ test("native callers launch configured hosts and follow their transcripts", () =
     }),
   ).toBe(true);
 });
+
+test("draft targets, writes, and cross-device updates", () => {
+  const target = {
+    pane_id: "p",
+    terminal_id: "t",
+    terminal_created_ms: 123,
+    kind: "agent",
+  };
+  const write = {
+    ...target,
+    client_id: "phone",
+    text: "hello",
+    images: [{ ref: 1, path: "/tmp/image" }],
+  };
+  const result = {
+    ...target,
+    text: "",
+    images: [],
+    revision: 2,
+    updated_at: 235,
+  };
+  expect(componentValidator("DraftGetParams")(target)).toBe(true);
+  expect(componentValidator("DraftSetParams")(write)).toBe(true);
+  expect(componentValidator("DraftGetResult")(result)).toBe(true);
+  expect(
+    componentValidator("DraftChangedEvent")({ ...result, client_id: "phone" }),
+  ).toBe(true);
+  expect(
+    componentValidator("DraftSetParams")({ ...write, kind: "shell" }),
+  ).toBe(false);
+  expect(componentValidator("DraftChangedEvent")(result)).toBe(false);
+});

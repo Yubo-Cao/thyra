@@ -21,3 +21,31 @@ When `hello.capabilities.terminal_stream_ansi` is true, request `"encoding":"ans
 Decode `terminal.bytes` from standard base64 and feed the decoded UTF-8 VT bytes directly to the terminal. A sequenced frame without `base_seq` repaints the whole viewport. A delta rewrites changed rows and restores the cursor. Its `base_seq` must equal the last applied `frame_seq` for this connection generation and terminal. Sequence numbers can skip. An empty byte string still carries metadata and advances the sequence. The `full` flag describes the underlying endpoint frame.
 
 Acknowledge applied frames with `terminal.frame_ack` and `{terminal_id, seq}`. The hello capability `terminal_frame_ack_notify` allows an acknowledgement without an ID or reply. On a missing base, discard the delta and request `{terminal_id, resync:true}`. Both encodings share per-viewer pause, minimum frame interval and acknowledgement windows. Resync, a changed viewport size and switching encodings establish a new full base. Graphics, history and link metadata travel alongside the bytes.
+
+## Prompt drafts
+
+When `hello.capabilities.prompt_drafts` is true, use the current
+`connection_id` and `connection_generation` on both requests. Copy `pane_id`,
+`terminal_id` and `terminal_created_ms` from the live pane. Without the creation
+time there is no persistent draft. Use `kind` equal to `terminal` for the desktop
+and mobile terminal composer or `agent` for the agent view.
+
+- `draft.get` takes those four fields.
+- `draft.set` adds `text` (up to 262144 UTF-8 bytes), `images` (an array of
+  `{ref, path}` with unique positive integer references and uploaded host paths)
+  and `client_id` (a nonempty string up to 128 characters, unique per client
+  instance). Empty text deletes the draft, including its images.
+- Both return the four target fields plus `text`, `images`, `revision` and
+  `updated_at` (Unix milliseconds). A missing draft has empty text and images
+  and zero counters. A cleared draft retains the server-assigned revision and
+  timestamp. Writes replace the entire draft.
+- The connection-scoped event `draft.changed` carries the same result plus
+  `client_id` in `data` to other sockets of that principal. Ignore your own
+  client ID and old revisions. Read again after reconnecting.
+
+Only users with input access may read or write. Direct account-free sessions
+share the local principal. Viewers and share-link guests cannot use these RPCs.
+
+For a pasted image, use the connection's `/file/download` route with
+`scope=prompt-image`, `inline=1`, `workspace_id`, `pane_id`, `path` and
+`connection_generation`. Use the path from `/upload-image`.

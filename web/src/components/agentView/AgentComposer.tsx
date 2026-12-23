@@ -406,7 +406,7 @@ export function AgentComposer({
       >
         <PromptSurface rich={draft.rich} {...surfaceProps} />
       </div>
-      <ComposerImages images={draft.strip} />
+      <ComposerImages imageUrl={imageUrl} images={draft.strip} />
       <div className="agent-composer-foot">
         <AgentMeta info={info} actions={exited ? undefined : meta} />
         <input

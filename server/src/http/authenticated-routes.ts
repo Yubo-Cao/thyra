@@ -87,6 +87,7 @@ export function createAuthenticatedRouter(
       req: Request,
       previewDirectory?: string,
       fileInput?: FileAccess,
+      owner?: string,
     ) => Promise<Response>;
   } & ReturnType<typeof createUpdateHandlers> &
     ReturnType<typeof createHerdrSetupHandlers>,
@@ -380,6 +381,7 @@ export function createAuthenticatedRouter(
         req,
         route.previewDirectory,
         route.fileInput,
+        principal.key,
       );
     }
     // Everything else: serve the built frontend (embedded or on-disk).

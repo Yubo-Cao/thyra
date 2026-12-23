@@ -1,3 +1,4 @@
+import { createDraftStore } from "./drafts";
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 
@@ -613,8 +614,10 @@ export function createAccountStore(
     return true;
   }
 
+  const drafts = createDraftStore(db, now);
   return {
     db,
+    drafts,
 
     /** Changes when this or another process commits account data. */
     changeStamp(): string {
@@ -842,6 +845,7 @@ export function createAccountStore(
       return rows.map(toSession);
     },
     pruneExpired() {
+      drafts.prune();
       db.query("DELETE FROM sessions WHERE expires_at <= $now").run({
         now: now(),
       });

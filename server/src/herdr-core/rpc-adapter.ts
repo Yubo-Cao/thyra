@@ -473,6 +473,8 @@ export class HerdrCoreAdapter extends EventEmitter {
         (event.data?.record as HcTerminal | undefined) ??
         (event.data as unknown as HcTerminal);
       if (rec && typeof rec === "object" && typeof rec.address === "string") {
+        if (existing && existing.created_ms !== rec.created_ms)
+          this.emit("terminal-ended", addr, existing.created_ms);
         this.terminals.set(rec.address, rec);
       } else {
         void this.refreshSingleTerminal(addr);
@@ -496,6 +498,8 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
 
     if (kind === "finished" || kind === "removed") {
+      if (existing && Number.isSafeInteger(existing.created_ms))
+        this.emit("terminal-ended", addr, existing.created_ms);
       const prevProj = this.cachedSnapshot();
       const prevPane = prevProj.panes.find((p) => p.terminal_id === addr);
       if (kind === "removed") {
@@ -546,7 +550,8 @@ export class HerdrCoreAdapter extends EventEmitter {
             argv: [],
             cols: 80,
             rows: 24,
-            created_ms: Date.now(),
+            // A status may race the creation record. Never invent a draft identity.
+            created_ms: Number.NaN,
             cwd: "",
             labels: {},
             state: "live",
@@ -556,6 +561,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             reported: true,
             title: "",
           } as HcTerminal);
+      if (!existing) void this.refreshSingleTerminal(addr);
       this.terminals.set(addr, updated);
       this.revision++;
 
@@ -2114,12 +2120,14 @@ export class HerdrCoreAdapter extends EventEmitter {
     terminalId: string,
     timeoutMs: number,
   ): Promise<void> {
+    const terminal = this.terminals.get(terminalId);
     await this.client
       .call("terminal.kill", { terminal: terminalId }, timeoutMs)
       .catch(() => undefined);
     await this.client
       .call("terminal.rm", { terminal: terminalId }, timeoutMs)
       .catch(() => undefined);
+    if (terminal) this.emit("terminal-ended", terminalId, terminal.created_ms);
     this.terminals.delete(terminalId);
   }
 

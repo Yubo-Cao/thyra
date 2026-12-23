@@ -14,6 +14,7 @@ import {
   resolveRpcRoute,
 } from "../connections/rpc-routing";
 import type { LegacyConnectionRuntime } from "../connections/runtime";
+import { handleDraft } from "./draft-handlers";
 import { agentSessionRpcMethods } from "./agent-session-handlers";
 import { bridgeRpcHandlers, handleMessageBoardRpc } from "./bridge-handlers";
 import {
@@ -56,6 +57,8 @@ const connectionRpcHandlers: RpcHandlerTable<ConnectionRpcContext> = {
         ctx.sendError("notification-action", error);
       }
     },
+    "draft.get": handleDraft,
+    "draft.set": handleDraft,
     ...sessionRpcMethods,
     ...workspaceRpcMethods,
     ...agentSessionRpcMethods,

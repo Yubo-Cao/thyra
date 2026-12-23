@@ -8,6 +8,7 @@ export type BridgeCapability =
   | "connection_scoped_http"
   | "connection_runtime_generation"
   | "agent_sessions"
+  | "prompt_drafts"
   | "terminal_input_pipeline"
   | "terminal_frame_ack_notify"
   | "terminal_frame_resume"
@@ -27,6 +28,10 @@ export type BridgeCapability =
   | "terminal_attach_host_theme";
 export type RpcParams<M extends RpcMethod> = Methods[M]["params"];
 export type RpcResult<M extends RpcMethod> = Methods[M]["result"];
+export type DraftGetParams = RpcParams<"draft.get">;
+export type DraftGetResult = RpcResult<"draft.get">;
+export type DraftSetParams = RpcParams<"draft.set">;
+export type DraftSetResult = RpcResult<"draft.set">;
 export type LauncherLaunchParams = RpcParams<"launcher.launch">;
 export type LauncherLaunchResult = RpcResult<"launcher.launch">;
 export type AgentSessionSubscribeParams = RpcParams<"agent_session.subscribe">;

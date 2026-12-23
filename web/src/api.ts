@@ -1,3 +1,4 @@
+import { signOutDrafts } from "./composerPersistence";
 import { CONNECTION_LIFECYCLE_STATES } from "../../shared/protocol/generated";
 import type {
   RpcMethod,
@@ -252,6 +253,7 @@ export async function logoutBrowserSession(): Promise<void> {
     headers: { "x-thyra-logout": "1" },
   });
   if (!response.ok) throw new Error(t("Could not log out. Please try again."));
+  signOutDrafts();
   location.replace("/login");
 }
 
@@ -686,6 +688,7 @@ export class Bridge {
       if (this.ws !== ws) return;
       this.clearSwapHello();
       if (event?.code === 4001) {
+        signOutDrafts();
         const guest = this._hello?.principal?.kind === "guest";
         this.disconnect({ code: "logged_out", message: msg("logged out") });
         // A guest's view ended (left, revoked or expired): the login page

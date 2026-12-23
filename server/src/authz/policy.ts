@@ -197,6 +197,8 @@ export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   "bridge.notifications_key": session(),
   "bridge.notifications_register": session("write"),
   "bridge.notifications_view": session("write"),
+  "draft.get": write(r.pane, { writer: "control" }),
+  "draft.set": write(r.pane, { writer: "control" }),
   "pane.notification_action": write(r.pane, { writer: "input" }),
   "message_board.list": { class: "read", scope: "session" },
   "message_board.get": { class: "read", scope: "session" },

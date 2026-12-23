@@ -1,3 +1,6 @@
+import { receiveComposerDraft } from "../composerPersistence";
+import type { Events } from "../../../shared/protocol/generated";
+import { clearTerminalComposerDrafts } from "../terminalComposer";
 import { bridge, type ProtocolClient } from "../api";
 // Metadata refresh: pull workspaces, tabs, panes and the active layout for the
 // active connection, publish only what changed, and resolve in-flight focus.
@@ -265,6 +268,20 @@ export function handleHerdrEvent(event: HerdrEventMsg) {
       event.connection_generation,
     )
   ) {
+    if (event.event === "draft.changed") {
+      receiveComposerDraft(event.data as Events["draft.changed"]);
+      return;
+    }
+    if (
+      (event.event === "pane.closed" || event.event === "pane.exited") &&
+      typeof event.data?.pane_id === "string"
+    ) {
+      clearTerminalComposerDrafts(
+        state.activeConnectionId,
+        state.connectionGeneration,
+        [event.data.pane_id],
+      );
+    }
     // Presence snapshots carry their own state (see collaboration.ts) and
     // arrive while anyone types; they never change workspace metadata.
     // Agent session events stream a transcript and carry their own state.

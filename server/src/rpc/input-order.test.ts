@@ -59,3 +59,11 @@ test("other requests are not ordered", () => {
   expect(key("c1", null)).toBeNull();
   expect(inputOrderKey("c1", "local", "terminal.input", null)).not.toBeNull();
 });
+
+test("a pagehide draft write cannot overtake the previous write or be overtaken by a reload", () => {
+  const params = { terminal_id: "t" };
+  const write = key("a", "draft.set", params);
+  expect(write).not.toBeNull();
+  expect(key("b", "draft.get", params)).toBe(write);
+  expect(key("a", "draft.set", { terminal_id: "other" })).not.toBe(write);
+});

@@ -29,6 +29,13 @@ export function inputOrderKey(
   if (method === "terminal.remote_mic") return `mic\0${client}`;
   const params = (message as { params?: Record<string, unknown> } | null)
     ?.params;
+  // A final pagehide save can follow a debounced write still in flight.
+  if (method === "draft.get" || method === "draft.set") {
+    const terminal = params?.terminal_id;
+    return typeof terminal === "string"
+      ? `draft\0${connection ?? ""}\0${terminal}`
+      : null;
+  }
   if (PANE_INPUT_METHODS.has(method)) {
     const pane = params?.pane_id;
     return typeof pane === "string" && pane

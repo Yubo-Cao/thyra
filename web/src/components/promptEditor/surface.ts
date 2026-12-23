@@ -17,7 +17,7 @@ export type PromptEditorSurface = {
   text(): string;
   selection(): PromptEditorSelection | null;
   /** Replaces the text if it differs and places the caret. */
-  setText(text: string, caret?: number): void;
+  setText(text: string, caret?: number, remote?: boolean): void;
   /** Types text at the selection, as one undoable edit. */
   insertText(text: string, origin?: "newline" | "paste"): void;
 };

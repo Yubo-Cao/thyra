@@ -4,6 +4,11 @@
 // Layering (each module imports only from those above it):
 //   preferences -> core -> notifications -> refresh -> actions -> updates
 //   -> connection -> navigation -> workspaces, worktrees, git
+import {
+  flushComposerDrafts,
+  routeComposerDrafts,
+} from "../composerPersistence";
+import { activateTerminalComposerDraftScope } from "../terminalComposer";
 import { refreshAgentBrowserStatus } from "../agentBrowser";
 import { setAgentSessionsAvailable } from "../agentSessions";
 import { reloadWatchedPanes } from "../paneWatch";
@@ -28,7 +33,14 @@ import {
   resetConnectionRuntime,
   startPollingUnlessPaused,
 } from "./connection";
-import { getState, type Notice, set, state, subscribe } from "./core";
+import {
+  captureConnectionLease,
+  getState,
+  type Notice,
+  set,
+  state,
+  subscribe,
+} from "./core";
 import { gitActions } from "./git";
 import { navigationActions } from "./navigation";
 import {
@@ -80,6 +92,39 @@ let offeredWebEntry: string | undefined;
 
 function init() {
   if (!markInitialized()) return;
+  // Keep the last authenticated scope while the socket is offline.
+  let draftHello = bridge.hello;
+  const routeDrafts = () => {
+    const lease = captureConnectionLease();
+    const writable = new Set(
+      state.workspaces
+        .filter((workspace) => workspace.capabilities?.includes("edit"))
+        .map((workspace) => workspace.workspace_id),
+    );
+    routeComposerDrafts(
+      draftHello,
+      lease.client,
+      state.terminalAttachEpoch,
+      state.panes.filter((pane) => writable.has(pane.workspace_id)),
+      state.status === "connected" && !state.connectionPaused,
+    );
+    activateTerminalComposerDraftScope(lease.connectionId, lease.generation);
+  };
+  subscribe((next, prev) => {
+    if (
+      next.panes !== prev.panes ||
+      next.workspaces !== prev.workspaces ||
+      next.activeConnectionId !== prev.activeConnectionId ||
+      next.status !== prev.status ||
+      next.connectionGeneration !== prev.connectionGeneration ||
+      next.connections !== prev.connections ||
+      next.terminalAttachEpoch !== prev.terminalAttachEpoch ||
+      next.connectionPaused !== prev.connectionPaused
+    )
+      routeDrafts();
+  });
+  window.addEventListener("pagehide", flushComposerDrafts);
+  document.addEventListener("visibilitychange", flushComposerDrafts);
   subscribe((next, previous) => {
     if (
       next.selectedPaneId === previous.selectedPaneId &&
@@ -106,7 +151,9 @@ function init() {
     reloadWatchedPanes(event);
   });
   bridge.onHello((hello) => {
+    draftHello = hello;
     handleHello(hello.default_connection_id);
+    routeDrafts();
     set({ host: hostCapable(hello.principal) });
     setAgentSessionsAvailable(hello.capabilities.agent_sessions === true);
     void refreshAgentBrowserStatus(state.host !== false);
