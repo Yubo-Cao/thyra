@@ -81,6 +81,18 @@ describe("runHerdrCommand", () => {
     expect(io.out.join("\n")).toContain("/usr/local/bin/hc");
   });
 
+  test("uninstall says what it stopped", async () => {
+    const io = capture();
+    const uninstall = () => ["Stopped herdr-core."];
+    expect(
+      await runHerdrCommand(["herdr", "uninstall"], "0.0.0", {
+        ...io,
+        uninstall,
+      }),
+    ).toBe(0);
+    expect(io.out).toEqual(["Stopped herdr-core."]);
+  });
+
   test("setup failures print the reason and exit 1", async () => {
     const io = capture();
     const code = await runHerdrCommand(["herdr", "setup"], "0.0.0", {

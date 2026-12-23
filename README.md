@@ -15,7 +15,7 @@
 Claude Code 和 Codex 可以用 [Agent 视图](./FEATURES.md#agent-view)代替各自的终端界面：流式渲染的 Markdown 对话记录、可就地展开的工具调用和 diff、批准按钮，以及带 Markdown 实时预览、可附图片的输入框。
 还能实时查看并操作 Agent 使用的有界面浏览器，Agent 把标签页交给你审阅时会收到通知。
 Agent 也能在持久保存的[留言板](./FEATURES.md#agent-message-board)留下交接信息，支持未读计数、置顶和产物链接。
-**需要 [Herdr 0.9](./docs/DEPLOYMENT.md#herdr-compatibility) 服务端；** 安装脚本会一并装好。
+**需要 [herdr-core](./docs/DEPLOYMENT.md#herdr-compatibility) 服务端；** 安装脚本会一并装好。
 
 ## 截图
 
@@ -87,8 +87,8 @@ Windows 10 1809+ 和 11（x64、ARM64），在 PowerShell 中运行：
 irm https://github.com/Yubo-Cao/thyra/releases/latest/download/install.ps1 | iex
 ```
 
-安装脚本会校验 SHA-256，把 Thyra 和它锁定版本的 Herdr 服务端装到当前用户目录下（不需要 sudo 或管理员权限），以用户服务的形式启动两者，最后打印访问地址：本机为 `http://127.0.0.1:8787`。
-它不会替换你自己安装的 Herdr。
+安装脚本会校验 SHA-256，把 Thyra 和它锁定版本的 herdr-core 服务端装到当前用户目录下（不需要 sudo 或管理员权限），在后台启动两者（重启电脑后也会自动启动），最后打印访问地址：本机为 `http://127.0.0.1:8787`。
+它不会替换你自己安装的 herdr-core。从 0.12 或更早版本升级，请先看[升级说明](./docs/DEPLOYMENT.md#upgrading-from-thyra-012)。
 重新运行同一条命令即可升级；`sh -s -- --uninstall`（Windows 上为 `-Uninstall`）可卸载。
 要从手机或其他电脑访问，请用 [Tailscale Serve](./docs/TUTORIAL.md#tailscale) 私密地发布这个本机地址。
 安装选项、手动安装、服务和远程访问见[部署文档](./docs/DEPLOYMENT.md#install-with-the-one-line-installer)。
@@ -115,7 +115,7 @@ Thyra 进程必须保持运行且可以访问。**PWA 模式不提供离线访�
 
 ## 开发
 
-需要 Bun 1.4.1 或更新版本，以及一个正在运行的 Herdr 服务端：
+需要 Bun 1.4.1 或更新版本，以及一个正在运行的 herdr-core 服务端：
 
 ```bash
 bun install --frozen-lockfile

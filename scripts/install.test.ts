@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -150,10 +151,10 @@ describe("installer helpers", () => {
     writeFileSync(
       pin,
       renderPin({
-        repository: "Yubo-Cao/herdr",
-        tag: "v0.9.1-thyra.1",
-        version: "0.9.1",
-        protocol: 22,
+        repository: "Yubo-Cao/herdr-core",
+        tag: "fork-v0.1.23-zstd.4",
+        version: "0.1.23",
+        protocol: 1,
         sha256: {
           "linux-x86_64": "a".repeat(64),
           "macos-aarch64": "B".repeat(64),
@@ -161,10 +162,10 @@ describe("installer helpers", () => {
       }),
     );
     const read = (script: string) => lib(script, { PIN: pin }).out;
-    expect(read('pin_value "$PIN" repository')).toBe("Yubo-Cao/herdr");
-    expect(read('pin_value "$PIN" tag')).toBe("v0.9.1-thyra.1");
-    expect(read('pin_value "$PIN" version')).toBe("0.9.1");
-    expect(read('pin_value "$PIN" protocol')).toBe("22");
+    expect(read('pin_value "$PIN" repository')).toBe("Yubo-Cao/herdr-core");
+    expect(read('pin_value "$PIN" tag')).toBe("fork-v0.1.23-zstd.4");
+    expect(read('pin_value "$PIN" version')).toBe("0.1.23");
+    expect(read('pin_value "$PIN" protocol')).toBe("1");
     expect(read('pin_sha256 "$PIN" linux-x86_64')).toBe("a".repeat(64));
     expect(read('pin_sha256 "$PIN" macos-aarch64')).toBe("b".repeat(64));
     expect(read('pin_sha256 "$PIN" linux-aarch64')).toBe("");
@@ -243,22 +244,30 @@ interface Fixture {
 }
 
 function writeHerdrRelease(fixture: Fixture, body: string) {
-  const asset = join(fixture.assets, `herdr-${fixture.herdrTarget}`);
-  writeFileSync(asset, body, { mode: 0o755 });
+  const asset = join(
+    fixture.assets,
+    `herdr-core-${fixture.herdrTarget}.tar.gz`,
+  );
+  const contents = join(fixture.root, "herdr-core-contents");
+  mkdirSync(contents, { recursive: true });
+  writeFileSync(join(contents, "herdr-core"), body, { mode: 0o755 });
+  Bun.spawnSync(["tar", "-C", contents, "-czf", asset, "herdr-core"], {
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+  });
   writeFileSync(
     join(fixture.assets, "herdr-release.json"),
     renderPin({
-      repository: "Yubo-Cao/herdr",
-      tag: "v0.9.1-thyra.1",
-      version: "0.9.1",
-      protocol: 22,
-      sha256: { [fixture.herdrTarget]: sha256(body) },
+      repository: "Yubo-Cao/herdr-core",
+      tag: "fork-v0.1.23-zstd.4",
+      version: "0.1.23",
+      protocol: 1,
+      sha256: { [fixture.herdrTarget]: sha256(readFileSync(asset)) },
     }),
   );
 }
 
-const HERDR_V1 = '#!/bin/sh\necho "herdr 0.9.1"\n';
-const HERDR_V2 = '#!/bin/sh\necho "herdr 0.9.1" # rebuilt\n';
+const HERDR_V1 = '#!/bin/sh\necho "hc 0.1.23"\n';
+const HERDR_V2 = '#!/bin/sh\necho "hc 0.1.23" # rebuilt\n';
 
 const SYSTEM_TOOLS = [
   "awk",
@@ -267,7 +276,10 @@ const SYSTEM_TOOLS = [
   "chmod",
   "cp",
   "dirname",
+  "gzip",
+  "id",
   "install",
+  "ln",
   "mkdir",
   "mktemp",
   "mv",
@@ -399,13 +411,14 @@ describe("release installer", () => {
     expect(first.stderr.toString()).toBe("");
     expect(first.exitCode).toBe(0);
     const thyra = join(fixture.installDir, "thyra");
-    const herdr = join(fixture.installDir, "herdr");
+    const herdr = join(fixture.installDir, "herdr-core");
     expect(Bun.spawnSync([thyra, "--version"]).stdout.toString().trim()).toBe(
       "thyra 9.8.7",
     );
     expect(readFileSync(herdr, "utf8")).toBe(HERDR_V1);
     expect(statSync(herdr).mode & 0o111).not.toBe(0);
-    expect(first.stdout.toString()).toContain("Installed Herdr 0.9.1");
+    expect(first.stdout.toString()).toContain("Installed herdr-core 0.1.23");
+    expect(readFileSync(join(fixture.installDir, "hc"), "utf8")).toBe(HERDR_V1);
 
     const second = runInstaller(fixture);
     expect(second.exitCode).toBe(0);
@@ -424,14 +437,14 @@ describe("release installer", () => {
 
   test("keeps a Herdr it did not install unless asked to replace it", () => {
     const fixture = createFixture();
-    const herdr = join(fixture.installDir, "herdr");
+    const herdr = join(fixture.installDir, "herdr-core");
     mkdirSync(fixture.installDir, { recursive: true });
-    writeFileSync(herdr, '#!/bin/sh\necho "herdr 0.9.1-custom"\n', {
+    writeFileSync(herdr, '#!/bin/sh\necho "hc 0.1.22-custom"\n', {
       mode: 0o755,
     });
     const kept = runInstaller(fixture);
     expect(kept.exitCode).toBe(0);
-    expect(kept.stdout.toString()).toContain("Keeping the existing Herdr");
+    expect(kept.stdout.toString()).toContain("Keeping the existing herdr-core");
     expect(readFileSync(herdr, "utf8")).toContain("custom");
 
     const replaced = runInstaller(fixture, ["--no-service", "--replace-herdr"]);
@@ -442,10 +455,13 @@ describe("release installer", () => {
 
   test("rejects a Herdr asset that does not match the pin", () => {
     const fixture = createFixture();
-    writeFileSync(join(fixture.assets, `herdr-${fixture.herdrTarget}`), "x");
+    writeFileSync(
+      join(fixture.assets, `herdr-core-${fixture.herdrTarget}.tar.gz`),
+      "x",
+    );
     const result = runInstaller(fixture);
     expect(result.exitCode).not.toBe(0);
-    expect(result.stderr.toString()).toContain("Herdr checksum mismatch");
+    expect(result.stderr.toString()).toContain("herdr-core checksum mismatch");
     // Nothing is installed when any download fails verification.
     expect(existsSync(join(fixture.installDir, "thyra"))).toBe(false);
   });
@@ -487,15 +503,60 @@ describe("release installer", () => {
       "herdr uninstall",
     ]);
     expect(existsSync(join(fixture.installDir, "thyra"))).toBe(false);
-    expect(existsSync(join(fixture.installDir, "herdr"))).toBe(false);
+    expect(readdirSync(fixture.installDir)).toEqual([]);
     expect(existsSync(join(config, "thyra.env"))).toBe(true);
 
     // A Herdr the installer never recorded survives uninstall.
-    const foreign = join(fixture.installDir, "herdr");
+    const foreign = join(fixture.installDir, "herdr-core");
     writeFileSync(foreign, "custom", { mode: 0o755 });
     expect(runInstaller(fixture, ["--uninstall", "--purge"]).exitCode).toBe(0);
     expect(readFileSync(foreign, "utf8")).toBe("custom");
     expect(existsSync(config)).toBe(false);
+  });
+
+  test("uses a herdr-core elsewhere on PATH, but not an unrelated hc", () => {
+    const unrelated = createFixture();
+    writeFileSync(
+      join(unrelated.fakeBin, "hc"),
+      '#!/bin/sh\necho "herbstclient 0.9"\n',
+      { mode: 0o755 },
+    );
+    expect(runInstaller(unrelated).exitCode).toBe(0);
+    expect(readdirSync(unrelated.installDir).sort()).toEqual([
+      "herdr-core",
+      "thyra",
+    ]);
+
+    const other = createFixture();
+    writeFileSync(join(other.fakeBin, "hc"), HERDR_V1, { mode: 0o755 });
+    const kept = runInstaller(other);
+    expect(kept.stdout.toString()).toContain("Keeping the existing herdr-core");
+    expect(readdirSync(other.installDir)).toEqual(["thyra"]);
+  });
+
+  test("leaves the Herdr of Thyra 0.12 running and says how to stop it", () => {
+    const fixture = createFixture();
+    const old = join(fixture.installDir, "herdr");
+    const config = join(fixture.home, ".config", "thyra");
+    const service =
+      process.platform === "darwin"
+        ? join(fixture.home, "Library/LaunchAgents/dev.thyra.herdr.plist")
+        : join(fixture.home, ".config/systemd/user/thyra-herdr.service");
+    for (const path of [old, join(config, "x"), service])
+      mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(old, "old herdr", { mode: 0o755 });
+    writeFileSync(
+      join(config, "installer-herdr.sha256"),
+      `${sha256("old herdr")}  ${old}\n`,
+    );
+    writeFileSync(service, "# Generated by thyra herdr setup.\n");
+    const upgraded = runInstaller(fixture);
+    expect(upgraded.exitCode).toBe(0);
+    expect(upgraded.stdout.toString()).toContain("instead of Herdr 0.9");
+    expect(readFileSync(old, "utf8")).toBe("old herdr");
+
+    expect(runInstaller(fixture, ["--uninstall"]).exitCode).toBe(0);
+    expect(readdirSync(fixture.installDir)).toEqual([]);
   });
 
   test("treats an empty version as latest and rejects bad options", () => {

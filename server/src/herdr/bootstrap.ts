@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { dataRoot } from "../config/data-paths";
 import { probeHerdrCore } from "../herdr-core/client";
 import { defaultHcSocketPath } from "../herdr-core/wire";
+import { herdrManagedBinaryPath, installVerifiedHerdr } from "./release";
 
 export type HerdrSetupState =
   | {
@@ -21,7 +23,7 @@ export type HerdrSetupResult =
       protocol: number;
     }
   | {
-      outcome: "started";
+      outcome: "started" | "installed-and-started";
       binaryPath: string;
       version: string;
       protocol: number;
@@ -39,9 +41,11 @@ export interface HerdrBootstrapDeps {
   guard?: HerdrSetupGuard;
   platform?: string;
   homeDir?: string;
+  appDataDir?: string;
   pathEnv?: string;
   socketPath?: string;
   ping?: () => Promise<{ version: string; protocol: number }>;
+  installRelease?: () => Promise<string>;
   startServer?: (binaryPath: string) => void;
   startTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -67,22 +71,67 @@ export function assertManagedSetupAllowed(guard: HerdrSetupGuard = {}): void {
 }
 
 export function findHerdrBinary(
-  deps: Pick<HerdrBootstrapDeps, "platform" | "homeDir" | "pathEnv"> = {},
+  deps: Pick<
+    HerdrBootstrapDeps,
+    "platform" | "homeDir" | "appDataDir" | "pathEnv"
+  > = {},
 ): string | null {
   const platform = deps.platform ?? process.platform;
   const homeDir = deps.homeDir ?? homedir();
-  const executable = platform === "win32" ? "hc.exe" : "hc";
-
-  const pathEnv = deps.pathEnv ?? process.env.PATH ?? "";
-  for (const directory of pathEnv.split(delimiter)) {
-    if (!directory) continue;
-    const candidate = join(directory, executable);
-    if (existsSync(candidate)) return candidate;
+  const directories = [
+    ...(deps.pathEnv ?? process.env.PATH ?? "").split(delimiter),
+    // A custom install directory is not on a service's PATH.
+    dirname(process.execPath),
+    join(homeDir, ".local", "bin"),
+    dirname(herdrManagedBinaryPath(homeDir, platform, deps.appDataDir)),
+  ].filter(Boolean);
+  // `hc` last: some window managers and tools ship an unrelated one.
+  for (const name of ["herdr-core", "hc"]) {
+    for (const directory of directories) {
+      const candidate = join(
+        directory,
+        platform === "win32" ? `${name}.exe` : name,
+      );
+      if (existsSync(candidate)) return candidate;
+    }
   }
-
-  const localBin = join(homeDir, ".local", "bin", executable);
-  if (existsSync(localBin)) return localBin;
   return null;
+}
+
+/** Present once Thyra has started herdr-core here; see `resumeHerdr`. */
+function managedMarker(deps: HerdrBootstrapDeps): string {
+  return join(
+    dataRoot(deps.homeDir, deps.platform, deps.appDataDir),
+    "start-herdr-core",
+  );
+}
+
+/**
+ * herdr-core does not start itself after a reboot. When Thyra starts and set
+ * herdr-core up on this machine before, start it again if it is down.
+ */
+export async function resumeHerdr(
+  deps: HerdrBootstrapDeps = {},
+): Promise<HerdrSetupResult | null> {
+  if (!existsSync(managedMarker(deps)) || !findHerdrBinary(deps)) return null;
+  return await setupHerdr(deps);
+}
+
+/** Stop the herdr-core that Thyra set up. Its terminals end. */
+export function stopManagedHerdr(
+  deps: HerdrBootstrapDeps & { run?: (argv: string[]) => number } = {},
+): boolean {
+  const marker = managedMarker(deps);
+  if (!existsSync(marker)) return false;
+  const binaryPath = findHerdrBinary(deps);
+  const run =
+    deps.run ??
+    ((argv: string[]) => Bun.spawnSync(argv, { stdin: "ignore" }).exitCode);
+  if (binaryPath && run([binaryPath, "server", "stop"]) !== 0) {
+    throw new Error(`\`${binaryPath} server stop\` failed`);
+  }
+  rmSync(marker, { force: true });
+  return true;
 }
 
 function defaultPing(deps: HerdrBootstrapDeps): () => Promise<{
@@ -122,10 +171,18 @@ export async function detectHerdrSetup(
 }
 
 function defaultStartServer(binaryPath: string, session?: string): void {
-  const args = session
-    ? ["--session", session, "server", "start"]
-    : ["server", "start"];
+  // Any client command starts a stopped core, on Unix with the user's login
+  // environment. `server start` would give every terminal the bare PATH of
+  // the service Thyra runs in, where agents in ~/.local/bin are not found.
+  const args = session ? ["--session", session, "ls"] : ["ls"];
+  // Windows terminals inherit this environment: keep Thyra's settings out.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => name !== "HOST" && name !== "PORT" && !/^THYRA_/.test(name),
+    ),
+  );
   const result = spawnSync(binaryPath, args, {
+    env,
     encoding: "utf8",
     timeout: 15_000,
     windowsHide: true,
@@ -135,15 +192,16 @@ function defaultStartServer(binaryPath: string, session?: string): void {
     const detail = (result.stderr || result.stdout || "").trim();
     throw new Error(
       detail
-        ? `\`hc server start\` failed: ${detail}`
-        : `\`hc server start\` exited with status ${result.status ?? "unknown"}`,
+        ? `herdr-core did not start: ${detail}`
+        : `herdr-core did not start (exit ${result.status ?? "unknown"})`,
     );
   }
 }
 
 /**
- * Start the local `herdr-core` daemon (`hc server start`) if it is installed
- * and not already running, then wait until its socket answers.
+ * Make the local `herdr-core` reachable: install the pinned build when there
+ * is none, start the daemon unless it already runs, then
+ * wait until its socket answers.
  */
 export async function setupHerdr(
   deps: HerdrBootstrapDeps = {},
@@ -161,17 +219,16 @@ export async function setupHerdr(
       protocol: state.protocol,
     };
   }
-  if (state.state === "missing") {
-    throw new Error(
-      "`hc` (herdr-core) is not installed. Install herdr-core and ensure `hc` is on PATH or in ~/.local/bin.",
-    );
-  }
+  const binaryPath =
+    state.state === "installed"
+      ? state.binaryPath
+      : await (deps.installRelease ?? (() => installVerifiedHerdr(deps)))();
 
   const startServer =
     deps.startServer ??
     ((binaryPath: string) =>
       defaultStartServer(binaryPath, deps.guard?.session));
-  startServer(state.binaryPath);
+  startServer(binaryPath);
 
   const timeoutMs = deps.startTimeoutMs ?? 15_000;
   const intervalMs = deps.pollIntervalMs ?? 250;
@@ -180,9 +237,13 @@ export async function setupHerdr(
   for (;;) {
     try {
       const info = await ping();
+      const marker = managedMarker(deps);
+      mkdirSync(dirname(marker), { recursive: true, mode: 0o700 });
+      writeFileSync(marker, "");
       return {
-        outcome: "started",
-        binaryPath: state.binaryPath,
+        outcome:
+          state.state === "installed" ? "started" : "installed-and-started",
+        binaryPath,
         version: info.version,
         protocol: info.protocol,
       };

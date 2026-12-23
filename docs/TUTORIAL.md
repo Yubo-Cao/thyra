@@ -25,9 +25,9 @@ Thyra does not provide models or install/sign in to agents. Closing the
 browser leaves terminals running; host sleep, shutdown, or process exit can stop work.
 
 1. Run the [one-line installer](./DEPLOYMENT.md#install-with-the-one-line-installer)
-   on the computer that should host your terminals. It installs Herdr and Thyra,
-   starts both as user services, and prints the address. A Herdr you already
-   run is kept. Plugin users instead use the [startup action](./DEPLOYMENT.md#herdr-plugin)
+   on the computer that should host your terminals. It installs herdr-core
+   and Thyra, starts both in the background, and prints the address. A
+   herdr-core you already run is kept. Plugin users instead use the [startup action](./DEPLOYMENT.md#herdr-plugin)
    and obtain the URL from its panel/log; the plugin does not add the CLI to PATH.
 2. Open the printed URL **on the same computer**.
 3. Open a trusted project in a Herdr workspace, select an idle shell, and run
@@ -317,7 +317,7 @@ Check in order (about 3 minutes):
    (`curl.exe` in PowerShell). If refused, check process/port/service status.
    Health is not proof every Herdr feature works.
 2. Open the page locally. If terminals fail, check Herdr, selected profile,
-   both socket paths, and connection logs before changing the VPN.
+   and connection logs before changing the VPN.
 3. Once local access works, check the route: `tailscale status` /
    `tailscale serve status`, the SSH forwarding process, or both Tailcat processes
    and this run's address.

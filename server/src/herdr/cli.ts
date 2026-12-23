@@ -6,17 +6,23 @@ import {
   type HerdrSetupResult,
   type HerdrSetupState,
   setupHerdr,
+  stopManagedHerdr,
 } from "./bootstrap";
+import { removeLegacyHerdrService } from "./legacy-service";
 
 function herdrHelp(): string {
-  return `Inspect or start the local herdr-core server (\`hc\`).
+  return `Set up, inspect or stop the local herdr-core server (\`hc\`).
 
 Usage:
   thyra herdr setup
   thyra herdr status
+  thyra herdr uninstall
 
-Status checks whether herdr-core is reachable or \`hc\` is installed.
-Setup starts herdr-core via \`hc server start\` when \`hc\` is installed.
+Setup installs the herdr-core build this Thyra is tested with when there is
+none, starts it, and lets Thyra start it again after a reboot. Status checks
+whether herdr-core is reachable or installed. Uninstall stops a herdr-core that
+setup started, which ends its terminals, and removes the Herdr service of Thyra
+0.12 and older; binaries and data are kept.
 `;
 }
 
@@ -24,6 +30,7 @@ export interface HerdrCommandDeps {
   loadConfig?: typeof loadServerConfig;
   detect?: () => Promise<HerdrSetupState>;
   setup?: () => Promise<HerdrSetupResult>;
+  uninstall?: () => string[];
   log?: (message: string) => void;
   error?: (message: string) => void;
 }
@@ -34,6 +41,14 @@ function stripHerdrArgv(action: string) {
   if (process.argv[2] === "herdr" && process.argv[3] === action) {
     process.argv.splice(2, 2);
   }
+}
+
+function uninstallHerdr(): string[] {
+  const removed: string[] = [];
+  if (stopManagedHerdr()) removed.push("Stopped herdr-core.");
+  if (removeLegacyHerdrService())
+    removed.push("Removed the Herdr service of an earlier Thyra version.");
+  return removed;
 }
 
 /**
@@ -58,13 +73,20 @@ export async function runHerdrCommand(
     log(herdrHelp());
     return 0;
   }
-  if (action !== "setup" && action !== "status") {
+  if (action !== "setup" && action !== "status" && action !== "uninstall") {
     error(`unknown herdr action: ${action}`);
     error("Run `thyra herdr --help` for usage.");
     return 1;
   }
 
   try {
+    if (action === "uninstall") {
+      const removed = (dependencies.uninstall ?? uninstallHerdr)();
+      for (const line of removed) log(line);
+      if (removed.length === 0)
+        log("Thyra has not set up a Herdr server here.");
+      return 0;
+    }
     stripHerdrArgv(action);
     const loadConfig = dependencies.loadConfig ?? loadServerConfig;
     const config = loadConfig(appVersion);
@@ -100,7 +122,7 @@ export async function runHerdrCommand(
         log("Run `thyra herdr setup` or `hc server start` to start it.");
       } else {
         log("herdr-core (`hc`) is not installed.");
-        log("Install herdr-core and ensure `hc` is on PATH or ~/.local/bin.");
+        log("Run `thyra herdr setup` to install and start it.");
       }
       return 0;
     }

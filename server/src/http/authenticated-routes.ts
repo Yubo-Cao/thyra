@@ -90,7 +90,7 @@ export function createAuthenticatedRouter(
       owner?: string,
     ) => Promise<Response>;
   } & ReturnType<typeof createUpdateHandlers> &
-    ReturnType<typeof createHerdrSetupHandlers>,
+    Omit<ReturnType<typeof createHerdrSetupHandlers>, "resumeManagedHerdr">,
 ) {
   const {
     APP_VERSION,

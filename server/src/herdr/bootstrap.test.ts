@@ -1,13 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   assertManagedSetupAllowed,
   detectHerdrSetup,
   findHerdrBinary,
+  resumeHerdr,
   setupHerdr,
+  stopManagedHerdr,
 } from "./bootstrap";
+import { installVerifiedHerdr } from "./release";
 
 const trash: string[] = [];
 function scratch(): string {
@@ -156,15 +166,70 @@ describe("setupHerdr", () => {
     expect(started).toEqual([binaryPath]);
   });
 
-  test("fails when hc is missing", async () => {
-    await expect(
-      setupHerdr({
-        platform: "linux",
-        homeDir: scratch(),
-        pathEnv: "",
-        ping: failingPing,
-      }),
-    ).rejects.toThrow("is not installed");
+  test("installs a missing herdr-core, then resumes and stops only its own", async () => {
+    const homeDir = scratch();
+    const binaryPath = join(homeDir, ".local", "bin", "herdr-core");
+    const started: string[] = [];
+    let running = false;
+    const deps = {
+      platform: "linux",
+      homeDir,
+      pathEnv: "",
+      ping: () => (running ? reachablePing() : failingPing()),
+      installRelease: async () => {
+        mkdirSync(join(binaryPath, ".."), { recursive: true });
+        writeFileSync(binaryPath, "core");
+        return binaryPath;
+      },
+      startServer: (path: string) => {
+        started.push(path);
+        running = true;
+      },
+    };
+    // Nothing to resume or stop until Thyra has set herdr-core up.
+    expect(await resumeHerdr(deps)).toBeNull();
+    expect(stopManagedHerdr(deps)).toBe(false);
+    expect(await setupHerdr(deps)).toMatchObject({
+      outcome: "installed-and-started",
+      binaryPath,
+    });
+    running = false;
+    expect(await resumeHerdr(deps)).toMatchObject({ outcome: "started" });
+    expect(started).toEqual([binaryPath, binaryPath]);
+
+    const ran: string[][] = [];
+    const run = (argv: string[]) => ran.push(argv) - 1;
+    expect(stopManagedHerdr({ ...deps, run })).toBe(true);
+    expect(ran).toEqual([[binaryPath, "server", "stop"]]);
+    running = false;
+    expect(await resumeHerdr(deps)).toBeNull();
+  });
+
+  test("unpacks the pinned archive and records it for the installer", async () => {
+    const homeDir = scratch();
+    const contents = scratch();
+    writeFileSync(join(contents, "herdr-core"), "core");
+    const archive = join(contents, "core.tar.gz");
+    Bun.spawnSync(["tar", "-C", contents, "-czf", archive, "herdr-core"]);
+    const bytes = new Uint8Array(readFileSync(archive));
+    const digest = (value: string | Uint8Array) =>
+      createHash("sha256").update(value).digest("hex");
+    const deps = {
+      platform: "linux",
+      arch: "x64",
+      homeDir,
+      download: async () => bytes,
+    };
+    await expect(installVerifiedHerdr(deps)).rejects.toThrow("checksum");
+    const expectedSha256 = digest(bytes);
+    const binary = await installVerifiedHerdr({ ...deps, expectedSha256 });
+    expect(readFileSync(binary, "utf8")).toBe("core");
+    expect(
+      readFileSync(
+        join(homeDir, ".config", "thyra", "installer-core.sha256"),
+        "utf8",
+      ),
+    ).toBe(`${digest("core")}\n${expectedSha256}\n`);
   });
 
   test("fails when herdr-core never becomes reachable after start", async () => {

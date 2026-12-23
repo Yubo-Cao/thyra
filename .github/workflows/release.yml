@@ -21,8 +21,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Published releases must install the Herdr fork Thyra is built against.
-  HERDR_PIN_REPOSITORY: Yubo-Cao/herdr
+  # Published releases must install the herdr-core fork Thyra is built against.
+  HERDR_PIN_REPOSITORY: Yubo-Cao/herdr-core
 
 jobs:
   validate:
@@ -233,9 +233,8 @@ jobs:
           curl -fsSL "$THYRA_INSTALL_BASE_URL/install.sh" | sh -s -- --no-service
           bin="$HOME/.local/bin"
           "$bin/thyra" --version
-          "$bin/herdr" --version
-          "$bin/herdr" server >"$RUNNER_TEMP/herdr.log" 2>&1 &
-          herdr_pid=$!
+          "$bin/hc" --version
+          "$bin/herdr-core" server start
           "$bin/thyra" --port 8790 >"$RUNNER_TEMP/thyra.log" 2>&1 &
           thyra_pid=$!
           for _ in $(seq 1 30); do
@@ -245,17 +244,19 @@ jobs:
           curl -fsS http://127.0.0.1:8790/healthz
           for _ in $(seq 1 15); do
             "$bin/thyra" herdr status | tee "$RUNNER_TEMP/status.txt"
-            grep -q "protocol 22" "$RUNNER_TEMP/status.txt" && break
+            grep -q "is running" "$RUNNER_TEMP/status.txt" && break
             sleep 1
           done
-          grep -q "protocol 22" "$RUNNER_TEMP/status.txt"
-          kill "$thyra_pid" "$herdr_pid"
+          grep -q "is running" "$RUNNER_TEMP/status.txt"
+          kill "$thyra_pid"
+          "$bin/herdr-core" server stop
           sh mirror/install.sh --no-service | tee "$RUNNER_TEMP/upgrade.txt"
           grep -q "already current" "$RUNNER_TEMP/upgrade.txt"
           test -f "$bin/thyra.previous"
           sh mirror/install.sh --uninstall --purge
           test ! -e "$bin/thyra"
-          test ! -e "$bin/herdr"
+          test ! -e "$bin/herdr-core"
+          test ! -L "$bin/hc"
       - name: Install with user services (Linux and macOS, informational)
         if: runner.os != 'Windows'
         continue-on-error: true
@@ -276,9 +277,9 @@ jobs:
           $thyra = Join-Path $env:LOCALAPPDATA "Programs\Thyra\thyra.exe"
           & $thyra --version
           if ($LASTEXITCODE -ne 0) { throw "thyra --version failed" }
-          $herdr = Get-ChildItem (Join-Path $env:APPDATA "thyra\herdr") -Recurse -Filter herdr.exe | Select-Object -First 1
+          $herdr = Get-ChildItem (Join-Path $env:APPDATA "thyra\herdr") -Recurse -Filter herdr-core.exe | Select-Object -First 1
           & $herdr.FullName --version
-          if ($LASTEXITCODE -ne 0) { throw "herdr --version failed" }
+          if ($LASTEXITCODE -ne 0) { throw "herdr-core --version failed" }
           $server = Start-Process -FilePath $thyra -ArgumentList "--port", "8790" -PassThru -WindowStyle Hidden
           $healthy = $false
           for ($i = 0; $i -lt 30 -and -not $healthy; $i++) {

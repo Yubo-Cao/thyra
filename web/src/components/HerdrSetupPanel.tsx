@@ -69,7 +69,7 @@ export function HerdrSetupPanel({
     : confirming
       ? missing
         ? t("Install Herdr {version}?", { version: info.verified_version })
-        : t("Start Herdr as a service?")
+        : t("Start Herdr in the background?")
       : missing
         ? t("Your workspace starts here")
         : t("Bring your workspace online");
@@ -167,7 +167,7 @@ export function HerdrSetupPanel({
             <Server size={18} aria-hidden="true" />
             <div>
               <strong>{t("Run as a background service")}</strong>
-              <span>{t("Starts at login, independently of Thyra")}</span>
+              <span>{t("Starts with Thyra, keeps running without it")}</span>
             </div>
           </li>
         </ul>
@@ -218,7 +218,7 @@ export function HerdrSetupPanel({
         )}
         <p className="herdr-setup-footnote">
           {confirming
-            ? t("A user service will be registered on the Thyra host.")
+            ? t("Herdr will run in the background on the Thyra host.")
             : t("Review the details before making any changes.")}
         </p>
       </div>

@@ -7,8 +7,10 @@ import {
   type HerdrSetupGuard,
   type HerdrSetupResult,
   type HerdrSetupState,
+  resumeHerdr,
   setupHerdr,
 } from "../herdr/bootstrap";
+import { VERIFIED_HERDR_VERSION } from "../herdr/release";
 
 const HERDR_SETUP_CONFIRMATION_HEADER = "x-thyra-herdr-setup";
 
@@ -91,7 +93,8 @@ export function createHerdrSetupHandlers({
       });
       return herdrJson({
         ...statePayload(state),
-        can_setup: canSetup && state.state === "installed",
+        can_setup: canSetup && state.state !== "running",
+        verified_version: VERIFIED_HERDR_VERSION,
       });
     } catch (error) {
       return herdrJson({ error: (error as Error).message }, { status: 500 });
@@ -122,5 +125,10 @@ export function createHerdrSetupHandlers({
     }
   }
 
-  return { handleHerdrStatus, handleHerdrSetup };
+  /** Start herdr-core after a reboot if Thyra set it up here. */
+  async function resumeManagedHerdr() {
+    return await resumeHerdr({ ...bootstrap, guard: guard(), ping });
+  }
+
+  return { handleHerdrStatus, handleHerdrSetup, resumeManagedHerdr };
 }

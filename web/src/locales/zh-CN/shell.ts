@@ -311,7 +311,7 @@ export default {
   "Checking Herdr connection": "正在检查 Herdr 连接",
   "Setting up Herdr": "正在设置 Herdr",
   "Install Herdr {version}?": "安装 Herdr {version}？",
-  "Start Herdr as a service?": "将 Herdr 作为服务启动？",
+  "Start Herdr in the background?": "在后台启动 Herdr？",
   "Your workspace starts here": "你的工作区从这里开始",
   "Bring your workspace online": "让你的工作区上线",
   "FIRST-TIME SETUP": "首次设置",
@@ -333,7 +333,8 @@ export default {
   "Verified release with SHA-256 checks": "经过 SHA-256 校验的已验证版本",
   "Your Herdr binary stays unchanged": "你的 Herdr 可执行文件保持不变",
   "Run as a background service": "作为后台服务运行",
-  "Starts at login, independently of Thyra": "登录时启动，独立于 Thyra 运行",
+  "Starts with Thyra, keeps running without it":
+    "随 Thyra 启动，Thyra 停止后仍继续运行",
   "Setup couldn't finish": "设置未能完成",
   "Setting up...": "正在设置...",
   "Try again": "重试",
@@ -341,8 +342,8 @@ export default {
   "Start service": "启动服务",
   "Set up Herdr": "设置 Herdr",
   "Start Herdr": "启动 Herdr",
-  "A user service will be registered on the Thyra host.":
-    "将在 Thyra 主机上注册一个用户服务。",
+  "Herdr will run in the background on the Thyra host.":
+    "Herdr 将在 Thyra 主机的后台运行。",
   "Review the details before making any changes.":
     "在进行任何更改之前，请先查看详细信息。",
 

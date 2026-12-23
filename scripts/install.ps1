@@ -3,10 +3,10 @@
 #   irm https://github.com/Yubo-Cao/thyra/releases/latest/download/install.ps1 | iex
 #   & ([scriptblock]::Create((irm https://github.com/Yubo-Cao/thyra/releases/latest/download/install.ps1))) -Uninstall
 #
-# Installs Thyra into %LOCALAPPDATA%\Programs\Thyra and the Herdr build pinned
-# by that Thyra release into %APPDATA%\thyra\herdr\<tag>, verifies SHA-256
-# checksums, and starts both as per-user scheduled tasks. No administrator
-# rights are needed. Re-running upgrades in place. Options may also be set
+# Installs Thyra into %LOCALAPPDATA%\Programs\Thyra and the herdr-core build
+# pinned by that Thyra release into %APPDATA%\thyra\herdr\<tag>, verifies
+# SHA-256 checksums, and starts both: Thyra as a per-user scheduled task, which
+# starts herdr-core again after a reboot. No administrator rights are needed. Re-running upgrades in place. Options may also be set
 # through THYRA_* environment variables when piping into iex.
 param(
     [string]$Version = $env:THYRA_VERSION,
@@ -86,7 +86,7 @@ function Read-HerdrPin([string]$Path) {
     $pin = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
     $digest = [string]$pin.sha256.'windows-x86_64'
     if (-not $pin.repository -or -not $pin.tag -or -not $pin.version -or $digest -notmatch "^[0-9A-Fa-f]{64}$") {
-        throw "herdr-release.json does not pin a Windows Herdr build"
+        throw "herdr-release.json does not pin a Windows herdr-core build"
     }
     return [pscustomobject]@{
         Repository = [string]$pin.repository
@@ -176,19 +176,19 @@ function Uninstall-Thyra($Paths, [bool]$SkipServices, [bool]$SkipHerdr, [bool]$P
             Write-Warning "Could not remove the Thyra scheduled task; see thyra service --help."
         }
         if (-not $SkipHerdr -and (Invoke-Thyra $Paths.Thyra @("herdr", "uninstall")) -ne 0) {
-            Write-Warning "Could not remove the Thyra-managed Herdr scheduled task."
+            Write-Warning "Could not stop the herdr-core that Thyra set up."
         }
     }
     $record = Get-HerdrRecord $Paths.HerdrState
     if ($record -and -not $SkipHerdr) {
-        $dir = Join-Path $Paths.HerdrRoot $record
-        if (Test-Path -LiteralPath $dir) {
-            Remove-Item -LiteralPath $dir -Recurse -Force
-            Write-Step "Removed $dir"
+        # Every build in here was installed by Thyra, including Herdr 0.9.
+        if (Test-Path -LiteralPath $Paths.HerdrRoot) {
+            Remove-Item -LiteralPath $Paths.HerdrRoot -Recurse -Force
+            Write-Step "Removed $($Paths.HerdrRoot)"
         }
         Remove-Item -LiteralPath $Paths.HerdrState -Force -ErrorAction SilentlyContinue
     }
-    foreach ($name in @("thyra.exe", "thyra.exe.previous", "herdr.cmd")) {
+    foreach ($name in @("thyra.exe", "thyra.exe.previous", "herdr-core.cmd", "hc.cmd", "herdr.cmd")) {
         Remove-Item -LiteralPath (Join-Path $Paths.BinDir $name) -Force -ErrorAction SilentlyContinue
     }
     Write-Step "Removed $($Paths.Thyra)"
@@ -205,7 +205,7 @@ function Uninstall-Thyra($Paths, [bool]$SkipServices, [bool]$SkipHerdr, [bool]$P
     } elseif (Test-Path -LiteralPath $Paths.ConfigDir) {
         Write-Step "Kept $($Paths.ConfigDir) (accounts, connections, settings); -Purge removes it."
     }
-    Write-Step "Herdr's own data in %APPDATA%\herdr was not changed."
+    Write-Step "herdr-core's own data and settings were not changed."
 }
 
 function Install-Thyra {
@@ -275,7 +275,7 @@ function Install-Thyra {
         $reported = (& $newThyra --version | Out-String).Trim()
         if ($reported -ne "thyra $packageVersion") { throw "Binary version does not match package VERSION" }
 
-        # 2. Download and verify the pinned Herdr build (x86_64; ARM64 uses emulation).
+        # 2. Download and verify the pinned herdr-core build (x86_64; ARM64 uses emulation).
         $herdrPlan = "skip"
         $pin = $null
         if (-not $SkipHerdr) {
@@ -283,25 +283,25 @@ function Install-Thyra {
                 Get-Download "$base/herdr-release.json" (Join-Path $tmp "herdr-release.json")
                 $pin = Read-HerdrPin (Join-Path $tmp "herdr-release.json")
             } catch {
-                Write-Warning "This release does not pin a Herdr build; skipping Herdr. ($($_.Exception.Message))"
+                Write-Warning "This release does not pin a herdr-core build; skipping it. ($($_.Exception.Message))"
             }
         }
         if ($pin) {
             $herdrDir = Join-Path $paths.HerdrRoot $pin.Tag
             # thyra herdr setup verifies the same pin into the same directory.
-            $pinnedInstalled = Test-Path -LiteralPath (Join-Path $herdrDir "herdr.exe")
-            $other = Get-Command "herdr.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            $pinnedInstalled = Test-Path -LiteralPath (Join-Path $herdrDir "herdr-core.exe")
+            $other = Get-Command "herdr-core.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             $herdrPlan = Get-HerdrAction $pinnedInstalled ($null -ne $other) $ForceHerdr
             if ($herdrPlan -eq "install") {
                 $herdrBase = $env:THYRA_HERDR_BASE_URL
                 if (-not $herdrBase) { $herdrBase = "https://github.com/$($pin.Repository)/releases/download/$($pin.Tag)" }
                 $herdrBase = $herdrBase.TrimEnd("/")
-                Write-Step "Downloading Herdr $($pin.Version) ($($pin.Repository) $($pin.Tag))..."
-                $zip = Join-Path $tmp "herdr-windows-x86_64.zip"
-                Get-Download "$herdrBase/herdr-windows-x86_64.zip" $zip
-                if ((Get-Sha256 $zip) -ne $pin.Sha256) { throw "Herdr checksum mismatch" }
+                Write-Step "Downloading herdr-core $($pin.Version) ($($pin.Repository) $($pin.Tag))..."
+                $zip = Join-Path $tmp "herdr-core-windows-x86_64.zip"
+                Get-Download "$herdrBase/herdr-core-windows-x86_64.zip" $zip
+                if ((Get-Sha256 $zip) -ne $pin.Sha256) { throw "herdr-core checksum mismatch" }
                 Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp "herdr") -Force
-                if (-not (Test-Path -LiteralPath (Join-Path $tmp "herdr\herdr.exe"))) { throw "The Herdr archive does not contain herdr.exe" }
+                if (-not (Test-Path -LiteralPath (Join-Path $tmp "herdr\herdr-core.exe"))) { throw "The herdr-core archive does not contain herdr-core.exe" }
             }
         }
 
@@ -321,17 +321,27 @@ function Install-Thyra {
             if (Test-Path -LiteralPath $herdrDir) { Remove-Item -LiteralPath $herdrDir -Recurse -Force }
             Move-Item -LiteralPath (Join-Path $tmp "herdr") -Destination $herdrDir
             Set-Content -LiteralPath $paths.HerdrState -Value $pin.Tag -Encoding ASCII
-            Write-Step "Installed Herdr $($pin.Version) to $herdrDir"
+            Write-Step "Installed herdr-core $($pin.Version) to $herdrDir"
         } elseif ($herdrPlan -eq "current") {
             Set-Content -LiteralPath $paths.HerdrState -Value $pin.Tag -Encoding ASCII
-            Write-Step "Herdr $($pin.Version) at $herdrDir is already current"
+            Write-Step "herdr-core $($pin.Version) at $herdrDir is already current"
         } elseif ($herdrPlan -eq "keep") {
-            Write-Step "Keeping the existing Herdr at $($other.Source)."
-            Write-Step "  Thyra is tested with Herdr $($pin.Version) from $($pin.Repository); rerun with -ReplaceHerdr to install it."
+            Write-Step "Keeping the existing herdr-core at $($other.Source)."
+            Write-Step "  Thyra is tested with herdr-core $($pin.Version) from $($pin.Repository); rerun with -ReplaceHerdr to install it."
         }
         if ($pin -and $herdrPlan -ne "keep") {
-            # A cmd shim keeps `herdr` usable from any terminal across upgrades.
-            Set-Content -LiteralPath (Join-Path $paths.BinDir "herdr.cmd") -Encoding ASCII -Value "@`"$(Join-Path $herdrDir 'herdr.exe')`" %*"
+            # cmd shims keep herdr-core usable from any terminal across upgrades.
+            foreach ($name in @("herdr-core.cmd", "hc.cmd")) {
+                Set-Content -LiteralPath (Join-Path $paths.BinDir $name) -Encoding ASCII -Value "@`"$(Join-Path $herdrDir 'herdr-core.exe')`" %*"
+            }
+        }
+        if (Test-Path -LiteralPath (Join-Path $paths.ConfigDir "herdr-task.ps1")) {
+            Write-Step ""
+            Write-Step "This Thyra uses herdr-core instead of Herdr 0.9. Terminals in the old Herdr"
+            Write-Step "server keep running but no longer appear in Thyra; reach them with: herdr"
+            Write-Step "Once you are done with them, stop and remove that server in PowerShell:"
+            Write-Step "  Get-ScheduledTask dev.thyra.herdr-* | Stop-ScheduledTask; Unregister-ScheduledTask dev.thyra.herdr-*; Remove-Item `"$(Join-Path $paths.ConfigDir 'herdr-task.ps1')`""
+            Write-Step ""
         }
 
         # 4. Services (per-user scheduled tasks created by thyra itself).
@@ -364,13 +374,13 @@ function Install-Thyra {
                 try {
                     $env:Path = "$herdrDir;$env:Path"
                     if ((Invoke-Thyra $paths.Thyra @("herdr", "setup")) -ne 0) {
-                        Write-Warning "Herdr did not start; open Thyra and choose Set up Herdr, or run: thyra herdr setup"
+                        Write-Warning "herdr-core did not start; open Thyra and choose Set up Herdr, or run: thyra herdr setup"
                     }
                 } finally {
                     $env:Path = $savedPath
                 }
             } elseif (-not $SkipHerdr -and (Invoke-Thyra $paths.Thyra @("herdr", "setup")) -ne 0) {
-                Write-Warning "Herdr did not start; run: thyra herdr setup"
+                Write-Warning "herdr-core did not start; run: thyra herdr setup"
             }
             if ((Invoke-Thyra $paths.Thyra @("service", "install")) -eq 0) {
                 $serviceInstalled = $true
@@ -411,7 +421,7 @@ function Install-Thyra {
         Write-Step "      tailscale serve --bg --https=443 http://127.0.0.1:$port"
         Write-Step "    and open the printed https://<machine>.<tailnet>.ts.net address."
         Write-Step "  - Install as an app: open Thyra in Edge or Chrome and choose Install app."
-        Write-Step "  - Herdr on Windows is a beta; for SSH-hosted Herdr, run Thyra on a Linux or macOS machine or in WSL."
+        Write-Step "  - herdr-core on Windows is a beta; for SSH-hosted herdr-core, run Thyra on a Linux or macOS machine or in WSL."
         Write-Step "  - Upgrade: rerun this installer. Remove: rerun it with -Uninstall."
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

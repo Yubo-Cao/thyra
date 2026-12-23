@@ -113,6 +113,17 @@ export function startServer(deps: {
       });
     },
   });
+  void deps.connections
+    .resumeManagedHerdr()
+    .then((result) => {
+      if (result?.outcome === "started")
+        logger.info("started herdr-core", { version: result.version });
+    })
+    .catch((error) =>
+      logger.warn("cannot start herdr-core", {
+        error: (error as Error).message,
+      }),
+    );
   const listeningPort = server.port ?? config.port;
   const publicBrowserUrl = browserUrlFor(
     config.host,

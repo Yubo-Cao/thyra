@@ -71,7 +71,8 @@ test("status distinguishes missing from installed hc binaries", async () => {
       });
       expect(await (await handlers.handleHerdrStatus()).json()).toMatchObject({
         state: "missing",
-        can_setup: false,
+        can_setup: true,
+        verified_version: "0.1.23",
       });
       const binaryPath = join(homeDir, platform === "win32" ? "hc.exe" : "hc");
       writeFileSync(binaryPath, "existing installation");
@@ -96,6 +97,7 @@ test("setup confirmation header is required and rejects concurrent runs", async 
     version: "0.1.23",
     protocol: 1,
     can_setup: false,
+    verified_version: "0.1.23",
   });
   const missingHeader = await handlers.handleHerdrSetup(
     new Request("http://localhost/api/herdr/setup", { method: "POST" }),

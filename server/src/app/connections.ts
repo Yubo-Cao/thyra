@@ -184,7 +184,7 @@ export function createConnectionWiring(deps: {
     logger.child("connections"),
   );
 
-  const { handleHerdrStatus, handleHerdrSetup } = createHerdrSetupHandlers({
+  const setupHandlers = createHerdrSetupHandlers({
     ping: async () => {
       const runtime = connectionManager.defaultReadyRuntime();
       if (runtime) return await runtime.herdr.ping();
@@ -408,7 +408,6 @@ export function createConnectionWiring(deps: {
     connectionProfiles,
     localConnections,
     legacyRoutingLogger,
-    handleHerdrStatus,
-    handleHerdrSetup,
+    ...setupHandlers,
   };
 }

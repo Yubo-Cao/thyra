@@ -1,0 +1,13 @@
+{
+  "repository": "Yubo-Cao/herdr-core",
+  "tag": "fork-v0.1.23-zstd.4",
+  "version": "0.1.23",
+  "protocol": 1,
+  "sha256": {
+    "linux-x86_64": "74aa111f6627d9d06f90df7bef6d7bb1267f7a1fdb89292cd4a339a4ae1d3151",
+    "linux-aarch64": "ac0a49543d57f11c73449d156e927baada19ad8bd966f8b58aebb6a4d92bd9ad",
+    "macos-x86_64": "8e2336ff53e5145def0f11230ec467bcdf60688f8b1dde2ffc9ee43421fd5522",
+    "macos-aarch64": "cb4ae8a7c33de2bcebb1bef6b12b4676d6d0f890afd93e4c3a2f9ae620b1403f",
+    "windows-x86_64": "a781f9d62a08cd96f5d1af4b83029f7fb072b5248bef15ca6ad6fedad38afde5"
+  }
+}

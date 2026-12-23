@@ -1,8 +1,8 @@
 /**
- * Record or verify the Herdr build Thyra installs.
+ * Record or verify the herdr-core build Thyra installs.
  *
- *   bun scripts/pin-herdr.ts pin Yubo-Cao/herdr v0.9.1-thyra.1
- *   bun scripts/pin-herdr.ts check [--repository Yubo-Cao/herdr]
+ *   bun scripts/pin-herdr.ts pin Yubo-Cao/herdr-core fork-v0.1.23-zstd.4
+ *   bun scripts/pin-herdr.ts check [--repository Yubo-Cao/herdr-core]
  *   bun scripts/pin-herdr.ts mirror <dir> [--output <file>]
  *
  * `pin` downloads every Herdr release asset, cross-checks the release's
@@ -45,14 +45,12 @@ export const PIN_PATH = join(
 );
 
 export function herdrAssetName(target: HerdrTarget): string {
-  return target.startsWith("windows")
-    ? `herdr-${target}.zip`
-    : `herdr-${target}`;
+  return `herdr-core-${target}.${target.startsWith("windows") ? "zip" : "tar.gz"}`;
 }
 
-/** `v0.9.1`, `v0.9.1-thyra.2` -> `0.9.1`. */
+/** `v0.1.23`, `fork-v0.1.23-zstd.4` -> `0.1.23`. */
 export function versionFromTag(tag: string): string {
-  const match = /^v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$/.exec(tag);
+  const match = /^(?:fork-)?v(\d+\.\d+\.\d+)(?:-[0-9A-Za-z.-]+)?$/.exec(tag);
   if (!match) throw new Error(`cannot derive a Herdr version from tag ${tag}`);
   return match[1];
 }
@@ -174,7 +172,7 @@ async function main(argv: string[]): Promise<number> {
     },
   });
   const [command, ...rest] = positionals;
-  const protocol = Number(values.protocol ?? 22);
+  const protocol = Number(values.protocol ?? 1);
 
   if (command === "pin") {
     const [repository, tag] = rest;

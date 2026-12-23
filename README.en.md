@@ -16,7 +16,7 @@ Watch an agent on a tablet and type from your phone without resizing it.
 Run Claude Code and Codex in an [agent view](./FEATURES.md#agent-view) instead of their terminal UI: a streamed Markdown transcript, tool calls and diffs that open in place, approval buttons, and a prompt box with live Markdown preview and image attachments.
 See and drive the headed browser your agents use, and get notified when one hands you a tab.
 Keep agent handoffs in a persistent [message board](./FEATURES.md#agent-message-board), with unread counts, pins, and artifact links.
-**Requires a [Herdr 0.9](./docs/DEPLOYMENT.md#herdr-compatibility) server;** the installer sets one up.
+**Requires a [herdr-core](./docs/DEPLOYMENT.md#herdr-compatibility) server;** the installer sets one up.
 
 ## Screenshots
 
@@ -89,8 +89,8 @@ Windows 10 1809+ and 11 (x64, ARM64), in PowerShell:
 irm https://github.com/Yubo-Cao/thyra/releases/latest/download/install.ps1 | iex
 ```
 
-The installer verifies SHA-256 checksums, installs Thyra and the Herdr server build it pins into your user account without sudo or administrator rights, starts both as user services, and prints the address: `http://127.0.0.1:8787` on the same machine.
-It never replaces a Herdr you installed yourself.
+The installer verifies SHA-256 checksums, installs Thyra and the herdr-core server build it pins into your user account without sudo or administrator rights, starts both in the background (and again after a reboot), and prints the address: `http://127.0.0.1:8787` on the same machine.
+It never replaces a herdr-core you installed yourself. Upgrading from 0.12 or older? Read [this first](./docs/DEPLOYMENT.md#upgrading-from-thyra-012).
 Rerun the same command to upgrade; `sh -s -- --uninstall` (or `-Uninstall` on Windows) removes it.
 For phones and other computers, publish the loopback address privately with [Tailscale Serve](./docs/TUTORIAL.md#tailscale).
 See [deployment](./docs/DEPLOYMENT.md#install-with-the-one-line-installer) for options, manual installs, services, and remote access.
@@ -118,7 +118,7 @@ The process must stay running and reachable. **PWA mode is not offline access.**
 
 ## Development
 
-Use Bun 1.4.1 or newer and a running Herdr server:
+Use Bun 1.4.1 or newer and a running herdr-core server:
 
 ```bash
 bun install --frozen-lockfile

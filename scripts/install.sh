@@ -5,9 +5,10 @@
 #   curl -fsSL https://github.com/Yubo-Cao/thyra/releases/latest/download/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --uninstall
 #
-# Installs Thyra and the Herdr build pinned by that Thyra release into
-# ~/.local/bin (no sudo), verifies SHA-256 checksums, and starts both as user
-# services (systemd on Linux, launchd on macOS). Re-running upgrades in place.
+# Installs Thyra and the herdr-core build pinned by that Thyra release into
+# ~/.local/bin (no sudo), verifies SHA-256 checksums, and starts both in the
+# background: Thyra as a user service (systemd on Linux, launchd on macOS),
+# which starts herdr-core again after a reboot. Re-running upgrades in place.
 # Run with --help for options.
 set -eu
 
@@ -28,7 +29,7 @@ fail() {
 
 usage() {
   cat <<'EOF'
-Install, upgrade, or remove Thyra and its Herdr server.
+Install, upgrade, or remove Thyra and its herdr-core server.
 
 Usage: install.sh [options]
        curl -fsSL <url>/install.sh | sh -s -- [options]
@@ -39,11 +40,11 @@ Options:
   --lan             Listen on all interfaces; browsers log in with passkeys.
   --local           Listen on 127.0.0.1 only (the default for new configs).
   --no-service      Install binaries only; do not create or start services.
-  --no-herdr        Do not install or start Herdr.
-  --replace-herdr   Replace a Herdr binary this installer did not install.
+  --no-herdr        Do not install or start herdr-core.
+  --replace-herdr   Replace a herdr-core this installer did not install.
   --uninstall       Stop and remove the services and installed binaries.
   --purge           With --uninstall, also delete ~/.config/thyra (accounts,
-                    connection profiles, settings). Herdr data is never removed.
+                    connection profiles, settings). herdr-core data is kept.
   -h, --help        Show this help.
 
 Environment:
@@ -51,7 +52,7 @@ Environment:
   THYRA_INSTALL_DIR                Binary directory (default ~/.local/bin).
   THYRA_NO_SERVICE=1, THYRA_NO_HERDR=1
   THYRA_INSTALL_BASE_URL           Flat mirror of Thyra release assets.
-  THYRA_HERDR_BASE_URL             Flat mirror of the pinned Herdr assets.
+  THYRA_HERDR_BASE_URL             Flat mirror of the pinned herdr-core assets.
 Mirrors must use HTTPS unless they are on loopback.
 EOF
 }
@@ -195,6 +196,8 @@ pin_sha256() {
 }
 
 # herdr_action <installed sha|-> <recorded sha|-> <pinned sha> <other herdr on PATH 0|1> <replace 0|1>
+# The shas are of the unpacked binary, except that main passes the pinned one
+# for a build it recorded as coming from the pinned archive.
 # Prints one of: current, install, upgrade, replace, keep.
 herdr_action() {
   installed="$1" recorded="$2" pinned="$3" other="$4" replace="$5"
@@ -375,9 +378,44 @@ wait_for_thyra() {
   return 1
 }
 
-installed_herdr_record() {
-  [ -f "$state_file" ] || return 0
-  awk 'NR == 1 { print $1 }' "$state_file"
+# record_line <file> <line>: first field of a line, if the file exists.
+record_line() {
+  [ -f "$1" ] || return 0
+  awk -v line="$2" 'NR == line { print $1 }' "$1"
+}
+
+# find_other_core: a herdr-core on PATH that is not ours. Some systems ship an
+# unrelated `hc`, so that name must also answer like herdr-core.
+find_other_core() {
+  for name in herdr-core hc; do
+    found="$(command -v "$name" 2>/dev/null || true)"
+    case "$found" in
+    "" | "$bin_dir"/*) continue ;;
+    esac
+    case "$("$found" --version 2>/dev/null </dev/null || true)" in
+    "hc "[0-9]*)
+      printf '%s\n' "$found"
+      return 0
+      ;;
+    esac
+  done
+}
+
+# remove_recorded <binary> <record>: delete a binary only if we installed it.
+remove_recorded() {
+  recorded="$(record_line "$2" 1)"
+  if [ -n "$recorded" ] && [ -f "$1" ] && [ ! -L "$1" ] &&
+    [ "$(sha256_of "$1")" = "$recorded" ]; then
+    if [ "$no_herdr" = 1 ]; then
+      say "Kept $1 (--no-herdr)"
+      return
+    fi
+    rm -f "$1" "$1.previous"
+    say "Removed $1"
+  elif [ -e "$1" ]; then
+    say "Kept $1: this installer did not install it"
+  fi
+  rm -f "$2"
 }
 
 uninstall() {
@@ -388,7 +426,7 @@ uninstall() {
         warn "could not remove the Thyra service; see thyra service --help"
       if [ "$no_herdr" != 1 ]; then
         "$thyra" herdr uninstall </dev/null ||
-          warn "could not remove the Thyra-managed Herdr service"
+          warn "could not stop the herdr-core that Thyra set up"
       fi
     else
       warn "$thyra is missing; remove any Thyra services by hand"
@@ -397,20 +435,12 @@ uninstall() {
   rm -f "$thyra" "$thyra.previous"
   say "Removed $thyra"
 
-  herdr="$bin_dir/herdr"
-  recorded="$(installed_herdr_record)"
-  if [ -n "$recorded" ] && [ -f "$herdr" ] && [ ! -L "$herdr" ] &&
-    [ "$(sha256_of "$herdr")" = "$recorded" ]; then
-    if [ "$no_herdr" = 1 ]; then
-      say "Kept $herdr (--no-herdr)"
-    else
-      rm -f "$herdr" "$herdr.previous"
-      say "Removed $herdr"
-    fi
-  elif [ -e "$herdr" ]; then
-    say "Kept $herdr: this installer did not install it"
+  remove_recorded "$bin_dir/herdr-core" "$state_file"
+  if [ -L "$bin_dir/hc" ] && [ ! -e "$bin_dir/hc" ]; then
+    rm -f "$bin_dir/hc"
   fi
-  rm -f "$state_file"
+  # Thyra 0.12 and older installed Herdr 0.9 as `herdr`.
+  remove_recorded "$bin_dir/herdr" "$config_dir/installer-herdr.sha256"
 
   if [ "$purge" = 1 ]; then
     rm -rf "$config_dir"
@@ -423,7 +453,7 @@ uninstall() {
     [ -d "$config_dir" ] &&
       say "Kept $config_dir (accounts, connections, settings); --purge removes it"
   fi
-  say "Herdr's own data in ~/.config/herdr was not changed."
+  say "herdr-core's own data and settings were not changed."
 }
 
 main() {
@@ -477,7 +507,7 @@ main() {
   [ -n "$bin_dir" ] || fail "install directory must not be empty"
   config_dir="$HOME/.config/thyra"
   config_file="$config_dir/thyra.env"
-  state_file="$config_dir/installer-herdr.sha256"
+  state_file="$config_dir/installer-core.sha256"
   staged_files=""
   tmp=""
 
@@ -510,7 +540,7 @@ main() {
 
   mkdir -p "$bin_dir"
   require_regular_target "$bin_dir/thyra"
-  require_regular_target "$bin_dir/herdr"
+  require_regular_target "$bin_dir/herdr-core"
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/thyra-install.XXXXXX")"
   trap cleanup EXIT
   trap 'exit 1' HUP INT TERM
@@ -555,8 +585,8 @@ main() {
   [ "$binary_version" = "thyra $package_version" ] ||
     fail "binary version does not match package VERSION"
 
-  # 2. Download and verify the Herdr build this Thyra release pins.
-  herdr_path="$bin_dir/herdr"
+  # 2. Download and verify the herdr-core build this Thyra release pins.
+  herdr_path="$bin_dir/herdr-core"
   herdr_plan=skip
   if [ "$no_herdr" != 1 ]; then
     if fetch "$base/herdr-release.json" "$tmp/herdr-release.json" 65536; then
@@ -567,33 +597,41 @@ main() {
       herdr_sha256="$(pin_sha256 "$tmp/herdr-release.json" "$target")"
       if [ -z "$herdr_repository" ] || [ -z "$herdr_tag" ] ||
         [ -z "$herdr_version" ] || ! valid_sha256 "$herdr_sha256"; then
-        fail "herdr-release.json does not pin a Herdr build for $target"
+        fail "herdr-release.json does not pin a herdr-core build for $target"
       fi
       installed_sha=-
       [ -f "$herdr_path" ] && installed_sha="$(sha256_of "$herdr_path")"
-      recorded_sha="$(installed_herdr_record)"
-      other=0
-      path_herdr="$(command -v herdr 2>/dev/null || true)"
-      if [ -n "$path_herdr" ] && [ "$path_herdr" != "$herdr_path" ]; then
-        other=1
+      recorded_sha="$(record_line "$state_file" 1)"
+      if [ "$installed_sha" = "$recorded_sha" ] &&
+        [ "$(record_line "$state_file" 2)" = "$herdr_sha256" ]; then
+        installed_sha="$herdr_sha256"
       fi
+      path_herdr="$(find_other_core)"
+      other=0
+      [ -z "$path_herdr" ] || other=1
       herdr_plan="$(herdr_action "$installed_sha" "${recorded_sha:--}" \
         "$herdr_sha256" "$other" "$replace_herdr")"
     else
-      warn "this release does not pin a Herdr build; skipping Herdr"
+      warn "this release does not pin a herdr-core build; skipping it"
     fi
   fi
   case "$herdr_plan" in
   install | upgrade | replace)
     herdr_base="${THYRA_HERDR_BASE_URL:-https://github.com/$herdr_repository/releases/download/$herdr_tag}"
     herdr_base="$(release_base "$herdr_base" "")"
-    say "Downloading Herdr $herdr_version ($herdr_repository $herdr_tag)..."
-    fetch "$herdr_base/herdr-$target" "$tmp/herdr" ||
-      fail "download failed: $herdr_base/herdr-$target"
-    [ "$(sha256_of "$tmp/herdr")" = "$herdr_sha256" ] ||
-      fail "Herdr checksum mismatch"
-    chmod 755 "$tmp/herdr"
-    "$tmp/herdr" --version >/dev/null 2>&1 || fail "cannot run the downloaded Herdr binary"
+    herdr_asset="herdr-core-$target.tar.gz"
+    say "Downloading herdr-core $herdr_version ($herdr_repository $herdr_tag)..."
+    fetch "$herdr_base/$herdr_asset" "$tmp/$herdr_asset" ||
+      fail "download failed: $herdr_base/$herdr_asset"
+    [ "$(sha256_of "$tmp/$herdr_asset")" = "$herdr_sha256" ] ||
+      fail "herdr-core checksum mismatch"
+    tar -xzf "$tmp/$herdr_asset" -C "$tmp" herdr-core ||
+      fail "cannot extract $herdr_asset"
+    [ -f "$tmp/herdr-core" ] && [ ! -L "$tmp/herdr-core" ] ||
+      fail "the herdr-core archive is invalid"
+    chmod 755 "$tmp/herdr-core"
+    "$tmp/herdr-core" --version >/dev/null 2>&1 ||
+      fail "cannot run the downloaded herdr-core binary"
     ;;
   esac
 
@@ -604,29 +642,45 @@ main() {
   case "$herdr_plan" in
   install | upgrade | replace)
     require_regular_target "$herdr_path"
-    install_file "$tmp/herdr" "$herdr_path"
+    install_file "$tmp/herdr-core" "$herdr_path"
     mkdir -p "$config_dir"
     chmod 700 "$config_dir"
-    printf '%s  %s\n' "$herdr_sha256" "$herdr_path" >"$state_file"
-    say "Installed Herdr $herdr_version to $herdr_path"
+    printf '%s\n%s\n' "$(sha256_of "$herdr_path")" "$herdr_sha256" >"$state_file"
+    if [ ! -e "$bin_dir/hc" ] && [ ! -L "$bin_dir/hc" ] &&
+      ! command -v hc >/dev/null 2>&1; then
+      ln -s herdr-core "$bin_dir/hc"
+    fi
+    say "Installed herdr-core $herdr_version to $herdr_path"
     if [ "$herdr_plan" != install ]; then
-      say "  A Herdr server that is already running keeps the previous build until it"
-      say "  restarts; restarting it ends its panes, so do that when convenient."
+      say "  A herdr-core that is already running keeps the previous build until you run"
+      say "  herdr-core server restart, which keeps its terminals running."
     fi
     ;;
   current)
-    mkdir -p "$config_dir"
-    chmod 700 "$config_dir"
-    printf '%s  %s\n' "$herdr_sha256" "$herdr_path" >"$state_file"
-    say "Herdr $herdr_version at $herdr_path is already current"
+    say "herdr-core $herdr_version at $herdr_path is already current"
     ;;
   keep)
     existing="$herdr_path"
     [ -f "$existing" ] || existing="$path_herdr"
-    say "Keeping the existing Herdr at $existing ($("$existing" --version 2>/dev/null || echo 'unknown version'))."
-    say "  Thyra is tested with Herdr $herdr_version from $herdr_repository; rerun with --replace-herdr to install it."
+    say "Keeping the existing herdr-core at $existing ($("$existing" --version 2>/dev/null || echo 'unknown version'))."
+    say "  Thyra is tested with herdr-core $herdr_version from $herdr_repository; rerun with --replace-herdr to install it."
     ;;
   esac
+  old_service="$HOME/.config/systemd/user/thyra-herdr.service"
+  old_stop="systemctl --user disable --now thyra-herdr.service"
+  if [ "$os" = Darwin ]; then
+    old_service="$HOME/Library/LaunchAgents/dev.thyra.herdr.plist"
+    old_stop="launchctl bootout gui/$(id -u)/dev.thyra.herdr"
+  fi
+  if [ -f "$old_service" ]; then
+    say ""
+    say "This Thyra uses herdr-core instead of Herdr 0.9. Terminals in the old Herdr"
+    say "server keep running but no longer appear in Thyra. Reach them with"
+    say "  $bin_dir/herdr"
+    say "and stop that server, which ends them, once you are done with it:"
+    say "  $old_stop; rm \"$old_service\""
+    say ""
+  fi
 
   # 4. Services.
   service_state=none
@@ -638,7 +692,7 @@ main() {
     write_service_config
     if [ "$no_herdr" != 1 ]; then
       PATH="$bin_dir:$PATH" "$bin_dir/thyra" herdr setup </dev/null ||
-        warn "Herdr did not start; open Thyra and choose Set up Herdr, or run: thyra herdr setup"
+        warn "herdr-core did not start; open Thyra and choose Set up Herdr, or run: thyra herdr setup"
     fi
     if "$bin_dir/thyra" service install </dev/null; then
       service_state=installed
@@ -670,12 +724,12 @@ main() {
     say "  Service config: $config_file"
   else
     say "Thyra $package_version is installed. Start it with:"
-    [ "$herdr_plan" = skip ] || say "  herdr server &"
+    [ "$herdr_plan" = skip ] || say "  herdr-core server start"
     say "  thyra              # then open http://127.0.0.1:8787"
   fi
   case ":${PATH:-}:" in
   *":$bin_dir:"*) ;;
-  *) say "  Add $bin_dir to PATH to run thyra and herdr directly." ;;
+  *) say "  Add $bin_dir to PATH to run thyra and herdr-core directly." ;;
   esac
   say ""
   say "Next steps:"

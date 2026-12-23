@@ -125,10 +125,10 @@ describe.skipIf(!pwsh)("install.ps1 helpers", () => {
     roots.push(root);
     const file = join(root, "herdr-release.json");
     const pin = {
-      repository: "Yubo-Cao/herdr",
-      tag: "v0.9.1-thyra.1",
-      version: "0.9.1",
-      protocol: 22,
+      repository: "Yubo-Cao/herdr-core",
+      tag: "fork-v0.1.23-zstd.4",
+      version: "0.1.23",
+      protocol: 1,
       sha256: { "windows-x86_64": "C".repeat(64) },
     };
     writeFileSync(file, renderPin(pin));
@@ -138,9 +138,9 @@ describe.skipIf(!pwsh)("install.ps1 helpers", () => {
           .out,
       ),
     ).toEqual({
-      Repository: "Yubo-Cao/herdr",
-      Tag: "v0.9.1-thyra.1",
-      Version: "0.9.1",
+      Repository: "Yubo-Cao/herdr-core",
+      Tag: "fork-v0.1.23-zstd.4",
+      Version: "0.1.23",
       Sha256: "c".repeat(64),
     });
     writeFileSync(
