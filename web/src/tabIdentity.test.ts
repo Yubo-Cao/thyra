@@ -3,6 +3,7 @@ import {
   mostUrgentAgentStatus,
   tabName,
   terminalLocation,
+  tabNameBeside,
   terminalTitle,
 } from "./tabIdentity";
 
@@ -35,6 +36,21 @@ describe("tab identity", () => {
     expect(
       terminalTitle({ ...pane, terminal_title_stripped: "Fit the loop" }, tab),
     ).toBe("Fit the loop");
+  });
+
+  test("a tab's name stands beside its session's only when it says more", () => {
+    const beside = (title: string, label: string) =>
+      tabNameBeside(title, { label });
+    expect(beside("ptno-supervisor", "supervisor")).toBe("");
+    expect(beside("ptno-solps-eirene-gpu", "SOLPS EIRENE GPU")).toBe("");
+    expect(beside("oconnet-followup", "O-ConNet follow-up")).toBe("");
+    expect(beside("修折行", "修折行问题")).toBe("");
+    expect(beside("lean-prover-paper", "Lean feedback paper")).toBe(
+      "Lean feedback paper",
+    );
+    // Automatic names are no news.
+    for (const label of ["main", "Tab 2", "2", ""])
+      expect(beside("research", label)).toBe("");
   });
 
   test("skips titles that are only a prompt, a path, or the agent's name", () => {

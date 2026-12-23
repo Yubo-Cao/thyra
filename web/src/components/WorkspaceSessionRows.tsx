@@ -10,7 +10,7 @@ import { formatMemoryLimit } from "../utils";
 import { usePaneWatched } from "../paneWatch";
 import { agentStatusText } from "../agentOrder";
 import { t } from "../i18n";
-import { tabName, terminalTitle } from "../tabIdentity";
+import { tabNameBeside, terminalTitle } from "../tabIdentity";
 import {
   agentStateKind,
   paneHasAgent,
@@ -83,7 +83,8 @@ export const SessionRow = memo(function SessionRow({
   const agent = paneHasAgent(pane) ? pane.agent : undefined;
   const showStatus = !!agent && shouldShowAgentStatusLabel(pane.agent_status);
   const title = terminalTitle(pane, tab);
-  const ownTab = tab && tabName(tab);
+  const beside = tabNameBeside(title, tab);
+  const name = beside ? `${title}, ${beside}` : title;
   const select = () => {
     void store.focusPane(pane.pane_id);
     onSelect?.(pane);
@@ -111,22 +112,17 @@ export const SessionRow = memo(function SessionRow({
         e.preventDefault();
         openMenu(e.clientX, e.clientY);
       }}
-      title={[
-        title,
-        ownTab !== title && ownTab,
-        agent,
-        pane.foreground_cwd ?? pane.cwd,
-      ]
+      title={[title, beside, agent, pane.foreground_cwd ?? pane.cwd]
         .filter(Boolean)
         .join(" · ")}
       aria-label={
         agent
           ? t("{name}, {agent}, status {status}", {
-              name: title,
+              name,
               agent,
               status: agentStatusText(pane.agent_status),
             })
-          : title
+          : name
       }
     >
       <span className="session-row-icon">
@@ -137,6 +133,7 @@ export const SessionRow = memo(function SessionRow({
         )}
       </span>
       <span className="session-row-label">{title}</span>
+      {beside ? <span className="session-row-tab">{beside}</span> : null}
       {pane.memory_incident ? (
         <Token
           tone="danger"

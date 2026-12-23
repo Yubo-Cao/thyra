@@ -28,6 +28,21 @@
   white-space: nowrap;
 }
 
+/* The tab's name where it says more than the session's: it gives way first. */
+.session-row-label:has(+ .session-row-tab) {
+  flex: 0 1 auto;
+}
+
+.session-row-tab {
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+  font-size: var(--ui-font-size-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .session-row.is-selected > .session-row-label {
   color: var(--text-strong);
 }

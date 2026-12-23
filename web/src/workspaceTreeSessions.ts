@@ -2,7 +2,8 @@ import type { Pane, Tab } from "./types";
 
 // The sidebar lists every workspace open, with each terminal ("session") by
 // its own name. Only a split tab has a heading over its sessions: a tab with
-// one terminal mostly has that session's name, so the two share a row.
+// one terminal mostly has that session's name, so the two share a row, with
+// the tab's name beside the session's where it says more.
 
 /** One line under a workspace: a tab heading or one of its sessions. */
 export type WorkspaceTreeEntry<P extends Pick<Pane, "pane_id"> = Pane> =

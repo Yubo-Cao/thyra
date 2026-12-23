@@ -16,6 +16,28 @@ export function tabName(tab?: Pick<Tab, "label" | "number">): string {
   return customTabLabel(tab.label) || t("Tab {number}", { number: tab.number });
 }
 
+/** The name someone gave a tab: neither a number nor a new tab's "main". */
+function ownTabName(tab?: Pick<Tab, "label">): string {
+  const label = customTabLabel(tab?.label);
+  return label === "main" ? "" : label;
+}
+
+const letters = (name: string) =>
+  name
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+
+/**
+ * What a tab's name adds beside the `title` of its only terminal: "" when one
+ * says the other again ("SOLPS EIRENE GPU", "ptno-solps-eirene-gpu").
+ */
+export function tabNameBeside(title: string, tab?: Pick<Tab, "label">): string {
+  const name = ownTabName(tab);
+  const [a, b] = [letters(name), letters(title)];
+  return a && (a.includes(b) || b.includes(a)) ? "" : name;
+}
+
 /** Paths and user@host prompts are what shells put in titles, not news. */
 function tellingTitle(title: string, agent?: string): boolean {
   if (!title) return false;
@@ -41,7 +63,7 @@ export function terminalTitle(
   const title = pane.terminal_title_stripped?.trim() ?? "";
   if (tellingTitle(title, pane.agent)) return title;
   return (
-    customTabLabel(tab?.label) ||
+    ownTabName(tab) ||
     paneLocationName(pane) ||
     pane.agent?.trim() ||
     t("Terminal")
