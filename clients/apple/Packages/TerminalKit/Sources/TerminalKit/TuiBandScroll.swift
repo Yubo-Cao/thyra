@@ -35,6 +35,26 @@ extension TuiScreenDigest {
     }
 }
 
+/// A screen can be read while the app is still writing it: new rows above, old
+/// ones below. That matches no scroll and would drop every remembered row, so a
+/// screen counts once two display ticks in a row show it the same.
+struct SteadyScreen {
+    /// Ticks to wait at most, for an app that never stops writing.
+    private static let limit = 4
+    private var last: TuiScreenDigest?
+    private var waited = 0
+
+    mutating func accepts(_ screen: TuiScreenDigest?) -> Bool {
+        if screen == last || waited == Self.limit {
+            self = SteadyScreen()
+            return true
+        }
+        last = screen
+        waited += 1
+        return false
+    }
+}
+
 enum BandChange: Equatable {
     case shift(ClosedRange<Int>, Int), lost, unchanged
 }
@@ -47,14 +67,21 @@ final class ScrollFollower {
     private(set) var offset = 0.0, velocity = 0.0
     private(set) var rowsPerWheel = 1
     private(set) var active = true, inFlight = false
-    private(set) var above: [Int] = [], below: [Int] = []
+    /// The remembered rows that show, above the app's when the offset is
+    /// positive, else below, with `skipped` more between them and the app's.
+    private(set) var showing: [Int] = [], skipped = 0
+    /// The way (1 older, -1 newer) the app has stopped answering, or 0.
+    private(set) var end: Int
 
-    init?(height: Int, rowHeight: Double, scale: Double, now: Double, roundTripMs: Int?, rowsPerWheel: Int) {
+    init?(height: Int, rowHeight: Double, scale: Double, now: Double, roundTripMs: Int?, rowsPerWheel: Int,
+          end: Int = 0, keep: Int = 0, above: [Int] = [], below: [Int] = []) {
         guard let core = TerminalCore.bridge,
-              let follower = core.make("follower", [height, rowHeight, scale, now * 1000, roundTripMs ?? 60, rowsPerWheel],
-                methods: ["touch", "drag", "release", "redraw", "lostOverlap", "frame"]) else { return nil }
+              let follower = core.make("follower", [height, rowHeight, scale, now * 1000, roundTripMs ?? 60, rowsPerWheel, end,
+                                                keep, above, below],
+                methods: ["touch", "drag", "release", "redraw", "lostOverlap", "frame", "rows"]) else { return nil }
         self.core = core
         self.follower = follower
+        self.end = end
     }
 
     func touch(now: Double) { follower.call("touch", [now * 1000]) }
@@ -62,6 +89,11 @@ final class ScrollFollower {
     func release(velocity: Double, now: Double) { follower.call("release", [velocity, now * 1000]) }
     func redraw(_ rows: Int, exited: [Int], height: Int, now: Double) {
         follower.call("redraw", [rows, exited, height, now * 1000])
+    }
+    /// Remembered rows, the nearest `count` on each side or all.
+    func rows(nearest count: Int? = nil) -> (above: [Int], below: [Int]) {
+        guard let a = follower.call("rows", count.map { [$0] } ?? [])?.toArray() as? [[Int]], a.count == 2 else { return ([], []) }
+        return (a[0], a[1])
     }
     func lostOverlap(now: Double) { follower.call("lostOverlap", [now * 1000]) }
 
@@ -77,19 +109,62 @@ final class ScrollFollower {
     }
 
     func frame(now: Double) -> Int {
-        guard active, let a = follower.call("frame", [now * 1000])?.toArray(), a.count == 13,
+        guard active, let a = follower.call("frame", [now * 1000])?.toArray(), a.count == 14,
               let wheels = a[0] as? Int, let offset = a[2] as? Double, let step = a[4] as? Int,
               let velocity = a[7] as? Double, let sign = a[8] as? Int, let expected = a[9] as? Int,
-              let above = a[10] as? [Int], let below = a[11] as? [Int] else { active = false; return 0 }
+              let skipped = a[10] as? Int, let showing = a[11] as? [Int],
+              let end = a[13] as? Int else { active = false; return 0 }
         self.offset = offset
         rowsPerWheel = step
         active = a[5] as? Int == 1
         self.velocity = velocity
         self.sign = sign
         self.expected = expected
-        self.above = above
-        self.below = below
+        self.skipped = skipped
+        self.showing = showing
+        self.end = end
         inFlight = a[12] as? Int == 1
         return wheels
+    }
+}
+
+/// One row of a full-screen app's transcript, remembered after it left the
+/// screen. Near the screen it keeps the engine's pixels, further away only what
+/// it takes to draw it again.
+struct TuiSeenRow {
+    let hash: Int
+    let nonBlank: Bool
+    let runs: [TerminalEcho.Overlay.Run]
+    #if canImport(UIKit)
+    var pixels: TuiExitRow?
+    #endif
+
+    init(_ row: TerminalContentRowSnapshot, hash: Int, nonBlank: Bool) {
+        self.hash = hash
+        self.nonBlank = nonBlank
+        runs = nonBlank ? TerminalEcho.Overlay.runs(copying: row.cells[...], row: 0) : []
+    }
+}
+
+/// A transcript as far as it has been seen: the app's rows when a gesture
+/// ended, with those above and below. The next gesture starts from it.
+@MainActor
+struct TuiTranscript {
+    let columns: Int
+    let band: ClosedRange<Int>
+    let rows: [TuiSeenRow], above: [TuiSeenRow], below: [TuiSeenRow]
+
+    /// What lies around the band on `screen`, which new output or another
+    /// viewer may have moved, or nil if it is not in what was seen.
+    func around(_ screen: TuiScreenDigest) -> (above: [TuiSeenRow], below: [TuiSeenRow])? {
+        guard columns == screen.columns, band.upperBound < screen.rows else { return nil }
+        let hashes = Array(screen.hashes[band])
+        if hashes == rows.map(\.hash) { return (above, below) }
+        let text = above + rows + below
+        guard let at = (TerminalCore.bridge?.call("locate", [
+            [text.map(\.hash), text.map(\.nonBlank)] as [Any],
+            [hashes, Array(screen.nonBlank[band])] as [Any], above.count,
+        ])?.toArray() as? [Int])?.first else { return nil }
+        return (Array(text.prefix(max(0, at))), Array(text.dropFirst(at + rows.count)))
     }
 }

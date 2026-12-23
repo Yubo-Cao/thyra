@@ -242,17 +242,7 @@ final class TerminalGridView: TerminalView {
                 label.attributedText = nil
                 continue
             }
-            let run = runs[i]
-            label.frame = CGRect(x: CGFloat(run.col) * cell.width, y: top + CGFloat(run.row) * cell.height,
-                                 width: CGFloat(run.width) * cell.width, height: cell.height)
-            style(label, run: run, screen: state)
-            // Fonts draw half blocks short of the cell; box edges are made of them.
-            if let ink = label.halfBlockColor {
-                label.attributedText = nil
-                label.backgroundColor = ink
-                label.frame.size.height /= 2
-                if run.text.hasPrefix("\u{2584}") { label.frame.origin.y += cell.height / 2 }
-            }
+            draw(runs[i], in: label, top: top, cell: cell, palette: state.palette)
             label.isHidden = false
         }
         let x = CGFloat(overlay.cursorCol) * cell.width
@@ -265,7 +255,36 @@ final class TerminalGridView: TerminalView {
         if !preedit.isHidden { bringSubviewToFront(preedit) }
     }
 
-    private func style(_ label: UILabel, run: TerminalEcho.Overlay.Run, screen: TerminalContentSnapshot) {
+    /// A row of cells drawn as the engine would.
+    func rowView(_ runs: [TerminalEcho.Overlay.Run], palette: [SwiftTerm.Color]) -> UIView {
+        let cell = cellSize(terminalDimensions)
+        let view = UIView(frame: CGRect(x: 0, y: 0, width: bounds.width, height: cell.height))
+        view.backgroundColor = nativeBackgroundColor
+        for run in runs {
+            let label = UILabel()
+            label.lineBreakMode = .byClipping
+            draw(run, in: label, top: 0, cell: cell, palette: palette)
+            view.addSubview(label)
+        }
+        return view
+    }
+
+    private func draw(_ run: TerminalEcho.Overlay.Run, in label: UILabel, top: CGFloat, cell: CGSize, palette: [SwiftTerm.Color]) {
+        label.frame = CGRect(x: CGFloat(run.col) * cell.width, y: top + CGFloat(run.row) * cell.height,
+                             width: CGFloat(run.width) * cell.width, height: cell.height)
+        // The engine centers a wide glyph in its two cells.
+        label.textAlignment = run.width == 2 && run.text.count == 1 ? .center : .left
+        style(label, run: run, palette: palette)
+        // Fonts draw half blocks short of the cell; box edges are made of them.
+        if let ink = label.halfBlockColor {
+            label.attributedText = nil
+            label.backgroundColor = ink
+            label.frame.size.height /= 2
+            if run.text.hasPrefix("\u{2584}") { label.frame.origin.y += cell.height / 2 }
+        }
+    }
+
+    private func style(_ label: UILabel, run: TerminalEcho.Overlay.Run, palette: [SwiftTerm.Color]) {
         let attr = run.attribute
         let flags = run.predicted ? CharacterStyle.none : attr.style
         func color(_ value: Attribute.Color, foreground: Bool, bold: Bool = false) -> UIColor {
@@ -275,7 +294,7 @@ final class TerminalGridView: TerminalView {
             case .defaultInvertedColor: return foreground ? nativeBackgroundColor : nativeForegroundColor
             case .ansi256(let code):
                 let index = Int(code) + (useBrightColors && bold && code < 8 ? 8 : 0)
-                return screen.palette.indices.contains(index) ? screen.palette[index].uiColor : base
+                return palette.indices.contains(index) ? palette[index].uiColor : base
             case let .trueColor(r, g, b):
                 return UIColor(red: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
             }

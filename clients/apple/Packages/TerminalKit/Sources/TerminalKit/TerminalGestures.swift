@@ -373,7 +373,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         motion.cancel()
         grid.host?.viewport?.scrolling = false
         grid.host?.viewport?.presentScroll(0)
-        band.reset()
+        band.forget()
     }
 
     private func lift() {
@@ -412,6 +412,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             let point = gesture.location(in: grid)
             let cell = cell(at: CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY))
             let nextTarget: TerminalScrollTarget = gesture.numberOfTouches >= 2 ? .history :
+    /// The grid's size, font or colors changed.
+    func appearanceChanged() { band.forget() }
+
                 .wheel(column: cell.col, row: min(max(0, grid.terminalDimensions.rows - 1), cell.row))
             let nextLocal = grid.host?.scrollsLocally(nextTarget) == true
             if local != nextLocal || (target == .history) != (nextTarget == .history) {

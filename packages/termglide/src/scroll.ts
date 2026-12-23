@@ -102,18 +102,40 @@ export function detectBandShift(
     up
       ? prevHashes[r] === currHashes[r + k]
       : currHashes[r] === prevHashes[r + k];
-  while (
-    regionTop + k <= regionBottom &&
-    !moved(regionTop) &&
-    !(up && blank(regionTop))
-  )
-    regionTop++;
-  while (
-    regionBottom - k >= regionTop &&
-    !moved(regionBottom - k) &&
-    !(!up && blank(regionBottom))
-  )
-    regionBottom--;
+  const blankPair = (r: number) =>
+    up
+      ? !prevNonBlank[r] && !currNonBlank[r + k]
+      : !currNonBlank[r] && !prevNonBlank[r + k];
+  // Drop the edge rows that speak against the shift more than for it. One
+  // match at the edge is no proof: the two rules of a prompt box, two rows
+  // apart, look like a rule that moved by two.
+  const excess = (
+    row: (i: number) => number,
+    isBlank: (i: number) => boolean,
+  ) => {
+    let score = 0;
+    let best = 0;
+    let cut = 0;
+    for (let i = 0; i < height - k; i++) {
+      if (isBlank(i)) continue;
+      score += moved(row(i)) ? -1 : 1;
+      if (score > best) {
+        best = score;
+        cut = i + 1;
+      }
+    }
+    return cut;
+  };
+  const top = regionTop;
+  const bottom = regionBottom;
+  regionTop += excess(
+    (i) => top + i,
+    (i) => blankPair(top + i) || (up && blank(top + i)),
+  );
+  regionBottom -= excess(
+    (i) => bottom - i - k,
+    (i) => blankPair(bottom - i - k) || (!up && blank(bottom - i)),
+  );
   if (
     regionBottom - regionTop + 1 < TUI_MIN_REGION_ROWS ||
     regionTop + k > regionBottom
@@ -499,6 +521,10 @@ export class ScrollFollower<Row> {
   /** The way (1 older, -1 newer) the app has stopped answering, or 0. */
   get end() {
     return this.#end;
+  }
+  /** The height of the app's scrolling rows. */
+  get rows() {
+    return this.height;
   }
   get rowsPerWheel() {
     return this.#rowsPerWheel;

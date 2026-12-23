@@ -87,7 +87,7 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     #expect(f.inFlight && f.offset == 1)
     f.redraw(2, exited: [42, 43], height: 28, now: 0.10)
     #expect(f.frame(now: 0.50) == 0)
-    #expect(f.below == [42, 43] && f.above.isEmpty)
+    #expect(f.rows().below == [42, 43] && f.rows().above.isEmpty)
     #expect(!f.active && f.offset == 0)
     #expect(PredictiveEchoMode.automatic.enabled(rttMs: 61, previous: false))
     #expect(PredictiveEchoMode.automatic.enabled(rttMs: 40, previous: true))

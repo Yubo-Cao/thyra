@@ -112,6 +112,10 @@ export const bridge = {
     now: number,
     rtt = 60,
     rowsPerWheel = 1,
+    end = 0,
+    keep = 0,
+    above: number[] = [],
+    below: number[] = [],
   ) {
     const f = new core.ScrollFollower<number>({
       height,
@@ -120,6 +124,10 @@ export const bridge = {
       now,
       roundTripMs: rtt,
       rowsPerWheel,
+      end,
+      keep,
+      above,
+      below,
     });
     return {
       touch: (now: number) => f.touch(now),
@@ -129,10 +137,20 @@ export const bridge = {
       redraw: (rows: number, exited: number[], height: number, now: number) =>
         f.redraw(rows, exited, height, now),
       lostOverlap: (now: number) => f.lostOverlap(now),
+      // The nearest `count` rows on each side of the app's screen, or all.
+      rows: (count = Infinity) => [
+        f.above.slice(-count),
+        f.below.slice(0, count),
+      ],
       // frame -> [wheels, shown, offset, drawn, rowsPerWheel, active, wanted,
-      // velocity, preferredSign, expectedShift, aboveIDs, belowIDs, inFlight]
+      // velocity, preferredSign, expectedShift, skipped, IDs, inFlight, end]
+      // IDs are of the rows that show, above the app's screen when the offset
+      // is positive, else below; `skipped` more lie between them and it.
       frame(now: number) {
         const wheels = f.frame(now);
+        const { above, below, offset } = f;
+        const far = Math.ceil(Math.abs(offset));
+        const skipped = Math.max(0, Math.floor(Math.abs(offset) - f.rows));
         return [
           wheels,
           f.shown,
@@ -144,9 +162,15 @@ export const bridge = {
           f.velocity,
           f.preferredSign,
           f.drawn - f.requested,
-          f.above,
-          f.below,
+          skipped,
+          offset > 0
+            ? above.slice(
+                Math.max(0, above.length - far),
+                Math.max(0, above.length - skipped),
+              )
+            : below.slice(skipped, far),
           +f.inFlight,
+          f.end,
         ];
       },
     };
@@ -203,6 +227,19 @@ export const bridge = {
       ? { regionTop: region[0], regionBottom: region[1] }
       : undefined;
     return core.lostOverlap(a, b, preferredSign, bounds) ? [1] : [];
+  },
+  // The row of `text` the screen's first row stands on now, or [].
+  locate(
+    [hashes, nonBlank]: [number[], number[]],
+    [rows, ink]: [number[], number[]],
+    near = 0,
+  ) {
+    const at = core.locateScreen(
+      { hashes, nonBlank },
+      { hashes: rows, nonBlank: ink },
+      near,
+    );
+    return at === null ? [] : [at];
   },
   echoEnabled: (mode: core.EchoMode, rtt: number, previous: number) =>
     +core.echoEnabled(mode, rtt, !!previous),

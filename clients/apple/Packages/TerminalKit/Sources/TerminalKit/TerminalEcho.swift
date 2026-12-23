@@ -194,23 +194,7 @@ extension TerminalEcho.Overlay {
                 if let source = line.source, screen.rows.indices.contains(source) {
                     let cells = screen.rows[source].cells
                     let limit = line.col == 0 && line.text.isEmpty ? cells.count : line.col
-                    var join = false
-                    for col in 0..<min(limit, cells.count) {
-                        let cell = cells[col]
-                        guard cell.width > 0 else { continue }
-                        let text = cell.isBlank ? " " : cell.text
-                        // Isolate wide and composed glyphs so fallback font
-                        // advances cannot shift the text that comes after.
-                        let single = cell.width == 1 && text.utf16.count == 1
-                        if join, single, runs.last?.attribute == cell.attribute {
-                            runs[runs.count - 1].text += text
-                            runs[runs.count - 1].width += 1
-                        } else {
-                            runs.append(Run(row: line.row, col: col, width: cell.width, text: text,
-                                            attribute: cell.attribute, predicted: false))
-                        }
-                        join = single
-                    }
+                    runs += Self.runs(copying: cells.prefix(limit), row: line.row)
                 }
             }
             let cover = max(line.width, line.eraseCols)
@@ -220,6 +204,26 @@ extension TerminalEcho.Overlay {
                 ? cells[line.col].attribute : .empty)
             runs.append(Run(row: line.row, col: line.col, width: cover, text: line.text,
                             attribute: look, predicted: true))
+        }
+        return runs
+    }
+
+    static func runs(copying cells: ArraySlice<TerminalCellSnapshot>, row: Int) -> [Run] {
+        var runs: [Run] = []
+        var join = false
+        for (col, cell) in zip(cells.indices, cells) where cell.width > 0 {
+            let text = cell.isBlank ? " " : cell.text
+            // Isolate wide and composed glyphs so fallback font
+            // advances cannot shift the text that comes after.
+            let single = cell.width == 1 && text.utf16.count == 1
+            if join, single, runs.last?.attribute == cell.attribute {
+                runs[runs.count - 1].text += text
+                runs[runs.count - 1].width += 1
+            } else {
+                runs.append(Run(row: row, col: col, width: cell.width, text: text,
+                                attribute: cell.attribute, predicted: false))
+            }
+            join = single
         }
         return runs
     }

@@ -36,6 +36,11 @@ SwiftTerm supplies rendered rows, cell widths, styles and modes. UIKit supplies 
 converts its monotonic clock to milliseconds and paints the result. The follower retains integer
 row IDs. Swift releases each snapshot strip when its last row leaves the cache.
 
+Text is Maple Mono NF. It has no Chinese, Japanese or Korean, which come from PingFang SC:
+Regular beside Regular and Semibold beside Bold, centered in two cells at the same size. That
+gives both scripts about the same stroke, as the web's lighter Maple Mono NF CN does. PingFang
+Light is thinner than the Latin text. Bundling the web's font would add about 18 MB per face.
+
 ## Contracts
 
 - Every backend is a `TerminalSession` that emits `SessionEvent.output(Data)` VT bytes. Thyra frames become
@@ -88,7 +93,13 @@ row IDs. Swift releases each snapshot strip when its last row leaves the cache.
   to find the scrolling band between pinned rows. It offsets that band by the difference between the
   gesture and the rows already drawn, filling its edges with cached strips of the engine's pixels.
   Late frames can leave one blank row while the view waits. At rest the app scrolls back any surplus
-  and the live grid takes over.
+  and the live grid takes over. Rows that left the band stay remembered on both sides of it, 2000
+  each, from one gesture to the next. The next gesture finds the screen among them again if output
+  moved it. A screen is compared once two display ticks show it the same, so a half-written one is
+  never taken for a scroll. The 100 nearest rows keep the engine's pixels, if the screen had settled
+  when they left it, and the rest only styled text. Only the rows that show are laid out. A change of
+  pane, size, font or theme drops them all. The view also remembers which end the app stopped
+  answering at, so pushing into it cannot bounce.
 - A tap on an inactive split tile only activates it. Hold its label to talk, or use the floating
   microphone with the keyboard hidden. The recording stays with its original pane until stopped.
   The shortcut prefix plus an arrow activates a neighboring pane. Narrow portrait phones stack a
@@ -159,6 +170,8 @@ literal paths and unknown references intact.
   timing. `AgentCharacterView` builds each from layers and gives the render server its keyframes, so
   the app does no work per frame. The keyframes come from the web's `AgentCharacter.css`: after
   changing it run `bun run motion:gen` and commit `AgentCharacterMotion.swift` with it. Icons hold
+  When Slurm jobs will prompt the agent again it reads Waiting for Slurm. The jobs are in the
+  row's menu and accessibility value.
   still off screen, in an inactive window, and with Reduce Motion, Low Power Mode or Low-Bandwidth Mode.
 - Both devices open the terminal full screen. The glass pane bar has a back button,
   session status, file inspector, workspace overview and session menu. Swipe from the
@@ -170,8 +183,6 @@ literal paths and unknown references intact.
   Move to New Window from its menu.
 - The terminal captures external keyboard input except for app shortcuts. The default
   shortcut prefix is Control-Option-Command. Pinch with two fingers to change font size.
-  When Slurm jobs will prompt the agent again it reads Waiting for Slurm. The jobs are in the
-  row's menu and accessibility value.
 - Above the keyboard, tap Control, Option or Shift for the next key, double-tap to lock,
   and tap again to unlock. Shift-Tab sends back-tab. Swipe across the arrows to steer.
   On iPhone, More contains single-character keys and Insert Image when available.

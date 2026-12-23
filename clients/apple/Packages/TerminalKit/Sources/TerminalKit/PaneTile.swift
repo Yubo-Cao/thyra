@@ -410,6 +410,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         defer { log.endInterval("Apply palette", interval) }
         grid.installColors(theme.ansi.map { SwiftTerm.Color(red8: UInt16(($0 >> 16) & 255),
                                                             green8: UInt16(($0 >> 8) & 255), blue8: UInt16($0 & 255)) })
+        gestures?.appearanceChanged()
         grid.collapseBrightColorsToBase = false
         grid.nativeForegroundColor = UIColor(rgb: theme.foreground)
         grid.nativeBackgroundColor = UIColor(rgb: theme.background)
@@ -997,6 +998,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         view.setNeedsLayout()
     }
     public func setTerminalTitle(source: TerminalView, title: String) { receive(.title(title)) }
+        gestures?.appearanceChanged()
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
         guard active, !inputSuspended, !exited else { return }
         if data.first != 0x1b { cancelScroll() }

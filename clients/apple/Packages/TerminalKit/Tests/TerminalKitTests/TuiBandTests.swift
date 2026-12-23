@@ -47,3 +47,147 @@ private func drawApp(_ terminal: Terminal, line: Int, rows: Int) {
     drawApp(terminal, line: 101, rows: rows)
     #expect(digest() == still)
 }
+
+/// An app at 0 is at the bottom of its transcript and answers after a delay.
+/// Trackpad pushes past it, each a new gesture, must never scroll it back up.
+@MainActor @Test(arguments: [20, 80, 200]) func scrollingHardIntoTheBottomNeverBouncesBack(rtt: Int) async throws {
+    await TerminalCore.warmUp()
+    var now = 0.0, position = 30, end = 0, reached = false, replies: [(due: Double, rows: Int)] = []
+    for _ in 0..<4 {
+        let follower = try #require(ScrollFollower(height: 60, rowHeight: 20, scale: 2, now: now, roundTripMs: rtt,
+                                                   rowsPerWheel: 1, end: end))
+        for frame in 0..<400 where follower.active {
+            if frame < 60 { follower.drag(-1.5, now: now) } else if frame == 60 { follower.release(velocity: -100, now: now) }
+            let before = position
+            while let reply = replies.first, reply.due <= now {
+                position = max(0, position + reply.rows)
+                replies.removeFirst()
+            }
+            let shift = position - before
+            if shift != 0 { follower.redraw(shift, exited: Array(repeating: 1, count: abs(shift)), height: 60, now: now) }
+            reached = reached || position == 0
+            if reached { #expect(position == 0) }
+            let wheels = follower.frame(now: now)
+            if wheels != 0 { replies.append((now + Double(rtt) / 1000, wheels)) }
+            if end != 0 { #expect(follower.offset == 0) }
+            now += 1.0 / 60
+        }
+        end = follower.end
+        #expect(end == -1)
+    }
+    #expect(reached)
+}
+
+/// A transcript with a line per number, 200 ms away. Rows go by their line.
+@MainActor private final class FarApp {
+    var now = 0.0, position = 0, newest = 0, blanks = 0
+    var follower: ScrollFollower
+    private var replies: [(due: Double, rows: Int)] = [], lines: [Int: Int] = [:], nextID = 0
+    static let height = 40
+
+    init() throws { follower = try Self.make(now: 0) }
+
+    private static func make(now: Double, end: Int = 0, above: [Int] = [], below: [Int] = []) throws -> ScrollFollower {
+        try #require(ScrollFollower(height: height, rowHeight: 20, scale: 2, now: now, roundTripMs: 200, rowsPerWheel: 1,
+                                    end: end, keep: 2000, above: above, below: below))
+    }
+
+    /// Line `position` is the last on screen; older lines have higher numbers.
+    func row(_ line: Int) -> TuiSeenRow {
+        TuiSeenRow(TerminalContentRowSnapshot(absoluteRow: 0, cells: []), hash: line + 1_000_000, nonBlank: true)
+    }
+
+    func run(_ frames: Int, drag: Double = 0) {
+        for _ in 0..<frames {
+            if drag != 0 { follower.drag(drag, now: now) }
+            let before = position
+            while let reply = replies.first, reply.due <= now {
+                position = max(newest, position + reply.rows)
+                replies.removeFirst()
+            }
+            let shift = position - before
+            if shift != 0 {
+                // Older lines push the bottom rows out, top to bottom.
+                let left = shift > 0 ? Array((before..<before + shift).reversed())
+                    : Array((position + Self.height..<before + Self.height).reversed())
+                let ids = left.map { line in nextID += 1; lines[nextID] = line; return nextID }
+                follower.redraw(shift, exited: ids, height: Self.height, now: now)
+            }
+            let wheels = follower.frame(now: now)
+            if wheels != 0 { replies.append((now + 0.2, wheels)) }
+            check()
+            now += 1.0 / 60
+        }
+    }
+
+    /// Every row that shows is the one that belongs there.
+    private func check() {
+        let offset = follower.offset, far = Int(abs(offset).rounded(.up))
+        if far > follower.skipped + follower.showing.count { blanks += 1 }
+        for (i, id) in follower.showing.enumerated() {
+            let line = offset > 0 ? position + Self.height + follower.skipped + follower.showing.count - 1 - i
+                : position - 1 - follower.skipped - i
+            #expect(lines[id] == line)
+        }
+    }
+
+    /// Lifts, lets the scroll settle, then starts another gesture after
+    /// `output` new lines have moved the screen.
+    func next(output: Int = 0) throws {
+        follower.release(velocity: 0, now: now)
+        run(240)
+        let rows = follower.rows()
+        func seen(_ ids: [Int]) -> [TuiSeenRow] { ids.compactMap { lines[$0] }.map(row) }
+        func screen() -> [Int] { (position..<position + Self.height).reversed() }
+        let text = TuiTranscript(columns: 80, band: 0...(Self.height - 1), rows: screen().map(row),
+                                 above: seen(rows.above), below: seen(rows.below))
+        newest -= output
+        position -= output
+        let hashes = screen().map { row($0).hash }
+        let around = try #require(text.around(TuiScreenDigest(hashes: hashes, nonBlank: hashes.map { _ in true }, columns: 80)))
+        func ids(_ rows: [TuiSeenRow]) -> [Int] { rows.map { nextID += 1; lines[nextID] = $0.hash - 1_000_000; return nextID } }
+        follower = try Self.make(now: now, end: follower.end, above: ids(around.above), below: ids(around.below))
+    }
+}
+
+@MainActor @Test func seenRowsReturnAtOnceInThisGestureAndTheNext() async throws {
+    await TerminalCore.warmUp()
+    let app = try FarApp()
+    app.run(240, drag: 0.5)
+    app.follower.release(velocity: 0, now: app.now)
+    app.run(240)
+    #expect(app.position > 80)
+    app.follower.touch(now: app.now)
+    app.blanks = 0
+    app.run(40, drag: -1.5)
+    app.run(30, drag: 1.5)
+    #expect(app.blanks == 0)
+    try app.next()
+    app.run(40, drag: -1.5)
+    #expect(app.blanks == 0)
+}
+
+@MainActor @Test func outputBetweenGesturesKeepsSeenRowsAligned() async throws {
+    await TerminalCore.warmUp()
+    let app = try FarApp()
+    app.run(240, drag: 0.5)
+    try app.next()
+    app.run(200, drag: -1.5)
+    try app.next(output: 7)
+    #expect(app.position == -7)
+    app.blanks = 0
+    app.run(60, drag: 1)
+    #expect(app.blanks == 0)
+    #expect(app.follower.offset > 0 || app.position > 0)
+}
+
+@Test func aHalfWrittenScreenWaitsForTheRest() {
+    func screen(_ rows: [Int]) -> TuiScreenDigest { TuiScreenDigest(hashes: rows, nonBlank: rows.map { _ in true }, columns: 80) }
+    var steady = SteadyScreen()
+    let torn = steady.accepts(screen([3, 4, 3, 4])), whole = steady.accepts(screen([3, 4, 5, 6])),
+        again = steady.accepts(screen([3, 4, 5, 6]))
+    #expect(!torn && !whole && again)
+    // An app that never stops writing is still followed.
+    let taken = (0..<10).map { steady.accepts(screen([$0])) }
+    #expect(taken.filter { $0 }.count == 2)
+}

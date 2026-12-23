@@ -660,3 +660,20 @@ test("a screen that moved is found again in the remembered text", () => {
   expect(locateScreen(text, screen(158))).toBeNull();
   expect(locateScreen(text, screen(5000))).toBeNull();
 });
+
+test("a prompt box with a ticking footer stays out of the band", () => {
+  // Rule, prompt, rule, footer. The rules are two rows apart.
+  const screen = (first: number, tick: number) =>
+    digest([...range(first, 36), 5, 6, 5, tick]);
+  for (const rows of [-3, -2, -1, 1, 2, 3])
+    expect(
+      detectBandShift(screen(100, 7001), screen(100 + rows, 7002)),
+    ).toEqual({ regionTop: 0, regionBottom: 35, shiftLines: rows });
+  // The same at the top, under a header.
+  const headed = (first: number, tick: number) =>
+    digest([tick, 5, 6, 5, ...range(first, 36)]);
+  for (const rows of [-2, 2])
+    expect(
+      detectBandShift(headed(100, 7001), headed(100 + rows, 7002)),
+    ).toEqual({ regionTop: 4, regionBottom: 39, shiftLines: rows });
+});

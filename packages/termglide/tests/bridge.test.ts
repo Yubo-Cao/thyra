@@ -31,7 +31,25 @@ test("classic JavaScriptCore script exposes core and bridge only in the bundle",
   f.redraw(1, [123], 28, 80);
   const state = f.frame(120);
   expect(state.slice(0, 6)).toEqual([0, 1, 0, 1, 1, 0]);
-  expect(state[11]).toEqual([123]);
+  expect(f.rows()).toEqual([[], [123]]);
+  expect(state[13]).toBe(0);
+  const bottom = b.follower(28, 20, 3, 0, 80, 1, -1);
+  bottom.drag(-3, 0);
+  expect(bottom.frame(16).slice(1, 3)).toEqual([0, 0]);
+  expect(bottom.frame(32)[13]).toBe(-1);
+  // Only the rows that show cross the bridge.
+  const ids = Array.from({ length: 200 }, (_, i) => i);
+  const seen = b.follower(28, 20, 3, 0, 80, 1, 0, 500, ids, []);
+  seen.drag(60, 0);
+  const far = seen.frame(16);
+  expect(far.slice(1, 3)).toEqual([60, 60]);
+  expect(far[10]).toBe(32);
+  expect(far[11]).toEqual(ids.slice(140, 168));
+  expect(seen.rows(3)).toEqual([[197, 198, 199], []]);
+  const ones = (rows: number[]) =>
+    [rows, rows.map(() => 1)] as [number[], number[]];
+  expect(b.locate(ones(ids), ones(ids.slice(40, 60)))).toEqual([40]);
+  expect(b.locate(ones(ids), ones([900, 901, 902]))).toEqual([]);
   expect(b.momentum(0, 100, 0, 20, 2).frame(5000)[0]).toBe(50);
   const carry = b.flickCarry(20);
   carry.catchFlick(80, 0);
