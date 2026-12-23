@@ -5,7 +5,6 @@ import { store } from "../store";
 import { hoverTerminal } from "../terminalHover";
 import { tabName, terminalTitle } from "../tabIdentity";
 import type { Pane, Tab } from "../types";
-import { tabSessionCountShown } from "../workspaceTreeSessions";
 import { AgentStatusIcon } from "./AgentStatusIcon";
 import { paneHasAgent } from "./agentSession";
 import { handleTreeRowKey } from "./treeKeyboard";
@@ -53,9 +52,8 @@ export interface TabMenuState {
 }
 
 /**
- * A tab's heading in the workspace tree: its name in small muted text and,
- * when the tab is split, how many sessions it holds. The sessions follow
- * as their own rows. Memoized: handlers keep their identity across renders.
+ * A split tab's heading in the workspace tree: its name in small muted text
+ * and how many sessions it holds. The sessions follow as their own rows. Memoized: handlers keep their identity across renders.
  */
 export const TabHeadingRow = memo(function TabHeadingRow({
   tab,
@@ -79,7 +77,6 @@ export const TabHeadingRow = memo(function TabHeadingRow({
   const openMenu = (x: number, y: number) => onOpenMenu(tab, x, y);
   const longPress = useLongPress(openMenu);
   const name = tabName(tab);
-  const counted = tabSessionCountShown(sessionCount);
   const sessions = t("{count} sessions", { count: sessionCount });
   const select = () => {
     void store.focusTab(tab.tab_id);
@@ -93,7 +90,7 @@ export const TabHeadingRow = memo(function TabHeadingRow({
       data-tab-id={tab.tab_id}
       aria-level={level}
       aria-current={current ? "page" : undefined}
-      aria-label={counted ? `${name}, ${sessions}` : name}
+      aria-label={`${name}, ${sessions}`}
       tabIndex={-1}
       onPointerEnter={(event) => hoverTerminal(event, { tabId: tab.tab_id })}
       onClick={(event) => {
@@ -108,14 +105,12 @@ export const TabHeadingRow = memo(function TabHeadingRow({
         event.preventDefault();
         openMenu(event.clientX, event.clientY);
       }}
-      title={counted ? `${name} · ${sessions}` : name}
+      title={`${name} · ${sessions}`}
     >
       <span className="tab-heading-label">{name}</span>
-      {counted ? (
-        <Token className="tab-heading-count" aria-hidden="true">
-          {sessionCount}
-        </Token>
-      ) : null}
+      <Token className="tab-heading-count" aria-hidden="true">
+        {sessionCount}
+      </Token>
     </div>
   );
 });

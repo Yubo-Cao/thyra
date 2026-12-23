@@ -26,19 +26,26 @@ function tellingTitle(title: string, agent?: string): boolean {
 
 /**
  * The name a terminal goes by in lists: the user's name for it, the title
- * its program set (an agent's current task), its folder, then its agent.
+ * its program set (an agent's current task), the name of `tab` when it has the
+ * tab to itself, its folder, then its agent.
  */
 export function terminalTitle(
   pane: Pick<
     Pane,
     "label" | "terminal_title_stripped" | "agent" | "cwd" | "foreground_cwd"
   >,
+  tab?: Pick<Tab, "label">,
 ): string {
   const label = pane.label?.trim();
   if (label) return label;
   const title = pane.terminal_title_stripped?.trim() ?? "";
   if (tellingTitle(title, pane.agent)) return title;
-  return paneLocationName(pane) || pane.agent?.trim() || t("Terminal");
+  return (
+    customTabLabel(tab?.label) ||
+    paneLocationName(pane) ||
+    pane.agent?.trim() ||
+    t("Terminal")
+  );
 }
 
 /** Where a terminal lives, for rows that list terminals across workspaces. */

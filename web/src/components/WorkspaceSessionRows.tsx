@@ -5,12 +5,12 @@ import { useLongPress } from "./useLongPress";
 import { handleTreeRowKey } from "./treeKeyboard";
 import { treeInset } from "./treeIndent";
 import { store, useStoreSelector } from "../store";
-import type { Pane } from "../types";
+import type { Pane, Tab } from "../types";
 import { formatMemoryLimit } from "../utils";
 import { usePaneWatched } from "../paneWatch";
 import { agentStatusText } from "../agentOrder";
 import { t } from "../i18n";
-import { terminalTitle } from "../tabIdentity";
+import { tabName, terminalTitle } from "../tabIdentity";
 import {
   agentStateKind,
   paneHasAgent,
@@ -39,12 +39,15 @@ export function agentStatusTone(status?: string): TokenTone {
 
 export interface SessionMenuState {
   pane: Pane;
+  /** Its tab, when the row stands for that as well. */
+  tab?: Tab;
   x: number;
   y: number;
 }
 
 /**
- * One terminal in the workspace tree, under its tab: the agent's icon with
+ * One terminal in the workspace tree, by itself or under its split tab's
+ * heading: the agent's icon with
  * its status dot (or a terminal glyph), the session's own name (the agent's
  * task title, the terminal's title, else its folder), and the agent's status
  * while it is not idle. Selecting it shows its tab with this terminal
@@ -53,6 +56,7 @@ export interface SessionMenuState {
  */
 export const SessionRow = memo(function SessionRow({
   pane,
+  tab,
   inset,
   level,
   selected,
@@ -60,23 +64,26 @@ export const SessionRow = memo(function SessionRow({
   onOpenMenu,
 }: {
   pane: Pane;
+  /** The tab the terminal has to itself: the row stands for both. */
+  tab?: Tab;
   /** Left padding in px, before the UI scale. */
   inset: number;
   /** aria-level of the row. */
   level: number;
   selected: boolean;
   onSelect?: (pane: Pane) => void;
-  onOpenMenu: (pane: Pane, x: number, y: number) => void;
+  onOpenMenu: (pane: Pane, x: number, y: number, tab?: Tab) => void;
 }) {
   const connectionId = useStoreSelector((state) => state.activeConnectionId);
   const watched = usePaneWatched(connectionId, pane.pane_id);
   const openMenu = (x: number, y: number) => {
-    onOpenMenu(pane, x, y);
+    onOpenMenu(pane, x, y, tab);
   };
   const longPress = useLongPress(openMenu);
   const agent = paneHasAgent(pane) ? pane.agent : undefined;
   const showStatus = !!agent && shouldShowAgentStatusLabel(pane.agent_status);
-  const title = terminalTitle(pane);
+  const title = terminalTitle(pane, tab);
+  const ownTab = tab && tabName(tab);
   const select = () => {
     void store.focusPane(pane.pane_id);
     onSelect?.(pane);
@@ -104,7 +111,12 @@ export const SessionRow = memo(function SessionRow({
         e.preventDefault();
         openMenu(e.clientX, e.clientY);
       }}
-      title={[title, agent, pane.foreground_cwd ?? pane.cwd]
+      title={[
+        title,
+        ownTab !== title && ownTab,
+        agent,
+        pane.foreground_cwd ?? pane.cwd,
+      ]
         .filter(Boolean)
         .join(" · ")}
       aria-label={

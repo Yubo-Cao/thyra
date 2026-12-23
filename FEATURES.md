@@ -18,16 +18,15 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   per browser. A folder exists while it holds a workspace, and only instance
   admins see or change folders.
 - A workspace holds tabs, and a tab is a split tree of terminals. The sidebar
-  lists every workspace with its tabs and, under them, each terminal (a
-  session) by its own name: the name you gave it, the title its agent or
-  program set (an agent's current task), else its folder. A session shows its
-  agent's icon and status (Working, Background, Needs you, Done, Error) and
-  who is looking at it. As in herdr-app, a tab gets a small heading when it
-  has a name, several terminals (with their count), or sibling tabs; a
-  workspace's only, unnamed, unsplit tab shows its session directly under the
-  workspace. Select a session to show its tab with that terminal focused, or a
-  heading to show the tab. Right-click or long-press a heading to rename or
-  close the tab, or a session to open, watch, rename, or close the terminal.
+  lists every workspace with each terminal (a session) in it by its own name:
+  the name you gave it, the title its agent or program set (an agent's current
+  task), the name of its tab, else its folder. A session shows its agent's icon
+  and status (Working, Background, Needs you, Done, Error) and who is looking
+  at it. An unsplit tab and its session share one row; a split tab gets a small
+  heading with its name and session count. Select a session to show its tab
+  with that terminal focused, or a heading to show the tab. Right-click or
+  long-press a heading to rename or close the tab, or a session to open, watch,
+  rename, or close the terminal, or to rename a tab it has to itself.
   **+** on a workspace opens a new tab there. A collapsed workspace shows its
   tab count and its agents' icons.
 - Switching back to a terminal shows its last screen while live output catches

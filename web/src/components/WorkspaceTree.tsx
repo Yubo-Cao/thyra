@@ -173,9 +173,9 @@ const ContextMenu = workspaceContextMenu.Component;
 const CreateWorkspaceDialog = createWorkspaceDialog.Component;
 
 /**
- * The sidebar's workspace tree: every workspace, its tabs (a heading per
- * tab, by herdr-app's rules), and under them each terminal by its own name
- * with its agent's icon and status. Selecting a session shows its tab with
+ * The sidebar's workspace tree: every workspace and its terminals, each by its
+ * own name with its agent's icon and status. A split tab has a heading over its
+ * terminals; one with a single terminal shares that terminal's row. Selecting a session shows its tab with
  * that terminal focused; selecting a heading shows the tab.
  */
 export function WorkspaceTree({
@@ -426,7 +426,8 @@ export function WorkspaceTree({
     [],
   );
   const openSessionMenu = useCallback(
-    (pane: Pane, x: number, y: number) => setSessionMenu({ pane, x, y }),
+    (pane: Pane, x: number, y: number, tab?: Tab) =>
+      setSessionMenu({ pane, tab, x, y }),
     [],
   );
   const openWorkspaceMenu = useCallback(
@@ -645,7 +646,7 @@ type WorkspaceRowHandlers = {
   onSelectSession: (pane: Pane) => void;
   onContextMenu: (w: Workspace, x: number, y: number) => void;
   onTabContextMenu: (tab: Tab, x: number, y: number) => void;
-  onSessionContextMenu: (pane: Pane, x: number, y: number) => void;
+  onSessionContextMenu: (pane: Pane, x: number, y: number, tab?: Tab) => void;
 };
 
 /** Whether a focused workspace hides under `workspace`'s worktree children. */
@@ -901,6 +902,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
               <SessionRow
                 key={entry.pane.pane_id}
                 pane={entry.pane}
+                tab={entry.underHeading ? undefined : entry.tab}
                 inset={SESSION_INSET + depth * TREE_DEPTH_INDENT}
                 level={tabHeadingLevel + (entry.underHeading ? 1 : 0)}
                 selected={sessionIsSelected(entry.pane, activePaneId)}

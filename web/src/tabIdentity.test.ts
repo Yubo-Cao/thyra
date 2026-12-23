@@ -27,6 +27,16 @@ describe("tab identity", () => {
     expect(terminalTitle({})).toBe("Terminal");
   });
 
+  test("a tab's own name beats the folder of the one terminal in it", () => {
+    const pane = { cwd: "/home/me/exponent-network" };
+    const tab = { label: "exponent derivation" };
+    expect(terminalTitle(pane, tab)).toBe("exponent derivation");
+    expect(terminalTitle(pane, { label: "Tab 3" })).toBe("exponent-network");
+    expect(
+      terminalTitle({ ...pane, terminal_title_stripped: "Fit the loop" }, tab),
+    ).toBe("Fit the loop");
+  });
+
   test("skips titles that are only a prompt, a path, or the agent's name", () => {
     const base = { agent: "codex", cwd: "/home/me/api" };
     for (const title of ["me@host: ~/api", "~/api", "/srv/api", "Codex"]) {

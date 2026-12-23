@@ -14,6 +14,31 @@ import { ContextMenu } from "./ui/ContextMenu";
 import type { SessionMenuState } from "./WorkspaceSessionRows";
 import type { TabMenuState } from "./WorkspaceTabRows";
 
+function RenameTabDialog({
+  tab,
+  onClose,
+}: {
+  tab: Tab | null;
+  onClose: () => void;
+}) {
+  return (
+    <TextInputDialog
+      open={!!tab}
+      title={t("Rename Tab")}
+      label={t("Tab name")}
+      initialValue={tab ? tabName(tab) : ""}
+      submitLabel={t("Rename")}
+      onClose={onClose}
+      onSubmit={(value) => {
+        const label = value.trim();
+        if (tab && label && label !== tabName(tab))
+          store.renameTab(tab.tab_id, label);
+        onClose();
+      }}
+    />
+  );
+}
+
 /** A tab row's right-click / long-press menu: go there, rename, close. */
 export function TabContextMenu({
   state,
@@ -70,20 +95,7 @@ export function TabContextMenu({
             : []
         }
       />
-      <TextInputDialog
-        open={!!renaming}
-        title={t("Rename Tab")}
-        label={t("Tab name")}
-        initialValue={renaming ? tabName(renaming) : ""}
-        submitLabel={t("Rename")}
-        onClose={() => setRenaming(null)}
-        onSubmit={(value) => {
-          const label = value.trim();
-          if (renaming && label && label !== tabName(renaming))
-            store.renameTab(renaming.tab_id, label);
-          setRenaming(null);
-        }}
-      />
+      <RenameTabDialog tab={renaming} onClose={() => setRenaming(null)} />
     </>
   );
 }
@@ -103,10 +115,12 @@ export function SessionContextMenu({
   onClosePane: (pane: Pane) => void;
 }) {
   // The last session keeps the menu's content while it animates closed.
-  const lastPaneRef = useRef<Pane | null>(null);
-  if (state) lastPaneRef.current = state.pane;
-  const pane = lastPaneRef.current;
+  const last = useRef<SessionMenuState | null>(null);
+  if (state) last.current = state;
+  const pane = last.current?.pane;
+  const tab = last.current?.tab;
   const [renaming, setRenaming] = useState<Pane | null>(null);
+  const [renamingTab, setRenamingTab] = useState<Tab | null>(null);
   const canEdit = useWorkspaceCan(pane?.workspace_id, "edit");
   const connectionId = useStoreSelector((state) => state.activeConnectionId);
   const watched = usePaneWatched(connectionId, pane?.pane_id ?? "");
@@ -120,7 +134,7 @@ export function SessionContextMenu({
         onClose={onClose}
         aria-label={t("Terminal actions")}
         header={{
-          title: terminalTitle(pane),
+          title: terminalTitle(pane, tab),
           subtitle: agent
             ? [agent, agentStatusText(pane.agent_status)].join(" · ")
             : (pane.foreground_cwd ?? pane.cwd ?? ""),
@@ -164,6 +178,15 @@ export function SessionContextMenu({
                       label: t("Rename terminal..."),
                       onAction: () => setRenaming(pane),
                     },
+                    ...(tab
+                      ? [
+                          {
+                            id: "rename-tab",
+                            label: t("Rename tab..."),
+                            onAction: () => setRenamingTab(tab),
+                          },
+                        ]
+                      : []),
                     {
                       id: "close-pane",
                       label: t("Close terminal"),
@@ -176,6 +199,7 @@ export function SessionContextMenu({
             : []),
         ]}
       />
+      <RenameTabDialog tab={renamingTab} onClose={() => setRenamingTab(null)} />
       <TextInputDialog
         open={!!renaming}
         title={t("Rename Terminal")}
