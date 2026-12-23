@@ -39,9 +39,15 @@ fi
 BUILD=$(git rev-list --count HEAD)
 COMMIT=$(git rev-parse --short HEAD)
 METHOD=debugging
+SIGNING='<key>signingStyle</key><string>automatic</string>'
 NAME=Thyra
 if [[ "$MODE" == --testflight ]]; then
   METHOD=app-store-connect
+  # The API key may not sign in Apple's cloud: use the keychain's distribution certificate and the
+  # "Thyra App Store" profile (developer.apple.com, or POST /v1/profiles; renew it every year).
+  SIGNING='<key>signingStyle</key><string>manual</string>
+  <key>signingCertificate</key><string>Apple Distribution</string>
+  <key>provisioningProfiles</key><dict><key>fun.yubo.thyra</key><string>Thyra App Store</string></dict>'
   NAME=Thyra-testflight
   xcodegen generate --spec project-testflight.yml >/dev/null
 elif [[ "$PUSH" == 1 ]]; then
@@ -60,7 +66,7 @@ cat > "$DIST/ExportOptions.plist" <<PLIST
 <plist version="1.0"><dict>
   <key>method</key><string>$METHOD</string>
   <key>teamID</key><string>2CXBZGAL4X</string>
-  <key>signingStyle</key><string>automatic</string>
+  $SIGNING
   <key>manageAppVersionAndBuildNumber</key><false/>
   <key>thinning</key><string>&lt;none&gt;</string>
 </dict></plist>
