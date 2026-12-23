@@ -43,8 +43,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     private let marker = UILabel()
     private let suggestion = UILabel()
     private var lineHeight: CGFloat = 1
-    /// UIKit leaves the caret of an empty focused view where the old inset had it.
-    private var caretMoved = false
+    private var laidOut = false
     private var measured = 0
     private var sendButton: UIButton?
     private var microphone: UIButton?
@@ -88,10 +87,11 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     /// A shown composer gets what a hardware keyboard types, the first letter of
-    /// an input method included, unless the user is typing somewhere else.
+    /// an input method included, unless the user is typing somewhere else. Focused
+    /// before its first layout, the view would leave its caret at the edge.
     @objc func takeTyping() {
         Task { [weak self] in
-            guard let self, isUserInteractionEnabled, let window, let tab, tab.isComposerVisible,
+            guard let self, laidOut, isUserInteractionEnabled, let window, let tab, tab.isComposerVisible,
                   tab.composerTakesTyping, hasKeyboard, !window.isEditingText else { return }
             _ = becomeFirstResponder()
         }
@@ -161,11 +161,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         marker.textColor = tintColor
         let offset = box?.kind == .claudeFramed ? 4 : box?.kind == .cursor && box?.inputLeft == 4 ? 3 : 2
         let cell = ("W" as NSString).size(withAttributes: [.font: face]).width
-        let inset = UIEdgeInsets(top: 0, left: cell * CGFloat(offset), bottom: 0, right: cell)
-        if textContainerInset != inset {
-            textContainerInset = inset
-            caretMoved = true
-        }
+        textContainerInset = UIEdgeInsets(top: 0, left: cell * CGFloat(offset), bottom: 0, right: cell)
         marker.frame = CGRect(x: cell * CGFloat(offset - 2), y: 0, width: cell * 2, height: lineHeight)
         if text != tab.composerDraft, markedTextRange == nil {
             let replacement = tab.composerDraft
@@ -193,11 +189,11 @@ final class PromptTextView: UITextView, UITextViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if caretMoved {
-            caretMoved = false
-            for case let caret as UITextSelectionDisplayInteraction in interactions { caret.setNeedsSelectionUpdate() }
-        }
         guard bounds.width > 0, lineHeight > 0 else { return }
+        if !laidOut {
+            laidOut = true
+            takeTyping()
+        }
         let height = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
         let count = text.isEmpty ? 1 : max(1, min(5, Int((height / lineHeight).rounded())))
         if measured != count {
