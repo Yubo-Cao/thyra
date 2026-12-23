@@ -398,7 +398,7 @@ private struct TerminalPage: View {
             }
             if FakeSession.appScroll {
                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                    // Glided scrolls | the app's top transcript line | covered grids.
+                    // Detected shifts | the app's top transcript line | covered grids.
                     let top = (tab.voiceTarget.session.backend as? FakeSession)?.appTop ?? -1
                     let value = "\(TerminalDiagnostics.bandShifts)|\(top)|\(TerminalDiagnostics.bandCovers)"
                     Text(value).font(.caption2).opacity(0.02)

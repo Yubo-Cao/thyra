@@ -3,10 +3,6 @@ import SwiftTerm
 import Testing
 @testable import TerminalKit
 
-// Ported from web/src/terminalSmoothScroll.test.ts so both clients detect and
-// glide a full-screen app's band the same way.
-
-private let cell = 20.0
 private let prompt = [9001, 9002, 9003, 9004, 9005, 9006, 9007]
 /// Transcript lines `from...`, as distinct row hashes.
 private func transcript(_ from: Int, _ count: Int) -> [Int] { (0..<count).map { 1000 + from + $0 } }
@@ -107,142 +103,12 @@ private func shift(_ top: Int, _ bottom: Int, _ lines: Int) -> TuiScrollRegionSh
     #expect(detect(frame, Array(frame.dropFirst())) == nil)
 }
 
-private let up = shift(0, 43, -3)
-
-private func run(_ glide: inout TuiRegionGlide<String>, from: Double) -> [Double] {
-    var offsets: [Double] = []
-    var t = from + 1000 / 120
-    while glide.tick(t) {
-        offsets.append(glide.offset)
-        t += 1000 / 120
+@Test func detectsCoalescedScrollWithSixRowsLeft() {
+    let previous = transcript(100, 28) + prompt
+    for lines in [22, -22] {
+        #expect(detect(previous, transcript(100 + lines, 28) + prompt, lines) == shift(0, 27, lines))
     }
-    offsets.append(glide.offset)
-    return offsets
-}
-
-@Test func glideStartsWhereTheBandWasAndSettles() {
-    var glide = TuiRegionGlide<String>()
-    glide.shifted(up, cellHeight: cell, exited: ["x41", "x42", "x43"], now: 0)
-    #expect(glide.active)
-    // Line p of the old frame now sits at row p + 3, drawn at p.
-    #expect(glide.offset == Double(up.shiftLines) * cell)
-    #expect(glide.exiting == ["x41", "x42", "x43"])
-    let offsets = run(&glide, from: 0)
-    var previous = Double(up.shiftLines) * cell
-    for offset in offsets {
-        #expect(offset >= previous)
-        #expect(offset <= 0)
-        previous = offset
-    }
-    #expect(offsets.last == 0)
-    #expect(Double(offsets.count) * 1000 / 120 < 250)
-    #expect(!glide.active)
-    #expect(glide.exiting.isEmpty)
-}
-
-@Test func glideIsFrameRateIndependent() {
-    func at(_ hz: Double, _ ms: Double) -> Double {
-        var glide = TuiRegionGlide<String>()
-        glide.shifted(up, cellHeight: cell, exited: [], now: 0)
-        var t = 1000 / hz
-        while t <= ms + 1e-9 {
-            _ = glide.tick(t)
-            t += 1000 / hz
-        }
-        return glide.offset
-    }
-    for ms in [50.0, 100] {
-        let reference = at(240, ms)
-        #expect(reference < -TuiRegionGlide<String>.snapEpsilon)
-        for hz in [60.0, 120] { #expect(abs(at(hz, ms) - reference) < 0.05) }
-    }
-}
-
-@Test func scrollDownStartsBelowAndSettles() {
-    var glide = TuiRegionGlide<String>()
-    glide.shifted(shift(2, 44, 4), cellHeight: cell, exited: ["a", "b", "c", "d"], now: 0)
-    #expect(glide.offset == 4 * cell)
-    let offsets = run(&glide, from: 0)
-    for i in 1..<offsets.count { #expect(offsets[i] <= offsets[i - 1]) }
-    #expect(offsets.min() == 0)
-}
-
-@Test func sameWayScrollsCompoundWithoutJumping() {
-    var glide = TuiRegionGlide<String>()
-    glide.shifted(up, cellHeight: cell, exited: ["a41", "a42", "a43"], now: 0)
-    _ = glide.tick(16)
-    let before = glide.offset
-    func exitY(_ index: Int) -> Double { Double(44 + index) * cell + glide.offset }
-    let a41 = exitY(0)
-    glide.shifted(shift(0, 43, -2), cellHeight: cell, exited: ["b42", "b43"], now: 16)
-    #expect(abs(glide.offset - (before - 2 * cell)) < 1e-9)
-    #expect(glide.exiting.first == "b42")
-    if let index = glide.exiting.firstIndex(of: "a41") { #expect(abs(exitY(index) - a41) < 1e-9) }
-    #expect(glide.exiting.count == Int((abs(glide.offset) / cell).rounded(.up)))
-    // A fling caps at 12 lines.
-    for _ in 0..<10 { glide.shifted(shift(0, 43, -6), cellHeight: cell, exited: [], now: 16) }
-    #expect(glide.offset == -12 * cell)
-}
-
-@Test func glideContinuesThroughABandEdgeThatMovedSlightly() {
-    var glide = TuiRegionGlide<String>()
-    glide.shifted(up, cellHeight: cell, exited: ["a41", "a42", "a43"], now: 0)
-    _ = glide.tick(16)
-    var before = glide.offset
-    let shorter = shift(1, 42, -3)
-    #expect(glide.band(for: shorter) == up)
-    glide.shifted(shorter, cellHeight: cell, exited: ["b41", "b42", "b43"], now: 16)
-    #expect(abs(glide.offset - (before - 3 * cell)) < 1e-9)
-    #expect(glide.regionTop == 0 && glide.regionBottom == 43)
-    _ = glide.tick(32)
-    before = glide.offset
-    glide.shifted(shift(2, 41, -1), cellHeight: cell, exited: ["c43"], now: 32)
-    #expect(abs(glide.offset - (before - cell)) < 1e-9)
-    #expect(glide.regionTop == 0 && glide.regionBottom == 43)
-    #expect(glide.exiting.first == "c43")
-    // Three rows off is another band: it starts over.
-    let other = shift(3, 43, -2)
-    #expect(glide.band(for: other) == other)
-    glide.shifted(other, cellHeight: cell, exited: ["d42", "d43"], now: 32)
-    #expect(glide.offset == -2 * cell)
-    #expect(glide.regionTop == 3)
-}
-
-@Test func reversalOrAnotherBandStartsOver() {
-    var glide = TuiRegionGlide<String>()
-    glide.shifted(up, cellHeight: cell, exited: ["a", "b", "c"], now: 0)
-    _ = glide.tick(8)
-    glide.shifted(shift(0, 43, 2), cellHeight: cell, exited: ["d", "e"], now: 8)
-    #expect(glide.offset == 2 * cell)
-    #expect(glide.exiting == ["d", "e"])
-    glide.shifted(shift(0, 40, 1), cellHeight: cell, exited: ["f"], now: 8)
-    #expect(glide.offset == cell)
-    #expect(glide.regionBottom == 40)
-    glide.reset()
-    #expect(!glide.active)
-    #expect(glide.offset == 0)
-    #expect(glide.exiting.isEmpty)
-    let moved = glide.tick(100)
-    #expect(!moved)
-}
-
-@Test func streamOfRedrawsGlidesSteadily() {
-    // Redraws every 80 ms of 3 lines: the glide keeps moving between them
-    // instead of stopping at each one.
-    var glide = TuiRegionGlide<String>()
-    var stalls = 0
-    var t = 0.0
-    for step in 0..<8 {
-        glide.shifted(up, cellHeight: cell, exited: [], now: t)
-        let start = glide.offset
-        for _ in 0..<9 {
-            t += 1000 / 120
-            _ = glide.tick(t)
-        }
-        if step > 2, glide.offset == start { stalls += 1 }
-        #expect(glide.offset >= -12 * cell && glide.offset <= 0)
-    }
-    #expect(stalls == 0)
+    #expect(detect(previous, transcript(123, 28) + prompt) == nil)
 }
 
 private final class Sink: TerminalDelegate {
@@ -288,19 +154,29 @@ private func drawApp(_ terminal: Terminal, line: Int, rows: Int) {
     #expect(digest() == still)
 }
 
-@Test func rowsTheFingerAlreadyShowedAreNotGlidedAgain() {
-    // The finger led by one row before the redraw of three landed: only two glide.
-    var glide = TuiRegionGlide<String>()
-    glide.shifted(up, cellHeight: cell, exited: ["a", "b", "c"], now: 0)
-    glide.absorb(cell)
-    #expect(glide.offset == -2 * cell)
-    #expect(glide.active)
-    // Every row already shown: nothing left to glide.
-    glide.absorb(2 * cell)
-    #expect(!glide.active)
-    #expect(glide.offset == 0)
-    // Never past the redraw to the other side.
-    glide.shifted(up, cellHeight: cell, exited: [], now: 10)
-    glide.absorb(5 * cell)
-    #expect(!glide.active && glide.offset == 0)
+@Test func lostOverlapExcludesPinnedEditsAndNewOutput() {
+    func digest(_ rows: [Int]) -> TuiScreenDigest {
+        .init(hashes: rows, nonBlank: rows.map { $0 != 0 }, columns: 80)
+    }
+    let band = transcript(100, 28)
+    let previous = digest(band + prompt)
+    func lost(_ rows: [Int]) -> Bool {
+        TuiBand.lostOverlap(previous, digest(rows), region: 0...27, preferredSign: -1)
+    }
+    #expect(!lost(band + transcript(30, 7)))
+    #expect(!lost(transcript(101, 28) + prompt))
+    #expect(!lost([1234] + band.dropFirst() + prompt))
+    #expect(lost(transcript(60, 28) + prompt))
+    let before = digest(transcript(100, 20) + Array(repeating: 0, count: 8) + prompt)
+    #expect(!TuiBand.lostOverlap(before, previous, region: 0...27, preferredSign: -1))
+}
+
+@Test func equalEvidencePrefersOutstandingDirection() {
+    let before = (0..<20).map { $0 % 2 }
+    let after = before.map { 1 - $0 }
+    let ink = Array(repeating: true, count: 20)
+    for expected in [-1, 1] {
+        #expect(TuiBand.detect(prevHashes: before, currHashes: after, prevNonBlank: ink, currNonBlank: ink,
+                              expectedShift: expected)?.shiftLines == expected)
+    }
 }

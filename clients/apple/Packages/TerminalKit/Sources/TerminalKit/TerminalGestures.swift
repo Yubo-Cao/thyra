@@ -3,12 +3,21 @@ import SessionKit
 import SwiftTerm
 import UIKit
 
+/// A touch can stop a fling without ever becoming a pan.
+private final class ScrollPan: UIPanGestureRecognizer {
+    var onReset: (() -> Void)?
+    override func reset() {
+        super.reset()
+        onReset?()
+    }
+}
+
 @MainActor
 final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private unowned let grid: TerminalGridView
     private let hold = UILongPressGestureRecognizer()
     private let drag = UIPanGestureRecognizer()
-    private let scroll = UIPanGestureRecognizer()
+    private let scroll = ScrollPan()
     private let primaryTap = UITapGestureRecognizer()
     private var focusOnly = false
     private var linkLookup: Task<Void, Never>?
@@ -18,7 +27,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var dragMode = Terminal.MouseMode.off
     private let clock = FrameClock()
     private var motion = PaneScroll()
-    /// A full-screen app's own scrolling band glides between its redraws.
+    private var carry = FlickCarry()
+    private var interrupted = false
+    private var historyLines = 0
     private lazy var band = TuiBandScroller(grid: grid)
     private var target = TerminalScrollTarget.history
     /// The engine's own scrollback moves: no round trip, no position events.
@@ -26,7 +37,6 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     /// Sub-row travel shown by translating the canvas, zero at either end.
     private var localOffset = 0.0
     private var directTouch = false
-    private var lastTick = 0.0
     private var tracking = false
     private var lastTranslation: CGFloat = 0
     private var initialSize = 14.0
@@ -55,6 +65,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         }
         drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
         drag.maximumNumberOfTouches = 1
+        scroll.onReset = { [weak self] in self?.lift() }
         scroll.maximumNumberOfTouches = 2
         scroll.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         scroll.allowedScrollTypesMask = .all
@@ -83,9 +94,15 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         // A third contact joining established history must not change the
         // pan centroid or cancel the scroll and start another gesture.
         if gestureRecognizer === scroll && tracking && scroll.numberOfTouches >= 2 { return false }
-        if (gestureRecognizer === scroll || gestureRecognizer === primaryTap) && !tracking && motion.active {
-            // A touch stops momentum. An app's band glide lands on its own.
-            grid.host?.cancelScroll(keepGlide: true)
+        if gestureRecognizer === scroll, !tracking, !interrupted, let viewport = grid.host?.viewport {
+            let now = CACurrentMediaTime()
+            let speed = band.active ? band.velocity(now) : motion.velocity(now)
+            carry.catchFlick(speed * viewport.rowHeight, now: now)
+            if motion.active || band.active {
+                interrupted = true
+                if band.active { band.touch(now: now) } else { motion.begin() }
+                present(in: viewport)
+            }
         }
         if gestureRecognizer === primaryTap {
             // SwiftTerm forwards even an unfocused tap to a mouse-tracking
@@ -323,20 +340,37 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         underlines.forEach { $0.removeFromSuperview() }
         underlines.removeAll()
         anchor = nil
+        historyLines = 0
+        interrupted = false
         motion = PaneScroll()
         band.reset()
     }
 
-    /// `keepGlide` leaves a full-screen app's band gliding to its redraw;
-    /// input, resizing and leaving the pane show the live screen at once.
-    func cancelScroll(keepGlide: Bool = false) {
+    func cancelScroll() {
         tracking = false
+        interrupted = false
+        historyLines = 0
         local = false
         localOffset = 0
         motion.cancel()
         grid.host?.viewport?.scrolling = false
         grid.host?.viewport?.presentScroll(0)
-        if keepGlide { band.track(fraction: 0) } else { band.reset() }
+        band.reset()
+    }
+
+    private func lift() {
+        guard interrupted, let viewport = grid.host?.viewport else { return }
+        interrupted = false
+        end(velocity: 0, in: viewport, now: CACurrentMediaTime())
+        present(in: viewport)
+    }
+
+    private func end(velocity: Double, in viewport: PaneViewport, now: Double) {
+        if band.active {
+            band.release(velocity: velocity, now: now)
+        } else {
+            motion.end(velocity: velocity, now: now, rowHeight: viewport.rowHeight, scale: grid.traitCollection.displayScale)
+        }
     }
 
     /// The engine drew new content.
@@ -351,16 +385,23 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         guard let viewport = grid.host?.viewport else { return }
         switch gesture.state {
         case .began:
+            interrupted = false
             tracking = true
             lastTranslation = 0
             directTouch = gesture.numberOfTouches > 0
             let point = gesture.location(in: grid)
             let cell = cell(at: CGPoint(x: point.x - grid.bounds.minX, y: point.y - grid.bounds.minY))
-            target = gesture.numberOfTouches >= 2 ? .history :
+            let nextTarget: TerminalScrollTarget = gesture.numberOfTouches >= 2 ? .history :
                 .wheel(column: cell.col, row: min(max(0, grid.terminalDimensions.rows - 1), cell.row))
-            local = grid.host?.scrollsLocally(target) == true
-            localOffset = 0
-            motion.begin()
+            let nextLocal = grid.host?.scrollsLocally(nextTarget) == true
+            if local != nextLocal || (target == .history) != (nextTarget == .history) {
+                band.reset()
+                motion.cancel()
+                localOffset = 0
+            }
+            target = nextTarget
+            local = nextLocal
+            if band.active { band.touch(now: CACurrentMediaTime()) } else { motion.begin() }
             viewport.scrolling = true
             fallthrough
         case .changed, .ended:
@@ -369,15 +410,16 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             // Resetting UIPanGestureRecognizer's translation also resets its
             // velocity estimate, including on the final touch sample.
             let translation = gesture.translation(in: viewport).y
+            if translation != lastTranslation { carry.move(now: now) }
             move(translation - lastTranslation, in: viewport, now: now)
             lastTranslation = translation
             if gesture.state == .ended {
                 tracking = false
                 // Trackpads already supply their own deceleration.
                 let coast = directTouch && !UIAccessibility.isReduceMotionEnabled
-                motion.end(velocity: coast ? gesture.velocity(in: viewport).y / viewport.rowHeight : 0)
+                let speed = carry.release(coast ? gesture.velocity(in: viewport).y : 0)
+                end(velocity: speed / viewport.rowHeight, in: viewport, now: now)
             }
-            lastTick = now
             present(in: viewport)
         default: grid.host?.cancelScroll()
         }
@@ -395,50 +437,36 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             return
         }
         let state = grid.terminalInputStateSnapshot()
-        // A full-screen app (mouse reporting or the alternate screen) scrolls
-        // its own band and redraws after the round trip. Its redraws glide.
         let app = state?.isAlternateBuffer == true || (state?.mouseMode ?? .off) != Terminal.MouseMode.off
-        let history = !app && (target == .history || state?.mouseMode == Terminal.MouseMode.off)
-        let lines = motion.travel(excess / viewport.rowHeight, history: history, now: now)
-        guard lines != 0 else { return }
-        if app { band.noteWheel(lines, roundTripMs: grid.host?.measuredLinkRTTMs) }
-        grid.host?.scrollHistory(lines, target: target)
+        if app || band.active {
+            // A coast can cross the edge of a shared viewport.
+            let speed = motion.velocity(now)
+            motion.cancel()
+            band.drag(excess / viewport.rowHeight, now: now, rowHeight: viewport.rowHeight)
+            if !tracking { band.release(velocity: speed, now: now) }
+        } else {
+            historyLines += motion.travel(excess / viewport.rowHeight, history: true, now: now)
+        }
     }
 
     private func present(in viewport: PaneViewport) {
-        if band.active { band.track(fraction: motion.fraction) }
-        if local {
-            let settling = !tracking && !motion.moving && localOffset != 0
-            viewport.scrolling = tracking || motion.moving || settling
-            viewport.presentScroll(localOffset)
-            if motion.moving || settling { clock.schedule() }
-            return
-        }
-        viewport.scrolling = motion.active
-        viewport.presentScroll(motion.offset)
-        if motion.needsFrame { clock.schedule() }
+        viewport.scrolling = tracking || band.active || motion.active
+        viewport.presentScroll(local ? localOffset : motion.offset)
+        if band.active || motion.needsFrame || historyLines != 0 { clock.schedule() }
     }
 
     private func animateScroll() {
         guard let viewport = grid.host?.viewport, viewport.window?.windowScene?.activationState == .foregroundActive
         else { grid.host?.cancelScroll(); return }
         let now = CACurrentMediaTime()
-        let seconds = now - lastTick
-        lastTick = now
         if motion.moving {
-            let lines = motion.coast(seconds: seconds)
+            let lines = motion.coast(now: now)
             move(lines * viewport.rowHeight, in: viewport, now: now)
-        } else if local && !tracking && localOffset != 0 {
-            // Ease the last partial row to the nearest whole one, then let
-            // a whole row of translation become a row of scrollback.
-            let destination = localOffset.rounded()
-            localOffset = destination + (localOffset - destination) * exp(-seconds / 0.036)
-            if abs(destination - localOffset) < 0.003 {
-                if destination != 0 { grid.host?.scrollLocally(Int(destination)) }
-                localOffset = 0
-            }
         }
-        motion.settle(seconds: seconds, now: now)
+        motion.settle(now: now)
+        let lines = band.active ? band.frame(now: now) : historyLines
+        historyLines = 0
+        if lines != 0 { grid.host?.scrollHistory(lines, target: target) }
         present(in: viewport)
     }
 

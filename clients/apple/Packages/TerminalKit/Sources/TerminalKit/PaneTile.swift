@@ -736,10 +736,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         return (position <= 0, position >= 1)
     }
 
-    public func cancelScroll() { cancelScroll(keepGlide: false) }
-
-    func cancelScroll(keepGlide: Bool) {
-        gestures?.cancelScroll(keepGlide: keepGlide)
+    public func cancelScroll() {
+        gestures?.cancelScroll()
         connection?.cancelScroll()
     }
 

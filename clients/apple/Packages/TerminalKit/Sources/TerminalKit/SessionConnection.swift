@@ -5,8 +5,8 @@ import UIKit
 
 @MainActor
 final class SessionConnection {
-    /// While one RPC is awaiting its reply, fold subsequent display ticks
-    /// into a single queued command. A non-scroll command ends that batch.
+    /// Merge only unsent travel in the same direction. Reversals must
+    /// reach the app in order, including at a scroll boundary.
     @MainActor final class ScrollBatch {
         var lines: Int
         let target: TerminalScrollTarget
@@ -108,7 +108,8 @@ final class SessionConnection {
 
     func scroll(_ lines: Int, target: TerminalScrollTarget) {
         guard !stopped, lines != 0 else { return }
-        if let batch = pendingScroll, !batch.taken, batch.target == target {
+        if let batch = pendingScroll, !batch.taken, batch.target == target,
+           batch.lines.signum() == lines.signum() {
             batch.lines += lines
             return
         }

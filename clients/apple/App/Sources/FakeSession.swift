@@ -48,7 +48,7 @@
         var inspectorTest = ProcessInfo.processInfo.arguments.contains("--inspector-test")
         /// A full-screen app like Claude Code: a transcript band over a pinned
         /// prompt box, on the alternate screen with mouse reporting. A wheel
-        /// scrolls the transcript three lines after a simulated round trip.
+        /// scrolls the transcript one line after a simulated round trip.
         nonisolated static let appScroll = ProcessInfo.processInfo.arguments.contains("--app-scroll")
         var appTop = 120
         func start(size: TerminalSize) async throws {
@@ -103,11 +103,28 @@
             } else if composerTest { paint(size) }
         }
 
+        private var lastRedraw: Task<Void, Never>?
+
         func scroll(lines: Int, target: TerminalScrollTarget) async {
             guard Self.appScroll, lines != 0 else { return }
-            try? await Task.sleep(for: .milliseconds(90))
-            appTop = max(0, appTop - lines * 3)
-            paintApp()
+            var remaining = lines.magnitude
+            while remaining > 0 {
+                let count = min(remaining, 8)
+                remaining -= count
+                let due = ContinuousClock.now + .milliseconds(90)
+                lastRedraw = Task { [weak self, lastRedraw] in
+                    await lastRedraw?.value
+                    try? await ContinuousClock().sleep(until: due)
+                    guard let self else { return }
+                    appTop = max(0, appTop - lines.signum() * Int(min(count, 6)))
+                    paintApp()
+                    if count > 6 {
+                        try? await ContinuousClock().sleep(until: due + .milliseconds(2))
+                        appTop = max(0, appTop - lines.signum() * Int(count - 6))
+                        paintApp()
+                    }
+                }
+            }
         }
 
         private func paintApp() {

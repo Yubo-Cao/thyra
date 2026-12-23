@@ -39,6 +39,7 @@ struct SessionTests {
                     var held: ThyraRPC.RpcRequest?
                     var operations: [String] = []
                     var sizes: [Int] = []
+                    var wheels: [ThyraRPC.RpcRequest] = []
                     while true {
                         let request = try await peer.receive(ThyraProtocol.Request<ThyraProtocol.Value>.self)
                         if request.id == nil {
@@ -76,6 +77,21 @@ struct SessionTests {
                             if pipeline { held = rpc }
                             else { try await peer.reply(rpc, result: ThyraRPC.TerminalInputResult(ok: true)) }
                         case .terminalKey:
+                            if !wheels.isEmpty {
+                                #expect(wheels.count == 3)
+                                operations.append("after wheels")
+                                try await peer.reply(rpc, result: ThyraRPC.TerminalKeyResult(ok: true))
+                                for wheel in wheels.reversed() {
+                                    try await peer.reply(wheel, result: ThyraRPC.TerminalScrollResult(ok: pipeline))
+                                }
+                                if pipeline {
+                                    let change = ThyraRPC.PaneAgentStatusChangedEvent(pane_id: "pane", workspace_id: "ws",
+                                                                                       agent_status: "working", title: "Done")
+                                    try await peer.send(ThyraRPC.HerdrEventMsg(connection_id: "local", event: "pane.agent_status_changed",
+                                                                              data: convert(change)))
+                                }
+                                continue
+                            }
                             operations.append("key")
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalKeyParams.self)
                             #expect(params.keys.first?.char == "/" && params.keys.first?.mods == 2)
@@ -94,11 +110,12 @@ struct SessionTests {
                             #expect(sizes == [120])
                             let params = try convert(rpc.params, to: ThyraRPC.TerminalScrollParams.self)
                             if params.source == .wheel {
-                                #expect(params.direction == .down && params.lines == 2)
+                                #expect(params.direction == .down && params.lines == (wheels.count < 2 ? 8 : 2))
                                 #expect(params.column == 1 && params.row == 0)
-                                try await peer.reply(rpc, result: ThyraRPC.TerminalScrollResult(ok: true))
+                                wheels.append(rpc)
                                 continue
                             }
+                            #expect(operations.last == "after wheels")
                             #expect(params.source == .history && params.column == nil && params.row == nil)
                             #expect(params.direction == .up && params.lines == 3)
                             try await peer.reply(rpc, result: ThyraRPC.TerminalScrollResult(ok: true))
@@ -136,7 +153,11 @@ struct SessionTests {
                     }
                     if event == .title("Review") {
                         await session.resize(.init(columns: 120, rows: 40))
-                        await session.scroll(lines: -2, target: .wheel(column: 1, row: 0))
+                        await session.scroll(lines: -18, target: .wheel(column: 1, row: 0))
+                        // No wheel replies until this key is on the wire.
+                        await session.send(key: .init(key: "/", code: "Slash", modifiers: .control))
+                    }
+                    if event == .status(ThyraClient.Failure.unexpectedResponse.localizedDescription) || event == .title("Done") {
                         await session.scroll(lines: 3)
                     }
                     if case .output(let bytes) = event, String(decoding: bytes, as: UTF8.self).contains("ve2") {
@@ -148,6 +169,8 @@ struct SessionTests {
                 #expect(cookie.withLock { $0 } == originalCookie)
                 await session.close()
                 let events = diagnostics.withLock { $0 }
+                let errors = events.filter { String(describing: $0.reason) == "terminal.scroll" }
+                #expect(errors.count == (pipeline ? 0 : 1))
                 let loss = try #require(events.first { String(describing: $0.name) == "session.reconnecting" })
                 #expect(String(describing: loss.reason) == "receive")
                 #expect(loss.delay == .milliseconds(10))

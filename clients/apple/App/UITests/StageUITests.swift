@@ -159,8 +159,8 @@ final class StageUITests: XCTestCase {
     }
 
     /// A full-screen app (Claude Code) scrolls its own transcript band and
-    /// redraws a round trip later. The band glides to each redraw.
-    func testFullScreenAppScrollGlides() {
+    /// redraws a round trip later. The cover leaves when the rows agree.
+    func testFullScreenAppScrollFollowsFlicks() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let settings = #"{"appearance":{"fontSize":13,"cursorBlinks":false},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
@@ -181,7 +181,7 @@ final class StageUITests: XCTestCase {
         let end = start.withOffset(.init(dx: 0, dy: surface.frame.height * 0.35))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         shot("app-scroll")
-        // The app scrolled into older lines and its redraws glided.
+        // The app scrolled into older lines.
         let deadline = Date().addingTimeInterval(6)
         while state().shifts == 0 || state().covers != 0, Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
@@ -189,14 +189,24 @@ final class StageUITests: XCTestCase {
         let final = state()
         XCTAssertLessThan(final.top, 120, String(describing: probe.value))
         XCTAssertGreaterThan(final.shifts, 0, String(describing: probe.value))
-        // The cover is gone once the glide lands, leaving the live grid.
+        // The live grid takes over at rest.
         XCTAssertEqual(final.covers, 0, String(describing: probe.value))
         XCTAssertTrue(delivered("? for shortcuts"))
-        // A flick toward newer lines coasts; capture its glides for review.
+        // Catch the first flick with a second one toward newer lines.
         let flick = surface.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.6))
-        flick.press(forDuration: 0.02, thenDragTo: flick.withOffset(.init(dx: 0, dy: -surface.frame.height * 0.2)),
-                    withVelocity: .fast, thenHoldForDuration: 0)
+        let destination = flick.withOffset(.init(dx: 0, dy: -surface.frame.height * 0.2))
+        for _ in 0..<2 {
+            flick.press(forDuration: 0.02, thenDragTo: destination, withVelocity: .fast, thenHoldForDuration: 0)
+        }
         for frame in 0..<4 { shot("app-scroll-coast-\(frame)") }
+        let settled = Date().addingTimeInterval(8)
+        while state().shifts <= final.shifts || state().covers != 0, Date() < settled {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        }
+        XCTAssertGreaterThan(state().shifts, final.shifts)
+        XCTAssertGreaterThan(state().top, final.top)
+        XCTAssertEqual(state().covers, 0)
+        XCTAssertTrue(delivered("? for shortcuts"))
     }
 
     func testThreePaneReflow() {

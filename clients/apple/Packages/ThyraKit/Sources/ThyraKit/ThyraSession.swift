@@ -786,25 +786,60 @@ public actor ThyraSession: TerminalSession {
         await scroll(lines: lines, target: .history)
     }
 
+    private var scrollReplies: [Task<Void, Error>] = []
+    private var scrollFocusing = false
+
     public func scroll(lines: Int, target: TerminalScrollTarget) async {
         guard lines != 0, let context, attached, presentation != .parked else { return }
-        do {
-            let cell: (column: Int, row: Int)?
-            switch target {
-            case .history: cell = nil
-            case .wheel(let column, let row): cell = (column, row)
-            }
-            let params = ThyraRPC.TerminalScrollParams(direction: lines > 0 ? .up : .down,
-                lines: Int(min(lines.magnitude, 1000)), column: cell?.column, row: cell?.row,
-                source: cell == nil ? .history : .wheel, terminal_id: terminal)
-            _ = try await connection.call(.terminalScroll, params, as: ThyraRPC.TerminalScrollResult.self, in: context)
-            // The engine keeps the main screen's scrollback itself, so a
-            // wheel that gets here went to the program: that is input.
-            if cell != nil { await focusForTyping() }
-        } catch {
-            report(.init("session.status", "terminal.scroll", error: error))
-            output.yield(.status(error.localizedDescription))
+        let cell: (column: Int, row: Int)?
+        switch target {
+        case .history: cell = nil
+        case .wheel(let column, let row): cell = (column, row)
         }
+
+        // The session writer can enqueue the next key once all chunks are
+        // on the socket writer. Only a full window waits for a reply.
+        var batch: [Task<Void, Error>] = []
+        var remaining = lines.magnitude
+        while remaining > 0 {
+            if scrollReplies.count >= 8 { _ = await scrollReplies.removeFirst().result }
+            guard self.context == context, attached, presentation != .parked, !Task.isCancelled else { break }
+            let count = min(remaining, 8)
+            let params = ThyraRPC.TerminalScrollParams(direction: lines > 0 ? .up : .down,
+                lines: Int(count), column: cell?.column, row: cell?.row,
+                source: cell == nil ? .history : .wheel, terminal_id: terminal)
+            do {
+                let reply = try await connection.begin(.terminalScroll, params, in: context)
+                let check = Task {
+                    let result = try await reply.value(ThyraRPC.TerminalScrollResult.self)
+                    guard result.ok else { throw ThyraClient.Failure.unexpectedResponse }
+                }
+                scrollReplies.append(check)
+                batch.append(check)
+                remaining -= count
+            } catch {
+                scrollFailed(error)
+                return
+            }
+        }
+        guard !batch.isEmpty else { return }
+        Task {
+            do {
+                for check in batch { try await check.value }
+                // Take the display after the program received the original cell.
+                guard cell != nil, self.context == context, !scrollFocusing else { return }
+                scrollFocusing = true
+                defer { scrollFocusing = false }
+                await focusForTyping()
+            } catch {
+                scrollFailed(error)
+            }
+        }
+    }
+
+    private func scrollFailed(_ error: any Error) {
+        report(.init("session.status", "terminal.scroll", error: error))
+        output.yield(.status(error.localizedDescription))
     }
 
     /// Resigning parks the stream without changing the display owner.

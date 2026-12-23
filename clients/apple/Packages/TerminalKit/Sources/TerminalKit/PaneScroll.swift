@@ -1,25 +1,66 @@
 import Foundation
 import SessionKit
 
-/// UIKit delivers points, the bridge accepts whole rows, and the renderer
-/// presents device pixels. Keep the gesture in fractional rows all the way
-/// through deceleration. Positive motion reveals older history.
+/// UIScrollView's normal deceleration, evaluated from the release sample.
 struct ScrollMomentum {
-    private var velocity: Double
-    var moving: Bool { abs(velocity) >= 5 }
+    static let decay = -1000 * log(0.998)
+    let destination: Double
+    private let distance: Double
+    private let start: Double
+    private let rate: Double
+    private let threshold: Double
 
-    init(linesPerSecond: Double = 0) {
-        velocity = linesPerSecond.isFinite ? max(-150, min(150, linesPerSecond)) : 0
+    init(from origin: Double, velocity: Double, now: Double, rowHeight: Double,
+         scale: Double, step: Int = 1, anchor: Int = 0, target: Double? = nil) {
+        let limit = 8000 / max(1, rowHeight)
+        let travel = velocity.isFinite ? min(limit, max(-limit, velocity)) / Self.decay : 0
+        let slow = abs(travel) < 0.5
+        let end = origin + (slow ? 0 : travel)
+        let base = Double(anchor % step)
+        destination = target ?? (base + ((end - base) / Double(step)).rounded() * Double(step))
+        distance = destination - origin
+        rate = slow ? 1 / 0.060 : Self.decay
+        start = now
+        threshold = 0.5 / max(1, rowHeight * scale)
     }
 
-    mutating func advance(seconds: Double) -> Double {
-        guard moving, seconds > 0, seconds < 0.25 else { velocity = 0; return 0 }
-        let next = velocity * exp(-5 * seconds)
-        // Integrate only to the cutoff even when it falls between two ticks.
-        let end = abs(next) < 5 ? (velocity < 0 ? -5.0 : 5.0) : next
-        let distance = (velocity - end) / 5
-        velocity = next
-        return distance
+    private func remaining(_ now: Double) -> Double {
+        distance * exp(-rate * max(0, now - start))
+    }
+
+    func position(_ now: Double) -> Double {
+        let left = remaining(now)
+        return abs(left) < threshold ? destination : destination - left
+    }
+
+    func velocity(_ now: Double) -> Double {
+        remaining(now) * rate
+    }
+}
+
+/// A quick second flick inherits part of the speed at touch down, in points/s.
+struct FlickCarry {
+    private var caught = 0.0
+    private var touched = 0.0
+    private var moved = false
+
+    mutating func catchFlick(_ speed: Double, now: Double) {
+        caught = speed
+        touched = now
+        moved = false
+    }
+
+    mutating func move(now: Double) {
+        guard !moved else { return }
+        moved = true
+        if now - touched > 0.1 { caught = 0 }
+    }
+
+    mutating func release(_ speed: Double) -> Double {
+        defer { caught = 0 }
+        guard moved, speed * caught > 0, abs(speed) >= abs(caught) / 2 else { return speed }
+        let extra = min(0.000816 * pow(abs(caught), 1.967), 40000)
+        return speed + (speed < 0 ? -extra : extra)
     }
 }
 
@@ -30,10 +71,12 @@ struct PaneScroll {
     private var lastRequest = 0.0
     private var dragging = false
     private var predicting = false
-    private var momentum = ScrollMomentum()
+    private var momentum: ScrollMomentum?
+    private var sample = 0.0
     private(set) var offset = 0.0
 
-    var moving: Bool { momentum.moving }
+    var moving: Bool { momentum != nil }
+    func velocity(_ now: Double) -> Double { momentum?.velocity(now) ?? 0 }
     /// Travel past the last whole row, in rows.
     var fraction: Double { remainder }
     var needsFrame: Bool { moving || pending != 0 || offset != target }
@@ -41,13 +84,14 @@ struct PaneScroll {
 
     mutating func begin() {
         dragging = true
-        momentum = ScrollMomentum()
+        momentum = nil
     }
 
-    mutating func end(velocity: Double) {
+    mutating func end(velocity: Double, now: Double, rowHeight: Double, scale: Double) {
         dragging = false
-        momentum = ScrollMomentum(linesPerSecond: velocity)
-        if !moving { remainder = 0 }
+        sample = remainder
+        let curve = ScrollMomentum(from: sample, velocity: velocity, now: now, rowHeight: rowHeight, scale: scale)
+        momentum = curve.destination == sample ? nil : curve
     }
 
     mutating func cancel() {
@@ -62,6 +106,8 @@ struct PaneScroll {
     mutating func travel(_ lines: Double, history: Bool, now: Double) -> Int {
         guard lines.isFinite, lines != 0 else { return 0 }
         remainder += max(-1000, min(1000, lines))
+        // Avoid losing the last row to rounding when summing frame deltas.
+        if abs(remainder - remainder.rounded()) < 1e-9 { remainder = remainder.rounded() }
         let whole = Int(remainder)
         remainder -= Double(whole)
         predicting = history
@@ -89,16 +135,18 @@ struct PaneScroll {
         offset = bounded(offset - Double(accepted))
     }
 
-    mutating func coast(seconds: Double) -> Double {
-        momentum.advance(seconds: seconds)
+    mutating func coast(now: Double) -> Double {
+        guard let momentum else { return 0 }
+        let next = momentum.position(now)
+        if next == momentum.destination { self.momentum = nil }
+        defer { sample = next }
+        return next - sample
     }
 
-    mutating func settle(seconds: Double, now: Double) {
+    mutating func settle(now: Double) {
         if now - lastRequest >= 0.3 { pending = 0 }
         if !dragging && !moving { remainder = 0 }
-        let destination = target
-        offset = destination + (offset - destination) * exp(-seconds / 0.036)
-        if abs(destination - offset) < 0.003 { offset = destination }
+        offset = target
     }
 
     // Never expose a large empty strip while the network catches up.

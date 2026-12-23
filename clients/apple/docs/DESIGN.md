@@ -55,12 +55,14 @@ Packages depend only on `SessionKit` (and their third-party library). The app wi
   mode to choose. Switching tabs or backgrounding parks the stream.
 - Drag vertically to pan a shared pane. At either edge, the same drag sends a wheel at the touched cell.
   A two-finger vertical drag goes directly to history. Pinch adjusts the font. History motion is presented
-  in device pixels between whole-row repaints and reconciled with the position after each frame. A
-  full-screen app (mouse reporting or the alternate screen, such as Claude Code) scrolls its own band of
-  rows between pinned chrome. After a wheel, each drawn screen is compared with the previous one; a band
-  that moved by whole lines glides there from where it was, drawn from snapshots of the engine's own
-  pixels, as on the web. Once the band is known, the finger leads the app's redraws by up to one row.
-  Trackpad events keep system momentum.
+  in device pixels between whole-row repaints. The finger sets the position, then a flick decelerates
+  at the native scroll rate to a whole row. A second flick can carry speed from the first. Trackpads
+  supply their own momentum and Reduce Motion disables coasting. In a full-screen app such as Claude
+  Code, wheel requests look ahead by the measured redraw delay. The view compares successive screens
+  to find the scrolling band between pinned rows. It offsets that band by the difference between the
+  gesture and the rows already drawn, filling its edges with cached strips of the engine's pixels.
+  Late frames can leave one blank row while the view waits. At rest the app scrolls back any surplus
+  and the live grid takes over.
 - A tap on an inactive split tile only activates it. Hold its label to talk, or use the floating
   microphone with the keyboard hidden. The recording stays with its original pane until stopped.
   The shortcut prefix plus an arrow activates a neighboring pane. Narrow portrait phones stack a
