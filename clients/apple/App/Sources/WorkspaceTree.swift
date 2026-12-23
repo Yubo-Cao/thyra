@@ -112,16 +112,22 @@ private struct WorkspaceRows: View {
             .accessibilityIdentifier("workspace." + workspace.id)
             if !collapsed {
                 WorkspaceTabs(model: model, server: server, tree: tree, workspace: workspace)
+                    .padding(.bottom, TreeSpacing.workspace)
             }
         }
         .buttonStyle(.plain)
     }
 }
 
-/// Every terminal is a session row with its own name. Only a split tab has a
-/// heading over its sessions: a tab with one terminal mostly has that
-/// session's name, so the two share a row. Home and the overview pass their
-/// destination so a row zooms into its session.
+/// Space sets tabs apart, and workspaces more so; nothing within a tab.
+enum TreeSpacing {
+    static let tab: CGFloat = 8
+    static let workspace: CGFloat = 14
+}
+
+/// Every terminal is a session row with its own name and its tab's name right
+/// above: a line in the row, or a heading over the sessions of a split tab.
+/// Home and the overview pass their destination so a row zooms into its session.
 struct WorkspaceTabs: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
@@ -133,13 +139,18 @@ struct WorkspaceTabs: View {
     var body: some View {
         ForEach(Array(workspace.tabs.enumerated()), id: \.element.id) { index, tab in
             let name = tab.name(at: index)
-            if tab.panes.count > 1 {
-                TabHeader(model: model, server: server, tab: tab, name: name, item: item)
+            let split = tab.panes.count > 1
+            VStack(spacing: 0) {
+                if split {
+                    TabHeader(model: model, server: server, tab: tab, name: name, item: item)
+                }
+                ForEach(tab.panes) { pane in
+                    SessionRow(model: model, server: server, tree: tree, tab: tab,
+                               tabName: split || workspace.names(tab) ? name : nil, pane: pane,
+                               item: item, route: route)
+                }
             }
-            ForEach(tab.panes) { pane in
-                SessionRow(model: model, server: server, tree: tree, tab: tab, tabName: name, pane: pane,
-                           item: item, route: route)
-            }
+            .padding(.top, index == 0 ? 0 : TreeSpacing.tab)
         }
     }
 }
@@ -157,16 +168,16 @@ struct TabHeader: View {
         let current = tab.panes.contains { model.isSelected($0, on: server) }
         let count = tab.panes.count
         Button(action: open) {
-            HStack(spacing: 5) {
-                Text(name).font(.footnote.weight(.semibold)).foregroundStyle(current ? .primary : .secondary)
-                Text(count, format: .number).font(.caption2.weight(.semibold)).monospacedDigit()
-                    .foregroundStyle(.tertiary)
+            HStack(spacing: 7) {
+                // Tab and session names share one left edge, past the mark.
+                AgentMark(brand: .shell).hidden().frame(height: 0)
+                Text(name).font(.caption).foregroundStyle(current ? .primary : .secondary)
+                Text(count, format: .number).font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
                 Spacer(minLength: 0)
             }
             .lineLimit(1)
-            .padding(.leading, item == nil ? 24 : 2).padding(.trailing, 6)
-            .padding(.top, 4)
-            .frame(minHeight: sidebarRowHeight * 0.75)
+            .padding(.leading, item == nil ? 30 : 12).padding(.trailing, 6)
+            .frame(minHeight: sidebarRowHeight * 0.7, alignment: .bottom)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -185,14 +196,16 @@ struct TabHeader: View {
     }
 }
 
-/// One terminal under its tab: what runs there, the session's own name and its
-/// agent's status. The sidebar opens it; home and the overview zoom into it.
+/// One terminal: what runs there, the session's own name, with its tab's above
+/// when it has the tab to itself, and its agent's status. The sidebar opens it;
+/// home and the overview zoom into it.
 struct SessionRow: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
     let tab: ThyraWorkspaceModel.Tab
-    let tabName: String
+    /// Nil for a workspace's only tab until someone names it.
+    let tabName: String?
     let pane: ThyraWorkspaceModel.Pane
     var item: WorkspaceDestination?
     var route: NavigationMotion.Route = .home
@@ -203,7 +216,8 @@ struct SessionRow: View {
     private var highlight: Color { item == nil ? Color.terminalAccent.opacity(0.18) : Color.primary.opacity(0.07) }
 
     var body: some View {
-        let name = pane.sessionName(in: tab)
+        let name = pane.sessionName
+        let split = tab.panes.count > 1
         let selected = model.isSelected(pane, on: server)
         let open = model.openSession(for: pane, on: server) != nil || model.stage(for: pane, server: server.id) != nil
         let live = tree.state == .connected || model.fake
@@ -216,15 +230,32 @@ struct SessionRow: View {
         } label: {
             HStack(spacing: 7) {
                 AgentCharacter(brand: pane.brand, activity: live ? activity : .unknown, id: pane.paneID)
-                Text(name).fontWeight(selected ? .semibold : .regular)
-                Spacer(minLength: 0)
+                let names = VStack(alignment: .leading, spacing: 0) {
+                    if !split, let tabName { Text(tabName).font(.caption).foregroundStyle(.secondary) }
+                    Text(name).fontWeight(selected ? .semibold : .regular)
+                }
+                if live, pane.waitsFor != nil {
+                    // Only where it leaves the name some room.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 7) {
+                            names.frame(minWidth: 110, idealWidth: 110, maxWidth: .infinity, alignment: .leading)
+                            Text(pane.statusText).font(.caption2).foregroundStyle(.secondary).fixedSize()
+                        }
+                        names.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    names
+                    Spacer(minLength: 0)
+                }
                 if live, agent ? activity != .unknown : ![.idle, .unknown].contains(activity) {
                     ActivityMark(activity: activity).fixedSize()
                 }
             }
             .font(.subheadline).lineLimit(1)
             .padding(.leading, item == nil ? 30 : 12).padding(.trailing, 6)
-            .frame(minHeight: sidebarRowHeight)
+            .padding(.vertical, !split && tabName != nil ? 4 : 0)
+            // A split tab's first session stays close to its heading.
+            .frame(minHeight: split && pane.id == tab.panes.first?.id ? sidebarRowHeight * 0.85 : sidebarRowHeight)
             .background {
                 // The zoom lands on the row itself; there is no thumbnail.
                 if let entry {
@@ -242,13 +273,17 @@ struct SessionRow: View {
         .accessibilityLabel([name, agent ? pane.agentDescription : nil, tabName].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(
             [
-                live ? (activity == .unknown ? (agent ? pane.state : nil) : activity.rawValue) : "Offline",
+                live ? (activity == .unknown ? (agent ? pane.state : nil) : pane.statusText) : "Offline",
+                live ? pane.waitsFor?.joined(separator: ", ") : nil,
                 pane.focused ? "Focused" : nil, open ? "Open" : nil,
             ]
             .compactMap { $0 }.joined(separator: ", ")
         )
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
+            if live, let jobs = pane.waitsFor {
+                Section(pane.statusText) { ForEach(jobs, id: \.self) { Text($0) } }
+            }
             Button("Rename Pane", systemImage: "pencil") {
                 draft = pane.label ?? name
                 renaming = true
@@ -262,12 +297,11 @@ struct SessionRow: View {
             Button("Toggle Zoom", systemImage: "arrow.up.left.and.arrow.down.right") {
                 perform { try await tree.zoomPane(pane.paneID) }
             }
-            let isSplit = tab.panes.count > 1
             Button(role: .destructive) {
-                model.requestTerminate(pane: pane, on: server, isSplitPane: isSplit)
+                model.requestTerminate(pane: pane, on: server, isSplitPane: split)
             } label: {
                 Label {
-                    Text(isSplit ? "Terminate Pane" : "Terminate Session")
+                    Text(split ? "Terminate Pane" : "Terminate Session")
                     Text("End process on \(server.name)")
                 } icon: {
                     Image(systemName: "xmark.octagon")

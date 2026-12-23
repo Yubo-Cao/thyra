@@ -63,6 +63,9 @@ public final class ThyraWorkspaceModel {
         public var cwd: String?
         public var label: String?
         public var state: String?       // idle / working / blocked / done ...
+        /// With state "background": jobs whose end prompts the agent again, as
+        /// "slurm:<host>/<ids>".
+        public var waitsFor: [String]?
         public var lastActivity: Date?
         public var focused: Bool
         public init(id: String, title: String, agent: String? = nil, state: String? = nil, focused: Bool = false) {
@@ -497,6 +500,7 @@ public final class ThyraWorkspaceModel {
         }
     }
 
+    /// Whether the event says all there is to know, so nothing needs a refresh.
     func applyAgentEvent(_ event: ThyraRPC.HerdrEventMsg) -> Bool {
         guard event.name == "pane.agent_status_changed",
               let change = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
@@ -505,14 +509,17 @@ public final class ThyraWorkspaceModel {
             guard let index = row.value.tabs[tab].panes.firstIndex(where: { $0.paneID == change.pane_id }) else { continue }
             var pane = row.value.tabs[tab].panes[index]
             pane.state = change.agent_status
+            // The event does not say what background work it waits for: a refresh does.
+            let complete = change.agent_status != "background"
+            if complete { pane.waitsFor = nil }
             if let identity = change.agent { pane.agentID = identity }
             pane.agent = change.display_agent ?? change.agent ?? pane.agent
             if pane.label == nil, let title = change.title, !title.isEmpty { pane.title = title }
-            guard pane != row.value.tabs[tab].panes[index] else { return true }
+            guard pane != row.value.tabs[tab].panes[index] else { return complete }
             enrichment?.cancel()
             agents.removeAll { $0.pane_id == pane.paneID }
             row.value.tabs[tab].panes[index] = pane
-            return true
+            return complete
         }
         return false
     }
@@ -595,6 +602,7 @@ public final class ThyraWorkspaceModel {
                     pane.label = p.label
                     pane.agentID = agent?.agent ?? p.agent
                     pane.cwd = p.foreground_cwd ?? p.cwd
+                    pane.waitsFor = (agent?.waiting_for ?? p.waiting_for)?.map(\.label)
                     if let ms = [agent?.last_activity_at, p.last_activity_at].compactMap({ $0 }).max(), ms > 0 {
                         pane.lastActivity = Date(timeIntervalSince1970: Double(ms) / 1000)
                     }
@@ -737,4 +745,8 @@ extension ThyraWorkspaceModel {
         let params = ThyraRPC.TerminalPreviewTextParams(lines: min(200, max(1, lines)), pane_id: pane.paneID)
         return try await connection.call(.terminalPreviewText, params, as: ThyraRPC.TerminalHistoryData.self, in: context).text
     }
+}
+
+private extension ThyraRPC.PaneWait {
+    var label: String { "slurm:\(host)/\(job_ids.joined(separator: ","))" }
 }

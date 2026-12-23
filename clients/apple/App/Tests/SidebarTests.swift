@@ -53,6 +53,11 @@ struct SidebarTests {
         #expect(PaneActivity.classify("background: 3 shells still running") == .background)
         #expect(PaneActivity.classify("waiting") == .blocked)
         #expect(PaneActivity.classify("background, waiting") == .blocked)
+        var waiting = ThyraWorkspaceModel.Pane(id: "1", title: "", agent: "claude", state: "background")
+        #expect(waiting.statusText == "Background")
+        waiting.waitsFor = ["slurm:caltech/10"]
+        #expect(waiting.statusText == "Waiting for Slurm")
+        #expect(PaneActivity.mostUrgent([waiting]) == .background)
         // Unknown statuses stay neutral rather than looking busy.
         for status in ["quantum-flux", "", "   ", "\u{0}\u{202e}", "unknown"] {
             #expect(PaneActivity.classify(status) == .unknown)
@@ -111,19 +116,13 @@ struct SidebarTests {
         #expect(SessionDescriptor.pane(shell, server: .init(name: "s", origin: URL(string: "https://s.invalid")!)).title
             == "Terminal")
 
-        // Alone in its tab, a terminal goes by the tab's custom name before its folder.
-        shell.cwd = "/home/dev/site"
-        func named(_ title: String, split: Bool = false) -> String {
-            let other = ThyraWorkspaceModel.Pane(id: "t_92", title: "htop")
-            return shell.sessionName(in: .init(id: "t", title: title, panes: split ? [shell, other] : [shell]))
+        // A workspace's only tab is named once someone names it.
+        func names(_ titles: String...) -> Bool {
+            let tabs = titles.map { ThyraWorkspaceModel.Tab(id: $0, title: $0, panes: [shell]) }
+            return ThyraWorkspaceModel.Workspace(id: "w", title: "Work", tabs: tabs).names(tabs[0])
         }
-        #expect(named("deploy") == "deploy")
-        #expect(named("deploy", split: true) == "site")
-        #expect(named("3") == "site" && named("Tab 3") == "site" && named("p_19ab3c") == "site")
-        shell.title = "vim README.md"
-        #expect(named("deploy") == "vim README.md")
-        shell.label = "Notes"
-        #expect(named("deploy") == "Notes")
+        #expect(!names("3") && !names("Tab 3") && !names("p_19ab3c"))
+        #expect(names("deploy") && names("3", "4"))
 
         let tab = ThyraWorkspaceModel.Tab(id: "t", title: "3", panes: [shell])
         #expect(tab.name(at: 0) == "Tab 3")

@@ -173,10 +173,12 @@ struct WorkspaceStatus: View {
     var body: some View {
         let panes = workspace.tabs.flatMap(\.panes)
         let activity = PaneActivity.summary(workspace).first?.activity ?? .classify(panes.first?.state)
+        let background = panes.filter { PaneActivity.classify($0.state) == .background }
+        let waits = background.allSatisfy { $0.waitsFor != nil } ? background.first : nil
         HStack(spacing: 5) {
             if live, activity != .unknown {
                 ActivityMark(activity: activity).accessibilityHidden(true)
-                Text(activity.rawValue)
+                Text(activity == .background ? waits?.statusText ?? activity.rawValue : activity.rawValue)
             } else if !live { Text("Offline") }
             if !live || activity != .unknown { separator }
             Text("\(workspace.tabs.count) \(workspace.tabs.count == 1 ? "tab" : "tabs")")

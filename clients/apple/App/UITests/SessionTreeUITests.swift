@@ -1,7 +1,7 @@
 import XCTest
 
-/// Home, the overview and the iPad sidebar list one named row per terminal,
-/// with a heading only over a split tab's.
+/// Home, the overview and the iPad sidebar list one row per terminal with its
+/// tab's name right above its own, or over the sessions of a split tab.
 @MainActor
 final class SessionTreeUITests: XCTestCase {
     private let studio = #"{"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
@@ -31,12 +31,18 @@ final class SessionTreeUITests: XCTestCase {
             let ids = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'p_'"))
 
             // Multi-tab workspaces start expanded. A split tab has a heading;
-            // a tab with one terminal is just that terminal's row.
+            // a tab with one terminal is named in that terminal's row.
             XCTAssertEqual(row("tab.t0").label, "main")
             XCTAssertEqual(row("pane.p0").label, "THYRA \u{79fb}\u{52a8}\u{7aef}\u{534f}\u{8bae}\u{517c}\u{5bb9}, claude, main")
             XCTAssertTrue((row("pane.p0").value as? String)?.hasPrefix("Working") == true)
             XCTAssertEqual(row("pane.p1").label, "thyra, main")
-            XCTAssertTrue((row("pane.p2").value as? String)?.hasPrefix("Background") == true)
+            XCTAssertEqual(row("pane.p2").label, "Rebuild the web sidebar, codex, web")
+            XCTAssertTrue((row("pane.p2").value as? String)?.hasPrefix(
+                "Waiting for Slurm, slurm:caltech/10533035,10533036") == true)
+            // The tab's name takes a line, and space sets the next tab apart.
+            XCTAssertGreaterThan(row("pane.p2").frame.height, row("pane.p1").frame.height)
+            XCTAssertEqual(row("pane.p2").frame.minY - row("pane.p1").frame.maxY, 8, accuracy: 1)
+            XCTAssertEqual(row("pane.p0").frame.minY, row("tab.t0").frame.maxY, accuracy: 1)
             XCTAssertFalse(app.buttons["agents.Studio"].exists)
             XCTAssertEqual(ids.count, 0, app.debugDescription)
             capture("home")
@@ -63,7 +69,7 @@ final class SessionTreeUITests: XCTestCase {
                 app.buttons["terminal.sidebar"].tap()
                 XCTAssertTrue(app.buttons["sidebar.close"].waitForExistence(timeout: 6))
                 XCTAssertTrue(row("workspace.w0").exists)
-                XCTAssertEqual(row("pane.p8").label, "config, claude, Tab 1")
+                XCTAssertEqual(row("pane.p8").label, "config, claude")
                 XCTAssertFalse(app.buttons["tab.t5"].exists)
                 XCTAssertTrue(row("pane.p7").isSelected)
                 XCTAssertEqual(ids.count, 0, app.debugDescription)

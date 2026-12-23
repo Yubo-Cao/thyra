@@ -311,7 +311,7 @@ private struct ServerRows: View {
                         if model.expanded(item, on: .home) {
                             WorkspaceSessions(model: model, item: item, route: .home)
                                 .padding(.leading, CGFloat(depth) * FolderMetrics.indent)
-                                .padding(.bottom, 6)
+                                .padding(.bottom, TreeSpacing.workspace)
                         }
                     }
                 }
@@ -443,6 +443,7 @@ struct SessionPicker: View {
                                             Spacer()
                                             if tree.state == .connected && pane.brand != .shell {
                                                 ActivityMark(activity: .classify(pane.state))
+                                                    .accessibilityLabel(pane.statusText)
                                             }
                                         }
                                         .lineLimit(1)

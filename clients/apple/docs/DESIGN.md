@@ -141,10 +141,11 @@ literal paths and unknown references intact.
   Visible cards can read passive previews on activity changes at most once every five seconds
   per workspace card while the scene is active.
 - Home, the overview and the iPad sidebar show each workspace as one session row per terminal.
-  Only a split tab has a heading over its rows; a tab with one terminal is just that row.
+  A tab's name stands in small muted text right above its session's, in the same row. A split
+  tab's is a heading close above its sessions. A workspace's only tab goes unnamed until someone
+  names it. Space sets tabs apart (8 pt), and workspaces more so (14 pt).
   A row shows the agent mark, the session's own name and the agent's status. A terminal goes by
-  its label, the title its program set, its tab's custom name when it is alone there, its folder,
-  then its agent, and never by its ID. The tab's name stays in the row's accessibility label.
+  its label, the title its program set, its folder, then its agent, and never by its ID.
   Tap a heading to open its tab on the focused terminal, or a row to open that terminal.
   On home and in the overview the zoom lands on the row.
 - Home and the iPad sidebar show the workspace folders of the web sidebar, nested to any depth.
@@ -169,6 +170,8 @@ literal paths and unknown references intact.
   Move to New Window from its menu.
 - The terminal captures external keyboard input except for app shortcuts. The default
   shortcut prefix is Control-Option-Command. Pinch with two fingers to change font size.
+  When Slurm jobs will prompt the agent again it reads Waiting for Slurm. The jobs are in the
+  row's menu and accessibility value.
 - Above the keyboard, tap Control, Option or Shift for the next key, double-tap to lock,
   and tap again to unlock. Shift-Tab sends back-tab. Swipe across the arrows to steer.
   On iPhone, More contains single-character keys and Insert Image when available.

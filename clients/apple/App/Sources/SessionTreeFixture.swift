@@ -8,10 +8,11 @@ extension AppEnvironment {
     /// workspaces, agents in every status, and terminals that only have an ID.
     func installSessionTree(on server: ThyraServerProfile, arguments: [String]) {
         func pane(_ id: String, _ title: String, agent: String? = nil, state: String = "idle",
-                  cwd: String? = nil, focused: Bool = false, minutes: Double = 3) -> ThyraWorkspaceModel.Pane {
+                  cwd: String? = nil, focused: Bool = false, minutes: Double = 3, waitsFor: [String]? = nil) -> ThyraWorkspaceModel.Pane {
             var pane = ThyraWorkspaceModel.Pane(id: id, title: title, agent: agent, state: state, focused: focused)
             pane.agentID = agent
             pane.cwd = cwd
+            pane.waitsFor = waitsFor
             pane.lastActivity = Date.now.addingTimeInterval(-minutes * 60)
             return pane
         }
@@ -29,7 +30,8 @@ extension AppEnvironment {
                     pane("p1", "dev@kitu: ~/data/project/herdr/thyra", cwd: thyra),
                 ]),
                 .init(id: "t1", title: "web", panes: [
-                    pane("p2", "Rebuild the web sidebar", agent: "codex", state: "background", cwd: thyra + "/web"),
+                    pane("p2", "Rebuild the web sidebar", agent: "codex", state: "background", cwd: thyra + "/web",
+                         waitsFor: ["slurm:caltech/10533035,10533036"]),
                 ]),
                 .init(id: "t2", title: "3", panes: [
                     pane("p3", "p_7f3a9c21", cwd: thyra + "/server", minutes: 40),

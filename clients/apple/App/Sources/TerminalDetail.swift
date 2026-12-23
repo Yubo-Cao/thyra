@@ -114,7 +114,10 @@ struct TerminalDetail: View {
                     Text(current.session.descriptor.kind.rawValue.uppercased()).monospaced()
                 }
                 if let activity = current.agent.map(PaneActivity.classify), activity != .unknown {
-                    Text(activity.rawValue)
+                    let pane = activity == .background ? model.pane(for: current.voiceTarget) : nil
+                    let jobs = pane?.waitsFor?.joined(separator: ", ")
+                    Text(jobs == nil ? activity.rawValue : pane?.statusText ?? "")
+                        .accessibilityValue(jobs ?? "").help(jobs ?? "")
                 }
             }
             .font(.caption).foregroundStyle(.secondary)

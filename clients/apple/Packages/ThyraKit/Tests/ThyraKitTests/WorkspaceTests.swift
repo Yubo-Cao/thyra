@@ -429,3 +429,29 @@ extension WorkspaceTests {
         }
     }
 }
+
+extension WorkspaceTests {
+    @MainActor @Test func backgroundPanesSayWhichJobsTheyWaitFor() throws {
+        let scope = #"{"workspace_id":"w","tab_id":"t","focused":false"#
+        let workspaces = [try JSONDecoder().decode(ThyraRPC.Workspace.self, from: Data(
+            #"{"workspace_id":"w","label":"W","number":1,"focused":true,"pane_count":1,"tab_count":1,"active_tab_id":"t","agent_status":"background"}"#.utf8))]
+        let tabs = [try JSONDecoder().decode(ThyraRPC.Tab.self, from: Data(
+            (scope + #","label":"1","number":1,"pane_count":1,"agent_status":"background"}"#).utf8))]
+        let pane = try JSONDecoder().decode(ThyraRPC.Pane.self, from: Data(
+            (scope + #","pane_id":"p","terminal_id":"x","agent":"claude","agent_status":"background","revision":1,"waiting_for":[{"kind":"slurm","host":"caltech","job_ids":["10","11"]}]}"#).utf8))
+        let source = TestServerSource(profile: .init(name: "Test", origin: try #require(URL(string: "http://127.0.0.1"))))
+        let tree = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        tree.restoreSnapshot(ThyraWorkspaceModel.tree(workspaces, tabs, [pane], []))
+        func waits() -> [String]? { tree.workspaces.first?.tabs.first?.panes.first?.waitsFor }
+        func change(_ status: String) throws -> Bool {
+            tree.applyAgentEvent(.init(connection_id: "local", event: "pane.agent_status_changed", data: try convert(
+                ThyraRPC.PaneAgentStatusChangedEvent(pane_id: "p", workspace_id: "w", agent_status: status))))
+        }
+        #expect(waits() == ["slurm:caltech/10,11"])
+        // The event carries no jobs, so background asks for a refresh.
+        #expect(try !change("background"))
+        #expect(waits() == ["slurm:caltech/10,11"])
+        #expect(try change("working"))
+        #expect(waits() == nil)
+    }
+}

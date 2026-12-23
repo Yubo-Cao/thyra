@@ -132,7 +132,7 @@ struct WorkspaceCard: View {
             for pane in tab.panes {
                 parts.append(pane.agentDescription)
                 let state = PaneActivity.classify(pane.state ?? item.workspace.state)
-                if live && state != .unknown { parts.append(state.rawValue) }
+                if live && state != .unknown { parts.append(pane.waitsFor == nil ? state.rawValue : pane.statusText) }
             }
         }
         if route == .home, let date = item.panes.compactMap(\.lastActivity).max() {
