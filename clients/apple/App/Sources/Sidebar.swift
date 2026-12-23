@@ -108,7 +108,8 @@ struct Sidebar: View {
             }.listRowSeparator(.hidden)
         }
         ForEach(index.groups) { group in
-            ServerRows(model: model, server: group.server, items: home ? group.items : nil)
+            ServerRows(model: model, server: group.server, items: home ? group.items : nil,
+                       searching: !search.isEmpty)
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 12))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
@@ -223,6 +224,8 @@ private struct ServerRows: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     var items: [WorkspaceDestination]?
+    /// A search shows its matches inside collapsed folders.
+    var searching = false
     @Environment(\.windowLayout) private var layout
     @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     @State private var collapsed = false
@@ -258,20 +261,29 @@ private struct ServerRows: View {
             if let items, layout.cards {
                 let columns = layout.columns(minimum: 260)
                 let canCreate = tree.state == .connected || model.fake
-                let separate = items.count.isMultiple(of: columns)
-                LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 20, alignment: .top),
-                                         count: columns), spacing: 24) {
-                    ForEach(items) { item in
-                        VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }
-                            .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
-                    }
-                    if canCreate && !separate {
-                        Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
-                            NewWorkspaceTile(aspect: model.paneAspect)
-                        }.buttonStyle(.plain)
+                let blocks = blocks(items)
+                // The tile sits in the last row's gap, when that row is not a folder's.
+                let separate = blocks.count > 1 || items.count.isMultiple(of: columns)
+                ForEach(blocks) { block in
+                    switch block.content {
+                    case .folder(let folder, let count):
+                        FolderRow(model: model, server: server, tree: tree, folder: folder, count: count)
+                    case .items(let items):
+                        LazyVGrid(columns: Array(repeating: .init(.flexible(), spacing: 20, alignment: .top),
+                                                 count: columns), spacing: 24) {
+                            ForEach(items) { item in
+                                VStack(spacing: 6) { HomeWorkspace(model: model, item: item, tree: tree) }
+                                    .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
+                            }
+                            if canCreate && !separate {
+                                Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
+                                    NewWorkspaceTile(aspect: model.paneAspect)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                     }
                 }
-                .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
                 if canCreate && separate {
                     Button { model.panel = .launch(nil, .init(server: server.id, workspace: "")) } label: {
                         Label("New Workspace", systemImage: "plus")
@@ -281,18 +293,25 @@ private struct ServerRows: View {
                     }.buttonStyle(.plain)
                 }
             } else if let items {
-                ForEach(items) { item in
-                    // List cross-fades inserted rows underneath their moving neighbours.
-                    // Keep the moving title legible as it passes over session previews.
-                    HomeWorkspace(model: model, item: item, tree: tree)
-                        .background(Color(uiColor: .systemBackground))
-                        .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
-                    // A separate List row keeps the header pinned while the
-                    // disclosure animates. Resizing the header centers it over
-                    // the first session during the list's height change.
-                    if model.expanded(item, on: .home) {
-                        WorkspaceSessions(model: model, item: item, route: .home)
-                            .padding(.bottom, 6)
+                ForEach(rows(items), id: \.id) { row in
+                    switch row {
+                    case .folder(let folder, let count):
+                        FolderRow(model: model, server: server, tree: tree, folder: folder, count: count)
+                    case .item(let item, let depth):
+                        // List cross-fades inserted rows underneath their moving neighbours.
+                        // Keep the moving title legible as it passes over session previews.
+                        HomeWorkspace(model: model, item: item, tree: tree)
+                            .padding(.leading, CGFloat(depth) * FolderMetrics.indent)
+                            .background(Color(uiColor: .systemBackground))
+                            .transition(.workspace(removal: .scale(scale: 0.85).combined(with: .opacity)))
+                        // A separate List row keeps the header pinned while the
+                        // disclosure animates. Resizing the header centers it over
+                        // the first session during the list's height change.
+                        if model.expanded(item, on: .home) {
+                            WorkspaceSessions(model: model, item: item, route: .home)
+                                .padding(.leading, CGFloat(depth) * FolderMetrics.indent)
+                                .padding(.bottom, 6)
+                        }
                     }
                 }
                     .animation(model.switching ? nil : .smooth(duration: 0.35), value: items.map(\.id))
@@ -306,6 +325,34 @@ private struct ServerRows: View {
             }
         }
     }
+
+    private func rows(_ items: [WorkspaceDestination]) -> [WorkspaceFolderRow<WorkspaceDestination>] {
+        WorkspaceFolderRow.outline(items, collapsed: searching ? [] : model.collapsedFolders(on: server)) { $0.workspace.group ?? "" }
+    }
+
+    /// Cards run in grids between the folders that divide them.
+    private func blocks(_ items: [WorkspaceDestination]) -> [HomeBlock] {
+        var blocks: [HomeBlock] = []
+        for row in rows(items) {
+            switch row {
+            case .folder(let folder, let count):
+                blocks.append(.init(id: row.id, content: .folder(folder, count)))
+            case .item(let item, _):
+                if case .items(let run) = blocks.last?.content {
+                    blocks[blocks.count - 1].content = .items(run + [item])
+                } else {
+                    blocks.append(.init(id: "after:" + (blocks.last?.id ?? ""), content: .items([item])))
+                }
+            }
+        }
+        return blocks.isEmpty ? [.init(id: "after:", content: .items([]))] : blocks
+    }
+}
+
+private struct HomeBlock: Identifiable {
+    enum Content { case folder(WorkspaceFolder, Int), items([WorkspaceDestination]) }
+    let id: String
+    var content: Content
 }
 
 private struct ServerStatus: View {

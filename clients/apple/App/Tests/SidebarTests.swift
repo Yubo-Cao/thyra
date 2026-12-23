@@ -111,6 +111,20 @@ struct SidebarTests {
         #expect(SessionDescriptor.pane(shell, server: .init(name: "s", origin: URL(string: "https://s.invalid")!)).title
             == "Terminal")
 
+        // Alone in its tab, a terminal goes by the tab's custom name before its folder.
+        shell.cwd = "/home/dev/site"
+        func named(_ title: String, split: Bool = false) -> String {
+            let other = ThyraWorkspaceModel.Pane(id: "t_92", title: "htop")
+            return shell.sessionName(in: .init(id: "t", title: title, panes: split ? [shell, other] : [shell]))
+        }
+        #expect(named("deploy") == "deploy")
+        #expect(named("deploy", split: true) == "site")
+        #expect(named("3") == "site" && named("Tab 3") == "site" && named("p_19ab3c") == "site")
+        shell.title = "vim README.md"
+        #expect(named("deploy") == "vim README.md")
+        shell.label = "Notes"
+        #expect(named("deploy") == "Notes")
+
         let tab = ThyraWorkspaceModel.Tab(id: "t", title: "3", panes: [shell])
         #expect(tab.name(at: 0) == "Tab 3")
         #expect(ThyraWorkspaceModel.Tab(id: "t", title: " ", panes: []).name(at: 1) == "Tab 2")

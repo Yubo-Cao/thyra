@@ -140,12 +140,17 @@ literal paths and unknown references intact.
   landscape phones use rows. Home and overview keep separate snapshots of the same session.
   Visible cards can read passive previews on activity changes at most once every five seconds
   per workspace card while the scene is active.
-- Home, the overview and the iPad sidebar show each workspace as herdr-app does: its tabs
-  as headings and, under each, one session row per terminal, including every region of a split.
+- Home, the overview and the iPad sidebar show each workspace as one session row per terminal.
+  Only a split tab has a heading over its rows; a tab with one terminal is just that row.
   A row shows the agent mark, the session's own name and the agent's status. A terminal goes by
-  its label, the title its program set, its folder, then its agent, and never by its ID.
+  its label, the title its program set, its tab's custom name when it is alone there, its folder,
+  then its agent, and never by its ID. The tab's name stays in the row's accessibility label.
   Tap a heading to open its tab on the focused terminal, or a row to open that terminal.
   On home and in the overview the zoom lands on the row.
+- Home and the iPad sidebar show the workspace folders of the web sidebar, nested to any depth.
+  A folder folds on this device only. A workspace's menu moves it to a folder; a folder's menu
+  renames, moves or removes it and keeps its workspaces open. Only instance admins get these.
+  The overview stays one grid, in the same order.
 - Statuses rank needs input, error, attention, working, background, done, sleeping and idle.
   Background means the turn ended while shells or helpers it started keep running.
   A status the app does not know shows no mark.

@@ -153,12 +153,21 @@ extension ThyraWorkspaceModel.Pane {
     /// The name a terminal goes by in lists, as the web client names it: the
     /// user's label, the title its program set (an agent's current task),
     /// its folder, then its agent. Never a raw pane or terminal ID.
-    var sessionName: String {
+    var sessionName: String { sessionName(inTab: "") }
+
+    /// A terminal alone in its tab also goes by the tab's custom name, ahead of
+    /// its folder.
+    func sessionName(in tab: ThyraWorkspaceModel.Tab) -> String {
+        sessionName(inTab: tab.panes.count == 1 ? tab.customName : "")
+    }
+
+    private func sessionName(inTab tab: String) -> String {
         let named = sidebarText(label ?? "")
         if !named.isEmpty, !isRawID(named) { return named }
         let text = sidebarText(title)
         // Shells put paths and user@host prompts in titles; those are not news.
         if telling(text), !text.hasPrefix("~"), !text.hasPrefix("/"), !text.contains("@") { return text }
+        if !tab.isEmpty { return tab }
         let folder = (cwd ?? "").split { $0 == "/" || $0 == "\\" }.last.map { sidebarText(String($0)) } ?? ""
         if !folder.isEmpty { return folder }
         return brand == .shell ? "Terminal" : agentDescription
@@ -173,6 +182,12 @@ extension ThyraWorkspaceModel.Pane {
 }
 
 extension ThyraWorkspaceModel.Tab {
+    /// The name someone gave the tab, or "" for an automatic one.
+    var customName: String {
+        let text = sidebarText(title)
+        return looksLikeTerminalID(text) || text.wholeMatch(of: /(?:Tab )?\d+/) != nil ? "" : text
+    }
+
     /// A tab's name: its label, or "Tab N" when herdr numbered it automatically.
     func name(at index: Int) -> String {
         let text = sidebarText(title)

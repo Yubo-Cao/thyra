@@ -95,6 +95,8 @@ public final class ThyraWorkspaceModel {
         public var activeTabID: String?
         /// Older bridges and saved snapshots may omit workspace permissions.
         public var canEdit: Bool?
+        /// The folder it is filed in (see `WorkspaceFolder`).
+        public var group: String?
         public init(id: String, title: String, tabs: [Tab], activeTabID: String? = nil) {
             self.id = id; self.title = title; self.tabs = tabs; self.activeTabID = activeTabID
         }
@@ -106,10 +108,15 @@ public final class ThyraWorkspaceModel {
     /// enclosing SwiftUI list. Keep the value snapshot API for search and cache.
     @MainActor @Observable public final class WorkspaceRow: Identifiable {
         public nonisolated let id: String
-        public fileprivate(set) var value: Workspace
+        public fileprivate(set) var value: Workspace {
+            didSet { if group != value.group ?? "" { group = value.group ?? "" } }
+        }
+        /// Observed on its own: the list's folders do not depend on statuses.
+        public private(set) var group: String
 
         fileprivate init(_ value: Workspace) {
             id = value.id
+            group = value.group ?? ""
             self.value = value
         }
     }
@@ -126,6 +133,8 @@ public final class ThyraWorkspaceModel {
         }
     }
     public private(set) var state: ConnectionState = .idle
+    /// Folders and order are shared: only instance admins change them.
+    public private(set) var canArrange = false
     public private(set) var lastError: String?
     @ObservationIgnored public var onSnapshot: (([Workspace]) -> Void)?
     @ObservationIgnored private var enrichment: Task<Void, Never>?
@@ -526,11 +535,13 @@ public final class ThyraWorkspaceModel {
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
             let owner = await connection.draftOwner(in: scope)
+            let principal = await connection.hello?.principal
             let snapshot = await Self.treeOffMain(workspaces, tabs, panes, agents)
             guard !Task.isCancelled, context == scope else { throw CancellationError() }
             let tree = applyingLayouts(snapshot, since: version)
             let firstSnapshot = !liveTree
             draftOwner = owner
+            canArrange = principal?.kind == .local || principal?.role == .admin
             liveTree = true
             refreshRevision += 1
             finishWaiters()
@@ -592,6 +603,7 @@ public final class ThyraWorkspaceModel {
             })
             workspace.canEdit = ws.capabilities?.contains(.edit) ?? ws.access.map { $0 == .owner || $0 == .editor }
             workspace.activeTabID = ws.active_tab_id
+            workspace.group = ws.group
             workspace.state = ws.agent_status
             return workspace
         }
@@ -684,6 +696,12 @@ public final class ThyraWorkspaceModel {
 
     public func renameWorkspace(_ id: String, title: String) async throws {
         try await mutate(.workspaceRename, ThyraRPC.WorkspaceRenameParams(workspace_id: id, label: title), ThyraRPC.WorkspaceRenameResult.self)
+    }
+
+    func arrange(_ workspaces: [ThyraRPC.WorkspaceArrangeParamsWorkspacesItem]) async throws {
+        guard !workspaces.isEmpty else { return }
+        try await mutate(.workspaceArrange, ThyraRPC.WorkspaceArrangeParams(workspaces: workspaces),
+                         ThyraRPC.WorkspaceArrangeResult.self)
     }
 
     public func closeWorkspace(_ id: String, closeGroup: Bool = false) async throws {

@@ -21,7 +21,7 @@ extension AppEnvironment {
             workspace.canEdit = true
             return workspace
         }
-        let tree = [
+        var tree = [
             workspace("w0", "thyra", [
                 .init(id: "t0", title: "main", panes: [
                     pane("p0", "THYRA \u{79fb}\u{52a8}\u{7aef}\u{534f}\u{8bae}\u{517c}\u{5bb9}", agent: "claude",
@@ -58,6 +58,11 @@ extension AppEnvironment {
                 ]),
             ]),
         ]
+        if arguments.contains("--folders") {
+            for (index, group) in ["Personal/Side projects", "Personal/Side projects", "Personal"].enumerated() {
+                tree[index].group = group
+            }
+        }
         self.workspace(server).restoreSnapshot(tree)
         for id in ["p2", "p0"] {
             guard let pane = tree.flatMap(\.tabs).flatMap(\.panes).first(where: { $0.paneID == id }) else { continue }

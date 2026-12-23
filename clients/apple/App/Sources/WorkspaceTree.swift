@@ -52,8 +52,24 @@ struct ServerTree: View {
         if tree.state == .connected, tree.workspaceRows.isEmpty {
             Text("No workspaces").font(.footnote).foregroundStyle(.secondary)
         }
-        ForEach(tree.workspaceRows) { row in
-            WorkspaceRows(model: model, server: server, tree: tree, row: row)
+        let rows = WorkspaceFolderRow.outline(tree.workspaceRows, collapsed: model.collapsedFolders(on: server), group: \.group)
+        ForEach(rows, id: \.id) { row in
+            switch row {
+            case .folder(let folder, let count):
+                FolderRow(model: model, server: server, tree: tree, folder: folder, count: count)
+            case .item(let row, let depth):
+                WorkspaceRows(model: model, server: server, tree: tree, row: row)
+                    .padding(.leading, CGFloat(depth) * FolderMetrics.indent)
+            }
+        }
+    }
+}
+
+extension WorkspaceFolderRow where Item == ThyraWorkspaceModel.WorkspaceRow {
+    var id: String {
+        switch self {
+        case .folder(let folder, _): "folder:" + folder.path
+        case .item(let row, _): row.id
         }
     }
 }
@@ -102,9 +118,10 @@ private struct WorkspaceRows: View {
     }
 }
 
-/// herdr-app's workspace tree: each tab is a heading, and under it every
-/// terminal in the tab is a session row with its own name. Home and the
-/// overview pass their destination so a row zooms into its session.
+/// Every terminal is a session row with its own name. Only a split tab has a
+/// heading over its sessions: a tab with one terminal mostly has that
+/// session's name, so the two share a row. Home and the overview pass their
+/// destination so a row zooms into its session.
 struct WorkspaceTabs: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
@@ -116,7 +133,9 @@ struct WorkspaceTabs: View {
     var body: some View {
         ForEach(Array(workspace.tabs.enumerated()), id: \.element.id) { index, tab in
             let name = tab.name(at: index)
-            TabHeader(model: model, server: server, tab: tab, name: name, item: item)
+            if tab.panes.count > 1 {
+                TabHeader(model: model, server: server, tab: tab, name: name, item: item)
+            }
             ForEach(tab.panes) { pane in
                 SessionRow(model: model, server: server, tree: tree, tab: tab, tabName: name, pane: pane,
                            item: item, route: route)
@@ -140,10 +159,8 @@ struct TabHeader: View {
         Button(action: open) {
             HStack(spacing: 5) {
                 Text(name).font(.footnote.weight(.semibold)).foregroundStyle(current ? .primary : .secondary)
-                if count > 1 {
-                    Text(count, format: .number).font(.caption2.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(.tertiary)
-                }
+                Text(count, format: .number).font(.caption2.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(.tertiary)
                 Spacer(minLength: 0)
             }
             .lineLimit(1)
@@ -156,7 +173,7 @@ struct TabHeader: View {
         .disabled(tab.focusedPane == nil)
         .accessibilityIdentifier("tab." + tab.id)
         .accessibilityLabel(name)
-        .accessibilityValue(count == 1 ? "1 session" : "\(count) sessions")
+        .accessibilityValue("\(count) sessions")
         .accessibilityHint("Opens the tab")
         .accessibilityAddTraits(current ? [.isHeader, .isSelected] : .isHeader)
     }
@@ -186,7 +203,7 @@ struct SessionRow: View {
     private var highlight: Color { item == nil ? Color.terminalAccent.opacity(0.18) : Color.primary.opacity(0.07) }
 
     var body: some View {
-        let name = pane.sessionName
+        let name = pane.sessionName(in: tab)
         let selected = model.isSelected(pane, on: server)
         let open = model.openSession(for: pane, on: server) != nil || model.stage(for: pane, server: server.id) != nil
         let live = tree.state == .connected || model.fake

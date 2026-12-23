@@ -53,6 +53,7 @@ struct HomeWorkspace: View {
     @State private var draft = ""
     @State private var rename = false
     @State private var close = false
+    @State private var naming = false
 
     var body: some View {
         let workspace = item.workspace
@@ -102,6 +103,9 @@ struct HomeWorkspace: View {
             .contextMenu {
                 Button("New Tab", systemImage: "plus.rectangle") { model.start(.shell, in: item) }
                 Button("Rename Workspace", systemImage: "pencil") { draft = title; rename = true }
+                if tree.canArrange || model.fake {
+                    MoveToFolder(tree: tree, current: workspace.group ?? "", naming: $naming, action: file)
+                }
                 Button(role: .destructive) { close = true } label: {
                     Label {
                         Text("Close Workspace")
@@ -124,6 +128,7 @@ struct HomeWorkspace: View {
                 Button("Save") { change { try await tree.renameWorkspace(workspace.id, title: sidebarText(draft)) } }
                     .disabled(sidebarText(draft).isEmpty)
             }
+            .newFolder(isPresented: $naming, action: file)
             .alert("Close \(title)?", isPresented: $close) {
                 Button("Cancel", role: .cancel) {}
                 Button("Close Workspace", role: .destructive) { change { try await tree.closeWorkspace(workspace.id) } }
@@ -135,6 +140,10 @@ struct HomeWorkspace: View {
         }
         .disabled(model.ghost?.workspace?.id == item.id)
         .opacity(model.ghost?.workspace?.id == item.id ? 0.5 : 1)
+    }
+
+    private func file(in folder: String) {
+        model.arrange(tree) { try await tree.file(item.workspace.id, in: folder) }
     }
 
     private func disclosure(_ title: String) -> some View {
