@@ -46,6 +46,12 @@ extension OpenTerminal {
         return prompt.decision(supported: supported, blocked: agent == "blocked")
     }
 
+    /// The prompt Claude suggests, which the empty composer over its box offers.
+    var promptSuggestion: String {
+        guard let box = prompt.box, agent != "working", composerDraft.isEmpty, !promptDecision.selection else { return "" }
+        return box.suggestion
+    }
+
     var canCompose: Bool { !ended && composerMode != .off && promptDecision.placement != .hidden }
 
     var isComposerVisible: Bool {

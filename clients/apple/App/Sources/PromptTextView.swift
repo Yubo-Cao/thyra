@@ -41,6 +41,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     weak var model: AppEnvironment?
     var measure: (Int) -> Void = { _ in }
     private let marker = UILabel()
+    private let suggestion = UILabel()
     private var lineHeight: CGFloat = 1
     private var measured = 0
     private var sendButton: UIButton?
@@ -63,6 +64,11 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         inputAssistantItem.trailingBarButtonGroups = []
         marker.isAccessibilityElement = false
         addSubview(marker)
+        suggestion.numberOfLines = 1
+        suggestion.lineBreakMode = .byTruncatingTail
+        suggestion.isAccessibilityElement = false
+        suggestion.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(useSuggestion)))
+        addSubview(suggestion)
         NotificationCenter.default.addObserver(self, selector: #selector(takeTyping), name: .GCKeyboardDidConnect, object: nil)
     }
 
@@ -168,6 +174,12 @@ final class PromptTextView: UITextView, UITextViewDelegate {
             else { selectedRange = NSRange(location: replacement.utf16.count, length: 0) }
             tab.draftSelection = selectedRange
         }
+        suggestion.text = tab.promptSuggestion
+        suggestion.font = face
+        suggestion.textColor = (textColor ?? .label).withAlphaComponent(0.5)
+        suggestion.frame = CGRect(x: cell * CGFloat(offset), y: 0,
+                                  width: max(0, bounds.width - cell * CGFloat(offset + 1)), height: lineHeight)
+        showSuggestion()
         if let microphone { VoiceButton(tab: tab).updateButton(microphone) }
         sendButton?.isEnabled = !tab.composerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         setNeedsLayout()
@@ -184,6 +196,21 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         }
     }
 
+    /// Before the first tap the label must let the composer take the focus.
+    private func showSuggestion() {
+        suggestion.isHidden = !text.isEmpty || markedTextRange != nil || suggestion.text?.isEmpty != false
+        suggestion.isUserInteractionEnabled = isFirstResponder
+        accessibilityHint = suggestion.isHidden ? nil : "Suggested: \(suggestion.text ?? "")"
+    }
+
+    /// Forwarded, the key would make the agent enter it in its own box, which
+    /// the composer then yields to.
+    @discardableResult @objc private func useSuggestion() -> Bool {
+        guard !suggestion.isHidden, isUserInteractionEnabled, let value = suggestion.text else { return false }
+        insertText(value)
+        return true
+    }
+
     func requestFocus() {
         Task { [weak self] in
             guard let self, window != nil, tab?.requestComposerFocus == true else { return }
@@ -195,23 +222,28 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         tab?.composerHasTools = inputAccessoryView != nil
         tab?.composerEditing = true
         tab?.requestComposerFocus = false
+        showSuggestion()
     }
     func textViewDidEndEditing(_ textView: UITextView) {
+        showSuggestion()
         tab?.composing = false
         tab?.composerEditing = false
     }
     override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         super.setMarkedText(markedText, selectedRange: selectedRange)
         tab?.composing = markedTextRange != nil
+        showSuggestion()
     }
     override func unmarkText() {
         super.unmarkText()
         tab?.composing = false
+        showSuggestion()
     }
     func textViewDidChange(_ textView: UITextView) {
         tab?.composing = markedTextRange != nil
         tab?.composerDraft = text
         tab?.draftSelection = selectedRange
+        showSuggestion()
     }
     func textViewDidChangeSelection(_ textView: UITextView) {
         if tab?.composerDraft == text { tab?.draftSelection = selectedRange }
@@ -239,6 +271,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText value: String) -> Bool {
         guard markedTextRange == nil, text.isEmpty, let tab else { return true }
+        if value == "\t", useSuggestion() { return false }
         if value == "\n" || value == "\t" {
             tab.forwardPromptKey(.init(key: value == "\n" ? "Enter" : "Tab"))
             return false
@@ -263,6 +296,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         if text.isEmpty {
             bindings += [(UIKeyCommand.inputEscape, UIKeyModifierFlags()), (UIKeyCommand.inputUpArrow, UIKeyModifierFlags()), (UIKeyCommand.inputDownArrow, UIKeyModifierFlags()),
                          ("\t", UIKeyModifierFlags()), ("\t", .shift), ("c", .control), ("r", .control), ("l", .control)]
+            if !suggestion.isHidden { bindings.append((UIKeyCommand.inputRightArrow, UIKeyModifierFlags())) }
             if tab.promptDecision.selection { bindings += [(UIKeyCommand.inputLeftArrow, UIKeyModifierFlags()), (UIKeyCommand.inputRightArrow, UIKeyModifierFlags())] }
         }
         return bindings.map { input, flags in
@@ -281,6 +315,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         }
         if input == "m" { tab.grid?.toggleMicrophone?(); return }
         guard text.isEmpty else { return }
+        if input == "\t" || input == UIKeyCommand.inputRightArrow, command.modifierFlags.isEmpty, useSuggestion() { return }
         let key = [UIKeyCommand.inputEscape: "Escape", UIKeyCommand.inputUpArrow: "ArrowUp",
                    UIKeyCommand.inputDownArrow: "ArrowDown", UIKeyCommand.inputLeftArrow: "ArrowLeft",
                    UIKeyCommand.inputRightArrow: "ArrowRight", "\t": "Tab"][input] ?? input

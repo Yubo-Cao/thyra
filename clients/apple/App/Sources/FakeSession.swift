@@ -36,6 +36,7 @@
             }
             (events, output) = AsyncStream.makeStream()
         }
+        let suggestion = UserDefaults.standard.string(forKey: "test.suggestion") ?? ""
         let composerTest = ProcessInfo.processInfo.arguments.contains("--composer-test")
         var lastSize: TerminalSize?
         var submissions: [String] = []
@@ -236,7 +237,10 @@
             lastSize = size
             let rule = String(repeating: "\u{2500}", count: size.columns - 1)
             let row = max(3, size.rows - 4)
-            let screen = "\u{1b}[2J\u{1b}[\(row - 1);1H" + rule + "\r\n\u{276f} " + input + "\r\n" + rule + "\u{1b}[\(row);3H"
+            // As Claude draws it: the cursor over the first letter, the rest dim.
+            let shown = input.isEmpty && !suggestion.isEmpty
+                ? "\u{1b}[7m\(suggestion.prefix(1))\u{1b}[0;2m\(suggestion.dropFirst())\u{1b}[0m" : input
+            let screen = "\u{1b}[2J\u{1b}[\(row - 1);1H" + rule + "\r\n\u{276f} " + shown + "\r\n" + rule + "\u{1b}[\(row);3H"
             output.yield(.output(Data(screen.utf8)))
         }
         func send(_ data: Data) async {
@@ -278,6 +282,7 @@
                 return
             }
             if composerTest, let lastSize {
+                if text == "\t" || text == "\u{1b}[C", input.isEmpty { input = suggestion; paint(lastSize); return }
                 if text.hasPrefix("\u{1b}[200~"), text.hasSuffix("\u{1b}[201~\r") {
                     submissions.append(String(text.dropFirst(6).dropLast(7)))
                     input = ""
@@ -364,7 +369,7 @@ struct ComposerProbe: View {
         let rect = tab.grid?.gridFrameInWindow ?? .zero
         let frame = [rect.minX, rect.minY, rect.width, rect.height].map { String(Double($0)) }.joined(separator: ",")
         let focus = tab.gridFocused ? "grid" : tab.composerEditing ? "field" : "idle"
-        let info = "\(size?.columns ?? 0)x\(size?.rows ?? 0)|\(frame)|\(focus)|\(fake?.submissions.count ?? 0)|\(fake?.input ?? "")"
+        let info = "\(size?.columns ?? 0)x\(size?.rows ?? 0)|\(frame)|\(focus)|\(fake?.submissions.count ?? 0)|\(fake?.input ?? "")|\(tab.promptSuggestion)"
         Button {
             let draft = tab.beginDictation()
             Task { try? await tab.insertTranscript("voice fixture", forDraft: draft) }

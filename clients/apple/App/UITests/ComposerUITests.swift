@@ -15,10 +15,11 @@ final class ComposerUITests: XCTestCase {
 
     private var live = false
 
-    private func launch(_ mode: String, port: UInt16? = nil, extra: String = "", keyboard: Bool = false) {
+    private func launch(_ mode: String, port: UInt16? = nil, extra: String = "", keyboard: Bool = false, suggestion: String? = nil) {
         let origin = port.map { "http://127.0.0.1:\($0)" } ?? "https://example.invalid"
         app.launchArguments = (keyboard ? ["--typing-keyboard"] : []) + ["--software-keyboard", "--composer-probe", "-debug.checkForUpdates", "NO", "--settings-json",
             #"{\#(extra)"promptComposer":"\#(mode)","appearance":{"cursorBlinks":false},"servers":[{"name":"Studio","origin":"\#(origin)"}]}"#]
+        if let suggestion { app.launchArguments += ["-test.suggestion", suggestion] }
         live = port != nil
         if live {
             app.launchArguments.append("--composer-live-probe")
@@ -69,7 +70,7 @@ final class ComposerUITests: XCTestCase {
         var row = max(3, size[1] - 4) - 1
         var inset = 0
         if live {
-            let marker = snapshot[5].dropFirst(4).split(separator: ",").compactMap { Int($0) }
+            let marker = snapshot[6].dropFirst(4).split(separator: ",").compactMap { Int($0) }
             guard marker.count == 2, marker[0] >= 0 else { return XCTFail("\(snapshot)") }
             row = marker[0]
             inset = marker[1]
@@ -164,6 +165,23 @@ final class ComposerUITests: XCTestCase {
             attachScreen(takes ? "composer-takes" : "composer-idle")
             app.terminate()
         }
+    }
+
+    /// Claude's suggestion shows in the empty composer and goes into the draft,
+    /// not into Claude's own box, which would hide the composer.
+    func testSuggestionBecomesTheDraft() {
+        let text = "run the tests"
+        launch("automatic", keyboard: true, suggestion: text)
+        waitValue("|field|0||" + text)
+        attachScreen("composer-suggestion")
+        app.typeText("\t")
+        XCTAssertEqual(field.value as? String, text)
+        waitValue("|field|0|||")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+        waitValue("|field|0||" + text)
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap()
+        XCTAssertEqual(field.value as? String, text)
+        waitValue("|field|0||")
     }
 
     func testImagePasteTargets() {
