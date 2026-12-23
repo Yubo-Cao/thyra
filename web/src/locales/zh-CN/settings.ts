@@ -275,6 +275,9 @@ export default {
     "在终端与其提示词编辑器之间切换焦点",
   "Open a local draft editor over the agent prompt. Leave off to type directly in the terminal.":
     "在 Agent 提示框上方打开本地草稿编辑器。关闭时直接在终端中输入。",
+  "Prompt editor gets typing first": "打字优先进提示词编辑器",
+  "While the prompt editor shows, letters go to it even when the terminal or nothing has the keyboard. Esc and Ctrl keys still reach the agent.":
+    "编辑器显示时，即使焦点在终端或不在任何地方，打的字也进编辑器。Esc 和 Ctrl 组合键仍发给 Agent。",
   "Voice typing: hold to talk, tap to start or insert":
     "语音输入：按住说话，轻按开始或插入",
   "Speak to the agent through the host microphone: press to start, again to send":

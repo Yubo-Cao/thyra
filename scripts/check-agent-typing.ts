@@ -660,6 +660,42 @@ try {
   await until("the restored draft", async () =>
     (await editor.innerText()).includes("draft"),
   );
+  // Letters go to the editor though the terminal, or nothing, has the
+  // keyboard: none may reach Claude's own box, which would hide the editor.
+  await editor.press("End");
+  await page
+    .locator(".terminal-view canvas")
+    .first()
+    .click({
+      position: { x: 300, y: 120 },
+    });
+  assert(!(await editor.evaluate((el) => el === document.activeElement)));
+  await page.keyboard.type(" first");
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.type(" second");
+  await until("typing taken by the editor", async () =>
+    (await editor.innerText()).includes("draft first second"),
+  );
+  await page
+    .locator(".terminal-view canvas")
+    .first()
+    .click({
+      position: { x: 300, y: 120 },
+    });
+  await imeKey("KeyN", "rawKeyDown", "Process");
+  await compose("n");
+  await imeKey("KeyN", "keyUp", "n");
+  await cdp.send("Input.insertText", { text: "您" });
+  await until("composed text taken by the editor", async () =>
+    (await editor.innerText()).includes("second您"),
+  );
+  await page.waitForTimeout(DELAY * 3);
+  const { read: untouched } = await herdr.call("pane.read", {
+    pane_id: pane.pane_id,
+    source: "visible",
+    lines: 60,
+  });
+  assert.doesNotMatch(untouched.text, /first|second|您\s*$/m);
   // The same person's second page gets it from the server.
   await page.waitForTimeout(1500);
   const other = await context.newPage();

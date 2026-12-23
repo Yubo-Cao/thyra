@@ -10,9 +10,12 @@ import { thyraLocalStorage, thyraSessionStorage } from "./browserStorage";
 // When agent panes show the desktop prompt editor (stored per browser), and
 // per-pane choices. Only reopen an opt-in editor with an unsent draft.
 const STORAGE_KEY = "promptEditorMode";
+const TYPING_KEY = "promptEditorTyping";
 
 type PromptEditorPreferences = {
   enabled: boolean;
+  /** What is typed goes to a shown editor, wherever the keyboard focus is. */
+  takesTyping: boolean;
   panes: Readonly<Record<string, boolean>>;
 };
 
@@ -20,11 +23,12 @@ const preferences = createStore<PromptEditorPreferences>()(() => ({
   // Older browsers stored "auto". A slow connection must never take
   // keyboard focus away from a live terminal or an in-flight paste.
   enabled: thyraLocalStorage.getItem(STORAGE_KEY) === "on",
+  takesTyping: thyraLocalStorage.getItem(TYPING_KEY) !== "focused",
   panes: {},
 }));
 
 export function promptEditorOpen(
-  state: PromptEditorPreferences,
+  state: Pick<PromptEditorPreferences, "enabled" | "panes">,
   paneKey: string,
   agentPane: boolean,
 ): boolean {
@@ -34,6 +38,15 @@ export function promptEditorOpen(
 export function setPromptEditorEnabled(enabled: boolean) {
   thyraLocalStorage.setItem(STORAGE_KEY, enabled ? "on" : "off");
   preferences.setState({ enabled, panes: {} });
+}
+
+export function setPromptEditorTakesTyping(takesTyping: boolean) {
+  thyraLocalStorage.setItem(TYPING_KEY, takesTyping ? "first" : "focused");
+  preferences.setState({ takesTyping });
+}
+
+export function usePromptEditorTakesTyping(): boolean {
+  return useStore(preferences, (state) => state.takesTyping);
 }
 
 export function setPromptEditorPaneOpen(paneKey: string, open: boolean) {

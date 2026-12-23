@@ -40,7 +40,9 @@ import {
 } from "lucide-react";
 import {
   setPromptEditorEnabled,
+  setPromptEditorTakesTyping,
   usePromptEditorEnabled,
+  usePromptEditorTakesTyping,
 } from "../promptEditorPreferences";
 import {
   ACCENT_OPTIONS,
@@ -200,6 +202,7 @@ export function ConfigurationDialog({
   );
   const voiceCleanup = useVoiceCleanupMode();
   const promptEditorEnabled = usePromptEditorEnabled();
+  const promptEditorTakesTyping = usePromptEditorTakesTyping();
   const shellMode = useShellEditorMode();
   const predictiveEchoMode = usePredictiveEchoMode();
   const [swipeFingers, setSwipeFingers] = useState(() =>
@@ -432,6 +435,19 @@ export function ConfigurationDialog({
           aria-label={t("Prompt editor")}
           checked={promptEditorEnabled}
           onChange={setPromptEditorEnabled}
+        />
+      </PreferenceRow>
+      <PreferenceRow
+        icon={<TextCursorInput size={15} />}
+        title={t("Prompt editor gets typing first")}
+        description={t(
+          "While the prompt editor shows, letters go to it even when the terminal or nothing has the keyboard. Esc and Ctrl keys still reach the agent.",
+        )}
+      >
+        <Switch
+          aria-label={t("Prompt editor gets typing first")}
+          checked={promptEditorTakesTyping}
+          onChange={setPromptEditorTakesTyping}
         />
       </PreferenceRow>
       <PreferenceRow

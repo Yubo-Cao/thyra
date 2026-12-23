@@ -50,6 +50,7 @@ import {
   readTerminalComposerDraft,
   submitTerminalComposerDraft,
   terminalComposerCloseWarning,
+  replaceTerminalComposerDraftRange,
   terminalComposerDraftKey,
   terminalComposerDraftPaneIds,
   terminalComposerSend,
@@ -66,7 +67,9 @@ import {
 import {
   setPromptEditorPaneOpen,
   usePromptEditorOpen,
+  usePromptEditorTakesTyping,
 } from "../promptEditorPreferences";
+import { capturePromptTyping } from "./promptEditor/typingCapture";
 import { useStartupSettled } from "../startupGate";
 import { useLatencySampling } from "../latencyAuto";
 import {
@@ -696,6 +699,43 @@ export function TerminalView({
     },
     [focusTerminal, promptEditorKey, refs],
   );
+  // Asked for by shortcut, the terminal keeps the keyboard until the editor
+  // is used again.
+  const terminalChosen = useRef(false);
+  const takesTyping = usePromptEditorTakesTyping();
+  const capturesTyping =
+    takesTyping && isActivePane && promptEditorOpen && focusAllowed;
+  const agentAsks = pane?.agent_status === "blocked";
+  useEffect(() => {
+    if (!capturesTyping || !termInstance) return;
+    const listening = new AbortController();
+    window.addEventListener(
+      "focusin",
+      ({ target }) => {
+        if (target instanceof Element && target.closest(".prompt-editor"))
+          terminalChosen.current = false;
+      },
+      { signal: listening.signal },
+    );
+    const draft = () => readTerminalComposerDraft(promptEditorKey);
+    capturePromptTyping({
+      terminal: termInstance.element,
+      editor: () => refs.promptEditor.current,
+      hasDraft: () => draft() !== "",
+      append: (text) => {
+        if (agentAsks || (!text && !draft())) return false;
+        const end = draft().length;
+        replaceTerminalComposerDraftRange(promptEditorKey, end, end, text);
+        return true;
+      },
+      suspended: () =>
+        terminalChosen.current ||
+        refs.composerOpen.current ||
+        keyboardOverlayOpen(),
+      signal: listening.signal,
+    });
+    return () => listening.abort();
+  }, [agentAsks, capturesTyping, promptEditorKey, refs, termInstance]);
   useEffect(() => {
     if (!isActivePane || !promptEditorAvailable) return;
     const onKey = (e: KeyboardEvent) => {
@@ -709,8 +749,10 @@ export function TerminalView({
       if (e.repeat) return;
       const editor = refs.promptEditor.current;
       if (toggle) setPromptEditorOpen(!promptEditorOpen);
-      else if (editor?.hasFocus()) focusTerminal();
-      else if (!promptEditorOpen) setPromptEditorOpen(true);
+      else if (editor?.hasFocus()) {
+        terminalChosen.current = true;
+        focusTerminal();
+      } else if (!promptEditorOpen) setPromptEditorOpen(true);
       else editor?.focus();
     };
     window.addEventListener("keydown", onKey, { capture: true });
