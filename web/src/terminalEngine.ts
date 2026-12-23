@@ -103,6 +103,7 @@ type ResttyHost = {
   positionToCell(event: { clientX: number; clientY: number }): Cell;
   requestRender(): void;
   mouseActive(): boolean;
+  sendMouseEvent(kind: "down" | "move" | "up", event: PointerEvent): boolean;
   bracketedPaste(): boolean;
   setLineHeight(value: number): void;
 };
@@ -1543,6 +1544,26 @@ export class TerminalEngine {
   /** Runs before the engine's own key handling; false stops it there. */
   attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
     this.keyHandler = handler;
+  }
+
+  pointerCell(event: MouseEvent) {
+    return this.host?.positionToCell(event);
+  }
+
+  // Bypass restty's Shift/Option selection escape, but keep its negotiated
+  // encoding, button state, grid scale and normal onData input path.
+  reportPointer(kind: "down" | "move" | "up", event: PointerEvent) {
+    this.host?.sendMouseEvent(kind, event);
+  }
+
+  clickAtPress(event: PointerEvent) {
+    const link = this.links.hovered;
+    const cell = this.linkHandler && this.pointerCell(event);
+    const uri = cell && this.host?.linkUri(cell.row, cell.col);
+    if (uri) this.linkHandler?.(uri, event);
+    else link?.activate(event, link.text);
+    this.reportPointer("down", event);
+    this.reportPointer("up", event);
   }
 
   // Selection, in xterm's absolute buffer coordinates.

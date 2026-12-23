@@ -1,3 +1,4 @@
+import { hasAgentPrompt } from "./terminalAgentSelection";
 import type { TerminalEngine } from "./terminalEngine";
 import {
   normalizeTerminalSelection,
@@ -6,8 +7,32 @@ import {
 import { findTerminalFileLinkCandidates } from "./terminalFileLinks";
 import { findTerminalHttpLinks } from "./terminalLinks";
 
+// Claude prefixes replies with a bullet and indents every continuation by
+// two cells. Require the marker on this screen. Never dedent a code sample
+// on whitespace alone or guess hard wraps from the length of a line.
+export function replyGutters(term: TerminalEngine): Map<number, number> {
+  const gutters = new Map<number, number>();
+  const buffer = term.buffer.active;
+  const range = term.getSelectionPosition();
+  if (!range) return gutters;
+  let reply = false;
+  for (let y = buffer.viewportY; y <= range.end.y; y++) {
+    const line = buffer.getLine(y)?.translateToString(true) ?? "";
+    if (/^● /.test(line)) reply = true;
+    else if (line && !line.startsWith("  ")) reply = false;
+    if (reply && line && y >= range.start.y) {
+      const start = y === range.start.y ? range.start.x : 0;
+      if (start < 2) gutters.set(y, 2 - start);
+    }
+  }
+  return gutters;
+}
+
 /** The selected cells as styled HTML rows, built through the DOM. */
-function selectionHtml(term: TerminalEngine): string {
+function selectionHtml(
+  term: TerminalEngine,
+  gutters: Map<number, number>,
+): string {
   const range = term.getSelectionPosition();
   const pre = document.createElement("pre");
   const { background = "", foreground = "" } = term.options.theme;
@@ -22,7 +47,8 @@ function selectionHtml(term: TerminalEngine): string {
     const row = document.createElement("div");
     let span: HTMLSpanElement | null = null;
     let key = "";
-    const start = y === range.start.y ? range.start.x : 0;
+    const start =
+      (y === range.start.y ? range.start.x : 0) + (gutters.get(y) ?? 0);
     const end = y === range.end.y ? range.end.x : term.cols;
     for (let x = start; line && x < end; x++) {
       const cell = line.getCell(x);
@@ -136,6 +162,7 @@ export function terminalSelectionContent(
   text: string,
   term?: TerminalEngine | null,
   root?: string,
+  agent = false,
 ): ClipboardContent {
   const plain = normalizeTerminalSelection(text);
   // History can contain rows no longer on screen. Never export a different range.
@@ -143,7 +170,21 @@ export function terminalSelectionContent(
     term?.hasSelection() &&
     normalizeTerminalSelection(term.getSelection()) === plain
   ) {
-    return enrichTerminalClipboard(selectionHtml(term), plain, root);
+    const gutters =
+      agent || (term.modes.mouseTrackingMode !== "none" && hasAgentPrompt(term))
+        ? replyGutters(term)
+        : new Map<number, number>();
+    const top = term.getSelectionPosition()?.start.y ?? 0;
+    const lines = plain.split("\n");
+    for (const [y, count] of gutters) {
+      const index = y - top;
+      if (lines[index]) lines[index] = lines[index].slice(count);
+    }
+    return enrichTerminalClipboard(
+      selectionHtml(term, gutters),
+      lines.join("\n"),
+      root,
+    );
   }
   const pre = document.createElement("pre");
   pre.textContent = plain;

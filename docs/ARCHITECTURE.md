@@ -359,6 +359,12 @@ requests and invalidates clipboard ownership.
   each without waiting for replies. Modified wheels can still use the
   terminal's mouse encoder. Local scrollback reads adjacent rows directly
   from the engine.
+- In a mouse-reporting coding agent, the browser holds a primary press. A
+  release within four CSS pixels replays both reports at the press through
+  the engine's mouse encoder. A drag selects locally unless Option on macOS
+  or Shift elsewhere routes it to the program. Shift-click extends a retained
+  range. Full-screen apps have no absolute history positions and the scroll
+  follower can lose overlap, so these selections stay within the held screen.
 - Browser selection holds the latest repaint until cleared. Session changes
   retire pending presentation; replay never sends input. Edge-drag, or a wheel
   over an existing selection, promotes it to absolute history rows and reads one
@@ -372,6 +378,8 @@ requests and invalidates clipboard ownership.
   touchend, handle pointerup) because WebKit rejects clipboard writes outside
   user activation. A drag handed to a mouse-aware app reserves a
   `ClipboardItem` write at mouseup that its later OSC 52 copy fulfills.
+  A local selection protects its copy from late OSC 52 writes while selected
+  and for four seconds after copying. A new app drag starts a fresh reservation.
   Clipboard writes carry both plain text and HTML. Native visible selections
   copy the engine's cell colors and styles; agent-owned drag copies render sanitized Markdown.
   History outside the active buffer retains text and detected links. Ordinary

@@ -134,14 +134,18 @@ Cursor always opens in the terminal and defaults to Gemini 4 Neon Extra High wit
   Sans Mono as terminal fonts in every browser. Thyra serves them itself and
   downloads only the chosen one, after the terminal first draws; Maple Mono
   still draws CJK, icons and anything else the preset lacks.
-- Mouse-aware apps receive pane-local clicks/drags/wheels. Select browser text
-  with Option-drag (macOS) or Shift-drag (elsewhere); ordinary output needs no
-  modifier. Releasing a selection copies it, as in Herdr, with HTML styles and
+- In a coding agent, drag to select visible text locally, double-click a word,
+  triple-click a line, or Shift-click to extend. A single click reaches the
+  program. Option-drag (macOS) or Shift-drag (elsewhere) sends the drag to the
+  agent. In other mouse-aware apps such as Vim, use that modifier to select
+  locally. Ordinary output needs no modifier.
+- Releasing a selection copies it with HTML styles and
   links for rich-text destinations and plain text for editors. A path-only
   selection copies an absolute host path when the pane's directory is known. Selection freezes
-  presentation until cleared. To select more than a screen, drag to the edge or
-  scroll the wheel while holding the button; after release, scroll and
-  Shift-click to extend. Streaming output below does not interrupt it.
+  presentation until cleared. In a full-screen agent, selection stops at the
+  viewport edge. Click, type or scroll to clear it. In terminal history, drag
+  to the edge or scroll while holding the button to select across screens.
+  After release, scroll and Shift-click to extend.
 - Paste images to upload them to the connected host and insert their paths.
   Prompt and mobile composer drafts show thumbnails during upload and until sent.
 - Image paths in visible terminal output show compact previews that open in the
@@ -527,7 +531,7 @@ right, and `Ctrl+Alt+Shift+S` to split down, avoiding desktop-reserved bindings.
 Letter/number bindings use physical keys. Browsers/OSes can intercept shortcuts;
 choose alternatives in the editor or use menus.
 
-Copy needs a selection; plain `Ctrl+C` remains terminal input. Page/half-page
+With a local agent selection, `Ctrl+C` or `Cmd+C` copies again. Otherwise plain `Ctrl+C` remains terminal input. Page/half-page
 navigation and modified Enter are configurable. Every other key reaches the pane
 as a native terminal sends it, in the encoding the application asked for (Kitty
 keyboard protocol included). On macOS, unbound `Cmd` chords reach the pane as

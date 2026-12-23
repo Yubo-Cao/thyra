@@ -33,6 +33,7 @@ import {
   createTerminalClipboardProvider,
   decodeTerminalClipboard,
   type PendingClipboardWrite,
+  TERMINAL_CLIPBOARD_WINDOW_MS,
 } from "../../terminalClipboard";
 import {
   TerminalEndpointPresentation,
@@ -211,8 +212,12 @@ export function copyFinishedSelection(text: string, refs?: TerminalRefs) {
     text,
     refs?.term.current,
     terminalClipboardRoot(refs),
+    refs?.agentPane.current,
   );
   if (!copied.text) return;
+  if (refs)
+    refs.localCopyUntil.current =
+      performance.now() + TERMINAL_CLIPBOARD_WINDOW_MS;
   void copyTextFromUserGesture(copied.text, { html: copied.html }).then(
     () =>
       store.notify({
@@ -263,7 +268,9 @@ function createTerminalRefs(initial: {
     touchLinkIntent: box(0),
     inputActive: box(false),
     inputSession: box(0),
+    agentPane: box(false),
     agentPrompt: box(false),
+    localCopyUntil: box(0),
     // The three thumbnails drawn by TerminalImagePreviews. URLs belong to
     // the keyboard session which uploaded them, never to another pane.
     pastedImages: new Map<
@@ -1367,8 +1374,15 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     if (scrolling) term.invalidateLinks();
     else term.refresh();
   };
+  // Check both on receipt and after asynchronous Markdown rendering. A
+  // delayed OSC 52 must not win over a more recent local clipboard write.
+  const canWriteClipboard = (): boolean =>
+    !session.disposed &&
+    client.isCurrent() &&
+    !term.hasSelection() &&
+    performance.now() >= refs.localCopyUntil.current;
   const clipboardProvider = createTerminalClipboardProvider({
-    canWrite: () => !session.disposed && client.isCurrent(),
+    canWrite: canWriteClipboard,
     format: async (text) => ({
       ...(await terminalMarkdownContent(text, terminalClipboardRoot(refs))),
       // Unsolicited OSC 52 may carry shell commands or source code. Preserve
@@ -1849,6 +1863,10 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     if (text !== null && client.isCurrent()) {
       const reserved = session.reservedClipboard;
       session.reservedClipboard = null;
+      if (!canWriteClipboard()) {
+        reserved?.cancel();
+        return;
+      }
       if (!reserved) {
         clipboardProvider.writeText(text);
         return;
@@ -1996,6 +2014,16 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       (input instanceof Uint8Array && reportsOnly(input))
     )
       return;
+    if (
+      presentation.mouseReporting &&
+      !touch.active &&
+      !presentation.selectionDrag &&
+      !history.active &&
+      term.hasSelection()
+    ) {
+      term.clearSelection();
+      presentation.flush();
+    }
     smoothScroll.follow();
   });
   abort.signal.addEventListener("abort", () => offInput());

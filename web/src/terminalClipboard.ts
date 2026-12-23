@@ -3,6 +3,7 @@ import { t } from "./i18n";
 type ClipboardWriter = Pick<Clipboard, "writeText"> &
   Partial<Pick<Clipboard, "write">>;
 export type ClipboardContent = { text: string; html?: string };
+export const TERMINAL_CLIPBOARD_WINDOW_MS = 4000;
 export const MAX_TERMINAL_CLIPBOARD_CHARS = 100_000;
 export const MAX_TERMINAL_CLIPBOARD_BASE64_CHARS = 256 * 1024;
 const STANDARD_BASE64_RE =
@@ -180,7 +181,7 @@ export interface PendingClipboardWrite {
  * promise created during it. Returns null where that is unsupported.
  */
 export function reserveClipboardWrite(
-  timeoutMs = 4000,
+  timeoutMs = TERMINAL_CLIPBOARD_WINDOW_MS,
   format?: (text: string) => Promise<ClipboardContent>,
 ): PendingClipboardWrite | null {
   if (

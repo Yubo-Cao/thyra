@@ -197,6 +197,36 @@ try {
       },
     });
   }, DELAY);
+  // Observe the real renderer without shipping a test hook in the client.
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("**/assets/terminal-shared-*.js", async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(
+      'this.screen.className="terminal-engine-screen"',
+      '(this.screen.className="terminal-engine-screen",window.testTerm=this)',
+    );
+    await route.fulfill({ response, body });
+  });
+  type TestWindow = Window & {
+    testTerm: {
+      screen: HTMLCanvasElement;
+      screenBounds(): DOMRect;
+      cols: number;
+      rows: number;
+      modes: { mouseTrackingMode: string };
+      buffer: {
+        active: {
+          viewportY: number;
+          getLine(y: number): { translateToString(trim: boolean): string };
+        };
+      };
+      hasSelection(): boolean;
+      onData(fn: (data: string) => void): void;
+      onRender(fn: () => void): { dispose(): void };
+    };
+    reports: string[];
+    painted: Promise<{ frames: number; ms: number } | null>;
+  };
   await page.goto(url);
   const shot = (name: string) =>
     process.env.SHOTS &&
@@ -206,6 +236,146 @@ try {
   await page.locator(".terminal-view").click({ position: { x: 300, y: 200 } });
   await page.keyboard.type("a");
   await page.waitForTimeout(1500);
+
+  const grid = () =>
+    page.evaluate(() => {
+      const term = (window as unknown as TestWindow).testTerm;
+      const { left, top, width, height } = term.screenBounds();
+      const buffer = term.buffer.active;
+      return {
+        left,
+        top,
+        w: width / term.cols,
+        h: height / term.rows,
+        mouse: term.modes.mouseTrackingMode,
+        lines: Array.from({ length: term.rows }, (_, y) =>
+          buffer.getLine(y + buffer.viewportY)!.translateToString(true),
+        ),
+      };
+    });
+  const screen = await grid();
+  assert.equal(screen.mouse, "drag");
+  const first = screen.lines.findIndex((line) => line.includes("Line 39-1 "));
+  assert(first > 0);
+  const point = (col: number, row: number) => ({
+    x: screen.left + (col + 0.5) * screen.w,
+    y: screen.top + (row + 0.5) * screen.h,
+  });
+  const start = point(2, first);
+  const end = point(screen.lines[first + 2]!.length - 1, first + 2);
+  await page.evaluate(() => {
+    const w = window as unknown as TestWindow;
+    w.reports = [];
+    w.testTerm.onData((data) => {
+      // DECSET 1003 may report a hover before the button goes down.
+      const report = /^\x1b\[<(\d+);/.exec(data);
+      if (report && (Number(report[1]) & 35) !== 35) w.reports.push(data);
+    });
+  });
+  const reports = () =>
+    page.evaluate(() => (window as unknown as TestWindow).reports);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  // Sample two empty cells in the same draw. Only the upper one should
+  // have the selection background. Start the clock on actual pointermove.
+  await page.evaluate(
+    ({ first, w, h }) => {
+      (window as unknown as TestWindow).painted = new Promise((resolve) => {
+        setTimeout(() => resolve(null), 2000);
+        const term = (window as unknown as TestWindow).testTerm;
+        window.addEventListener(
+          "pointermove",
+          () => {
+            const at = performance.now();
+            let frames = 0;
+            const tick = () => {
+              if (performance.now() - at < 1000) {
+                frames++;
+                requestAnimationFrame(tick);
+              } else resolve(null);
+            };
+            requestAnimationFrame(tick);
+            const handler = term.onRender(() => {
+              if (!term.hasSelection()) return;
+              const canvas = document.createElement("canvas");
+              canvas.width = 1;
+              canvas.height = 2;
+              const ctx = canvas.getContext("2d")!;
+              for (const i of [0, 1])
+                ctx.drawImage(
+                  term.screen,
+                  Math.floor(70 * w),
+                  Math.floor((first + 1.5 + i) * h),
+                  1,
+                  1,
+                  0,
+                  i,
+                  1,
+                  1,
+                );
+              const data = ctx.getImageData(0, 0, 1, 2).data;
+              if (data.slice(0, 3).some((v, i) => v !== data[i + 4])) {
+                handler.dispose();
+                resolve({ frames, ms: performance.now() - at });
+              }
+            });
+          },
+          { capture: true, once: true },
+        );
+      });
+    },
+    { first, w: screen.w, h: screen.h },
+  );
+  await page.mouse.move(end.x, end.y);
+  const timing = await page.evaluate(
+    () => (window as unknown as TestWindow).painted,
+  );
+  console.log("selection", timing);
+  assert(
+    timing && timing.frames <= 2 && timing.ms < DELAY,
+    "local highlight in two frames",
+  );
+  await page.mouse.up();
+  assert.deepEqual(await reports(), [], "no mouse reports from the drag");
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await until("clipboard", async () => !!(await clipboard()));
+  console.log("copied", JSON.stringify(await clipboard()));
+  const transcript = screen.lines
+    .slice(first, first + 3)
+    .map((line) => line.slice(2))
+    .join("\n");
+  assert.equal(await clipboard(), transcript);
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await page.keyboard.press("Control+c");
+  await until("repeat copy", async () => (await clipboard()) === transcript);
+  await page.mouse.dblclick(start.x, start.y);
+  await until("word", async () => (await clipboard()) === "Line");
+  await page.waitForTimeout(DELAY * 2);
+  assert.equal(await clipboard(), "Line");
+  assert.deepEqual(
+    await reports(),
+    [`\x1b[<0;3;${first + 1}M`, `\x1b[<0;3;${first + 1}m`],
+    "only the first click reached Claude",
+  );
+  await page.keyboard.down("Shift");
+  await page.mouse.click(end.x, end.y);
+  await page.keyboard.up("Shift");
+  await until(
+    "extended selection",
+    async () => (await clipboard()) === transcript,
+  );
+  assert.equal((await reports()).length, 2);
+  const prompt = screen.lines.findIndex((line) => /^❯\s+a$/.test(line));
+  assert(prompt >= 0);
+  const caret = point(2, prompt);
+  await page.mouse.click(caret.x, caret.y);
+  await page.waitForTimeout(DELAY * 2);
+  await page.keyboard.type("z");
+  await until("Claude inserted at clicked column", async () =>
+    (await grid()).lines.some((line) => /^❯\s+za$/.test(line)),
+  );
+  await page.keyboard.press("End");
+  await page.waitForTimeout(DELAY * 2);
 
   const typed = async (text: string) => {
     await page.evaluate(() => {
@@ -350,6 +520,10 @@ try {
         ...document.querySelectorAll<HTMLElement>(".terminal-scroll-overscan"),
       ].some((c) => !c.hidden),
     );
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y);
+  await page.mouse.up();
   await page.mouse.move(400, 300);
   const samples = band();
   for (let i = 0; i < 25; i++) {
@@ -359,7 +533,7 @@ try {
   }
   console.log("scroll cover frames", (await samples).length);
   assert((await samples).length > 5, "the band moved between redraws");
-  assert.equal(await covered(), false, "at rest the live screen shows");
+  await until("at rest the live screen shows", async () => !(await covered()));
   await shot("scrolled");
 
   // A draft in the prompt editor outlives a reload. Esc there reaches Claude.

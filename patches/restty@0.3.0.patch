@@ -1266,7 +1266,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
      terminal: {
        setFontSize: applyFontSize,
        setLigatures,
-@@ -55950,6 +56310,62 @@ function createResttyRuntime2(options) {
+@@ -55950,6 +56310,63 @@ function createResttyRuntime2(options) {
        getShaderStages
      }
    });
@@ -1318,6 +1318,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6b6380ef0b459d00710b021259618169
 +      needsRender = true;
 +    },
 +    mouseActive: () => inputHandler.isMouseActive(),
++    sendMouseEvent: inputHandler.sendMouseEvent,
 +    bracketedPaste: () => !!inputHandler.isBracketedPaste(),
 +    setLineHeight: (value) => {
 +      fontConfig.lineHeight = value;

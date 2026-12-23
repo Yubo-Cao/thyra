@@ -85,10 +85,10 @@ export function terminalMouseUsesSelection(
   mouseReporting: boolean | undefined,
   event: { shiftKey: boolean; altKey: boolean },
   applePlatform: boolean,
+  agent = false,
 ): boolean {
-  return (
-    mouseReporting !== true || (applePlatform ? event.altKey : event.shiftKey)
-  );
+  const escape = applePlatform ? event.altKey : event.shiftKey;
+  return mouseReporting !== true || escape !== agent;
 }
 
 /**

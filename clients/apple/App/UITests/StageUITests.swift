@@ -158,6 +158,23 @@ final class StageUITests: XCTestCase {
         XCTAssertTrue(delivered("history "), String(describing: element("pane.grid").value))
     }
 
+    func testLongPressSelectsInMouseTrackingAgent() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let settings = #"{"promptComposer":"off","servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
+        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll",
+                               "--software-keyboard", "--test-window-style", "--settings-json", settings]
+        app.launch()
+        XCTAssertTrue(active.waitForExistence(timeout: 20))
+        XCTAssertTrue(delivered("\u{276f}"))
+        let grid = element("pane.grid")
+        let start = grid.coordinate(withNormalizedOffset: .init(dx: 0.06, dy: 0.18))
+        let end = grid.coordinate(withNormalizedOffset: .init(dx: 0.35, dy: 0.32))
+        start.press(forDuration: 0.65, thenDragTo: end)
+        let copy = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Copy'")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5))
+    }
+
     func testClaudeBlockPreviewPrecedesRemoteEcho() {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait

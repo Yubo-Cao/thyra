@@ -730,6 +730,7 @@ export function TerminalView({
     refs.workspaceId.current = pane?.workspace_id;
     refs.paneTerminalId.current = pane?.terminal_id;
     refs.paneId.current = pane?.pane_id;
+    refs.agentPane.current = promptAgent !== "unknown";
     refs.agentPrompt.current =
       (promptAgent === "codex" ||
         promptAgent === "claude" ||

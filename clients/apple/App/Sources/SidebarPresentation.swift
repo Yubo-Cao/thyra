@@ -17,6 +17,8 @@ enum PaneBrand: String, CaseIterable {
     case pi, claude, codex, gemini, cursor, devin, agy, cline, omp, opencode, copilot
     case kimi, kiro, droid, amp, grok, hermes, kilo, qodercli, shell, unknown
 
+    var isCodingAgent: Bool { self != .shell && self != .unknown }
+
     private static let aliases: [String: Self] = [
         "pi-agent": .pi, "pi-coding-agent": .pi, "claude-code": .claude, "gemini-cli": .gemini,
         "cursor-agent": .cursor, "devin-cli": .devin, "antigravity": .agy, "antigravity-cli": .agy,

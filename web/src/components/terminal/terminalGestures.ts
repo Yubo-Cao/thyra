@@ -1,6 +1,13 @@
-import { terminalLinkModifierMatches } from "../../shortcutPreferences";
+import { AgentSelection, hasAgentPrompt } from "../../terminalAgentSelection";
+import {
+  shortcutMatches,
+  terminalLinkModifierMatches,
+} from "../../shortcutPreferences";
 import { store } from "../../store";
-import { reserveClipboardWrite } from "../../terminalClipboard";
+import {
+  reserveClipboardWrite,
+  TERMINAL_CLIPBOARD_WINDOW_MS,
+} from "../../terminalClipboard";
 import { terminalMouseUsesSelection } from "../../terminalEndpointPresentation";
 import {
   terminalPointerShouldBlurInput,
@@ -67,6 +74,7 @@ export function installTerminalGestures(
   const { signal, applePlatform, presentation, history, touch } = session;
   const { smoothScroll } = session;
   const { openTerminalInput, closeTerminalInput } = session;
+  const agent = new AgentSelection(term, applePlatform);
   let lastPointerType = "";
   // WebKit lacks sourceCapabilities. Compatibility mouse events retain the
   // touch pointer type until a genuine mouse pointerdown replaces it.
@@ -94,7 +102,7 @@ export function installTerminalGestures(
     touch.reset();
     history.reset();
     smoothScroll.reset();
-    if (presentation.selectionDrag) onSelectionBlur();
+    onSelectionBlur();
     term.clearSelection();
     presentation.cancelSelection();
   });
@@ -110,7 +118,10 @@ export function installTerminalGestures(
       selectedText,
       term,
       terminalClipboardRoot(refs),
+      refs.agentPane.current,
     );
+    refs.localCopyUntil.current =
+      performance.now() + TERMINAL_CLIPBOARD_WINDOW_MS;
     e.clipboardData.setData("text/plain", content.text);
     if (content.html) e.clipboardData.setData("text/html", content.html);
   };
@@ -128,6 +139,7 @@ export function installTerminalGestures(
   let appDragStart: { x: number; y: number } | null = null;
   // The engine selects on pointer events; these capture listeners run first.
   const onTerminalPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === "touch") clearAgentSelection();
     if (touch.active && e.pointerType !== "touch") touch.reset();
     if (
       e.pointerType === "touch" ||
@@ -144,6 +156,24 @@ export function installTerminalGestures(
       term,
       refs.composerOpen.current || refs.touchSelection.current?.active === true,
     );
+    if (
+      e.button === 0 &&
+      e.target === term.screen &&
+      presentation.mouseReporting &&
+      term.modes.mouseTrackingMode !== "none" &&
+      (refs.agentPane.current || hasAgentPrompt(term))
+    ) {
+      smoothScroll.snap();
+      history.reset();
+      if (agent.start(e)) {
+        swallowEvent(e);
+        term.focus();
+        if (e.isTrusted) term.screen.setPointerCapture(e.pointerId);
+        presentation.beginSelection(() => {});
+        return;
+      }
+    }
+    clearAgentSelection();
     if (
       e.button === 0 &&
       e.shiftKey &&
@@ -173,6 +203,15 @@ export function installTerminalGestures(
     presentation.beginSelection(() => {});
   };
   const onDocumentPointerMove = (e: PointerEvent) => {
+    if (agent.owns(e)) {
+      swallowEvent(e);
+      if (!(e.buttons & 1)) onSelectionBlur();
+      else {
+        agent.move(e);
+        if (agent.reporting) presentation.cancelSelection();
+      }
+      return;
+    }
     if (
       e.pointerType === "mouse" &&
       history.move(
@@ -182,18 +221,32 @@ export function installTerminalGestures(
     )
       swallowEvent(e);
   };
+  const reserveAppCopy = () => {
+    refs.localCopyUntil.current = 0;
+    session.reservedClipboard?.cancel();
+    const root = terminalClipboardRoot(refs);
+    session.reservedClipboard = reserveClipboardWrite(
+      TERMINAL_CLIPBOARD_WINDOW_MS,
+      (text) => terminalMarkdownContent(text, root),
+    );
+  };
   const onDocumentPointerUp = (e: PointerEvent) => {
+    if (agent.owns(e)) {
+      swallowEvent(e);
+      const action = agent.finish(e);
+      if (action === "app") reserveAppCopy();
+      if (action === "copy" && term.hasSelection())
+        copyFinishedSelection(term.getSelection(), refs);
+      presentation.cancelSelection();
+      return;
+    }
     history.finish();
     if (
       appDragStart &&
       e.button === 0 &&
       Math.hypot(e.clientX - appDragStart.x, e.clientY - appDragStart.y) > 4
     ) {
-      session.reservedClipboard?.cancel();
-      const root = terminalClipboardRoot(refs);
-      session.reservedClipboard = reserveClipboardWrite(4000, (text) =>
-        terminalMarkdownContent(text, root),
-      );
+      reserveAppCopy();
     }
     appDragStart = null;
   };
@@ -215,11 +268,46 @@ export function installTerminalGestures(
   const onSelectionBlur = () => {
     touch.cancelPending();
     history.finish();
-    if (selectionDragActive) presentation.cancelSelection();
+    if (selectionDragActive || agent.pending) presentation.cancelSelection();
+    agent.cancel();
+    appDragStart = null;
     selectionDragActive = false;
   };
   container.addEventListener("pointerdown", onTerminalPointerDown, capture);
   window.addEventListener("blur", onSelectionBlur, { signal });
+  term.screen.addEventListener(
+    "lostpointercapture",
+    (e) => {
+      if (agent.owns(e)) onSelectionBlur();
+    },
+    { signal },
+  );
+  const clearAgentSelection = () => {
+    if (!agent.active || agent.pending) return;
+    agent.clear();
+    presentation.flush();
+  };
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (
+        !agent.active ||
+        !container.contains(e.target as Node) ||
+        ["Shift", "Alt", "Control", "Meta"].includes(e.key)
+      )
+        return;
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.key.toLowerCase() === "c" || e.code === "KeyC")
+      ) {
+        swallowEvent(e);
+        copyFinishedSelection(term.getSelection(), refs);
+      } else if (!shortcutMatches(e, "terminal.copy")) clearAgentSelection();
+    },
+    capture,
+  );
   document.addEventListener(
     "pointerdown",
     (e) => {
@@ -234,6 +322,11 @@ export function installTerminalGestures(
 
   const onWheel = (e: WheelEvent) => {
     if (session.replayingWheel) return;
+    if (agent.pending && !agent.reporting) {
+      cancelEvent(e);
+      return;
+    }
+    clearAgentSelection();
     session.invalidateLinks(true);
     ui.setFileLinkMenu(null);
     touch.cancelPending();
@@ -439,6 +532,7 @@ export function installTerminalGestures(
         e.target.closest(".terminal-touch-selection-ui")
       )
     ) {
+      clearAgentSelection();
       touch.cancelPending();
       if (touch.active) touch.reset();
     }

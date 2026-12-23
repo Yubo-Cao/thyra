@@ -39,6 +39,71 @@ export function terminalSelectedText(term: TerminalEngine): string {
   return text;
 }
 
+/** Inclusive start and exclusive end, in viewport cells. */
+export function terminalWordRange(
+  term: TerminalEngine,
+  hit: number,
+): [number, number] | null {
+  let first = Math.floor(hit / term.cols),
+    last = first;
+  const buffer = term.buffer.active,
+    base = buffer.viewportY;
+  while (first > 0 && buffer.getLine(base + first)?.isWrapped) first--;
+  while (last + 1 < term.rows && buffer.getLine(base + last + 1)?.isWrapped)
+    last++;
+  let text = "",
+    offset = 0;
+  const cells: {
+    start: number;
+    end: number;
+    position: number;
+    width: number;
+  }[] = [];
+  for (let row = first; row <= last; row++) {
+    const line = buffer.getLine(base + row);
+    for (let col = 0; col < term.cols; col++) {
+      const cell = line?.getCell(col),
+        width = cell?.getWidth() ?? 1;
+      if (width === 0) continue;
+      if (
+        col === term.cols - 1 &&
+        cell?.getCode() === 0 &&
+        buffer.getLine(base + row + 1)?.isWrapped &&
+        buffer
+          .getLine(base + row + 1)
+          ?.getCell(0)
+          ?.getWidth() === 2
+      )
+        continue;
+      const chars = cell?.getChars() || " ";
+      const position = row * term.cols + col;
+      if (hit >= position && hit < position + width) offset = text.length;
+      cells.push({
+        start: text.length,
+        end: text.length + chars.length,
+        position,
+        width,
+      });
+      text += chars;
+    }
+  }
+  const segment = [
+    ...new Intl.Segmenter(undefined, { granularity: "word" }).segment(text),
+  ].find(
+    (part) => offset >= part.index && offset < part.index + part.segment.length,
+  );
+  if (!segment || !segment.segment.trim()) {
+    return null;
+  }
+  const selected = cells.filter(
+    (cell) =>
+      cell.end > segment.index &&
+      cell.start < segment.index + segment.segment.length,
+  );
+  const end = selected[selected.length - 1];
+  return [selected[0].position, end.position + end.width];
+}
+
 /** Touch ranges stay in the displayed viewport; scroll before selecting. */
 export class TerminalTouchSelection {
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -119,66 +184,11 @@ export class TerminalTouchSelection {
   private selectWord(point: Point) {
     const { term } = this;
     const hit = this.cell(point);
-    let first = Math.floor(hit / term.cols),
-      last = first;
-    const buffer = term.buffer.active,
-      base = buffer.viewportY;
-    while (first > 0 && buffer.getLine(base + first)?.isWrapped) first--;
-    while (last + 1 < term.rows && buffer.getLine(base + last + 1)?.isWrapped)
-      last++;
-    let text = "",
-      offset = 0;
-    const cells: {
-      start: number;
-      end: number;
-      position: number;
-      width: number;
-    }[] = [];
-    for (let row = first; row <= last; row++) {
-      const line = buffer.getLine(base + row);
-      for (let col = 0; col < term.cols; col++) {
-        const cell = line?.getCell(col),
-          width = cell?.getWidth() ?? 1;
-        if (width === 0) continue;
-        if (
-          col === term.cols - 1 &&
-          cell?.getCode() === 0 &&
-          buffer.getLine(base + row + 1)?.isWrapped &&
-          buffer
-            .getLine(base + row + 1)
-            ?.getCell(0)
-            ?.getWidth() === 2
-        )
-          continue;
-        const chars = cell?.getChars() || " ";
-        const position = row * term.cols + col;
-        if (hit >= position && hit < position + width) offset = text.length;
-        cells.push({
-          start: text.length,
-          end: text.length + chars.length,
-          position,
-          width,
-        });
-        text += chars;
-      }
-    }
-    const segment = [
-      ...new Intl.Segmenter(undefined, { granularity: "word" }).segment(text),
-    ].find(
-      (part) =>
-        offset >= part.index && offset < part.index + part.segment.length,
-    );
-    if (!segment || !segment.segment.trim()) {
+    this.endpoints = terminalWordRange(term, hit);
+    if (!this.endpoints) {
       this.options.release();
       return;
     }
-    const selected = cells.filter(
-      (cell) =>
-        cell.end > segment.index &&
-        cell.start < segment.index + segment.segment.length,
-    );
-    const end = selected[selected.length - 1];
-    this.endpoints = [selected[0].position, end.position + end.width];
     this.active = true;
     this.highlight();
     this.options.selected?.({

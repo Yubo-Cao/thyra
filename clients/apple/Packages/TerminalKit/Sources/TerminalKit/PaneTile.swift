@@ -142,6 +142,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         resizeTask?.cancel()
         badge.isHidden = true
     }
+    public var isCodingAgent = false
     public var activate: () -> Void = {}
     public var header: UIView? {
         didSet {

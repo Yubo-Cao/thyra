@@ -19,6 +19,9 @@ struct SidebarTests {
         #expect(PaneBrand.identify("future") == .unknown)
         #expect(PaneBrand.identify("fish") == .shell)
         #expect(PaneBrand.identify(nil) == .shell)
+        #expect(PaneBrand.identify("claude-code").isCodingAgent)
+        #expect(!PaneBrand.identify("vim").isCodingAgent)
+        #expect(!PaneBrand.identify(nil).isCodingAgent)
     }
 
     @Test @MainActor func bundledMarksLoadInBothAppearances() {

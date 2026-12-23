@@ -25,6 +25,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var underlines: [UIView] = []
     private var anchor: Position?
     private var dragMode = Terminal.MouseMode.off
+    private var agentDrag = false
     private let clock = FrameClock()
     private var motion = PaneScroll()
     private var carry: CoreFlick?
@@ -126,6 +127,12 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         return request
     }
 
+    // SSH has no pane metadata. Check the live prompt once per gesture.
+    private var agentPane: Bool {
+        guard let host = grid.host else { return false }
+        return host.isCodingAgent || host.currentScreenSummary().promptBox != nil
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer is UIPinchGestureRecognizer { return gestureRecognizer.numberOfTouches == 2 }
         if gestureRecognizer === primaryTap {
@@ -139,7 +146,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         }
         if gestureRecognizer === hold {
             return grid.terminalInputStateSnapshot()?.mouseMode == Terminal.MouseMode.off
-                || actionableLink(at: hold.location(in: grid)) != nil
+                || agentPane || actionableLink(at: hold.location(in: grid)) != nil
         }
         return true
     }
@@ -286,12 +293,15 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         select(gesture, at: point)
     }
 
-    private func select(_ gesture: UIGestureRecognizer, at point: CGPoint) {
-        let position = cell(at: point)
+    private func select(_ gesture: UIGestureRecognizer, at point: CGPoint, origin: CGPoint? = nil) {
+        var position = cell(at: point)
+        if gesture === drag && agentDrag {
+            position.row = min(position.row, grid.terminalDimensions.rows - 1)
+        }
         switch gesture.state {
         case .began:
             _ = grid.becomeFirstResponder()
-            anchor = position
+            anchor = origin.map { cell(at: $0) } ?? position
             fallthrough
         case .changed:
             guard let anchor else { return }
@@ -303,23 +313,29 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             grid.setSelectionRange(start: first, end: last)
             grid.requestRedraw()
         case .ended:
-            if anchor != nil && grid.hasActiveSelection { grid.showStandardContextMenu(at: point) }
+            if anchor != nil && grid.hasActiveSelection {
+                if gesture === drag && agentDrag {
+                    if let text = grid.getSelection(), !text.isEmpty { UIPasteboard.general.string = text }
+                } else { grid.showStandardContextMenu(at: point) }
+            }
             anchor = nil
         default: anchor = nil
         }
     }
 
     @objc private func pointerDrag(_ gesture: UIPanGestureRecognizer) {
-        var point = gesture.location(in: grid)
+        let current = gesture.location(in: grid)
+        var point = current
         if gesture.state == .began {
             // Pan recognizes after a few points of movement. Preserve the cell
             // where the button actually went down, including small text selections.
             let translation = gesture.translation(in: grid)
             point = CGPoint(x: point.x - translation.x, y: point.y - translation.y)
             dragMode = grid.terminalInputStateSnapshot()?.mouseMode ?? .off
+            agentDrag = dragMode != .off && !gesture.modifierFlags.contains(.alternate) && agentPane
         }
-        guard dragMode != .off else {
-            select(gesture, at: point)
+        guard dragMode != .off && !agentDrag else {
+            select(gesture, at: current, origin: point)
             return
         }
         let release = gesture.state == .ended || gesture.state == .cancelled
@@ -341,6 +357,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         underlines.forEach { $0.removeFromSuperview() }
         underlines.removeAll()
         anchor = nil
+        agentDrag = false
         historyLines = 0
         interrupted = false
         motion = PaneScroll()

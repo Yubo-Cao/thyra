@@ -659,6 +659,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 controller.showStage(active: stage.active, frames: stage.visible,
                                      bindings: stage.members.compactMapValues(\.binding), scale: stage.scale) { id, tile in
                     guard let member = stage.members[id] else { return }
+                    tile.isCodingAgent = PaneBrand.identify(member.voiceAgent).isCodingAgent
                     tile.appearance = appearance
                     tile.inputSuspended = inputSuspended
                     tile.transitioning = model.switching
@@ -699,6 +700,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             controller = tab.controller as? TerminalViewController
                 ?? TerminalViewController(session: tab.session, appearance: appearance)
         }
+        controller.activeTile.isCodingAgent = PaneBrand.identify(target.voiceAgent).isCodingAgent
         controller.onFocusChange = { [weak target, id = target.session.id] focused in
             target?.gridFocusChanged(focused)
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)

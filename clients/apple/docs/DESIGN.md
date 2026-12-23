@@ -85,6 +85,9 @@ row IDs. Swift releases each snapshot strip when its last row leaves the cache.
   microphone with the keyboard hidden. The recording stays with its original pane until stopped.
   The shortcut prefix plus an arrow activates a neighboring pane. Narrow portrait phones stack a
   left/right pair. A mini-map switches panes when the split is too dense to show at once.
+- A long press selects text locally in a coding agent even with mouse reporting
+  enabled. On iPad, drag the pointer to select and copy, or hold Option to send
+  the drag to the program. Pane identity or a visible prompt box identifies an agent.
 - A direct tap first focuses an unfocused terminal, including mouse-tracking programs, without taking
   the display. With focus, a tap can also send a mouse click, which takes control. Starting a recording takes the display. Microphone warmup and late transcript delivery leave it alone.
 
