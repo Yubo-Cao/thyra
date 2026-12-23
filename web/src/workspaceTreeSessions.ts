@@ -1,9 +1,9 @@
+import { customTabLabel } from "./paneIdentity";
 import type { Pane, Tab } from "./types";
 
 // The sidebar lists every workspace open, with each terminal ("session") by
-// its own name. Only a split tab has a heading over its sessions: a tab with
-// one terminal mostly has that session's name, so the two share a row, with
-// the tab's name beside the session's where it says more.
+// its own name and its tab's name right above: a line in the session's own row,
+// or a heading over the sessions of a split tab.
 
 /** One line under a workspace: a tab heading or one of its sessions. */
 export type WorkspaceTreeEntry<P extends Pick<Pane, "pane_id"> = Pane> =
@@ -18,6 +18,8 @@ export type WorkspaceTreeEntry<P extends Pick<Pane, "pane_id"> = Pane> =
       pane: P;
       /** Whether the session sits under a tab heading (one level deeper). */
       underHeading: boolean;
+      /** Whether its row names the tab, which it has to itself. */
+      namesTab: boolean;
     };
 
 /**
@@ -35,7 +37,15 @@ export function workspaceTreeEntries<P extends Pick<Pane, "pane_id">>(
     const heading = panes.length > 1;
     if (heading) entries.push({ kind: "tab", tab, sessionCount: panes.length });
     for (const pane of panes)
-      entries.push({ kind: "session", tab, pane, underHeading: heading });
+      entries.push({
+        kind: "session",
+        tab,
+        pane,
+        underHeading: heading,
+        // A workspace's only tab goes unnamed until someone names it.
+        namesTab:
+          !heading && (tabs.length > 1 || customTabLabel(tab.label) !== ""),
+      });
   }
   return entries;
 }

@@ -206,10 +206,23 @@
   margin: 0;
 }
 
-/* A tab's heading under its workspace: small muted text in the workspace
-   label's column, its session count at the end. Its sessions follow. */
+/* Space sets tabs apart, and workspaces more so; nothing within a tab. */
+.session-row + :is(.tab-heading-row, .is-tab) {
+  margin-top: 8px;
+}
+
+.session-row + :is(.workspace-row, .workspace-group-row) {
+  margin-top: 12px;
+}
+
+/* A split tab's heading: small muted text over its sessions' names, their
+   count at the end. */
+.tab-heading-row + .session-row {
+  min-height: 22px;
+}
+
 .tab-heading-row {
-  min-height: 24px;
+  min-height: 17px;
   gap: 6px;
   padding-right: 10px;
   color: color-mix(in srgb, var(--muted) 78%, transparent);
@@ -290,8 +303,13 @@
     --ui-row-height: 38px;
   }
 
+  .tab-heading-row + .session-row {
+    min-height: 32px;
+  }
+
   .tab-heading-row {
     min-height: 28px;
+    align-items: flex-end;
   }
 
   .workspace-new-tab {

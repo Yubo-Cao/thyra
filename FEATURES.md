@@ -20,11 +20,11 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
 - A workspace holds tabs, and a tab is a split tree of terminals. The sidebar
   lists every workspace with each terminal (a session) in it by its own name:
   the name you gave it, the title its agent or program set (an agent's current
-  task), the name of its tab, else its folder. A session shows its agent's icon
+  task), else its folder. A session shows its agent's icon
   and status (Working, Background, Needs you, Done, Error) and who is looking
-  at it. An unsplit tab and its session share one row, with the tab's name in
-  small text beside the session's unless both say the same; a split tab gets a small
-  heading with its name and session count. Select a session to show its tab
+  at it. A tab's name stands in small text right above its session's, in the same
+  row, unless it is a workspace's only tab and has no name; a split tab's is a
+  heading over its sessions, with their count. Select a session to show its tab
   with that terminal focused, or a heading to show the tab. Right-click or
   long-press a heading to rename or close the tab, or a session to open, watch,
   rename, or close the terminal, or to rename a tab it has to itself.

@@ -14,17 +14,17 @@ const tab = (tab_id: string, label: string, number: number): Tab => ({
 
 const panes = (...ids: string[]) => ids.map((pane_id) => ({ pane_id }));
 
-/** Entries as "tab:<id>:<count>" and "  <pane>" / "<pane>" lines. */
+/** Entries as "tab:<id>:<count>" and "  <pane>" / "<pane> (<tab>)" lines. */
 function outline(entries: ReturnType<typeof workspaceTreeEntries>) {
   return entries.map((entry) =>
     entry.kind === "tab"
       ? `tab:${entry.tab.tab_id}:${entry.sessionCount}`
-      : `${entry.underHeading ? "  " : ""}${entry.pane.pane_id}`,
+      : `${entry.underHeading ? "  " : ""}${entry.pane.pane_id}${entry.namesTab ? ` (${entry.tab.label})` : ""}`,
   );
 }
 
 describe("workspace tree sessions", () => {
-  test("only a split tab has a heading; others share their terminal's row", () => {
+  test("a split tab has a heading; others are named in their terminal's row", () => {
     const tabs = [
       tab("vpn", "vpn", 1),
       tab("t2", "Tab 2", 2),
@@ -37,11 +37,23 @@ describe("workspace tree sessions", () => {
       ["pick", panes("left", "right")],
     ]);
     expect(outline(workspaceTreeEntries(tabs, byTab))).toEqual([
-      "claude",
-      "codex",
+      "claude (vpn)",
+      "codex (Tab 2)",
       "tab:pick:2",
       "  left",
       "  right",
     ]);
+  });
+
+  test("a workspace's only tab is named once someone names it", () => {
+    const only = (label: string) =>
+      outline(
+        workspaceTreeEntries(
+          [tab("t1", label, 1)],
+          new Map([["t1", panes("p1")]]),
+        ),
+      );
+    expect(only("Tab 1")).toEqual(["p1"]);
+    expect(only("vpn")).toEqual(["p1 (vpn)"]);
   });
 });

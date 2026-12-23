@@ -134,7 +134,7 @@ export function SessionContextMenu({
         onClose={onClose}
         aria-label={t("Terminal actions")}
         header={{
-          title: terminalTitle(pane, tab),
+          title: terminalTitle(pane),
           subtitle: agent
             ? [agent, agentStatusText(pane.agent_status)].join(" · ")
             : (pane.foreground_cwd ?? pane.cwd ?? ""),

@@ -74,11 +74,11 @@ const EMPTY_PANES: Pane[] = [];
 const EMPTY_TABS: Tab[] = [];
 
 // Where rows start, in px before the UI scale. A workspace's label sits
-// after its 16px disclosure column; tab headings line up with that label and
-// sessions step in a little further, whether or not their tab has a heading.
+// after its 16px disclosure column; sessions step in a little further.
 const WORKSPACE_INSET = 8;
-const TAB_HEADING_INSET = 30;
-const SESSION_INSET = 36;
+const SESSION_INSET = 32;
+// Past a session's icon: tab names and session names share one left edge.
+const TAB_HEADING_INSET = SESSION_INSET + 26;
 
 function stringArraysEqual(left: readonly string[], right: readonly string[]) {
   return (
@@ -903,6 +903,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
                 key={entry.pane.pane_id}
                 pane={entry.pane}
                 tab={entry.underHeading ? undefined : entry.tab}
+                namesTab={entry.namesTab}
                 inset={SESSION_INSET + depth * TREE_DEPTH_INDENT}
                 level={tabHeadingLevel + (entry.underHeading ? 1 : 0)}
                 selected={sessionIsSelected(entry.pane, activePaneId)}

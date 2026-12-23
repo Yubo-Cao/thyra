@@ -10,7 +10,7 @@ import { formatMemoryLimit } from "../utils";
 import { usePaneWatched } from "../paneWatch";
 import { agentStatusText } from "../agentOrder";
 import { t } from "../i18n";
-import { tabNameBeside, terminalTitle } from "../tabIdentity";
+import { tabName, terminalTitle } from "../tabIdentity";
 import {
   agentStateKind,
   paneHasAgent,
@@ -46,17 +46,18 @@ export interface SessionMenuState {
 }
 
 /**
- * One terminal in the workspace tree, by itself or under its split tab's
- * heading: the agent's icon with
- * its status dot (or a terminal glyph), the session's own name (the agent's
- * task title, the terminal's title, else its folder), and the agent's status
- * while it is not idle. Selecting it shows its tab with this terminal
+ * One terminal in the workspace tree, with its tab's name above its own or
+ * under its split tab's heading: the agent's icon with its status dot (or a
+ * terminal glyph), the session's own name (the agent's task title, the
+ * terminal's title, else its folder), and the agent's status while it is not
+ * idle. Selecting it shows its tab with this terminal
  * focused. Memoized: pass handlers with a stable identity so a row
  * re-renders only when its own terminal does.
  */
 export const SessionRow = memo(function SessionRow({
   pane,
   tab,
+  namesTab,
   inset,
   level,
   selected,
@@ -66,6 +67,7 @@ export const SessionRow = memo(function SessionRow({
   pane: Pane;
   /** The tab the terminal has to itself: the row stands for both. */
   tab?: Tab;
+  namesTab: boolean;
   /** Left padding in px, before the UI scale. */
   inset: number;
   /** aria-level of the row. */
@@ -82,9 +84,9 @@ export const SessionRow = memo(function SessionRow({
   const longPress = useLongPress(openMenu);
   const agent = paneHasAgent(pane) ? pane.agent : undefined;
   const showStatus = !!agent && shouldShowAgentStatusLabel(pane.agent_status);
-  const title = terminalTitle(pane, tab);
-  const beside = tabNameBeside(title, tab);
-  const name = beside ? `${title}, ${beside}` : title;
+  const title = terminalTitle(pane);
+  const tabTitle = namesTab ? tabName(tab) : "";
+  const name = tabTitle ? `${title}, ${tabTitle}` : title;
   const select = () => {
     void store.focusPane(pane.pane_id);
     onSelect?.(pane);
@@ -92,7 +94,7 @@ export const SessionRow = memo(function SessionRow({
 
   return (
     <div
-      className={`tree-row session-row ${selected ? "is-selected" : ""}`}
+      className={`tree-row session-row ${tab ? "is-tab" : ""} ${selected ? "is-selected" : ""}`}
       style={{ paddingLeft: treeInset(inset) }}
       role="treeitem"
       aria-level={level}
@@ -112,7 +114,7 @@ export const SessionRow = memo(function SessionRow({
         e.preventDefault();
         openMenu(e.clientX, e.clientY);
       }}
-      title={[title, beside, agent, pane.foreground_cwd ?? pane.cwd]
+      title={[title, tabTitle, agent, pane.foreground_cwd ?? pane.cwd]
         .filter(Boolean)
         .join(" · ")}
       aria-label={
@@ -132,8 +134,12 @@ export const SessionRow = memo(function SessionRow({
           <SquareTerminal size={14} aria-hidden="true" />
         )}
       </span>
-      <span className="session-row-label">{title}</span>
-      {beside ? <span className="session-row-tab">{beside}</span> : null}
+      <span className="session-row-names">
+        {tabTitle ? (
+          <span className="tab-heading-label">{tabTitle}</span>
+        ) : null}
+        <span className="session-row-label">{title}</span>
+      </span>
       {pane.memory_incident ? (
         <Token
           tone="danger"

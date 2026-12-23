@@ -20,30 +20,31 @@
   color: var(--muted);
 }
 
-.session-row-label {
+/* The tab's name and the session's read as one: no gap between the two lines,
+   and what space there is goes between tabs (.is-tab, WorkspaceTree.css). */
+.session-row-names {
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: grid;
+  line-height: 1.35;
 }
 
-/* The tab's name where it says more than the session's: it gives way first. */
-.session-row-label:has(+ .session-row-tab) {
-  flex: 0 1 auto;
+.session-row-names:has(> .tab-heading-label) {
+  padding-block: 3px 4px;
 }
 
-.session-row-tab {
-  min-width: 0;
-  flex: 1 1 0;
-  overflow: hidden;
-  color: color-mix(in srgb, var(--muted) 80%, transparent);
+.session-row-names > .tab-heading-label {
+  color: color-mix(in srgb, var(--muted) 85%, transparent);
   font-size: var(--ui-font-size-xs);
+}
+
+.session-row-label {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.session-row.is-selected > .session-row-label {
+.session-row.is-selected .session-row-label {
   color: var(--text-strong);
 }
 
