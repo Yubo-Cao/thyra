@@ -8,5 +8,11 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["scripts/**/*.ts", "services/**/*.ts"]
+  "include": [
+    "scripts/**/*.ts",
+    "services/**/*.ts",
+    "packages/termglide/build.ts",
+    "packages/termglide/bridge.ts",
+    "packages/termglide/tests/**/*.ts"
+  ]
 }

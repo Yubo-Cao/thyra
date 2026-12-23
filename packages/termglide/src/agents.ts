@@ -1,0 +1,521 @@
+import { columns, isHint, type TerminalCell } from "./cells.js";
+
+/** Inclusive viewport rows and columns. Text and marker offsets are relative to leftCol. */
+export type PromptBoxRegion = {
+  top: number;
+  bottom: number;
+  inputTop: number;
+  inputBottom: number;
+  /** Inclusive 0-based columns the box covers (defaults to 0..cols-1). */
+  leftCol?: number;
+  rightCol?: number;
+  /** 0-based column offset of the prompt glyph inside the box (default 0). */
+  markerCol?: number;
+  /** 0-based column offset where input text begins inside the box (default 2). */
+  textCol?: number;
+  /** Trailing right padding columns inside the box (default 1). */
+  rightPadCols?: number;
+};
+
+export type PromptBoxScan =
+  /** The agent's prompt box is on screen. */
+  | { state: "box"; region: PromptBoxRegion }
+  /** A supported agent shows something else: a menu, a dialog, history. */
+  | { state: "absent" }
+  /** No detector for this agent: the editor docks at the pane bottom. */
+  | { state: "unsupported" };
+
+// Footer rows below the box: Claude's mode line, hints, and its `?` help.
+const MAX_CLAUDE_FOOTER_ROWS = 10;
+const MAX_COMPOSER_FOOTER_ROWS = 4;
+
+const CURSOR_SLASH_OPTION = /^(?: {3}→\s+| {5})\//;
+// Key hints that only selection menus, forms and dialogs print.
+// Codex inline pickers can leave a second, empty input below the hint.
+const COMPACT_MENU = /\besc\s+·\s+(?:close|cancel|back)\b/i;
+const MENU_HINT =
+  /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter (?:continue|select)|esc (?:back|close|cancel)|to navigate\b)/i;
+const CURSOR_OPTION = /^\s*(?:│\s*)?[❯›>▶►▸●→]\s*\d+[.)](?:\s|$)/;
+const APPROVAL =
+  /(?:[[(]\s*[yn]\s*\/\s*[yn]\s*[\])]|\byes\s*\/\s*no\b|\ballow\s*\/\s*deny\b)/i;
+const STATUS =
+  /^\s*(?:[⏸⏵]|ctrl\+[yg] to (?:paste|edit)|[●◐] .+ · \/effort|\? for shortcuts|← for agents|(?:gpt-|codex\b|gemini\b|model\b|claude\b).* · |⚠ .*f2 to view|✻ .* · done \d+:\d+|\d{1,2}:\d{2} [ap]m$)/i;
+// Menus and forms keep their options and hints near the bottom.
+const MENU_ROWS = 14;
+
+function isBlank(row: string | undefined): boolean {
+  return !row || row.trim() === "";
+}
+
+// A rule spans the row; Claude Code may title it (`─── History 3/5 ───`).
+function isFullRule(row: string, cols: number): boolean {
+  const trimmed = row.trimEnd();
+  if (trimmed.length < Math.max(8, Math.floor(cols * 0.8))) return false;
+  if (/^─+$/.test(trimmed)) return true;
+  return (
+    /^─{3}.*─{3}$/.test(trimmed) &&
+    trimmed.replace(/[^─]/g, "").length >= cols * 0.6
+  );
+}
+
+function footerLooksLikeMenu(rows: readonly string[]): boolean {
+  return rows.some((row) => MENU_HINT.test(row));
+}
+
+/** Rows below `from` hold at most `limit` non-blank rows. */
+function footerFits(
+  rows: readonly string[],
+  from: number,
+  limit: number,
+): boolean {
+  let count = 0;
+  for (let row = from; row < rows.length; row++) {
+    if (!isBlank(rows[row]) && ++count > limit) return false;
+  }
+  return true;
+}
+
+function detectClaudeRuledBox(
+  rows: readonly string[],
+  cols: number,
+): PromptBoxRegion | null {
+  // Claude clips the bottom rule on a short landscape keyboard viewport.
+  const last = rows.length - 1;
+  if (
+    last > 0 &&
+    rows.length <= 8 &&
+    isFullRule(rows[last - 1], cols) &&
+    /^❯(?:\s|$)/.test(rows[last]) &&
+    !CURSOR_OPTION.test(rows[last])
+  ) {
+    return { top: last - 1, bottom: last, inputTop: last, inputBottom: last };
+  }
+  // The lower rule is the last full-width rule with only footer below it.
+  let bottom = -1;
+  for (let row = rows.length - 1; row >= 0; row--) {
+    if (isFullRule(rows[row], cols)) {
+      bottom = row;
+      break;
+    }
+  }
+  if (bottom < 2 || !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS))
+    return null;
+  let top = -1;
+  for (let row = bottom - 1; row >= 0; row--) {
+    if (isFullRule(rows[row], cols)) {
+      top = row;
+      break;
+    }
+  }
+  if (top < 0 || top === bottom - 1) return null;
+  if (
+    CURSOR_OPTION.test(rows[top + 1]) ||
+    !/^[❯>!#](?:\s|$)/.test(rows[top + 1])
+  )
+    return null;
+  for (let row = top + 2; row < bottom; row++) {
+    if (!isBlank(rows[row]) && !rows[row].startsWith("  ")) return null;
+  }
+  if (footerLooksLikeMenu(rows.slice(bottom + 1))) return null;
+  return { top, bottom, inputTop: top + 1, inputBottom: bottom - 1 };
+}
+
+function detectClaudeFramedBox(
+  rows: readonly string[],
+): PromptBoxRegion | null {
+  let bottom = -1;
+  for (let row = rows.length - 1; row >= 0; row--) {
+    if (/^\s*(?:╰─+╯|└─+┘)\s*$/.test(rows[row])) {
+      bottom = row;
+      break;
+    }
+  }
+  if (bottom < 2 || !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS))
+    return null;
+  if (footerLooksLikeMenu(rows.slice(bottom + 1))) return null;
+  const rounded = rows[bottom].trimEnd().endsWith("╯");
+  const topRule = rounded ? /^\s*╭─+╮\s*$/ : /^\s*┌─+┐\s*$/;
+  let top = -1;
+  for (let row = bottom - 1; row >= 0; row--) {
+    if (topRule.test(rows[row])) {
+      top = row;
+      break;
+    }
+    if (!/^\s*│.*│\s*$/.test(rows[row])) return null;
+  }
+  if (
+    top < 0 ||
+    CURSOR_OPTION.test(rows[top + 1]) ||
+    !/^\s*│\s[❯>!#](?:\s|│)/.test(rows[top + 1] ?? "")
+  )
+    return null;
+  return {
+    top,
+    bottom,
+    inputTop: top + 1,
+    inputBottom: bottom - 1,
+    leftCol: rows[top].search(/[╭┌]/),
+    rightCol: rows[bottom].trimEnd().length - 1,
+    markerCol: 2,
+    textCol: 4,
+    rightPadCols: 2,
+  };
+}
+
+export function detectClaudePromptBox(
+  rows: readonly string[],
+  cols: number,
+): PromptBoxRegion | null {
+  return detectClaudeRuledBox(rows, cols) ?? detectClaudeFramedBox(rows);
+}
+
+function composer(
+  rows: readonly string[],
+  cursor: boolean,
+  cols?: number,
+): PromptBoxRegion | null {
+  let end = rows.length - 1;
+  while (end >= 0 && isBlank(rows[end])) end--;
+  if (cursor) {
+    const error = rows.lastIndexOf("  Error: Server error", end);
+    if (error > 0 && end - error <= 5 && isBlank(rows[error - 1])) {
+      end = error - 1;
+      while (end >= 0 && isBlank(rows[end])) end--;
+    }
+  }
+  let marker = end;
+  while (marker >= 0 && !/^(?:›|(?:  )?→)/.test(rows[marker])) marker--;
+  if (marker < 0) return null;
+  const line = rows[marker];
+  const pattern = cursor ? /^(?:  )?→(?:\s|$)/ : /^›(?:\s|$)/;
+  if (!pattern.test(line) || CURSOR_OPTION.test(line)) return null;
+  if (cursor) {
+    if (rows.slice(marker + 1).some((r) => CURSOR_SLASH_OPTION.test(r)))
+      return null;
+  } else if (
+    rows
+      .slice(Math.max(0, marker - 4), marker + 1)
+      .some((r) => COMPACT_MENU.test(r))
+  )
+    return null;
+
+  const left = line.startsWith("  →") ? 4 : 2;
+  const indent = " ".repeat(left);
+  let last = marker;
+  while (
+    last < end &&
+    rows[last + 1].startsWith(indent) &&
+    !isBlank(rows[last + 1]) &&
+    !STATUS.test(rows[last + 1])
+  )
+    last++;
+  const pad = (r: string) =>
+    isBlank(r) || (!cursor && isFullRule(r, cols ?? r.trimEnd().length));
+  const top = marker > 0 && pad(rows[marker - 1]) ? marker - 1 : marker;
+  let bottom = last;
+  if (last < end) {
+    if (pad(rows[last + 1])) bottom++;
+    else if (!STATUS.test(rows[last + 1])) return null;
+    let footer = bottom + 1;
+    while (footer <= end && isBlank(rows[footer])) footer++;
+    if (
+      (cursor && footer - last - 1 > 3) ||
+      end - footer + 1 > MAX_COMPOSER_FOOTER_ROWS ||
+      footerLooksLikeMenu(rows.slice(footer, end + 1))
+    )
+      return null;
+  } else if (cursor && last + 1 < rows.length) bottom++;
+  const region = { top, bottom, inputTop: marker, inputBottom: last };
+  if (!cursor) return region;
+  const inset = left === 4 && cols !== undefined && cols >= 6 ? 1 : 0;
+  return {
+    ...region,
+    ...(inset ? { leftCol: 1, rightCol: cols! - 2 } : {}),
+    markerCol: left - inset - 2,
+    textCol: left - inset,
+    rightPadCols: 1,
+  };
+}
+
+export function detectCodexPromptBox(rows: readonly string[], cols?: number) {
+  return composer(rows, false, cols);
+}
+export function detectCursorPromptBox(rows: readonly string[], cols?: number) {
+  return composer(rows, true, cols);
+}
+
+/**
+ * Whether the agent's own input holds text. `rows` must have placeholder
+ * cells blanked, including Cursor's inverse-video placeholder cell. Text
+ * entered directly in the terminal or recalled from history keeps the
+ * agent's box visible.
+ */
+export function agentInputHasText(
+  rows: readonly string[],
+  region: PromptBoxRegion,
+): boolean {
+  for (let row = region.inputTop; row <= region.inputBottom; row++) {
+    let text = rows[row] ?? "";
+    if (row === region.inputTop) text = text.replace(/^\s*│?\s?[❯>!#›→]?/, "");
+    else if (region.rightPadCols === 2) text = text.replace(/^\s*│/, "");
+    text = text.replace(/│\s*$/, "");
+    if (text.trim()) return true;
+  }
+  return false;
+}
+
+/** Limit checks to the current prompt when old approvals remain in history. */
+export function screenShowsSelection(rows: readonly string[], belowRow = -1) {
+  let count = 0;
+  for (
+    let i = rows.length - 1;
+    i > belowRow && i >= 0 && count < MENU_ROWS;
+    i--
+  ) {
+    const line = rows[i];
+    if (isBlank(line)) continue;
+    if (
+      MENU_HINT.test(line) ||
+      COMPACT_MENU.test(line) ||
+      CURSOR_OPTION.test(line) ||
+      APPROVAL.test(line)
+    )
+      return true;
+    count++;
+  }
+  return false;
+}
+
+/** Scans the visible rows for the prompt box of `agent`. */
+export function scanPromptBox(
+  agent: string,
+  rows: readonly string[],
+  cols: number,
+): PromptBoxScan {
+  let region: PromptBoxRegion | null;
+  if (agent === "claude") region = detectClaudePromptBox(rows, cols);
+  else if (agent === "codex") region = detectCodexPromptBox(rows, cols);
+  else if (agent === "cursor") region = detectCursorPromptBox(rows, cols);
+  else return { state: "unsupported" };
+  return region ? { state: "box", region } : { state: "absent" };
+}
+
+/** The editor's box in terminal rows and columns. */
+export type PromptEditorFrame = {
+  /** First covered row; may be above the agent's box when the draft grows. */
+  top: number;
+  rows: number;
+  /** Blank rows above the text, where the agent drew its top rule or padding. */
+  padTop: number;
+  /** Rows below the text: the agent's bottom rule, holding the send hint. */
+  padBottom: number;
+  /**
+   * Rows the editor grew into above the agent's box (or the dock). The
+   * terminal moves up by as many, so the agent's newest output stays in
+   * view just above the editor instead of under it.
+   */
+  lift: number;
+  leftCol?: number;
+  rightCol?: number;
+  markerCol: number;
+  textCol: number;
+  rightPadCols: number;
+};
+
+// The editor grows with its draft to this many text lines, and never past
+// this share of the pane, whichever is smaller; then it scrolls inside.
+export const PROMPT_EDITOR_MAX_LINES = 8;
+export const PROMPT_EDITOR_MAX_SHARE = 0.3;
+const DOCK_ROWS = 3;
+
+/**
+ * Rows the editor covers for a placement, `textRows` of text and
+ * `attachmentRows` of image thumbnails: the agent's box (one text line)
+ * when short, growing upward until it reaches the top of the pane.
+ */
+export function promptEditorFrame(
+  placement: PromptEditorPlacement,
+  screenRows: number,
+  textRows: number,
+  attachmentRows = 0,
+): PromptEditorFrame | null {
+  if (placement.mode === "hidden" || screenRows <= 0) return null;
+  const region = placement.mode === "overlay" ? placement.region : undefined;
+  const regionTop = region?.top ?? Math.max(0, screenRows - DOCK_ROWS);
+  const regionBottom = region?.bottom ?? screenRows - 1;
+  const regionRows = regionBottom - regionTop + 1;
+  const padTop = region ? region.inputTop - region.top : 1;
+  const padBottom = region
+    ? Math.max(1, region.bottom - region.inputBottom)
+    : 1;
+  const chrome = padTop + padBottom + attachmentRows;
+  const maxText = Math.max(
+    1,
+    Math.min(
+      PROMPT_EDITOR_MAX_LINES,
+      Math.floor(screenRows * PROMPT_EDITOR_MAX_SHARE) - chrome,
+    ),
+  );
+  const desiredRows = Math.max(
+    regionRows,
+    Math.min(Math.max(1, textRows), maxText) + chrome,
+  );
+  const rows = Math.min(desiredRows, screenRows);
+  const top = Math.max(0, regionBottom + 1 - rows);
+  return {
+    top,
+    rows,
+    padTop,
+    padBottom,
+    lift: Math.max(0, regionTop - top),
+    leftCol: region?.leftCol,
+    rightCol: region?.rightCol,
+    markerCol: region?.markerCol ?? 0,
+    textCol: region?.textCol ?? 2,
+    rightPadCols: region?.rightPadCols ?? 1,
+  };
+}
+
+export type PromptEditorPlacement =
+  | { mode: "overlay"; region: PromptBoxRegion }
+  | { mode: "dock" }
+  | { mode: "hidden" };
+
+/** Strip dim hints, including a first glyph shown in inverse or resolved RGB. */
+export function undimmedLine(cells: readonly TerminalCell[]) {
+  const visible = cells.filter((c) => c.width > 0);
+  return visible
+    .map((cell, i) => {
+      return isHint(visible, i) ? " ".repeat(cell.width) : cell.text || " ";
+    })
+    .join("")
+    .trimEnd();
+}
+
+export interface DetectedPromptBox extends PromptBoxRegion {
+  kind: "claudeRuled" | "claudeFramed" | "codex" | "cursor";
+  /** Half-open input columns in the viewport. */
+  inputLeft: number;
+  inputRight: number;
+  promptChar: string;
+  currentText: string;
+  isEmpty: boolean;
+  selectionActive: boolean;
+}
+
+export interface DetectOptions {
+  cols?: number;
+  cursorRow: number;
+  cursorCol: number;
+  /** Optional styled rows indexed by viewport row, with placeholders removed. */
+  undimmed?: readonly string[];
+}
+
+const PLACEHOLDER =
+  /^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|plan, search, build anything|add a follow-up(?:\s+ctrl\+c to stop)?)$/i;
+
+export function detectPromptBox(
+  screen: readonly string[],
+  { cursorRow, cursorCol, cols, undimmed }: DetectOptions,
+): DetectedPromptBox | null {
+  const rows = screen.map((line) => line.trimEnd());
+  const width =
+    cols ?? rows.reduce((n, line) => Math.max(n, columns(line)), cursorCol);
+  const box =
+    detectClaudePromptBox(rows, width) ??
+    detectCodexPromptBox(rows, width) ??
+    detectCursorPromptBox(rows, width);
+  if (!box) return null;
+  const inputLeft = (box.leftCol ?? 0) + (box.textCol ?? 2);
+  const inputRight = Math.max(
+    inputLeft,
+    (box.rightCol ?? width - 1) + 1 - (box.rightPadCols ?? 1),
+  );
+  const promptChar = rows[box.inputTop][inputLeft - 2];
+  const framed = box.rightPadCols === 2;
+  const lines: string[] = [];
+  for (let i = box.inputTop; i <= box.inputBottom; i++) {
+    const line = undimmed?.[i] ?? rows[i];
+    lines.push(
+      (framed ? line.replace(/│\s*$/, "") : line).slice(inputLeft).trimEnd(),
+    );
+  }
+  let currentText = lines.join("\n");
+  if (
+    !undimmed &&
+    (cursorRow !== box.inputTop || cursorCol <= inputLeft) &&
+    PLACEHOLDER.test(currentText)
+  )
+    currentText = "";
+  return {
+    ...box,
+    kind: framed
+      ? "claudeFramed"
+      : promptChar === "›"
+        ? "codex"
+        : promptChar === "→"
+          ? "cursor"
+          : "claudeRuled",
+    inputLeft,
+    inputRight,
+    promptChar,
+    currentText,
+    isEmpty: !currentText.trim(),
+    selectionActive: screenShowsSelection(rows, box.inputTop - 1),
+  };
+}
+
+export function extractRecentOutput(
+  rows: readonly string[],
+  aboveBox?: Pick<PromptBoxRegion, "top"> | null,
+) {
+  const lines = rows
+    .slice(0, Math.max(0, aboveBox?.top ?? rows.length))
+    .map((line) => line.trimEnd());
+  while (lines.length && (!lines.at(-1) || STATUS.test(lines.at(-1)!)))
+    lines.pop();
+  let start = lines.findIndex(Boolean);
+  if (start < 0) return "";
+  if (/^\s*[╭┌]─+[╮┐]$/.test(lines[start])) {
+    const end = lines.findIndex((line) => /^\s*[╰└]─+[╯┘]$/.test(line));
+    if (
+      end > start &&
+      lines
+        .slice(start, end)
+        .some((line) =>
+          /welcome to claude code|openai codex|update available!/i.test(line),
+        )
+    ) {
+      start = end + 1;
+      while (start < lines.length && !lines[start]) start++;
+    }
+  }
+  if (
+    /^\s*(?:[▐▛▜▝▀█ ]*Claude Code v|[▐▛▜▝▀█]+ |>?_? ?OpenAI Codex\b|Cursor Agent\s*$)/i.test(
+      lines[start],
+    )
+  ) {
+    start++;
+    while (
+      /^\s*(?:[▐▛▜▝▀█]|v\d|permissions:|tip: type \/|[~/]\S+|claude max)/i.test(
+        lines[start],
+      )
+    )
+      start++;
+  }
+  const output: string[] = [];
+  let fence = "";
+  for (const line of lines.slice(start)) {
+    const trimmed = line.trimStart();
+    if (fence) {
+      if (trimmed.startsWith(fence)) fence = "";
+    } else {
+      if (/^[─━═▔│╭╮╰╯┌┐└┘┬┴┼]+$/.test(trimmed) || (!line && !output.at(-1)))
+        continue;
+      if (/^(?:```|~~~)/.test(trimmed)) fence = trimmed.slice(0, 3);
+    }
+    output.push(line);
+  }
+  if (output.at(-1) === "") output.pop();
+  return output.join("\n");
+}

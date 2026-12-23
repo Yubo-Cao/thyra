@@ -19,6 +19,7 @@
   "workspaces": [
     "web",
     "server",
+    "packages/termglide",
     "services/push-relay"
   ],
   "scripts": {
@@ -55,13 +56,15 @@
     "e2e:pane-exit": "bun server/test-support/pane-exit.ts",
     "test": "bun test",
     "test:quick": "bun test --parallel=4",
-    "typecheck": "tsc --noEmit && bun run --filter thyra-web typecheck && bun run --filter thyra-server typecheck",
-    "typecheck:quick": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p server/tsconfig.json",
-    "precommit": "bun run protocol:check && bun run format:check && bun run lint && bun run typecheck && bun run test:quick",
+    "typecheck": "tsc --noEmit -p packages/termglide && tsc --noEmit && bun run --filter thyra-web typecheck && bun run --filter thyra-server typecheck",
+    "typecheck:quick": "tsc --noEmit -p packages/termglide && tsc --noEmit && tsc --noEmit -p web/tsconfig.json && tsc --noEmit -p server/tsconfig.json",
+    "precommit": "bun run protocol:check && bun run core:check && bun run format:check && bun run lint && bun run typecheck && bun run test:quick",
     "install-hooks": "git config core.hooksPath .githooks",
     "clean:bun-build": "command find server -maxdepth 1 -name '*.bun-build' -exec rm -rf {} +",
     "clean": "rm -rf web/dist server/public server/src/public-files.gen.ts server/thyra server/thyra.exe server/thyra-* && bun run clean:bun-build",
     "start:server": "bun run --filter thyra-server start",
+    "core:gen": "bun scripts/terminal-core.ts",
+    "core:check": "bun scripts/terminal-core.ts --check",
     "protocol:gen": "bun scripts/protocol/generate.ts",
     "protocol:check": "bun scripts/protocol/generate.ts --check"
   },

@@ -18,6 +18,7 @@
     "server/public/**",
     "server/src/public-files.gen.ts",
     "web/dist/**",
+    "packages/termglide/dist/**",
     "web/node_modules/**",
     "server/node_modules/**"
   ],

@@ -1,0 +1,254 @@
+// JavaScriptCore only. Keep the factory result as a JSValue and invoke its methods.
+// Flags are 0/1. Rows and columns are zero-based. Times are ms and speeds rows/s.
+// Row identities are host-owned safe integers. Pass [] for an absent box or region.
+import * as core from "./src/index.js";
+
+type Cell = [text: string, width: number, muted: number, inverse: number];
+type Box = [
+  kind: string,
+  top: number,
+  bottom: number,
+  inputTop: number,
+  inputBottom: number,
+  inputLeft: number,
+  inputRight: number,
+  promptChar: string,
+  currentText: string,
+  selectionActive: number,
+];
+type Snapshot = [
+  row: number,
+  col: number,
+  cols: number,
+  cells: Cell[],
+  cursorVisible: number,
+  kind: "agent" | "shell",
+  box: Box | [],
+  alternateScreen?: number,
+  mouseReporting?: number,
+];
+
+function cells(values: Cell[]) {
+  return values.map(([text, width, muted, inverse]) => ({
+    text,
+    width,
+    muted: !!muted,
+    inverse: !!inverse,
+  }));
+}
+function snapshot([
+  row,
+  col,
+  cols,
+  values,
+  visible,
+  kind,
+  box,
+  alt,
+  mouse,
+]: Snapshot): core.EchoSnapshot {
+  let region: core.EchoSnapshot["box"];
+  if (box.length) {
+    const [
+      name,
+      top,
+      bottom,
+      inputTop,
+      inputBottom,
+      inputLeft,
+      inputRight,
+      ,
+      ,
+      selection,
+    ] = box;
+    region = {
+      top,
+      bottom,
+      inputTop,
+      inputBottom,
+      inputLeft,
+      inputRight,
+      rightPadCols: name === "claudeFramed" ? 2 : 1,
+      selectionActive: !!selection,
+    };
+  }
+  return {
+    row,
+    col,
+    cols,
+    cells: cells(values),
+    cursorVisible: !!visible,
+    kind,
+    box: region,
+    alternateScreen: !!alt,
+    mouseReporting: !!mouse,
+  };
+}
+
+export const bridge = {
+  follower(
+    height: number,
+    rowHeight: number,
+    scale: number,
+    now: number,
+    rtt = 60,
+    rowsPerWheel = 1,
+  ) {
+    const f = new core.ScrollFollower<number>({
+      height,
+      rowHeight,
+      scale,
+      now,
+      roundTripMs: rtt,
+      rowsPerWheel,
+    });
+    return {
+      touch: (now: number) => f.touch(now),
+      drag: (rows: number, now: number) => f.drag(rows, now),
+      release: (velocity: number, now: number) => f.release(velocity, now),
+      nudge: (rows: number, now: number) => f.nudge(rows, now),
+      redraw: (rows: number, exited: number[], height: number, now: number) =>
+        f.redraw(rows, exited, height, now),
+      lostOverlap: (now: number) => f.lostOverlap(now),
+      // frame -> [wheels, shown, offset, drawn, rowsPerWheel, active, wanted,
+      // velocity, preferredSign, expectedShift, aboveIDs, belowIDs, inFlight]
+      frame(now: number) {
+        const wheels = f.frame(now);
+        return [
+          wheels,
+          f.shown,
+          f.offset,
+          f.drawn,
+          f.rowsPerWheel,
+          +f.active,
+          f.wanted,
+          f.velocity,
+          f.preferredSign,
+          f.drawn - f.requested,
+          f.above,
+          f.below,
+          +f.inFlight,
+        ];
+      },
+    };
+  },
+  momentum(
+    from: number,
+    velocity: number,
+    now: number,
+    rowHeight: number,
+    scale: number,
+    step = 1,
+    anchor = 0,
+  ) {
+    const curve = new core.ScrollMomentum({
+      from,
+      velocity,
+      now,
+      rowHeight,
+      scale,
+      step,
+      anchor,
+    });
+    return {
+      frame: (now: number) => [
+        curve.position(now),
+        curve.velocity(now),
+        curve.destination,
+      ],
+    };
+  },
+  flickCarry(rowHeight: number) {
+    const f = new core.FlickCarry(rowHeight);
+    return {
+      catchFlick: (speed: number, now: number) => f.catchFlick(speed, now),
+      move: (now: number) => f.move(now),
+      release: (speed: number) => f.release(speed),
+    };
+  },
+  wheelBatches: core.wheelBatches,
+  // Each digest is [hashes, nonBlankFlags]. Returns [top, bottom, shiftLines]
+  // or [] for no match, [1] for lost overlap. Region = [top, bottom] inclusive.
+  band(
+    [hashes, nonBlank]: [number[], number[]],
+    [next, ink]: [number[], number[]],
+    preferredSign = 0,
+    expectedShift = 0,
+    region: number[] = [],
+  ) {
+    const a = { hashes, nonBlank },
+      b = { hashes: next, nonBlank: ink };
+    const match = core.detectBandShift(a, b, { preferredSign, expectedShift });
+    if (match) return [match.regionTop, match.regionBottom, match.shiftLines];
+    const bounds = region.length
+      ? { regionTop: region[0], regionBottom: region[1] }
+      : undefined;
+    return core.lostOverlap(a, b, preferredSign, bounds) ? [1] : [];
+  },
+  echoEnabled: (mode: core.EchoMode, rtt: number, previous: number) =>
+    +core.echoEnabled(mode, rtt, !!previous),
+  echo() {
+    const engine = new core.PredictiveEchoEngine();
+    // All edits and redraws return [deadline, overlay]. -1 means no deadline.
+    // Overlay is [] or [row, col, text, width, eraseCols, cursorCol, blockCursor].
+    const result = (o: core.EchoOverlay | null) => [
+      engine.deadline ?? -1,
+      o
+        ? [
+            o.row,
+            o.col,
+            o.text,
+            o.width,
+            o.eraseCols,
+            o.cursorCol,
+            +o.blockCursor,
+          ]
+        : [],
+    ];
+    return {
+      insert: (text: string, s: Snapshot, now: number, rtt: number) =>
+        result(engine.insert(text, snapshot(s), now, rtt)),
+      backspace: (s: Snapshot, now: number, rtt: number) =>
+        result(engine.backspace(snapshot(s), now, rtt)),
+      reconcile: (s: Snapshot, now: number) =>
+        result(engine.reconcile(snapshot(s), now)),
+      expire: (now: number) => result(engine.expire(now)),
+      reset: () => result(engine.reset()),
+    };
+  },
+  undimmedLine: (values: Cell[]) => core.undimmedLine(cells(values)),
+  detect(
+    rows: string[],
+    cursorRow: number,
+    cursorCol: number,
+    cols: number,
+    undimmed?: string[],
+  ): Box | [] {
+    const b = core.detectPromptBox(rows, {
+      cursorRow,
+      cursorCol,
+      cols,
+      undimmed,
+    });
+    return b
+      ? [
+          b.kind,
+          b.top,
+          b.bottom,
+          b.inputTop,
+          b.inputBottom,
+          b.inputLeft,
+          b.inputRight,
+          b.promptChar,
+          b.currentText,
+          +b.selectionActive,
+        ]
+      : [];
+  },
+  selection: (rows: string[], belowRow = -1) =>
+    +core.screenShowsSelection(rows, belowRow),
+  output: (rows: string[], box: Box | []) =>
+    core.extractRecentOutput(rows, box.length ? { top: box[1] } : null),
+};
+
+Object.assign(globalThis, { termglide: { ...core, bridge } });

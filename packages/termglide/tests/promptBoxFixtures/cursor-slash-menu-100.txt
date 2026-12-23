@@ -1,0 +1,30 @@
+
+
+  Cursor Agent
+  v2026.12.10-878bda3
+  Tip: Type / to see available commands
+
+
+
+
+  → /
+   → /model      Choose a model
+     /auto-run   Configure automatic command execution
+     /help       Show help
+     /new        Start a new conversation
+     /quit       Quit Cursor Agent
+
+
+
+
+
+     ↓ more below
+
+
+
+
+
+
+
+
+

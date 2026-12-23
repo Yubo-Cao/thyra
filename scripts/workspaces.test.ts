@@ -10,9 +10,15 @@ test("workspaces share one lockfile and root development tooling", () => {
   const lock = Bun.JSONC.parse(
     readFileSync(new URL("bun.lock", root), "utf8"),
   ) as { workspaces: Record<string, unknown> };
-  expect(manifest.workspaces).toEqual(["web", "server", "services/push-relay"]);
+  expect(manifest.workspaces).toEqual([
+    "web",
+    "server",
+    "packages/termglide",
+    "services/push-relay",
+  ]);
   expect(Object.keys(lock.workspaces).sort()).toEqual([
     "",
+    "packages/termglide",
     "server",
     "services/push-relay",
     "web",
@@ -68,6 +74,7 @@ test("CI keeps the complete non-browser validation gate", () => {
   const requireRoot = createRequire(new URL("package.json", root));
   const { scripts } = requireRoot("./package.json");
   expect(scripts.precommit.split(" && ")).toContain("bun run protocol:check");
+  expect(scripts.precommit.split(" && ")).toContain("bun run core:check");
   expect(scripts.test).toBe("bun test");
   expect(scripts["test:quick"]).toBe("bun test --parallel=4");
   expect(scripts["test:browser"]).toBeUndefined();
@@ -80,6 +87,7 @@ test("CI keeps the complete non-browser validation gate", () => {
   ).toEqual([
     "bun install --frozen-lockfile",
     "bun run protocol:check",
+    "bun run core:check",
     "bun run format:check",
     "bun run lint",
     "shellcheck -s sh scripts/install.sh",

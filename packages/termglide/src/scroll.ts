@@ -1,0 +1,704 @@
+export interface BandDigest {
+  hashes: ArrayLike<number>;
+  nonBlank: ArrayLike<boolean | number>;
+}
+
+export type BandShift = {
+  /** Inclusive first scrolling row. */
+  regionTop: number;
+  /** Inclusive last scrolling row. */
+  regionBottom: number;
+  /**
+   * Signed row delta in viewport coordinates. Negative scrolled up into older history
+   * (the band's lines moved down, new lines entered at `regionTop`), positive
+   * scrolled toward newer content (lines moved up, entering at the bottom).
+   */
+  shiftLines: number;
+};
+
+const TUI_MIN_REGION_ROWS = 6;
+const TUI_MIN_NON_BLANK_MATCHES = 3;
+const TUI_MIN_NON_BLANK_RATIO = 0.55;
+const TUI_MIN_TOTAL_RATIO = 0.5;
+
+/**
+ * Finds a whole-line scroll inside the band of rows that changed between two
+ * frames, while the rows above and below it (pinned chrome) stayed put. A
+ * non-zero `preferredSign` (the wheel's direction: -1 up, +1 down) only
+ * accepts shifts that way, so streaming output never reads as the scroll.
+ */
+export function detectBandShift(
+  { hashes: prevHashes, nonBlank: prevNonBlank }: BandDigest,
+  { hashes: currHashes, nonBlank: currNonBlank }: BandDigest,
+  {
+    preferredSign = 0,
+    expectedShift = 0,
+  }: { preferredSign?: number; expectedShift?: number } = {},
+): BandShift | null {
+  const rows = prevHashes.length;
+  if (
+    rows < 8 ||
+    currHashes.length !== rows ||
+    prevNonBlank.length !== rows ||
+    currNonBlank.length !== rows
+  )
+    return null;
+  let regionBottom = rows - 1;
+  while (
+    regionBottom >= 0 &&
+    currHashes[regionBottom] === prevHashes[regionBottom]
+  )
+    regionBottom--;
+  if (regionBottom < 0) return null;
+  let regionTop = 0;
+  while (currHashes[regionTop] === prevHashes[regionTop]) regionTop++;
+  // A blank line that sits still is no evidence of pinned chrome: paragraph
+  // gaps land on the band's edge rows in both frames of many scrolls. Only
+  // non-blank rows pin, so the band keeps the same bounds tick after tick.
+  const blank = (r: number) => !currNonBlank[r] && !prevNonBlank[r];
+  while (regionTop > 0 && blank(regionTop - 1)) regionTop--;
+  while (regionBottom < rows - 1 && blank(regionBottom + 1)) regionBottom++;
+  const height = regionBottom - regionTop + 1;
+  if (height < TUI_MIN_REGION_ROWS) return null;
+
+  const limit = height - TUI_MIN_REGION_ROWS;
+  const sign = Math.sign(preferredSign);
+  let best: { shift: number; nonBlank: number } | null = null;
+  for (let k = 1; k <= limit; k++) {
+    for (const shift of [-k, k]) {
+      if (sign !== 0 && Math.sign(shift) !== sign) continue;
+      const nonBlank = scoreRegionShift(
+        prevHashes,
+        currHashes,
+        prevNonBlank,
+        currNonBlank,
+        regionTop,
+        regionBottom,
+        shift,
+      );
+      if (
+        nonBlank &&
+        (!best ||
+          nonBlank > best.nonBlank ||
+          (nonBlank === best.nonBlank &&
+            Math.abs(shift - expectedShift) <
+              Math.abs(best.shift - expectedShift)))
+      )
+        best = { shift, nonBlank };
+    }
+  }
+  if (!best) return null;
+
+  // Check both ends of the overlap. A spinner can change above or below
+  // the transcript in either direction. The incoming edge has no match in
+  // the new frame, so check its corresponding row in the old frame.
+  const k = Math.abs(best.shift);
+  const up = best.shift < 0;
+  const moved = (r: number) =>
+    up
+      ? prevHashes[r] === currHashes[r + k]
+      : currHashes[r] === prevHashes[r + k];
+  while (
+    regionTop + k <= regionBottom &&
+    !moved(regionTop) &&
+    !(up && blank(regionTop))
+  )
+    regionTop++;
+  while (
+    regionBottom - k >= regionTop &&
+    !moved(regionBottom - k) &&
+    !(!up && blank(regionBottom))
+  )
+    regionBottom--;
+  if (
+    regionBottom - regionTop + 1 < TUI_MIN_REGION_ROWS ||
+    regionTop + k > regionBottom
+  )
+    return null;
+  return { regionTop, regionBottom, shiftLines: best.shift };
+}
+
+/** Non-blank rows `shift` explains, or 0 when the match is not convincing. */
+function scoreRegionShift(
+  prevHashes: ArrayLike<number>,
+  currHashes: ArrayLike<number>,
+  prevNonBlank: ArrayLike<boolean | number>,
+  currNonBlank: ArrayLike<boolean | number>,
+  regionTop: number,
+  regionBottom: number,
+  shift: number,
+): number {
+  const k = Math.abs(shift);
+  // Scrolled up, curr[r] shows prev[r - k]; scrolled down, prev[r + k].
+  const first = shift < 0 ? regionTop + k : regionTop;
+  const last = shift < 0 ? regionBottom : regionBottom - k;
+  const overlap = last - first + 1;
+  if (overlap <= 0) return 0;
+  let totalMatches = 0;
+  let nonBlankOverlap = 0;
+  let nonBlankMatches = 0;
+  const distinct = new Set<number>();
+  for (let r = first; r <= last; r++) {
+    const p = r + (shift < 0 ? -k : k);
+    const same = currHashes[r] === prevHashes[p];
+    if (same) totalMatches++;
+    if (!currNonBlank[r] && !prevNonBlank[p]) continue;
+    nonBlankOverlap++;
+    if (same && currNonBlank[r] && prevNonBlank[p]) {
+      nonBlankMatches++;
+      if (distinct.size < 2) distinct.add(currHashes[r]!);
+    }
+  }
+  // Repeated identical rows (a box border) alone never make a scroll.
+  if (
+    nonBlankMatches < TUI_MIN_NON_BLANK_MATCHES ||
+    distinct.size < 2 ||
+    nonBlankMatches < nonBlankOverlap * TUI_MIN_NON_BLANK_RATIO ||
+    totalMatches < overlap * TUI_MIN_TOTAL_RATIO
+  )
+    return 0;
+  return nonBlankMatches;
+}
+
+/** After a failed detection, distinguish a replacement from edits and streaming output. */
+export function lostOverlap(
+  previous: BandDigest,
+  current: BandDigest,
+  preferredSign = 0,
+  region?: Pick<BandShift, "regionTop" | "regionBottom">,
+) {
+  let changed = 0,
+    ink = 0;
+  const last = region?.regionBottom ?? current.hashes.length - 1;
+  for (let i = region?.regionTop ?? 0; i <= last; i++) {
+    if (previous.hashes[i] === current.hashes[i]) continue;
+    changed++;
+    if (previous.nonBlank[i]) ink++;
+  }
+  return (
+    changed >= TUI_MIN_REGION_ROWS &&
+    ink >= TUI_MIN_NON_BLANK_MATCHES &&
+    (!preferredSign ||
+      !detectBandShift(previous, current, { preferredSign: -preferredSign }))
+  );
+}
+
+export function wheelBatches(lines: number, max = 8): number[] {
+  if (
+    !Number.isSafeInteger(lines) ||
+    !Number.isInteger(max) ||
+    max < 1 ||
+    max > 8
+  )
+    throw new RangeError("Expected integer lines and a batch size from 1 to 8");
+  const batches: number[] = [];
+  while (lines) {
+    const batch = Math.sign(lines) * Math.min(Math.abs(lines), max);
+    batches.push(batch);
+    lines -= batch;
+  }
+  return batches;
+}
+
+// Match Swift's rounding of negative ties.
+function snap(value: number, step: number, anchor: number) {
+  const base = anchor % step;
+  const n = (value - base) / step;
+  return base + Math.sign(n) * Math.round(Math.abs(n)) * step;
+}
+
+interface Motion {
+  destination: number;
+  position(now: number): number;
+  velocity(now: number): number;
+}
+
+export interface MomentumOptions {
+  from: number;
+  velocity: number;
+  now: number;
+  rowHeight: number;
+  scale: number;
+  step?: number;
+  anchor?: number;
+  target?: number;
+}
+
+/** Times in milliseconds, speeds in rows per second. */
+export class ScrollMomentum implements Motion {
+  static readonly decay = -1000 * Math.log(0.998);
+  readonly destination: number;
+  private readonly distance: number;
+  private readonly start: number;
+  private readonly rate: number;
+  private readonly threshold: number;
+  constructor({
+    from,
+    velocity,
+    now,
+    rowHeight,
+    scale,
+    step = 1,
+    anchor = 0,
+    target,
+  }: MomentumOptions) {
+    const limit = 8000 / Math.max(1, rowHeight);
+    const travel = Number.isFinite(velocity)
+      ? Math.min(limit, Math.max(-limit, velocity)) / ScrollMomentum.decay
+      : 0;
+    const slow = Math.abs(travel) < 0.5;
+    this.destination = target ?? snap(from + (slow ? 0 : travel), step, anchor);
+    this.distance = this.destination - from;
+    this.rate = slow ? 1 / 0.06 : ScrollMomentum.decay;
+    this.start = now;
+    this.threshold = 0.5 / Math.max(1, rowHeight * scale);
+  }
+  private remaining(now: number) {
+    return (
+      this.distance *
+      Math.exp((-this.rate * Math.max(0, now - this.start)) / 1000)
+    );
+  }
+  position(now: number) {
+    const left = this.remaining(now);
+    return Math.abs(left) < this.threshold
+      ? this.destination
+      : this.destination - left;
+  }
+  velocity(now: number) {
+    return this.remaining(now) * this.rate;
+  }
+}
+
+/** Speeds in rows/s. The carry formula is calibrated in points/s. */
+export class FlickCarry {
+  private caught = 0;
+  private touched = 0;
+  private moved = false;
+  constructor(private readonly rowHeight = 1) {}
+  catchFlick(speed: number, now: number) {
+    this.caught = speed;
+    this.touched = now;
+    this.moved = false;
+  }
+  move(now: number) {
+    if (this.moved) return;
+    this.moved = true;
+    if (now - this.touched > 100) this.caught = 0;
+  }
+  release(speed: number) {
+    const caught = this.caught;
+    this.caught = 0;
+    if (
+      !this.moved ||
+      speed * caught <= 0 ||
+      Math.abs(speed) < Math.abs(caught) / 2
+    )
+      return speed;
+    const extra = Math.min(
+      0.000816 * Math.abs(caught * this.rowHeight) ** 1.967,
+      40000,
+    );
+    return speed + (Math.sign(speed) * extra) / this.rowHeight;
+  }
+}
+
+// Critical damping: displacement (a + bt) exp(-wt), with t in seconds.
+class WheelMotion implements Motion {
+  private readonly a: number;
+  private readonly b: number;
+  private static readonly rate = 60;
+  constructor(
+    from: number,
+    private readonly speed: number,
+    private readonly start: number,
+    readonly destination: number,
+  ) {
+    this.a = from - destination;
+    this.b = speed + WheelMotion.rate * this.a;
+  }
+  private time(now: number) {
+    const t = Math.max(0, now - this.start) / 1000;
+    // Check both terms so crossing the target at speed doesn't stop the curve.
+    return (Math.abs(this.a) + Math.abs(this.b) * t) *
+      Math.exp(-WheelMotion.rate * t) <
+      0.007 && t >= 0.1
+      ? null
+      : t;
+  }
+  position(now: number) {
+    const t = this.time(now);
+    return t === null
+      ? this.destination
+      : this.destination +
+          (this.a + this.b * t) * Math.exp(-WheelMotion.rate * t);
+  }
+  velocity(now: number) {
+    const t = this.time(now);
+    return t === null
+      ? 0
+      : (this.speed - WheelMotion.rate * this.b * t) *
+          Math.exp(-WheelMotion.rate * t);
+  }
+}
+
+export interface ScrollOptions {
+  height: number;
+  rowHeight: number;
+  scale: number;
+  now: number;
+  roundTripMs?: number | null;
+  rowsPerWheel?: number;
+}
+
+/** Positive travel reveals older rows. Redraws only supply rows under the gesture. */
+export class ScrollFollower<Row> {
+  #wanted = 0;
+  #shown = 0;
+  #drawn = 0;
+  #requested = 0;
+  #rowsPerWheel: number;
+  #above: Row[] = [];
+  #below: Row[] = [];
+  private motion: Motion | null = null;
+  private dragging = true;
+  private height: number;
+  private readonly rowHeight: number;
+  private readonly scale: number;
+  private latency: number;
+  private lastWanted = 0;
+  private lastFrame: number;
+  private lastMove: number;
+  private dragSpeed = 0;
+  private direction = 0;
+  private extreme = 0;
+  private blocked = 0;
+  private flights: { rows: number; sent: number }[] = [];
+  private receivedRows = false;
+  private lastProgress = 0;
+  private lastSent = 0;
+  private burstOrigin = 0;
+  private burstWheels = 0;
+  private mixed = false;
+
+  constructor({
+    height,
+    rowHeight,
+    scale,
+    now,
+    roundTripMs,
+    rowsPerWheel = 1,
+  }: ScrollOptions) {
+    this.height = Math.max(1, height);
+    this.rowHeight = rowHeight;
+    this.scale = scale;
+    this.#rowsPerWheel = rowsPerWheel;
+    this.latency = Math.min(1000, Math.max(0, roundTripMs ?? 60));
+    this.lastFrame = this.lastMove = now;
+  }
+
+  get shown() {
+    return this.#shown;
+  }
+  get wanted() {
+    return this.#wanted;
+  }
+  get drawn() {
+    return this.#drawn;
+  }
+  get requested() {
+    return this.#requested;
+  }
+  get above(): readonly Row[] {
+    return this.#above;
+  }
+  get below(): readonly Row[] {
+    return this.#below;
+  }
+  get rowsPerWheel() {
+    return this.#rowsPerWheel;
+  }
+  get offset() {
+    return this.shown - this.drawn;
+  }
+  get inFlight() {
+    return this.flights.length > 0 || this.requested !== this.drawn;
+  }
+  get active() {
+    return this.dragging || !!this.motion || this.inFlight || this.offset !== 0;
+  }
+  get velocity() {
+    return (
+      this.motion?.velocity(Math.max(this.lastFrame, this.lastMove)) ??
+      (this.dragging ? this.dragSpeed : 0)
+    );
+  }
+  get preferredSign() {
+    const first = this.flights[0];
+    if (!first) return -Math.sign(this.burstWheels) || 0;
+    const sign = Math.sign(first.rows);
+    return this.flights.some((f) => Math.sign(f.rows) !== sign) ? 0 : -sign;
+  }
+  private get epsilon() {
+    return 0.5 / Math.max(1, this.scale * this.rowHeight);
+  }
+
+  touch(now: number) {
+    this.motion = null;
+    this.#wanted = this.lastWanted = this.extreme = this.shown;
+    this.dragging = true;
+    this.direction = this.blocked = this.dragSpeed = 0;
+    this.lastMove = now;
+  }
+
+  drag(rows: number, now: number) {
+    if (!Number.isFinite(rows) || !rows) return;
+    const sign = Math.sign(rows);
+    if (sign === this.blocked) return;
+    if (this.blocked) {
+      this.motion = null;
+      this.direction = this.blocked = 0;
+    }
+    const dt = Math.max(1000 / 120, now - this.lastMove);
+    const speed = (rows * 1000) / dt;
+    this.#wanted += rows;
+    if (
+      !this.direction ||
+      (this.direction !== sign && Math.abs(this.wanted - this.extreme) >= 0.5)
+    ) {
+      this.direction = sign;
+      this.extreme = this.wanted;
+      this.dragSpeed = speed;
+    } else {
+      if ((this.wanted - this.extreme) * this.direction > 0)
+        this.extreme = this.wanted;
+      this.dragSpeed += (speed - this.dragSpeed) * (1 - Math.exp(-dt / 50));
+    }
+    this.lastMove = now;
+  }
+
+  release(velocity: number, now: number) {
+    this.dragging = false;
+    if (this.blocked) return;
+    const curve = new ScrollMomentum({
+      from: this.wanted,
+      velocity,
+      now,
+      rowHeight: this.rowHeight,
+      scale: this.scale,
+      step: this.rowsPerWheel,
+      anchor: this.requested,
+    });
+    this.motion = curve.destination === this.wanted ? null : curve;
+  }
+
+  nudge(rows: number, now: number) {
+    if (!Number.isFinite(rows) || !rows) return;
+    const curve = this.motion;
+    const from = curve?.position(now) ?? this.wanted;
+    const goal =
+      (curve instanceof WheelMotion ? curve.destination : from) + rows;
+    this.dragging = false;
+    this.blocked = 0;
+    this.direction = Math.sign(rows);
+    this.lastMove = now;
+    this.motion = new WheelMotion(
+      from,
+      curve?.velocity(now) ?? 0,
+      now,
+      snap(goal, this.rowsPerWheel, this.requested),
+    );
+  }
+
+  /** Exited rows are in screen order. Positive travel sheds the bottom rows. */
+  redraw(rows: number, exited: readonly Row[], height: number, now: number) {
+    if (!rows || !this.inFlight) return;
+    if (height !== this.height) {
+      this.#above = [];
+      this.#below = [];
+      this.height = height;
+    }
+    if (rows > 0) {
+      this.#above.splice(Math.max(0, this.above.length - rows));
+      this.#below = [...exited, ...this.below].slice(
+        0,
+        height - this.above.length,
+      );
+    } else {
+      this.#below.splice(0, -rows);
+      const above = [...this.above, ...exited];
+      this.#above = above.slice(
+        Math.max(0, above.length + this.below.length - height),
+      );
+    }
+    this.#drawn += rows;
+    this.receivedRows = true;
+    this.lastProgress = now;
+    const sign = Math.sign(rows);
+    let left = Math.abs(rows);
+    while (left > 0) {
+      const index = this.flights.findIndex((f) => Math.sign(f.rows) === sign);
+      if (index < 0) break;
+      // Earlier opposite reports cancelled part of a coalesced reversal.
+      for (const earlier of this.flights.splice(0, index))
+        left -= earlier.rows * sign;
+      const flight = this.flights[0];
+      const count = Math.min(left, Math.abs(flight.rows));
+      this.latency +=
+        (Math.min(1000, Math.max(0, now - flight.sent)) - this.latency) * 0.15;
+      flight.rows -= sign * count;
+      left -= count;
+      if (!flight.rows) this.flights.shift();
+    }
+  }
+
+  lostOverlap(now: number) {
+    const curve = this.motion;
+    this.#drawn = this.requested;
+    this.#shown = this.lastWanted = this.#wanted = this.extreme = this.drawn;
+    this.#above = [];
+    this.#below = [];
+    this.finishBurst();
+    if (curve) this.retarget(curve, now);
+  }
+
+  private retarget(curve: Motion | null, now: number) {
+    if (curve instanceof WheelMotion) {
+      this.motion = new WheelMotion(
+        this.wanted,
+        curve.velocity(now),
+        now,
+        snap(curve.destination, this.rowsPerWheel, this.requested),
+      );
+    } else this.release(curve?.velocity(now) ?? 0, now);
+  }
+
+  private finishBurst() {
+    this.flights = [];
+    this.burstWheels = 0;
+    this.burstOrigin = this.drawn;
+    this.mixed = false;
+  }
+  private get surplus() {
+    return (
+      !this.mixed &&
+      (this.drawn - this.requested) * Math.sign(this.burstWheels) > 0
+    );
+  }
+  private reconcile(now: number) {
+    if (!this.burstWheels && !this.mixed) return;
+    // Measure only complete, one-way bursts after both wire and screen quiet down.
+    if (
+      now - this.lastSent >= this.latency * 1.5 + 25 &&
+      now - this.lastProgress >= 35
+    ) {
+      if (this.surplus) {
+        const step = (this.drawn - this.burstOrigin) / this.burstWheels;
+        if (Number.isInteger(step) && step >= 1 && step <= 6) {
+          this.#rowsPerWheel = step;
+          this.#requested = this.drawn;
+          if (!this.dragging) {
+            this.#wanted = this.motion?.position(now) ?? this.wanted;
+            this.retarget(this.motion, now);
+          }
+        }
+      }
+      if (this.requested === this.drawn) {
+        this.finishBurst();
+        return;
+      }
+    }
+    if (
+      !this.inFlight ||
+      now - this.lastProgress < Math.max(700, this.latency * 2 + 100)
+    )
+      return;
+    this.blocked = Math.sign(this.requested - this.drawn);
+    this.#requested = this.drawn;
+    this.#rowsPerWheel = 1;
+    this.finishBurst();
+    this.#wanted = this.lastWanted = this.shown;
+    this.motion = new ScrollMomentum({
+      from: this.shown,
+      velocity: 0,
+      now,
+      rowHeight: this.rowHeight,
+      scale: this.scale,
+      target: this.drawn,
+    });
+  }
+
+  private target(now: number, interval: number) {
+    const margin = this.height / 3;
+    const horizon = this.latency + interval;
+    if (this.motion) {
+      const remaining = this.motion.destination - this.wanted;
+      const travel =
+        Math.abs(this.motion.position(now + horizon) - this.wanted) + 1;
+      return (
+        this.wanted +
+        Math.sign(remaining) * Math.min(margin, travel, Math.abs(remaining))
+      );
+    }
+    if (!this.dragging || now - this.lastMove >= 120 || !this.direction)
+      return this.wanted;
+    const sign = this.direction;
+    const ahead = Math.min(
+      margin,
+      (Math.max(0, this.dragSpeed * sign) * horizon) / 1000 + 1,
+    );
+    return sign * Math.max(sign * this.requested, sign * this.wanted + ahead);
+  }
+
+  /** One display tick returns the signed wheel count to send. */
+  frame(now: number) {
+    const dt = Math.max(0, now - this.lastFrame);
+    this.lastFrame = now;
+    this.reconcile(now);
+    if (this.motion) {
+      this.#wanted = this.motion.position(now);
+      if (
+        this.wanted === this.motion.destination &&
+        (!(this.motion instanceof WheelMotion) || !this.motion.velocity(now))
+      )
+        this.motion = null;
+    }
+    // Only previous lag decays. New travel passes through 1:1.
+    const next =
+      this.wanted + (this.shown - this.lastWanted) * Math.exp(-dt / 50);
+    const lower = this.drawn - Math.max(1, this.below.length);
+    const upper = this.drawn + Math.max(1, this.above.length);
+    let position =
+      Math.abs(next - this.wanted) < this.epsilon ? this.wanted : next;
+    if (this.wanted !== this.lastWanted)
+      position =
+        this.wanted > this.lastWanted
+          ? Math.max(this.shown, position)
+          : Math.min(this.shown, position);
+    this.#shown = Math.min(upper, Math.max(lower, position));
+    this.lastWanted = this.wanted;
+
+    const goal = this.target(now, Math.min(1000 / 30, dt));
+    const step = this.rowsPerWheel;
+    let wheels = (snap(goal, step, this.requested) - this.requested) / step;
+    const cold = !this.receivedRows && !this.mixed && step === 1;
+    const limit = cold ? Math.max(1, Math.floor(this.height / 4)) : this.height;
+    const available = Math.floor(
+      Math.max(0, limit - (this.requested - this.drawn) * Math.sign(wheels)) /
+        step,
+    );
+    wheels = Math.sign(wheels) * Math.min(Math.abs(wheels), available);
+    const correcting =
+      wheels * this.burstWheels < 0 && Math.sign(wheels) !== this.direction;
+    if (!wheels || this.surplus || this.blocked || (cold && correcting))
+      return 0;
+    if (!this.inFlight) this.lastProgress = now;
+    if (this.burstWheels * wheels < 0) this.mixed = true;
+    this.burstWheels += wheels;
+    this.lastSent = now;
+    const rows = wheels * step;
+    this.#requested += rows;
+    this.flights.push({ rows, sent: now });
+    return wheels;
+  }
+}

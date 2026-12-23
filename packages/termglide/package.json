@@ -1,0 +1,17 @@
+{
+  "name": "termglide",
+  "description": "Terminal scroll motion, predictive echo and agent prompt detection",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": "./src/index.ts",
+    "./scroll": "./src/scroll.ts",
+    "./echo": "./src/echo.ts",
+    "./agents": "./src/agents.ts"
+  },
+  "scripts": {
+    "build": "bun build.ts"
+  }
+}

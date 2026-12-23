@@ -1,0 +1,9 @@
+{
+  "version": "2.1.356",
+  "cols": 80,
+  "row": 21,
+  "col": 8,
+  "cursorVisible": false,
+  "inverseCol": 8,
+  "input": ["❯ 你好", "  第二行"]
+}

@@ -22,6 +22,7 @@ jobs:
                   no-cache: true
             - run: bun install --frozen-lockfile
             - run: bun run protocol:check
+            - run: bun run core:check
             - run: bun run format:check
             - run: bun run lint
             - name: Lint the POSIX installer

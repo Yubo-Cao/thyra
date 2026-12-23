@@ -1,0 +1,30 @@
+
+
+  ╭───────────────────────────────────────────────╮
+  │ Do you trust the files in this workspace?     │
+  ╰───────────────────────────────────────────────╯
+
+  ▶ [a] Trust this workspace
+    [b] Exit
+
+  Use arrow keys to navigate, Enter to select
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
