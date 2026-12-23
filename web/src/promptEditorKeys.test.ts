@@ -324,6 +324,25 @@ function press(
   return Object.assign(event, fields) as KeyboardEvent;
 }
 
+test("Tab and the right arrow enter a suggestion instead of reaching the agent", () => {
+  const shown = { ...empty, suggestion: true };
+  for (const name of ["Tab", "ArrowRight"]) {
+    expect(promptEditorKeyAction(key(name), shown)).toEqual({
+      type: "suggestion",
+    });
+    expect(promptEditorKeyAction(key(name), empty)?.type).toBe("forward");
+    expect(
+      promptEditorKeyAction(key(name), { ...shown, selection: true })?.type,
+    ).toBe("forward");
+    expect(
+      promptEditorKeyAction(key(name), { ...shown, empty: false }),
+    ).toBeNull();
+  }
+  expect(
+    promptEditorKeyAction(key("Tab", { shiftKey: true }), shown)?.type,
+  ).toBe("forward");
+});
+
 describe("prompt editor key sequences", () => {
   const ctrl = { ctrlKey: true };
   test("Ctrl+X Ctrl+S forwards both keys and suppresses browser actions", () => {

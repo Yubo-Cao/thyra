@@ -7,6 +7,7 @@ type Key = Pick<
   | "ctrlKey"
   | "metaKey"
   | "altKey"
+  | "shiftKey"
   | "isComposing"
   | "getModifierState"
 >;
@@ -19,13 +20,15 @@ export type KeyboardPlace = "terminal" | "nothing" | "control" | "field";
 
 /**
  * Whether a key pressed outside the shown prompt editor is meant for it: any
- * that writes, and with a draft those that edit or send it. The agent keeps
+ * that writes, with a draft those that edit or send it, and in the terminal
+ * those that enter a suggestion which the empty editor shows. The agent keeps
  * the rest (Esc, Ctrl+C, arrows in its menus, chords such as Ctrl+X Ctrl+K).
  */
 export function promptEditorTakesKey(
   event: Key,
   place: KeyboardPlace,
   hasDraft: boolean,
+  suggests = false,
 ): boolean {
   if (place === "field") return false;
   if (inputMethodKey(event)) return place !== "control";
@@ -36,6 +39,8 @@ export function promptEditorTakesKey(
   // A focused button takes the space bar itself.
   if ([...event.key].length === 1)
     return place !== "control" || event.key !== " ";
+  if (suggests && !hasDraft && !event.shiftKey && place === "terminal")
+    return event.key === "Tab" || event.key === "ArrowRight";
   return hasDraft && place !== "control" && DRAFT_KEYS.test(event.key);
 }
 
@@ -62,7 +67,11 @@ const CHORD_MS = 1500;
  */
 export function capturePromptTyping(options: {
   terminal: Element;
-  editor(): { visible(): boolean; focus(): boolean } | null;
+  editor(): {
+    visible(): boolean;
+    focus(): boolean;
+    suggests?(): boolean;
+  } | null;
   hasDraft(): boolean;
   /** Adds text to the draft of an editor still loading; false to let it be. */
   append(text: string): boolean;
@@ -79,17 +88,22 @@ export function capturePromptTyping(options: {
         return;
       const place = keyboardPlace(document.activeElement, options.terminal);
       const chord = event.timeStamp < chordUntil;
+      const editor = options.editor();
       chordUntil =
         place === "terminal" && event.ctrlKey && event.key.toLowerCase() === "x"
           ? event.timeStamp + CHORD_MS
           : 0;
       if (
         chord ||
-        !promptEditorTakesKey(event, place, options.hasDraft()) ||
+        !promptEditorTakesKey(
+          event,
+          place,
+          options.hasDraft(),
+          !!editor?.visible() && !!editor.suggests?.(),
+        ) ||
         options.suspended()
       )
         return;
-      const editor = options.editor();
       if (!editor) {
         const text = [...event.key].length === 1 ? event.key : "";
         // Neither may Enter send half of what is being typed.

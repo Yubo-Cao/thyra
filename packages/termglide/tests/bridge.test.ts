@@ -67,6 +67,7 @@ test("bridge passes prompt geometry and inverse cell through arrays", () => {
     0,
     4,
     0,
+    "",
   ]);
   expect(b.output(rows, box)).toBe("answer");
   expect(b.selection(rows)).toBe(0);
@@ -152,7 +153,7 @@ test("a missing prompt mark prevents shrinking a scrolled box", () => {
           cells("  "),
           1,
           "agent",
-          ["claudeRuled", 1, 4, 2, 3, 2, 19, mark, "a\n", 0, 4, 19],
+          ["claudeRuled", 1, 4, 2, 3, 2, 19, mark, "a\n", 0, 4, 19, ""],
           1,
           1,
           [cells(mark + " a"), cells("  ")],

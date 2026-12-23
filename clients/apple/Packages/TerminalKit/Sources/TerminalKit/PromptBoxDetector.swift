@@ -24,6 +24,8 @@ public struct DetectedPromptBox: Sendable, Equatable {
     /// The last row below the box that shows anything, and the blank rows after it.
     var footer = 0
     var room = 0
+    /// What the agent suggests to send next, dim in its empty input, or "".
+    public var suggestion = ""
 }
 
 public struct TerminalScreenSummary: Sendable, Equatable {
@@ -41,7 +43,7 @@ public struct TerminalScreenSummary: Sendable, Equatable {
 extension DetectedPromptBox {
     var values: [Any] {
         [kind.rawValue, boxTop, boxBottom, inputTop, inputBottom, inputLeft, inputRight,
-         promptChar, currentText, selectionActive ? 1 : 0, footer, room]
+         promptChar, currentText, selectionActive ? 1 : 0, footer, room, suggestion]
     }
 }
 
@@ -56,7 +58,7 @@ public enum PromptBoxDetector {
         var args: [Any] = [rows, cursorRow, cursorCol]
         if let columns { args.append(columns) }
         func scan() -> DetectedPromptBox? {
-            guard let a = TerminalCore.bridge?.call("detect", args)?.toArray(), a.count == 12,
+            guard let a = TerminalCore.bridge?.call("detect", args)?.toArray(), a.count == 13,
                   let name = a[0] as? String, let kind = DetectedPromptBox.Kind(rawValue: name),
                   let top = a[1] as? Int, let bottom = a[2] as? Int, let first = a[3] as? Int,
                   let last = a[4] as? Int, first >= 0, first <= last, last < rows.count,
@@ -65,7 +67,8 @@ public enum PromptBoxDetector {
             return DetectedPromptBox(kind: kind, boxTop: top, boxBottom: bottom, inputTop: first,
                 inputBottom: last, inputLeft: left, inputRight: right, promptChar: marker,
                 currentText: text, selectionActive: a[9] as? Int == 1,
-                footer: a[10] as? Int ?? bottom, room: a[11] as? Int ?? 0)
+                footer: a[10] as? Int ?? bottom, room: a[11] as? Int ?? 0,
+                suggestion: a[12] as? String ?? "")
         }
         guard let box = scan() else { return nil }
         // Only copy styled cells for the actual input rows.

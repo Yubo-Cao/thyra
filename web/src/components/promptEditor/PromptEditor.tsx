@@ -27,6 +27,7 @@ import {
   promptEditorFrame,
   scanPromptBox,
   agentInputHasText,
+  agentSuggestion,
   screenShowsSelection,
 } from "termglide/agents";
 import { decidePromptEditor } from "../../promptEditorDecision";
@@ -82,6 +83,8 @@ export type PromptEditorControl = {
   hasFocus(): boolean;
   /** Shown over the pane (not hidden for an agent menu). */
   visible(): boolean;
+  /** Shows a prompt that the agent suggests. */
+  suggests?(): boolean;
   paste?(source: PromptPasteSource): Promise<void>;
   insertText?(text: string, submit: boolean): Promise<void>;
 };
@@ -210,6 +213,8 @@ export function PromptEditor({
   });
   const [metrics, setMetrics] = useState<TerminalMetrics | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
+  /** What the agent suggests to send next. Its own box is under the editor. */
+  const [suggestion, setSuggestion] = useState("");
   const boxSeen = useRef(false);
   const liftedPx = useRef(0);
   const sentAt = useRef(Number.NEGATIVE_INFINITY);
@@ -273,14 +278,16 @@ export function PromptEditor({
       // Text in the agent's own box yields to it once it has stayed a
       // moment, and never right after a send, whose paste briefly shows there.
       let agentText = false;
+      let suggested = "";
       if (result.state === "box") {
         boxSeen.current = true;
         const { inputTop, inputBottom } = result.region;
-        agentText = agentInputHasText(
-          undimmedRows(term, inputTop, inputBottom),
-          result.region,
-        );
+        const undimmed = undimmedRows(term, inputTop, inputBottom);
+        agentText = agentInputHasText(undimmed, result.region);
+        if (agent === "claude" && agentStatus !== "working")
+          suggested = agentSuggestion(rows, undimmed, result.region);
       }
+      setSuggestion(suggested);
       agentTextSince = agentText ? (agentTextSince ?? now) : null;
       const menu = screenShowsSelection(rows);
       const settleAt =
@@ -405,6 +412,7 @@ export function PromptEditor({
       },
       hasFocus: () => !!rootRef.current?.contains(document.activeElement),
       visible: () => visible,
+      suggests: () => !!suggestion,
       paste,
     };
   });
@@ -457,11 +465,14 @@ export function PromptEditor({
       bindings: getShortcutSnapshot().preset.bindings,
       enterSends,
       selection: selection.current,
+      suggestion: !!suggestion,
     });
     if (!action) return false;
     if (action.type === "send") void send();
     else if (action.type === "newline")
       surfaceRef.current?.insertText("\n", "newline");
+    else if (action.type === "suggestion")
+      surfaceRef.current?.insertText(suggestion);
     else if (action.type === "forward") onForward(action.key);
     else if (action.type === "page") onPage(action.direction);
     return true;
@@ -496,7 +507,7 @@ export function PromptEditor({
           });
       }
     },
-    placeholder: t("Write a prompt for the agent"),
+    placeholder: suggestion || t("Write a prompt for the agent"),
     label: t("Prompt editor"),
     font,
     onKey,
@@ -561,6 +572,10 @@ export function PromptEditor({
         : enterSends
           ? `↵ ${t("Send")} · ⇧↵ ${t("New line")}`
           : `${sendKeys()} ${t("Send")}`;
+  const hint =
+    suggestion && !text && !busy && !coarsePointer
+      ? `⇥ ${t("Use suggestion")}`
+      : status;
   const marker = PROMPT_MARKERS[agent] ?? ">";
 
   return (
@@ -625,7 +640,7 @@ export function PromptEditor({
           aria-live="polite"
           data-busy={busy || undefined}
         >
-          {status}
+          {hint}
         </span>
         {coarsePointer ? (
           // The on-screen keyboard has no send shortcut: its Return breaks

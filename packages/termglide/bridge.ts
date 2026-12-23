@@ -17,6 +17,7 @@ type Box = [
   selectionActive: number,
   footer: number,
   room: number,
+  suggestion: string,
 ];
 type Snapshot = [
   row: number,
@@ -68,6 +69,7 @@ function snapshot([
       selection,
       footer,
       room,
+      suggestion,
     ] = box;
     region = {
       kind: name,
@@ -76,6 +78,7 @@ function snapshot([
       promptChar,
       currentText,
       isEmpty: !currentText.trim(),
+      suggestion,
       top,
       bottom,
       inputTop,
@@ -281,6 +284,7 @@ export const bridge = {
           +b.selectionActive,
           b.footer,
           b.room,
+          b.suggestion,
         ]
       : [];
   },

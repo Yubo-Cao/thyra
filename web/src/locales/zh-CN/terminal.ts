@@ -156,6 +156,7 @@ export default {
   "Watch this agent: chime when it finishes or needs input":
     "特别关注此 agent：完成或需要输入时响铃提醒",
   "Hide prompt editor": "隐藏提示词编辑器",
+  "Use suggestion": "采用建议",
   "Write a prompt for the agent": "为 Agent 编写提示词",
 
   // Voice typing

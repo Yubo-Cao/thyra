@@ -293,6 +293,34 @@ export function agentInputHasText(
   return false;
 }
 
+/**
+ * The next prompt that Claude Code suggests, dim, in its empty input, or "".
+ * Its fixed hints are not suggestions: Tab does not enter them. `undimmed`
+ * holds the input rows as for agentInputHasText.
+ */
+export function agentSuggestion(
+  rows: readonly string[],
+  undimmed: readonly string[],
+  region: PromptBoxRegion,
+): string {
+  const framed = region.rightPadCols === 2;
+  const left = (region.leftCol ?? 0) + (region.textCol ?? 2);
+  if (
+    !/[❯>]/.test(rows[region.inputTop]?.[left - 2] ?? "") ||
+    agentInputHasText(undimmed, region)
+  )
+    return "";
+  let text = "";
+  for (let row = region.inputTop; row <= region.inputBottom; row++) {
+    const line = rows[row] ?? "";
+    const part = (framed ? line.replace(/│\s*$/, "") : line).slice(left).trim();
+    // Wrapped at a space, except between wide characters.
+    const joined = columns(text.slice(-1)) > 1 && columns(part[0] ?? "") > 1;
+    text += (text && part && !joined ? " " : "") + part;
+  }
+  return PLACEHOLDER.test(text) ? "" : text;
+}
+
 /** Limit checks to the current prompt when old approvals remain in history. */
 export function screenShowsSelection(rows: readonly string[], belowRow = -1) {
   let count = 0;
@@ -429,6 +457,8 @@ export interface DetectedPromptBox extends PromptBoxRegion {
   promptChar: string;
   currentText: string;
   isEmpty: boolean;
+  /** What the agent suggests to send next, when styled rows are given. */
+  suggestion: string;
   selectionActive: boolean;
   /** The last row below the box that shows anything, and the blank rows left. */
   footer: number;
@@ -444,7 +474,7 @@ export interface DetectOptions {
 }
 
 const PLACEHOLDER =
-  /^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|plan, search, build anything|add a follow-up(?:\s+ctrl\+c to stop)?)$/i;
+  /^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|plan, search, build anything|add a follow-up(?:\s+ctrl\+c to stop)?|press (?:up|↑) to .+|message @.+)$/i;
 
 /** What stands below the box: its last row, and the blank rows after it. */
 function footerOf(rows: readonly string[], bottom: number) {
@@ -500,6 +530,7 @@ export function detectPromptBox(
     promptChar,
     currentText,
     isEmpty: !currentText.trim(),
+    suggestion: undimmed ? agentSuggestion(rows, undimmed, box) : "",
     selectionActive: screenShowsSelection(rows, box.inputTop - 1),
     ...footerOf(rows, box.bottom),
   };

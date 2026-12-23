@@ -10,6 +10,7 @@ import { columns } from "termglide/echo";
 import styles from "./promptBoxFixtures/input-styles.json";
 import {
   agentInputHasText,
+  agentSuggestion,
   detectClaudePromptBox,
   detectCodexPromptBox,
   detectCursorPromptBox,
@@ -289,6 +290,37 @@ describe("agent input text", () => {
       agentInputHasText(["", "  →                           ", ""], box),
     ).toBe(false);
     expect(agentInputHasText(["", "  → fix the bug", ""], box)).toBe(true);
+  });
+});
+
+describe("Claude's suggested prompt", () => {
+  const rule = "─".repeat(24);
+  const suggested = (input: string[], typed: string[] = ["❯"]) => {
+    const rows = ["answer", rule, ...input, rule];
+    const scan = scanPromptBox("claude", rows, 24);
+    if (scan.state !== "box") throw new Error("no box");
+    const undimmed = [...rows];
+    input.forEach((_, i) => {
+      undimmed[2 + i] = typed[i] ?? "";
+    });
+    return agentSuggestion(rows, undimmed, scan.region);
+  };
+
+  test("is read whole, also where it wraps", () => {
+    expect(suggested(["❯\u00a0run the tests"])).toBe("run the tests");
+    expect(suggested(["❯ run the tests and", "  push the branch"])).toBe(
+      "run the tests and push the branch",
+    );
+    expect(suggested(["❯ 运行全部测试", "  然后推送"])).toBe(
+      "运行全部测试然后推送",
+    );
+  });
+
+  test("is neither typed text, an empty box nor a fixed hint", () => {
+    expect(suggested(["❯ run the tests"], ["❯ run"])).toBe("");
+    expect(suggested(["❯"])).toBe("");
+    expect(suggested(['❯ Try "fix lint"'])).toBe("");
+    expect(suggested(["❯ Press up to edit", "  queued messages"])).toBe("");
   });
 });
 

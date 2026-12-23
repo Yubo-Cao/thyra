@@ -19,6 +19,7 @@ export type PromptEditorKeyEvent = TerminalKeyEventLike;
 export type PromptEditorKeyAction =
   | { type: "send" }
   | { type: "newline" }
+  | { type: "suggestion" }
   | { type: "forward"; key: TerminalKey }
   | { type: "page"; direction: "up" | "down" }
   | { type: "consume" };
@@ -36,6 +37,8 @@ type PromptKeyOptions = Partial<PromptEditorKeyState> & {
   enterSends: boolean;
   selection?: boolean;
   working?: boolean;
+  /** The empty editor shows a prompt that the agent suggests. */
+  suggestion?: boolean;
   composing?: boolean;
   context?: TerminalKeyContext;
 };
@@ -82,6 +85,14 @@ export function promptEditorKeyAction(
     !event.metaKey &&
     !event.altKey &&
     !event.shiftKey;
+  // The agent would enter it in its own box, which the editor then yields to.
+  if (
+    empty &&
+    options.suggestion &&
+    !selection &&
+    (shortcut === "Tab" || shortcut === "ArrowRight")
+  )
+    return { type: "suggestion" };
   if (escape && (hasSelection || multipleCursors || searchOpen)) return null;
   if (!empty) {
     if (shortcut === "Ctrl+S") return { type: "consume" };

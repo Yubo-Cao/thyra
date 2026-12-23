@@ -6,6 +6,7 @@ const takes = (
   place: KeyboardPlace = "terminal",
   hasDraft = false,
   event: Partial<KeyboardEvent> & { altGraph?: boolean } = {},
+  suggests = false,
 ) =>
   promptEditorTakesKey(
     {
@@ -14,6 +15,7 @@ const takes = (
       ctrlKey: false,
       metaKey: false,
       altKey: false,
+      shiftKey: false,
       isComposing: false,
       getModifierState: (name: string) =>
         name === "AltGraph" && !!event.altGraph,
@@ -21,7 +23,19 @@ const takes = (
     },
     place,
     hasDraft,
+    suggests,
   );
+
+test("an empty editor that shows a suggestion takes the keys that enter it", () => {
+  for (const key of ["Tab", "ArrowRight"]) {
+    expect(takes(key, "terminal", false, {}, true)).toBe(true);
+    expect(takes(key)).toBe(false);
+    // Tab moves the focus elsewhere, and Shift+Tab is the agent's.
+    expect(takes(key, "nothing", false, {}, true)).toBe(false);
+    expect(takes(key, "terminal", false, { shiftKey: true }, true)).toBe(false);
+  }
+  expect(takes("ArrowUp", "terminal", false, {}, true)).toBe(false);
+});
 
 test("what writes goes to the prompt editor wherever the keyboard is", () => {
   for (const place of ["terminal", "nothing", "control"] as const) {
