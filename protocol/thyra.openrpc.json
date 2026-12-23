@@ -14,6 +14,12 @@
       }
     },
     {
+      "event": "terminal.input_echo",
+      "data": {
+        "$ref": "#/components/schemas/TerminalInputEchoEvent"
+      }
+    },
+    {
       "event": "agent_session.event",
       "data": {
         "$ref": "#/components/schemas/AgentSessionEventEvent"
@@ -2025,6 +2031,13 @@
           "required": true
         },
         {
+          "name": "seq",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
           "name": "terminal_id",
           "schema": {
             "type": "string"
@@ -2065,6 +2078,13 @@
             "maxItems": 256
           },
           "required": true
+        },
+        {
+          "name": "seq",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
         },
         {
           "name": "terminal_id",
@@ -3354,6 +3374,10 @@
           },
           "terminal_input_pipeline": {
             "type": "boolean"
+          },
+          "terminal_input_echo": {
+            "type": "boolean",
+            "description": "Numbered `terminal.input` and `terminal.key` are followed by `terminal.input_echo`."
           },
           "terminal_frame_ack_notify": {
             "type": "boolean"
@@ -5981,6 +6005,19 @@
           "updated_at"
         ]
       },
+      "TerminalInputEchoEvent": {
+        "type": "object",
+        "properties": {
+          "terminal_id": {
+            "type": "string"
+          },
+          "seq": {
+            "$ref": "#/components/schemas/Integer"
+          }
+        },
+        "required": ["terminal_id", "seq"],
+        "description": "The program has had this page's input up to `seq` for a moment, and all it drew since was sent before this event. A slow program may still answer later."
+      },
       "AgentSessionEventEvent": {
         "type": "object",
         "properties": {
@@ -7672,6 +7709,9 @@
       "TerminalInputParams": {
         "type": "object",
         "properties": {
+          "seq": {
+            "$ref": "#/components/schemas/Integer"
+          },
           "data": {
             "type": "string",
             "minLength": 4,
@@ -7695,6 +7735,9 @@
       "TerminalKeyParams": {
         "type": "object",
         "properties": {
+          "seq": {
+            "$ref": "#/components/schemas/Integer"
+          },
           "keys": {
             "type": "array",
             "items": {

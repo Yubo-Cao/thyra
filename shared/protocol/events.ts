@@ -16,6 +16,14 @@ import type {
 /** Known payloads inside HerdrEventMsg.data. Additional event names can arrive. */
 export interface Events {
   "draft.changed": PromptDraft & { client_id: string };
+  /**
+   * The program has had this page's input up to `seq` for a moment, and all it
+   * drew since was sent before this event. A slow program may still answer later.
+   */
+  "terminal.input_echo": {
+    terminal_id: string;
+    seq: Integer;
+  };
   "agent_session.event": {
     pane_id: string;
     seq: Integer;

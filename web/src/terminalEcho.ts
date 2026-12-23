@@ -62,15 +62,19 @@ export function terminalCells(
   return cells;
 }
 
+/**
+ * The prompt line, null where nothing may be predicted (a menu, a selection,
+ * scrollback), or undefined while a half-drawn screen has no cursor to read.
+ */
 function snapshot(
   term: TerminalEngine,
   hint: "agent" | "shell",
-): EchoSnapshot | null {
+): EchoSnapshot | null | undefined {
   const state = term.currentRenderState();
   const buffer = term.buffer.active;
   const alternateScreen = buffer.type === "alternate";
+  if (!state) return undefined;
   if (
-    !state ||
     term.hasSelection() ||
     (!alternateScreen && buffer.viewportY < buffer.baseY)
   )
@@ -92,14 +96,14 @@ function snapshot(
       for (let x = box.inputLeft; x < box.inputRight; x++) {
         const cell = lines[y].getCell(x);
         if (!cell?.isInverse() || !cell.getWidth()) continue;
-        if (block) return null;
+        if (block) return undefined;
         block = { row: y, col: x };
       }
     }
-    if (!block) return null;
+    if (!block) return undefined;
     ({ row, col } = block);
   }
-  if (!lines[row]) return null;
+  if (!lines[row]) return undefined;
   const theme = term.options.theme;
   return {
     row,
@@ -195,22 +199,24 @@ export function installTerminalEcho(
     block.style.left = (diff.cursorCol - diff.col) * cell.width + "px";
     block.style.width = cell.width + "px";
   };
-  const reset = () => {
-    echo.reset();
+  const reset = (seq?: number) => {
+    echo.reset(performance.now(), seq);
     paint();
   };
   const reconcile = () => {
     if (echo.deadline === null) return;
-    echo.reconcile(read(medianRoundTrip()), performance.now());
+    const line = read(medianRoundTrip());
+    if (line === null) return reset();
+    echo.reconcile(line ?? null, performance.now());
     paint();
   };
   const render = term.onSyncRender(reconcile);
-  const resize = term.onResize(reset);
+  const resize = term.onResize(() => reset());
   const scroll = term.onScroll(reconcile);
   const selection = term.onSelectionChange(() => {
     if (term.hasSelection()) reset();
   });
-  term.textarea.addEventListener("blur", reset, { signal });
+  term.textarea.addEventListener("blur", () => reset(), { signal });
   signal.addEventListener(
     "abort",
     () => {
@@ -222,27 +228,68 @@ export function installTerminalEcho(
     },
     { once: true },
   );
-  const edit = (text: string | null) => {
+  const edit = (text: string | null, seq?: number) => {
     const rtt = medianRoundTrip();
     const line = read(rtt);
-    if (!line) return reset();
-    if (text === null) echo.backspace(line, performance.now(), rtt ?? 0);
-    else echo.insert(text, line, performance.now(), rtt ?? 0);
+    if (line === null) return reset(seq);
+    const now = performance.now();
+    if (text === null) echo.backspace(line ?? null, now, rtt ?? 0, seq);
+    else echo.insert(text, line ?? null, now, rtt ?? 0, seq);
     paint();
   };
+  // `seq` is the input's number (queueTerminalInput).
   return {
     reset,
-    data(text: string) {
-      if (text === "\x7f") edit(null);
-      else if (!text.startsWith("\x1b")) edit(text);
-      else reset();
+    data(text: string, seq?: number) {
+      if (text === "\x7f") edit(null, seq);
+      else if (!text.startsWith("\x1b")) edit(text, seq);
+      else reset(seq);
     },
-    key(key: TerminalKey) {
+    key(key: TerminalKey, seq?: number) {
       if (key.kind === "release") return;
-      if (key.key === "Backspace" && !key.mods) edit(null);
+      if (key.key === "Backspace" && !key.mods) edit(null, seq);
       else if (key.key === "Char" && !(key.mods & ~KEY_SHIFT) && key.text)
-        edit(key.text);
-      else reset();
+        edit(key.text, seq);
+      else reset(seq);
+    },
+    /** The screen shown now reflects the input up to `seq`. */
+    ack(seq: number) {
+      echo.ack(seq, performance.now());
+      reconcile();
+    },
+  };
+}
+
+/**
+ * An acknowledgement is about the frames sent before it, which may still wait
+ * to be drawn: passes it on once the newest of them is on screen.
+ */
+export function createEchoAcks(ack: (seq: number) => void) {
+  const order = new WeakMap<object, number>();
+  let newest = 0;
+  let shown = 0;
+  let waiting: { seq: number; after: number }[] = [];
+  const settle = () => {
+    const ready = waiting.filter(({ after }) => after <= shown);
+    if (!ready.length) return;
+    waiting = waiting.filter(({ after }) => after > shown);
+    ack(Math.max(...ready.map(({ seq }) => seq)));
+  };
+  return {
+    receiving() {
+      newest++;
+    },
+    received(frame: object | null) {
+      if (frame) order.set(frame, newest);
+    },
+    presented(frame: object) {
+      // Shown while it is being received: it is the newest.
+      shown = Math.max(shown, order.get(frame) ?? newest);
+      settle();
+    },
+    add(seq: number) {
+      waiting.push({ seq, after: newest });
+      settle();
     },
   };
 }

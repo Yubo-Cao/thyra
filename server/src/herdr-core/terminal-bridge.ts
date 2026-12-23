@@ -2,6 +2,7 @@ import type { ServerWebSocket } from "bun";
 import type {
   EndpointWelcome,
   TerminalHistoryData,
+  Events,
 } from "../../../shared/protocol/generated";
 import {
   parseTerminalKeys,
@@ -45,6 +46,13 @@ const MAX_PREVIEW_LINES = 200;
 const MAX_ATTACH_HISTORY_LINES = 10_000;
 /** Output this soon after a viewer's keystroke is its echo: send it at once. */
 const INPUT_BOOST_MS = 300;
+/**
+ * How long a program gets to answer input before the page is told that the
+ * screen reflects it, as in mosh.
+ */
+const ECHO_SETTLE_MS = 50;
+/** Input this close together shares one `terminal.input_echo`. */
+const ECHO_BATCH_MS = 20;
 /** Sent frames may wait this long (or eight round trips) for acknowledgement. */
 const ACK_TIMEOUT_MS = 10_000;
 /** Delays before retrying a repaint whose replacement stream failed to open. */
@@ -210,6 +218,10 @@ interface ViewerAttachment {
   missedWhilePaused: boolean;
   /** The page asked for RTT-paced frames (`adaptive`). */
   adaptive: boolean;
+  /** The newest numbered input, and the newest one confirmed. */
+  inputSeq?: number;
+  echoedSeq?: number;
+  echoTimer?: ReturnType<typeof setTimeout>;
   /** When this viewer last typed, so its echo is not paced. */
   lastInputAt?: number;
   lastFrameAt?: number;
@@ -819,9 +831,48 @@ export function createHerdrCoreTerminalBridge(args: {
     scheduleFlush(entry);
   };
 
-  const noteInput = (entry: ViewerAttachment) => {
+  const noteInput = (
+    entry: ViewerAttachment,
+    params?: Record<string, unknown>,
+  ) => {
     entry.lastInputAt = performance.now();
     if (entry.outbox) repace(entry);
+    const seq = params && optionalNumber(params, "seq");
+    if (!Number.isSafeInteger(seq)) return;
+    entry.inputSeq = seq;
+    entry.echoTimer ??= setTimeout(
+      () => void confirmInput(entry),
+      ECHO_BATCH_MS,
+    );
+  };
+
+  /**
+   * Tells the page once its screen reflects its input. The core handles one
+   * connection's messages in order, so its answer means the program has the
+   * input even across a slow machine link.
+   */
+  const confirmInput = async (entry: ViewerAttachment) => {
+    entry.echoTimer = undefined;
+    const seq = entry.inputSeq!;
+    try {
+      await args.client.call("terminal.get", { terminal: entry.terminalId });
+    } catch {
+      return;
+    }
+    await Bun.sleep(ECHO_SETTLE_MS);
+    if (entry.detached || entry.paused || seq <= (entry.echoedSeq ?? -1))
+      return;
+    entry.echoedSeq = seq;
+    flushOutbox(entry);
+    const data: Events["terminal.input_echo"] = {
+      terminal_id: entry.terminalId,
+      seq,
+    };
+    sendJson(
+      entry.ws,
+      { event: "terminal.input_echo", data },
+      "terminal-input-echo",
+    );
   };
 
   /**
@@ -1255,7 +1306,7 @@ export function createHerdrCoreTerminalBridge(args: {
             throw new Error("invalid base64 input");
           }
           entry.stream.sendData(decoded);
-          noteInput(entry);
+          noteInput(entry, params);
           if (entry.paneId) args.onPaneInput?.(entry.paneId);
           reply(ws, id, { ok: true }, "terminal-input");
           return;
@@ -1275,7 +1326,7 @@ export function createHerdrCoreTerminalBridge(args: {
             if (encoded.byteLength > 0) {
               entry.stream.sendData(encoded);
             }
-            noteInput(entry);
+            noteInput(entry, params);
             if (entry.paneId) args.onPaneInput?.(entry.paneId);
             reply(ws, id, { ok: true }, "terminal-key");
             return;

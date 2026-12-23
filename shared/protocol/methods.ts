@@ -62,6 +62,8 @@ type FileLocation = {
   path: string;
   scope?: "filesystem" | "workspace";
 };
+/** Numbers a page's input, rising, to be told by `terminal.input_echo` when the screen reflects it. */
+type InputNumber = { seq?: Integer };
 type DisplayOwners = { display_owners: CollaborationDisplayOwner[] };
 type SnapshotResult = {
   type?: "collaboration_snapshot";
@@ -419,14 +421,14 @@ export interface Methods {
    * @throws Invalid base64, empty input or a missing attachment fails.
    */
   "terminal.input": {
-    params: TerminalTarget & { data: Base64Input };
+    params: TerminalTarget & { data: Base64Input } & InputNumber;
     result: Ok;
   };
   /** Send 1 to 256 semantic keys. Herdr encodes them for the pane's keyboard mode. Invalid keys fail.
    * @throws Malformed key events or a missing attachment fails.
    */
   "terminal.key": {
-    params: TerminalTarget & { keys: TerminalKeys };
+    params: TerminalTarget & { keys: TerminalKeys } & InputNumber;
     result: Ok;
   };
   /** Resize a pane viewport. Another display owner or sizing viewer can cause a successful skip.

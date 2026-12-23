@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { headlessTerminal } from "./terminalEngine.fixture";
 import type { TerminalEngine } from "./terminalEngine";
-import { installTerminalEcho } from "./terminalEcho";
+import { createEchoAcks, installTerminalEcho } from "./terminalEcho";
 import {
   predictiveEchoModeNow,
   setPredictiveEchoMode,
@@ -87,7 +87,11 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     echo.key({ key: "Backspace", mods: 0 });
     expect(preview.style.width).toBe("24px");
     expect(block.style.left).toBe("0px");
+    // Half a redraw is not the answer: only the old block is gone.
     vt.write("\x1b[22;13H ");
+    render();
+    expect(visible).toBe(true);
+    vt.write("\x1b[22;11H\x1b[7m \x1b[0m ");
     render();
     expect(visible).toBe(false);
   } finally {
@@ -95,4 +99,30 @@ test("hidden Claude cursor follows committed wide text across redraws and partia
     setPredictiveEchoMode(previous);
     vt.dispose();
   }
+});
+
+test("an acknowledgement waits for the frames sent before it", () => {
+  const acked: number[] = [];
+  const acks = createEchoAcks((seq) => acked.push(seq));
+  const [a, b, c] = [{}, {}, {}];
+  acks.add(1);
+  expect(acked).toEqual([1]);
+  acks.receiving();
+  acks.received(a);
+  acks.add(2);
+  acks.receiving();
+  acks.received(b);
+  acks.add(3);
+  acks.add(4);
+  expect(acked).toEqual([1]);
+  acks.presented(a);
+  expect(acked).toEqual([1, 2]);
+  acks.presented(b);
+  expect(acked).toEqual([1, 2, 4]);
+  // Shown while it is received.
+  acks.receiving();
+  acks.presented(c);
+  acks.received(c);
+  acks.add(5);
+  expect(acked.at(-1)).toBe(5);
 });

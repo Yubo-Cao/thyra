@@ -89,6 +89,8 @@ export interface BridgeCapabilities {
   agent_sessions?: boolean;
   prompt_drafts?: boolean;
   terminal_input_pipeline?: boolean;
+  /** Numbered `terminal.input` and `terminal.key` are followed by `terminal.input_echo`. */
+  terminal_input_echo?: boolean;
   terminal_frame_ack_notify?: boolean;
   terminal_frame_resume?: boolean;
   /** /ws?events=compact omits presence and coalesces busy/idle updates. */

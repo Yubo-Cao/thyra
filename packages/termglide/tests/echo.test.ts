@@ -116,6 +116,7 @@ test("hidden cursor needs an inverse cell, and inverse real text stays protected
       ),
     ).toBeNull();
   }
+  echo.reset();
   const hint = agent("❯\u00a0", {
     cursorVisible: false,
     cells: [
@@ -125,7 +126,8 @@ test("hidden cursor needs an inverse cell, and inverse real text stays protected
     ],
   });
   expect(echo.insert("a", hint, 10)?.blockCursor).toBe(true);
-  expect(echo.reconcile({ ...hint, cells: cells("❯\u00a0 ") }, 20)).toBeNull();
+  echo.reconcile({ ...hint, cells: cells("❯\u00a0 ") }, 20);
+  expect(echo.expire(echo.deadline!)).toBeNull();
 });
 test("Codex placeholder and status are not acknowledgments", () => {
   const echo = new PredictiveEchoEngine();
@@ -140,7 +142,9 @@ test("Codex placeholder and status are not acknowledgments", () => {
       50,
     )?.text,
   ).toBe(" me");
-  expect(echo.reconcile(agent("› bad"), 60)).toBeNull();
+  // Not what was typed: wait for the redraw to finish, then give up.
+  expect(echo.reconcile(agent("› bad"), 60)?.text).toBe("Ask me");
+  expect(echo.reconcile(agent("› bad"), 900)).toBeNull();
 });
 test("wide graphemes, narrow ambiguous characters, emoji and NFC", () => {
   const echo = new PredictiveEchoEngine();
@@ -234,6 +238,7 @@ test("protect shell and agent input floors, mid-line text and secret prompts", (
     "% ",
     "$ ",
   ]) {
+    echo.reset();
     const prompt = line(text, { cells: cells(text + "       04:33") });
     expect(echo.insert("ls", prompt, 2)?.text).toBe("ls");
     expect(echo.backspace(prompt, 3)?.text).toBe("l");
@@ -241,6 +246,7 @@ test("protect shell and agent input floors, mid-line text and secret prompts", (
     expect(echo.backspace(prompt, 5)).toBeNull();
     expect(echo.deadline).toBeNull();
   }
+  echo.reset();
   const suggestion = line("❯ git st", {
     cells: [
       ...cells("❯ git st"),
@@ -254,6 +260,7 @@ test("first-character commands, unsupported edits and wrap", () => {
   const echo = new PredictiveEchoEngine();
   for (const ch of ["!", "?"])
     expect(echo.insert(ch, agent("› "), 0)).toBeNull();
+  echo.reset();
   for (const ch of ["/", "@", "#", "0", "9", "a!?"]) {
     expect(echo.insert(ch, agent("› "), 1)?.text).toBe(ch);
     echo.reset();
@@ -269,10 +276,13 @@ test("first-character commands, unsupported edits and wrap", () => {
     "\u2028",
     "",
   ]) {
+    echo.reset();
     echo.insert("abc", line("$ "), 10);
     expect(echo.insert(ch, line("$ "), 15)).toBeNull();
   }
+  echo.reset();
   expect(echo.insert("a", line("$ ", { cols: 3 }), 20)).toBeNull();
+  echo.reset();
   const box = detectPromptBox(["┌────────┐", "│ >      │", "└────────┘"], {
     cursorCol: 4,
     cursorRow: 1,
@@ -282,33 +292,152 @@ test("first-character commands, unsupported edits and wrap", () => {
       ?.text,
   ).toBe("1234");
 });
-test("unexpected cursor movement, divergent prefix and geometry changes reset", () => {
-  const echo = new PredictiveEchoEngine();
+test("a screen that fits nothing typed is given time, then dropped", () => {
   for (const next of [
     line("$ ax"),
     line("$ x", { col: 2 }),
     line("$ abcdef"),
     line("$"),
-    line("$ ", { row: 0 }),
-    line("$ ", { cols: 60 }),
     line("$ ", { cursorVisible: false }),
     null,
   ]) {
+    const echo = new PredictiveEchoEngine();
     echo.insert("abc", line("$ "), 0);
-    expect(echo.reconcile(next, 10)).toBeNull();
-    expect(echo.deadline).toBeNull();
+    expect(echo.reconcile(next, 10)).not.toBeNull();
+    const deadline = echo.deadline!;
+    expect(deadline).toBeLessThan(400);
+    expect(echo.expire(deadline)).toBeNull();
   }
+  const echo = new PredictiveEchoEngine();
+  echo.insert("abc", line("$ "), 0);
+  // The box moved: the prediction moves with it.
+  expect(echo.reconcile(line("$ ", { row: 0 }), 10)?.row).toBe(0);
+  expect(echo.reconcile(line("$ ", { cols: 60 }), 20)).toBeNull();
 });
-test("oldest unconfirmed edit sets the deadline", () => {
+test("an ignored edit goes once nothing has moved for a while", () => {
   const echo = new PredictiveEchoEngine();
   echo.insert("a", line("$ "), 10);
-  echo.insert("b", line("$ "), 300, 600);
+  echo.insert("b", line("$ "), 300);
   expect(echo.deadline).toBe(1610);
-  echo.reconcile(line("$ a"), 500);
-  expect(echo.deadline).toBe(2700);
-  expect(echo.expire(2699)?.text).toBe("b");
-  expect(echo.expire(2700)).toBeNull();
-  expect(echo.deadline).toBeNull();
+  // The screen keeps up, slowly.
+  echo.reconcile(line("$ a"), 1500);
+  expect(echo.deadline).toBe(3100);
+  expect(echo.expire(3099)?.text).toBe("b");
+  expect(echo.expire(3100)).toBeNull();
+
+  // Not even delivered yet: wait for the acknowledgement.
+  const far = new PredictiveEchoEngine();
+  far.ack(1, 0);
+  far.insert("a", line("$ "), 10, 100, 2);
+  expect(far.expire(5000)?.text).toBe("a");
+  far.ack(2, 5000);
+  expect(far.deadline).toBe(6600);
+});
+test("typing goes on from what is on its way, not from the screen", () => {
+  const echo = new PredictiveEchoEngine();
+  // An unpredicted key, then text, while the screen still shows the past.
+  echo.reset(0);
+  expect(echo.insert("x", line("$ old"), 10, 100)).toBeNull();
+  expect(echo.insert("y", line("$ old"), 60, 100)).toBeNull();
+  // Its effect lands with the first of the two letters.
+  expect(echo.reconcile(line("$ newx"), 330)?.text).toBe("y");
+  expect(echo.reconcile(line("$ newxy"), 360)).toBeNull();
+
+  // A stalled program: the edits are hidden, never forgotten.
+  const stalled = new PredictiveEchoEngine();
+  stalled.insert("ab", line("$ "), 0, 100);
+  expect(stalled.expire(1600)).toBeNull();
+  expect(stalled.insert("c", line("$ "), 1700, 100)).toBeNull();
+  expect(stalled.reconcile(line("$ a"), 1750)?.text).toBe("bc");
+});
+
+/** A program that shows each edit late and redraws its line in steps. */
+function simulate(seed: number, stall: boolean, acks: boolean) {
+  const random = () => {
+    seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const prompt = "❯\u00a0";
+  const echo = new PredictiveEchoEngine();
+  const show = (text: string, col = columns(prompt + text)) =>
+    agent(prompt + text, { col, cells: cells(prompt + text) });
+  let typed = "";
+  let screen = show("");
+  const frames: { at: number; screen?: EchoSnapshot; seq?: number }[] = [];
+  let last = 0;
+  let hidden = 0;
+  let wrong = 0;
+  let checks = 0;
+  const painted = () => {
+    const o = echo.overlay;
+    checks++;
+    if (!o) {
+      const text = screen.cells.map((c) => c.text).join("");
+      if (text.trimEnd() !== (prompt + typed).trimEnd()) hidden++;
+      return;
+    }
+    let left = "";
+    let x = 0;
+    for (const c of screen.cells) {
+      if (x >= o.col) break;
+      left += c.text;
+      x += c.width;
+    }
+    if ((left + o.text).trimEnd() !== (prompt + typed).trimEnd()) wrong++;
+  };
+  let key = 100;
+  let seq = 0;
+  for (let now = 0; now < 20000; now += 5) {
+    while (frames.length && frames[0].at <= now) {
+      const next = frames.shift()!;
+      if (next.seq) echo.ack(next.seq, now);
+      screen = next.screen ?? screen;
+      echo.reconcile(screen, now);
+      painted();
+    }
+    if (echo.deadline !== null && now >= echo.deadline) echo.expire(now);
+    if (now < key || now > 17000) continue;
+    const before = typed;
+    seq++;
+    if (random() < 0.12 && typed) {
+      typed = Array.from(typed).slice(0, -1).join("");
+      echo.backspace(screen, now, 100, seq);
+    } else if (columns(typed) < 60) {
+      const ch = ["a", "b", " ", "中", "s"][Math.floor(random() * 5)];
+      typed += ch;
+      echo.insert(ch, screen, now, 100, seq);
+    } else {
+      typed = "";
+      echo.reset(now, seq);
+    }
+    painted();
+    // Pauses now and then, and bursts far quicker than a round trip.
+    key = now + (random() < 0.1 ? 900 : 20 + random() * 120);
+    const busy = stall && random() < 0.03 ? 900 : 0;
+    // With acknowledgements the link may be as uneven as it likes.
+    const link = acks ? 80 + random() * 400 : 80 + random() * 60;
+    let at = Math.max(last, now + link + busy);
+    if (random() < 0.3) {
+      // Cleared or half drawn, or the cursor lags behind the text.
+      const half = random() < 0.5 ? "" : before.slice(0, 1);
+      frames.push({ at, screen: show(half) });
+      at += 5 + random() * 15;
+    }
+    frames.push({ at, screen: show(typed) });
+    if (acks) frames.push({ at: (at += 50), seq });
+    last = at;
+  }
+  return { wrong, hidden: hidden / checks, left: echo.overlay };
+}
+test("what is painted is always what was typed, whatever the redraws show", () => {
+  for (let seed = 1; seed <= 60; seed++)
+    for (const acks of [false, true])
+      for (const stall of [false, true]) {
+        const { wrong, hidden, left } = simulate(seed, stall, acks);
+        expect(wrong).toBe(0);
+        if (!stall) expect(hidden).toBeLessThan(acks ? 0.2 : 0.12);
+        expect(left).toBeNull();
+      }
 });
 test("web hysteresis uses strict on and inclusive hold thresholds", () => {
   expect(echoEnabled("auto", 60, false)).toBe(false);

@@ -99,6 +99,23 @@ with `muted`. Each edit and reconciliation returns the latest overlay.
 Schedule `expire(now)` at `deadline` and call `reset()` for other keys, blur,
 scroll or selection. Auto mode switches on above 60 ms and off below 40 ms.
 
+A screen shows some earlier state, not the latest one: keys may be on their way,
+and a program may draw one edit in several steps. Edits stay pending until a
+screen shows them. Report input you do not predict (Enter, arrows, a paste) with
+`echo.reset(now, seq)`, so that later text is not predicted from a screen that
+input has yet to reach.
+
+If your server can tell when a program has had its input, number the input and
+pass the numbers on. Send the acknowledgement about 50 ms after the program got
+the input, in order with the output, and apply it once that output is drawn:
+
+```ts
+echo.insert("a", snapshot, now, rtt, 7);
+echo.ack(7, now); // the next screen reflects input 1 to 7
+```
+
+Without acknowledgements the engine estimates the delay from confirmed edits.
+
 ## Agent prompts
 
 `detectPromptBox(rows, { cols, cursorRow, cursorCol, undimmed })` recognizes

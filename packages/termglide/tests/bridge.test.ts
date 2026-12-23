@@ -78,5 +78,7 @@ test("bridge passes prompt geometry and inverse cell through arrays", () => {
       80,
     ),
   ).toEqual([1605, [3, 4, "文", 2, 0, 6, 1]]);
-  expect(e.expire(1605)).toEqual([-1, []]);
+  // Hidden, but still on its way: the next screen is not taken as current.
+  expect(e.expire(1605)).toEqual([10005, []]);
+  expect(e.reset()).toEqual([-1, []]);
 });

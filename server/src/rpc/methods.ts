@@ -52,6 +52,8 @@ export const ONE_WAY_RPC_METHODS = new Set(["terminal.frame_ack"]);
 export const TERMINAL_RPC_CAPABILITIES = {
   /** Input may be sent before the previous input's reply; order is kept. */
   terminal_input_pipeline: true,
+  /** Input with a `seq` is followed by `terminal.input_echo`. */
+  terminal_input_echo: true,
   /** Sequenced VT repaints in terminal.bytes on an opted-in stream. */
   terminal_stream_ansi: true,
   /** herdr-core streams the terminal's own VT output: deltas survive a size change. */

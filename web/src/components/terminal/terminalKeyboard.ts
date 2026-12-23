@@ -136,18 +136,19 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     // A click or scroll the program receives is input like a key is.
     if (isMousePressReport(data)) session.takeControlOnInput();
     const modified = applyModifiers(data);
-    sendInput(modified, terminalId);
-    if ("key" in modified) session.echo.key(modified.key);
-    else if (!isMouseReport(data)) session.echo.data(modified.bytes);
+    const seq = sendInput(modified, terminalId);
+    if ("key" in modified) session.echo.key(modified.key, seq);
+    else if (!isMouseReport(data)) session.echo.data(modified.bytes, seq);
     else if (isMousePressReport(data) && !isMouseWheelReport(data))
-      session.echo.reset();
+      session.echo.reset(seq);
   });
 
-  const sendInput = (input: TerminalModifiedInput, terminalId: string) => {
-    if ("key" in input) queueTerminalInput(client, [input.key], terminalId);
-    else
-      queueTerminalInput(client, inputEncoder.encode(input.bytes), terminalId);
-  };
+  const sendInput = (input: TerminalModifiedInput, terminalId: string) =>
+    queueTerminalInput(
+      client,
+      "key" in input ? [input.key] : inputEncoder.encode(input.bytes),
+      terminalId,
+    );
   const sendText = (text: string) => {
     if (!acceptsInput()) return;
     const terminalId = desiredTerminal.current;
@@ -166,8 +167,10 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     const modified = applyKeyModifiers(key);
     // Don't submit half a message or replay a delayed Enter into another prompt.
     if (modified.key === "Enter" && !modified.mods && images.pending) return;
-    queueTerminalInput(client, [modified], terminalId);
-    session.echo.key(modified);
+    session.echo.key(
+      modified,
+      queueTerminalInput(client, [modified], terminalId),
+    );
   };
   promptSenders.set(term, (key) => {
     // A focused editor can accept a hardware keyboard on a tablet even

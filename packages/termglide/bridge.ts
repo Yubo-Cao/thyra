@@ -205,15 +205,25 @@ export const bridge = {
           ]
         : [],
     ];
+    const screen = (s: Snapshot | []) => (s.length ? snapshot(s) : null);
     return {
-      insert: (text: string, s: Snapshot, now: number, rtt: number) =>
-        result(engine.insert(text, snapshot(s), now, rtt)),
-      backspace: (s: Snapshot, now: number, rtt: number) =>
-        result(engine.backspace(snapshot(s), now, rtt)),
-      reconcile: (s: Snapshot, now: number) =>
-        result(engine.reconcile(snapshot(s), now)),
+      // Pass [] for a screen without a readable prompt line. `seq` numbers
+      // the input for `ack`; omit it where the server does not acknowledge.
+      insert: (
+        text: string,
+        s: Snapshot | [],
+        now: number,
+        rtt: number,
+        seq?: number,
+      ) => result(engine.insert(text, screen(s), now, rtt, seq)),
+      backspace: (s: Snapshot | [], now: number, rtt: number, seq?: number) =>
+        result(engine.backspace(screen(s), now, rtt, seq)),
+      reconcile: (s: Snapshot | [], now: number) =>
+        result(engine.reconcile(screen(s), now)),
+      ack: (seq: number, now: number) => engine.ack(seq, now),
       expire: (now: number) => result(engine.expire(now)),
-      reset: () => result(engine.reset()),
+      // With a time: input that cannot be predicted is on its way.
+      reset: (now?: number, seq?: number) => result(engine.reset(now, seq)),
     };
   },
   undimmedLine: (values: Cell[]) => core.undimmedLine(cells(values)),

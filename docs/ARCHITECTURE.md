@@ -316,6 +316,10 @@ requests and invalidates clipboard ownership.
   reload/address/tab/window/zoom/find/select-all chords, which the opt-in exclusive keyboard
   (fullscreen plus Keyboard Lock, Chromium only) hands to the pane too. The
   Option-as-Alt setting (left by default) sends Option+f as Alt+f.
+- With `terminal_input_echo`, input carries a rising `seq`. Once the core has
+  taken it and the program has had 50 ms, the bridge sends what is queued and
+  then `terminal.input_echo` with that `seq`. Predictive echo uses it to tell a
+  screen that is still behind from one that disagrees.
 - With `terminal_local_history` (herdr-core), each viewer keeps the main
   screen's scrollback in its own engine, as any terminal does. `terminal.attach`
   asks for `history_lines` (2000 lines; 500 on phones and tablets), and every

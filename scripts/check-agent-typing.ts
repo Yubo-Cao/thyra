@@ -166,8 +166,22 @@ try {
     );
     // Delay what the page receives, in order.
     const add = WebSocket.prototype.addEventListener;
-    const late = (socket: WebSocket, fn: (e: Event) => void) => (e: Event) =>
-      setTimeout(() => fn.call(socket, e), delay);
+    // One queue: timers alone may fire out of order.
+    const held: { due: number; run: () => void }[] = [];
+    const drain = () => {
+      while (held.length && held[0]!.due <= performance.now())
+        held.shift()!.run();
+      if (held.length)
+        setTimeout(drain, Math.max(0, held[0]!.due - performance.now()));
+    };
+    let due = 0;
+    const late = (socket: WebSocket, fn: (e: Event) => void) => (e: Event) => {
+      const uneven = (window as never as { uneven?: boolean }).uneven;
+      const wait = uneven ? 120 + Math.random() * 380 : delay;
+      due = Math.max(due, performance.now() + wait);
+      held.push({ due, run: () => fn.call(socket, e) });
+      if (held.length === 1) setTimeout(drain, wait);
+    };
     WebSocket.prototype.addEventListener = function (
       this: WebSocket,
       type: string,
@@ -230,6 +244,67 @@ try {
     assert.equal(result.preview, text);
     assert.equal(result.left, 0, "the prediction hands over to the real text");
   }
+
+  // A long line at speed over an uneven link: what shows never falls behind
+  // or away from what was typed, though each frame shows an older state.
+  await page.keyboard.press("Control+u");
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const w = window as never as {
+      typed: string;
+      last: number;
+      uneven: boolean;
+      bad: string[];
+      gone: number;
+      frames: number;
+    };
+    Object.assign(w, {
+      typed: "",
+      last: 0,
+      uneven: true,
+      bad: [],
+      gone: 0,
+      frames: 0,
+    });
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key === "Backspace") w.typed = w.typed.slice(0, -1);
+        else if (e.key.length === 1) w.typed += e.key;
+        w.last = performance.now();
+      },
+      { capture: true },
+    );
+    const poll = () => {
+      // Within the shortest delay the screen cannot have caught up.
+      if (w.typed && performance.now() - w.last < 100) {
+        w.frames++;
+        const text = document.querySelector(".terminal-echo-text")?.textContent;
+        if (!text) w.gone++;
+        else if (!w.typed.endsWith(text)) w.bad.push(text + " | " + w.typed);
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(poll));
+  });
+  for (const ch of "the quick brown fox jumps over the lazy dogg#s back, aaa bbb and away") {
+    await page.keyboard.press(
+      ch === "#" ? "Backspace" : ch === " " ? "Space" : ch,
+    );
+    await page.waitForTimeout(20 + Math.random() * 110);
+  }
+  const line = await page.evaluate(() => {
+    const { bad, gone, frames, typed } = window as never as Record<
+      string,
+      never
+    >;
+    return { bad, gone, frames, typed };
+  });
+  console.log("fast typing", line);
+  assert.equal((line.bad as string[]).length, 0, "no wrong text was painted");
+  assert(Number(line.gone) < Number(line.frames) * 0.05, "the text stayed");
+  await page.waitForTimeout(1500);
+  assert.equal(await page.locator(".terminal-echo-text").count(), 0);
 
   const band = () =>
     page.evaluate(() => {

@@ -226,6 +226,7 @@ public enum ThyraRPC {
         public let `agent_sessions`: Bool?
         public let `prompt_drafts`: Bool?
         public let `terminal_input_pipeline`: Bool?
+        public let `terminal_input_echo`: Bool?
         public let `terminal_frame_ack_notify`: Bool?
         public let `terminal_frame_resume`: Bool?
         public let `compact_events`: Bool?
@@ -242,13 +243,14 @@ public enum ThyraRPC {
         public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
             self.`agent_sessions` = `agent_sessions`
             self.`prompt_drafts` = `prompt_drafts`
             self.`terminal_input_pipeline` = `terminal_input_pipeline`
+            self.`terminal_input_echo` = `terminal_input_echo`
             self.`terminal_frame_ack_notify` = `terminal_frame_ack_notify`
             self.`terminal_frame_resume` = `terminal_frame_resume`
             self.`compact_events` = `compact_events`
@@ -2086,6 +2088,15 @@ public enum ThyraRPC {
         }
     }
 
+    public struct TerminalInputEchoEvent: Codable, Sendable {
+        public let `terminal_id`: String
+        public let `seq`: Int
+        public init(`terminal_id`: String, `seq`: Int) {
+            self.`terminal_id` = `terminal_id`
+            self.`seq` = `seq`
+        }
+    }
+
     public struct AgentSessionEventEvent: Codable, Sendable {
         public let `pane_id`: String
         public let `seq`: Int
@@ -3304,9 +3315,11 @@ public enum ThyraRPC {
     }
 
     public struct TerminalInputParams: Codable, Sendable {
+        public let `seq`: Int?
         public let `data`: String
         public let `terminal_id`: String?
-        public init(`data`: String, `terminal_id`: String? = nil) {
+        public init(`seq`: Int? = nil, `data`: String, `terminal_id`: String? = nil) {
+            self.`seq` = `seq`
             self.`data` = `data`
             self.`terminal_id` = `terminal_id`
         }
@@ -3320,9 +3333,11 @@ public enum ThyraRPC {
     }
 
     public struct TerminalKeyParams: Codable, Sendable {
+        public let `seq`: Int?
         public let `keys`: [TerminalKey]
         public let `terminal_id`: String?
-        public init(`keys`: [TerminalKey], `terminal_id`: String? = nil) {
+        public init(`seq`: Int? = nil, `keys`: [TerminalKey], `terminal_id`: String? = nil) {
+            self.`seq` = `seq`
             self.`keys` = `keys`
             self.`terminal_id` = `terminal_id`
         }

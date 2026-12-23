@@ -62,8 +62,20 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       frames: 0,
       /** Stops the simulated link from acknowledging. */
       deaf: false,
+      /** Each `terminal.input_echo`, with the output received before it. */
+      echoes: [] as { seq: number; text: string; at: number }[],
     };
-    const safeSend = Object.assign(() => true, {
+    const push = (_ws: unknown, message: unknown) => {
+      const { event, data } = JSON.parse(String(message));
+      if (event === "terminal.input_echo")
+        page.echoes.push({
+          seq: data.seq,
+          text: page.text,
+          at: performance.now(),
+        });
+      return true;
+    };
+    const safeSend = Object.assign(push, {
       binary: (_ws: unknown, bytes: Uint8Array) => {
         const frame = decodeBinaryFrame(bytes);
         const base =
@@ -122,7 +134,7 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       () => true,
     );
     await until("first paint", () => page.lastSeq > 0);
-    const type = (text: string, enter = true) =>
+    const type = (text: string, enter = true, seq?: number) =>
       bridge.handleTerminalRpc(
         ws,
         `input-${text.length}`,
@@ -130,6 +142,7 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
         {
           terminal_id: terminalId,
           data: Buffer.from(enter ? `${text}\r` : text).toString("base64"),
+          ...(seq === undefined ? {} : { seq }),
         },
         () => true,
       );
@@ -152,6 +165,33 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       );
     return { page, type, ack, resync, close };
   }
+
+  test("confirms numbered input after the output it caused", async () => {
+    const { page, type, close } = await open();
+    try {
+      await type("stty -echo; read -r x; echo GOT_$x");
+      await type("a", false, 1);
+      await type("b", false, 2);
+      await type("", true);
+      await until("the first confirmation", () => page.echoes.length > 0);
+      // Input in one batch shares a confirmation, which names the newest.
+      expect(page.echoes.map(({ seq }) => seq)).toEqual([2]);
+      const start = performance.now();
+      await type("printf 'ONE_%s\\n' done", true, 3);
+      await until("the next one", () => page.echoes.length > 1);
+      const [, next] = page.echoes;
+      expect(next.seq).toBe(3);
+      expect(next.text).toContain("ONE_done");
+      expect(next.at - start).toBeGreaterThan(50);
+      expect(next.at - start).toBeLessThan(1000);
+      // Unnumbered input, from an older page, is not confirmed.
+      await type("true");
+      await Bun.sleep(150);
+      expect(page.echoes.length).toBe(2);
+    } finally {
+      close();
+    }
+  }, 20_000);
 
   test("compresses frames with the rolling dictionary", async () => {
     const { page, type, ack, close } = await open();

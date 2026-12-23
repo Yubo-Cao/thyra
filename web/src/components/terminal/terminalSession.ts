@@ -1,5 +1,6 @@
 import { terminalScreenCache } from "../../terminalScreenCache";
-import { installTerminalEcho } from "../../terminalEcho";
+import type { Events } from "../../../../shared/protocol/generated";
+import { createEchoAcks, installTerminalEcho } from "../../terminalEcho";
 import { medianRoundTrip } from "../../latencyAuto";
 import { attachTerminalGraphics } from "../../terminalGraphics";
 import { TerminalGraphicsStore } from "../../../../shared/terminalGraphics";
@@ -1473,6 +1474,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
           history.presented(frame);
           graphics.update(frame.graphics);
           smoothScroll.presented(frame);
+          session.echoAcks.presented(frame);
         },
         reset: () => {
           session.echo.reset();
@@ -1576,6 +1578,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     latestLinkFrame: undefined as string | undefined,
     // The newest frame received, whether or not it is on screen yet.
     latestEndpointFrame: null as TerminalPresentationFrame | null,
+    echoAcks: createEchoAcks((seq) => session.echo.ack(seq)),
     // A clipboard write reserved inside a gesture for a later OSC 52 copy.
     reservedClipboard: null as PendingClipboardWrite | null,
     replayingWheel: false,
@@ -1626,6 +1629,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       refs.resumeFrame.current = null;
       for (const stream of frameStreams.values()) stream.resync.cancel();
       offClipboard();
+      offEcho();
       offClosed();
       unregisterConnectionDisposer();
       ro.disconnect();
@@ -1817,6 +1821,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       ui.setTerminalAttachError("");
     }
     syncTerminalDisplay(bindings, frame);
+    session.echoAcks.receiving();
     session.latestEndpointFrame = presentation.update(
       text,
       frame.mouse_reporting === true,
@@ -1830,7 +1835,13 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       graphicsStore.update(frame.graphics),
       incremental,
     );
+    session.echoAcks.received(session.latestEndpointFrame);
     bindings.focusTerminalSoon();
+  });
+  const offEcho = bridge.onEvent((message) => {
+    if (message.event !== "terminal.input_echo") return;
+    const { terminal_id, seq } = message.data as Events["terminal.input_echo"];
+    if (current({ ...message, terminal_id })) session.echoAcks.add(seq);
   });
   const offClipboard = bridge.onTerminalClipboard((clipboard) => {
     if (!current(clipboard)) return;

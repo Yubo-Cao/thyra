@@ -10,6 +10,7 @@ export type BridgeCapability =
   | "agent_sessions"
   | "prompt_drafts"
   | "terminal_input_pipeline"
+  | "terminal_input_echo"
   | "terminal_frame_ack_notify"
   | "terminal_frame_resume"
   | "compact_events"

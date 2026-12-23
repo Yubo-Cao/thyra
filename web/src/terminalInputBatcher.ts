@@ -29,8 +29,8 @@ export const MAX_PIPELINED_CALLS = 32;
 
 export type TerminalInput = Uint8Array | TerminalKey[];
 type Group =
-  | { bytes: Uint8Array[]; size: number }
-  | { keys: TerminalKey[] }
+  | { bytes: Uint8Array[]; size: number; seq: number }
+  | { keys: TerminalKey[]; seq: number }
   | { task: () => Promise<unknown> };
 
 function isLoneEscape(group: Group): boolean {
@@ -68,7 +68,10 @@ export class TerminalInputBatcher {
   private queue: Group[] = [];
 
   constructor(
-    private readonly sendNow: (input: TerminalInput) => Promise<unknown>,
+    private readonly sendNow: (
+      input: TerminalInput,
+      seq: number,
+    ) => Promise<unknown>,
     private readonly idle: () => void = () => {},
     /** Whether the bridge orders pipelined input; read at every send. */
     private readonly pipelined: () => boolean = () => false,
@@ -76,9 +79,10 @@ export class TerminalInputBatcher {
     private readonly transport: () => number = () => 0,
   ) {}
 
-  send(input: TerminalInput): void {
+  /** `seq` numbers the input; a merged call carries its newest. */
+  send(input: TerminalInput, seq = 0): void {
     if (input.length === 0) return;
-    this.enqueue(input);
+    this.enqueue(input, seq);
     if (!this.pipelined()) {
       this.pump();
       return;
@@ -114,13 +118,14 @@ export class TerminalInputBatcher {
     });
   }
 
-  private enqueue(input: TerminalInput): void {
+  private enqueue(input: TerminalInput, seq: number): void {
     this.busy = true;
     const last = this.queue[this.queue.length - 1];
     if (Array.isArray(input)) {
-      if (last && "keys" in last && last.keys.length < MAX_BATCH_KEYS)
+      if (last && "keys" in last && last.keys.length < MAX_BATCH_KEYS) {
         last.keys.push(...input);
-      else this.queue.push({ keys: [...input] });
+        last.seq = seq;
+      } else this.queue.push({ keys: [...input], seq });
       return;
     }
     const escape = input.length === 1 && input[0] === 0x1b;
@@ -135,8 +140,9 @@ export class TerminalInputBatcher {
     ) {
       last.bytes.push(input);
       last.size += input.length;
+      last.seq = seq;
     } else {
-      this.queue.push({ bytes: [input], size: input.length });
+      this.queue.push({ bytes: [input], size: input.length, seq });
     }
   }
 
@@ -159,7 +165,7 @@ export class TerminalInputBatcher {
       this.sentOn = transport;
       this.queue.shift();
       const input = "keys" in next ? next.keys : concat(next.bytes);
-      this.start(() => this.sendNow(input));
+      this.start(() => this.sendNow(input, next.seq));
     }
     if (
       this.busy &&
@@ -195,11 +201,15 @@ export type TerminalInputClient = {
   readonly connectionId: string;
   readonly generation: number;
   call(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  supports?(capability: "terminal_input_pipeline"): boolean;
+  supports?(
+    capability: "terminal_input_pipeline" | "terminal_input_echo",
+  ): boolean;
   transportEpoch?(): number;
 };
 
 const queues = new Map<string, TerminalInputBatcher>();
+// Queues come and go with the typing; the numbers only ever rise.
+let inputSeq = 0;
 const inputListeners = new Set<
   (
     connectionId: string,
@@ -233,10 +243,11 @@ function terminalInputQueue(
   let queue = queues.get(key);
   if (!queue) {
     queue = new TerminalInputBatcher(
-      (batch) =>
+      (batch, seq) =>
         Array.isArray(batch)
           ? client.call("terminal.key", {
               terminal_id: terminalId,
+              ...numbered(client, seq),
               // Omit wire defaults, retaining explicit repeats/releases and modifiers.
               keys: batch.map(({ mods, kind, ...key }) => ({
                 ...key,
@@ -246,6 +257,7 @@ function terminalInputQueue(
             })
           : client.call("terminal.input", {
               terminal_id: terminalId,
+              ...numbered(client, seq),
               data: bytesToB64(batch),
             }),
       () => {
@@ -259,15 +271,23 @@ function terminalInputQueue(
   return queue;
 }
 
-/** Sends typed bytes or semantic keys through the terminal's ordered queue. */
+const numbered = (client: TerminalInputClient, seq: number) =>
+  client.supports?.("terminal_input_echo") ? { seq } : {};
+
+/**
+ * Sends typed bytes or semantic keys through the terminal's ordered queue.
+ * Returns the input's number, which `terminal.input_echo` will name.
+ */
 export function queueTerminalInput(
   client: TerminalInputClient,
   input: TerminalInput,
   terminalId: string,
-): void {
-  terminalInputQueue(client, terminalId).send(input);
+): number {
+  const seq = ++inputSeq;
+  terminalInputQueue(client, terminalId).send(input, seq);
   for (const listener of inputListeners)
     listener(client.connectionId, terminalId, input);
+  return seq;
 }
 
 /**
