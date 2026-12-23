@@ -16,6 +16,8 @@ extension ThyraConnection {
         var canResize = false
         var following: Bool?
         var foreignOwner = false
+        /// Nobody controlled the pane when this viewer attached.
+        var vacant = false
         var pinnedElsewhere = false
         var revision = 0
         var takes = 0
@@ -113,6 +115,8 @@ extension ThyraConnection {
         announce(shared.display, in: scope)
         Task { await resizeDisplay(shared, terminal: terminal, scope: scope) }
     }
+
+    func isVacant(terminal: String) -> Bool { attachments[terminal]?.display.vacant == true }
 
     func isPinnedElsewhere(terminal: String) -> Bool {
         attachments[terminal]?.display.pinnedElsewhere == true

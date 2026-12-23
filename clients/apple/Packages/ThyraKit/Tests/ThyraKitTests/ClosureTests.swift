@@ -37,7 +37,7 @@ private final class Viewer {
         self.peer = peer
         try await peer.hello(generation: generation)
         try await peer.list([stagePane()])
-        try await peer.attach("t", pane: "a", display: role == .lead ? .join : nil)
+        try await peer.attach("t", pane: "a", display: role == .lead ? .take : nil)
         try await started
         await session.setIdentityHandler { [weak self] pane, terminal, workspace in
             self?.paneID = pane
@@ -102,7 +102,7 @@ struct ClosureTests {
             #expect(await session.closure == .paneClosed(pane: "a", workspace: nil))
         } else {
             try await peer.list([reused, stagePane("a", terminal: "u")])
-            try await peer.attach("u", pane: "a", display: .join)
+            try await peer.attach("u", pane: "a", display: .take)
             try await started
             async let close: Void = session.close()
             try await peer.detach("u")
@@ -127,7 +127,7 @@ struct ClosureTests {
         let panes = [stagePane("b"), stagePane("a", terminal: "u")]
         try await peer.reply(lookup, result: ThyraRPC.PaneListResult(panes: panes))
         try await peer.list(panes)
-        try await peer.attach("u", pane: "a", display: .join)
+        try await peer.attach("u", pane: "a", display: .take)
         try await started
         async let close: Void = session.close()
         try await peer.detach("u")
@@ -178,7 +178,7 @@ struct ClosureTests {
             }
         }
         try await peer.detach("t")
-        try await peer.attach("u", pane: moved ? "x" : "a", display: .join)
+        try await peer.attach("u", pane: moved ? "x" : "a", display: .take)
         try await viewer.verifyRecovery(on: peer, terminal: "u")
         #expect(viewer.identities == ["w/a/t", moved ? "next/x/u" : "w/a/u"])
     }
@@ -202,7 +202,7 @@ struct ClosureTests {
             previous_tab_id: "tab", pane: stagePane("x", tab: "two"))
         try await peer.event("pane.moved", convert(move))
         try await peer.detach("t")
-        try await peer.attach("t", pane: "x", display: .join)
+        try await peer.attach("t", pane: "x", display: .take)
 
         async let checking = files.stat(path)
         let stat = try await peer.request(.fileStat)
@@ -239,7 +239,7 @@ struct ClosureTests {
             previous_tab_id: "tab", pane: stagePane("x", tab: "two"))
         try await peer.event("pane.moved", convert(change))
         try await peer.detach("t")
-        try await peer.attach("t", pane: "x", display: .join)
+        try await peer.attach("t", pane: "x", display: .take)
         try await peer.reply(pending, result: ThyraRPC.FileResolveResult(workspace_id: "w", checkout_path: "/root",
             files: [.init(absolute_path: "/root/old/main.swift", candidate: "main.swift", path: "old/main.swift")]))
         let stale = await original
@@ -281,7 +281,7 @@ struct ClosureTests {
         try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: read.id, error: .init(message: "transient")))
         try await peer.detach("t")
         try await peer.list([stagePane()])
-        try await peer.attach("t", pane: "a", display: .join)
+        try await peer.attach("t", pane: "a", display: .take)
         try await viewer.verifyRecovery(on: peer)
     }
 
@@ -311,7 +311,7 @@ struct ClosureTests {
         #expect(await !session.isReconnecting)
         async let active: Void = session.setActive(true, mode: .control)
         try await peer.list([stagePane()])
-        try await peer.attach("t", pane: "a", display: .join)
+        try await peer.attach("t", pane: "a", display: .take)
         await active
         async let close: Void = session.close()
         try await peer.detach("t")
@@ -326,7 +326,7 @@ struct ClosureTests {
         defer { peer.close() }
         try await peer.hello(generation: 1)
         try await peer.list([stagePane("next:p1", workspace: "next")])
-        try await peer.attach("t", pane: "next:p1", display: .join)
+        try await peer.attach("t", pane: "next:p1", display: .take)
         try await viewer.verifyRecovery(on: peer)
         #expect(viewer.identities == ["w/a/t", "next/next:p1/t"])
     }
@@ -355,7 +355,7 @@ struct ClosureTests {
         defer { peer.close() }
         try await peer.hello(generation: 2)
         try await peer.list([stagePane(terminal: "u")])
-        try await peer.attach("u", pane: "a", display: .join)
+        try await peer.attach("u", pane: "a", display: .take)
         try await viewer.verifyRecovery(on: peer, terminal: "u")
         #expect(viewer.identities.last == "w/a/u")
     }
@@ -370,7 +370,7 @@ struct ClosureTests {
             try await peer.detach("t")
             if attempt < 3 {
                 try await peer.list([stagePane()])
-                try await peer.attach("t", pane: "a", display: role == .lead ? .join : nil)
+                try await peer.attach("t", pane: "a", display: role == .lead ? .take : nil)
             }
         }
         await viewer.verifyExit(reason: "stream_closed", closure: .streamEnded("stream_closed"))
@@ -389,7 +389,7 @@ struct ClosureTests {
         try await peer.end("stream_closed")
         try await peer.list([stagePane()])
         try await peer.detach("t")
-        try await peer.attach("t", pane: "a", display: .join)
+        try await peer.attach("t", pane: "a", display: .take)
         // A late withdrawal cannot detach the replacement.
         await connection.detach(viewer: slow, terminal: "t", context: context)
         let (sizes, changes) = AsyncStream<TerminalSize>.makeStream()
@@ -447,7 +447,7 @@ struct ClosureTests {
         try await peer.list([stagePane()])
         for attempt in 0...3 {
             let attach = try await peer.request(.terminalAttach)
-            #expect(attach.params?["display"] == .string("join"))
+            #expect(attach.params?["display"] == .string("take"))
             #expect(await session.closure == nil)
             try await peer.send(ThyraRPC.RpcFailure(connection_id: "local", id: attach.id,
                 error: .init(message: "Unavailable \(attempt)")))

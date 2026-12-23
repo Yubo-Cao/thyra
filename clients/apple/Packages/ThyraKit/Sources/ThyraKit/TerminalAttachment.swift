@@ -107,7 +107,8 @@ extension ThyraConnection {
         attachments[terminal] = shared
         try await ready.value
         if intent != nil, let pane, attachments[terminal] === shared, !shared.ended {
-            _ = try? await updatePresence(pane, in: context)
+            let presence = try? await updatePresence(pane, in: context)
+            state.vacant = presence?.snapshot.display_owners?.contains { $0.pane_id == pane } == false
         }
         guard attachments[terminal] === shared, !shared.ended else { throw Failure.disconnected }
         return shared.display.registered

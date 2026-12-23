@@ -288,7 +288,7 @@ final class OpenTerminal: Identifiable {
         }
     }
 
-    /// Presenting a pane follows its current grid and never takes control.
+    /// Presenting a pane takes control unless another client is typing in it.
     private func applyPresentation() {
         let visible = presenter != nil
         if !visible {
@@ -443,7 +443,10 @@ actor WindowSession: TerminalSession {
         if ready, let pane = backend as? ThyraSession { await pane.setActive(visible) }
     }
     func foreground() async {
-        if ready, !(backend is ThyraSession), let size { await backend.resize(size) }
+        guard ready else { return }
+        if let pane = backend as? ThyraSession {
+            if presented { await pane.reopen() }
+        } else if let size { await backend.resize(size) }
     }
     func scroll(lines: Int) async { await scroll(lines: lines, target: .history) }
     func scroll(lines: Int, target: TerminalScrollTarget) async {

@@ -182,3 +182,52 @@ private extension ThyraConnection {
         attachments[terminal]?.display.lastSize?.columns
     }
 }
+
+extension LocalBridgeTests {
+    /// Leave a pane with the keyboard up, come back with it closed, then find a desktop page open on it.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"] != nil))
+    @MainActor func returningToAPaneControlsItAgain() async throws {
+        let port = try #require(ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init))
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        let source = TestServerSource(profile: .init(name: "Loopback", origin: origin))
+        let model = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        await model.connect()
+        defer { model.disconnect() }
+        let name = "Return-\(UUID())"
+        try await model.createWorkspace(title: name)
+        let workspace = try #require(model.workspaces.first { $0.title == name })
+        do {
+            let pane = try #require(workspace.tabs.first?.panes.first)
+            let session = try ThyraSession(descriptor: .init(kind: .thyra, target: pane.id, title: name),
+                                           connection: ThyraConnection(origin: origin))
+            func open(_ size: TerminalSize) async throws {
+                await session.resize(size)
+                await session.setActive(true)
+                #expect(await session.displayActivity().controls)
+            }
+            await session.preparePresentation(active: true, mode: .control)
+            try await session.start(size: .init(columns: 82, rows: 67))
+            await session.send(Data(" ".utf8))
+            await session.resize(.init(columns: 82, rows: 36))
+            await session.setActive(false)
+            try await open(.init(columns: 82, rows: 67))
+            await session.setActive(false)
+
+            let page = try ThyraConnection(origin: origin)
+            try await page.connect()
+            let scope = try await page.context()
+            _ = try await page.call(.terminalAttach, ThyraRPC.TerminalAttachParams(
+                terminal_id: pane.id, pane_id: pane.paneID, cols: 200, rows: 50, display: .join),
+                as: ThyraRPC.TerminalAttachResult.self, in: scope)
+            let taken = try await page.call(.terminalDisplay, ThyraRPC.TerminalDisplayParams(action: .take, pane_id: pane.paneID),
+                                            as: ThyraRPC.TerminalDisplayResult.self, in: scope)
+            #expect(taken.display_owners.contains { $0.pane_id == pane.paneID })
+            try await open(.init(columns: 82, rows: 36))
+            await session.close()
+        } catch {
+            try? await model.closeWorkspace(workspace.id)
+            throw error
+        }
+        try await model.closeWorkspace(workspace.id)
+    }
+}

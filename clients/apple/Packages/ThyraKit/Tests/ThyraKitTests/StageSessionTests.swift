@@ -100,7 +100,7 @@ struct StageSessionTests {
         defer { peer.close() }
         try await peer.hello()
         try await peer.list([stagePane(), stagePane("b", terminal: "u")])
-        try await peer.attach("t", pane: "a", display: .join, surface: surface)
+        try await peer.attach("t", pane: "a", display: .take, surface: surface)
         try await peer.attach("u", pane: "b", display: nil)
         let stream = try await peer.request(.terminalStream)
         #expect(stream.params?["terminal_id"] == .string("u"))
@@ -164,7 +164,7 @@ extension StageSessionTests {
         await tile.preparePresentation(active: true, mode: .control)
         await tile.setRole(.follower)
         async let first: Void = lead.start(size: .default)
-        try await peer.attach("t", pane: "a", display: .join)
+        try await peer.attach("t", pane: "a", display: .take)
         try await first
         async let second: Void = tile.start(size: .default)
         try await peer.attach("u", pane: "b", display: nil)

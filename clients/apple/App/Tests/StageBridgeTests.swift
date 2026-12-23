@@ -13,14 +13,18 @@ final class StageBridgeTests: XCTestCase {
         let params: [String: ThyraProtocol.Value]?
     }
 
-    @MainActor func testWatchThenFitNoResizeAndDesktopHandoff() async throws {
+    @MainActor func testOpensWithoutResizeAndDesktopHandoff() async throws {
         guard let port = ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init),
               ![0, 8787, 8788].contains(port) else { throw XCTSkip("Requires isolated Thyra and Herdr") }
         let origin = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
         let server = try LoopbackWebSocket { _ in true }
         let local = try await server.start()
         defer { server.stop() }
-        let request = try ThyraConnection.upgrade(origin: origin, cookie: nil, nonce: UUID().uuidString)
+        var request = try ThyraConnection.upgrade(origin: origin, cookie: nil, nonce: UUID().uuidString)
+        // An uncompressed hello, so the relay can edit it below.
+        var address = try XCTUnwrap(request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) })
+        address.queryItems?.removeAll { $0.name == "enc" }
+        request.url = address.url
         let socket = URLSession.shared.webSocketTask(with: request)
         socket.resume()
         defer { socket.cancel() }
@@ -33,7 +37,10 @@ final class StageBridgeTests: XCTestCase {
                     let data: Data
                     let opcode: NWProtocolWebSocket.Opcode
                     switch try await socket.receive() {
-                    case .string(let text): data = Data(text.utf8); opcode = .text
+                    // Keep every request readable here.
+                    case .string(let text):
+                        data = Data(text.replacing("\"compressed_envelope\":true", with: "\"compressed_envelope\":false").utf8)
+                        opcode = .text
                     case .data(let value): data = value; opcode = .binary
                     @unknown default: throw ThyraClient.Failure.unexpectedResponse
                     }
@@ -107,25 +114,17 @@ final class StageBridgeTests: XCTestCase {
                 stage.members.values.allSatisfy { $0.remotePaneSize != nil }
                     && calls.contains { $0.params?["min_frame_interval_ms"] == .number(100) }
             }
-            // Opening a split only watches it: nothing claims or resizes the tab.
-            XCTAssertTrue(stage.follows)
+            // Opening a split controls it at the grid sent with the attach.
+            XCTAssertFalse(stage.follows)
             let attaches = calls.filter { $0.method == "terminal.attach" }
             XCTAssertEqual(attaches.count, 2)
             XCTAssertEqual(attaches.first?.params?["surface_cols"], .number(65))
             XCTAssertEqual(attaches.first?.params?["surface_rows"], .number(60))
-            XCTAssertEqual(attaches.first?.params?["display"], .string("join"))
+            XCTAssertEqual(attaches.first?.params?["display"], .string("take"))
             XCTAssertEqual(attaches.last?.params?["preserve_size"], .bool(true))
             XCTAssertNil(attaches.last?.params?["display"])
-            XCTAssertFalse(calls.contains { $0.params?["action"] == .string("take") || $0.method == "terminal.resize" })
-            // Activating a sibling of a watched split still only watches.
-            stage.activate(b.paneID)
-            try await Task.sleep(for: .milliseconds(300))
-            XCTAssertTrue(stage.follows)
-            XCTAssertFalse(calls.contains { $0.params?["action"] == .string("take") })
-            stage.activate(a.paneID)
-            // Fit to Screen takes the tab. Activating a sibling then keeps it.
-            model.current?.focusPane(explicit: true)
-            try await wait("fitted") { !stage.follows }
+            XCTAssertFalse(calls.contains { $0.method == "terminal.resize" })
+            // Activating a sibling keeps it.
             let fitted = calls.count
             let before = stage.members.mapValues(\.remotePaneSize)
             stage.activate(b.paneID)
@@ -139,17 +138,12 @@ final class StageBridgeTests: XCTestCase {
             }.count, 1)
             XCTAssertEqual(stage.members.mapValues(\.remotePaneSize), before)
             let peer = try ThyraConnection(origin: origin)
-            let desktop = try ThyraSession(descriptor: .pane(a, server: profile), connection: peer)
+            let desktop = try ThyraSession(descriptor: .pane(b, server: profile), connection: peer)
             await desktop.preparePresentation(active: true, mode: .control)
             try await desktop.start(size: .init(columns: 115, rows: 32))
-            try await wait("whole stage follows a sibling claim") { stage.follows }
-            XCTAssertFalse(calls.contains { $0.method == "terminal.resize" })
-
-            let pin = ThyraRPC.TerminalDisplayParams(action: .pin, pane_id: a.paneID)
-            _ = try await peer.call(.terminalDisplay, pin, as: ThyraRPC.TerminalDisplayResult.self,
-                                    in: peer.context())
-            // An overview round trip retains local focus without stealing the
-            // desktop's display. Both streams withdraw before we return.
+            try await wait("whole stage follows a claim on its lead") { stage.follows }
+            // An overview round trip retains local focus. The desktop only has
+            // the tab open, so returning controls it again.
             stage.present(false, from: host)
             try await wait("parked") { calls.filter { $0.method == "terminal.detach" }.count >= 2 }
             let offset = calls.count
@@ -158,17 +152,10 @@ final class StageBridgeTests: XCTestCase {
                 calls.dropFirst(offset).filter { $0.method == "terminal.attach" }.count == 2
             }
             let returning = calls.dropFirst(offset).filter { $0.method == "terminal.attach" }
-            XCTAssertEqual(returning.first?.params?["display"], .string("join"))
+            XCTAssertEqual(returning.first?.params?["display"], .string("take"))
             XCTAssertEqual(returning.last?.params?["preserve_size"], .bool(true))
             XCTAssertEqual(stage.active, b.paneID)
-            XCTAssertTrue(stage.follows)
-            let takeover = calls.count
-            model.current?.focusPane(explicit: true)
-            try await wait("explicit control across a pinned sibling") { !stage.follows }
-            let claims = calls.dropFirst(takeover).filter {
-                $0.method == "terminal.display" && $0.params?["action"] == .string("take")
-            }
-            XCTAssertEqual(claims.compactMap { $0.params?["pane_id"] }, [.string(a.paneID), .string(b.paneID)])
+            try await wait("controls on return") { !stage.follows }
             await desktop.close()
             let closing = try XCTUnwrap(stage.current)
             let closeOffset = calls.count
@@ -188,7 +175,11 @@ final class StageBridgeTests: XCTestCase {
             let survivor = try XCTUnwrap(model.current)
             let full = TerminalSize(columns: 65, rows: 60)
             await survivor.session.resize(full)
-            let resizes = calls.dropFirst(closeOffset).filter { $0.method == "terminal.resize" }
+            // A take first hands the bridge its viewport, which moves nothing.
+            let sizing = calls.dropFirst(closeOffset).filter { ["terminal.resize", "terminal.display"].contains($0.method) }
+            let resizes = zip(sizing, sizing.dropFirst().map(\.method) + [""]).filter {
+                $0.method == "terminal.resize" && $1 != "terminal.display"
+            }.map(\.0)
             XCTAssertLessThanOrEqual(resizes.count, 1)
             for resize in resizes {
                 XCTAssertEqual(resize.params?["cols"], .number(65))
@@ -219,7 +210,7 @@ final class StageBridgeTests: XCTestCase {
             }
             let join = try XCTUnwrap(calls.dropFirst(joinOffset).first { $0.method == "terminal.attach" })
             let tile = try XCTUnwrap(next.projection?.requests[a.paneID])
-            XCTAssertEqual(join.params?["display"], .string("join"))
+            XCTAssertEqual(join.params?["display"], .string("take"))
             XCTAssertEqual(join.params?["rows"], .number(Double(tile.rows)))
             XCTAssertEqual(join.params?["cols"], .number(Double(tile.columns)))
             XCTAssertLessThan(tile.rows, full.rows)

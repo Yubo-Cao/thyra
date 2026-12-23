@@ -61,10 +61,11 @@ Light is thinner than the Latin text. Bundling the web's font would add about 18
   including accessory modifiers. Plain Return ends the preview. As the box grows, the overlay
   copies styled cells and rules, draws predicted text and moves the block or bar cursor.
   The overlay never edits the grid.
-- The view measures its local `TerminalSize` independently of the remote frame. Opening,
-  switching to or previewing a Thyra pane never resizes it: warm the transport
-  before layout, then attach with the measured grid and a passive join, which resumes only this device's
-  own display claim. Otherwise the pane follows its real grid, scaled to fit. Typing, pasting, recording,
+- The view measures its local `TerminalSize` independently of the remote frame. Warm the transport
+  before layout, then attach with the measured grid. When a person opens a pane, returns to it or brings
+  the app forward, the attach takes control unless another client is typing there now or another person
+  holds the pane. A reconnect on its own joins, which resumes only this device's own display claim.
+  Previewing never attaches. Otherwise the pane follows its real grid, scaled to fit. Typing, pasting, recording,
   a click or wheel the program receives, or Fit to Screen takes control; from then on the pane refits normally, including when the keyboard
   shows or hides, until another device takes it. See [one controller](../../../docs/ARCHITECTURE.md#one-controller-many-viewers).
   A parked renderer needs an independent base when rebound. Only the owner forwards grid changes.

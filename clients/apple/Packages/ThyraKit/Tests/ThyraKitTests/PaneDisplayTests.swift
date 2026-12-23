@@ -27,7 +27,7 @@ struct PaneDisplayTests {
             await session.resize(.init(columns: 99, rows: 32))
             await session.setActive(true)
             await session.setActive(true)
-            // Showing the pane only joins. Typing takes it (focusForTyping).
+            // Showing an attached pane only joins. Typing takes it (focusForTyping).
             await session.focus()
             await session.resize(.init(columns: 99, rows: 32, pixelWidth: 1200))
             await session.resize(.init(columns: 84, rows: 30))
@@ -74,7 +74,7 @@ struct PaneDisplayTests {
                 attaches += 1
                 if attaches == 2 {
                     #expect(outcome == .quietReturn)
-                    #expect(rpc.params?["display"] == .string("join"))
+                    #expect(rpc.params?["display"] == .string("take"))
                     try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: true))
                     continue
                 }
@@ -290,8 +290,79 @@ extension PaneDisplayTests {
         }
         try await exercise
         let resize = granted ? ["82x37"] : []
-        // Opening only joins: it resumes a claim this device already holds.
-        #expect(trace == ["join", "detach", "join"] + resize + ["release", "detach", "view", "detach"])
+        // Opening and returning both ask for control.
+        #expect(trace == ["take", "detach", "take"] + resize + ["release", "detach", "view", "detach"])
+    }
+
+    @Test func onlyAPersonOpeningThePaneTakesItFromAnotherClient() async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port.rawValue)"))
+        let connection = try ThyraConnection(origin: origin, options: .init(timeout: .seconds(3), initialRetry: .milliseconds(10),
+                                                                          monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: "Shell"), connection: connection)
+        let (changes, controls) = AsyncStream<Bool>.makeStream()
+        await session.setControlHandler { controls.yield($0) }
+        var controlled = changes.makeAsyncIterator()
+        #expect(await controlled.next() == false)
+        func owner(_ id: String) -> ThyraRPC.CollaborationDisplayOwner {
+            .init(pane_id: "p", participant_id: id, pinned: false, since_unix_ms: 1)
+        }
+        func attach(_ peer: LoopbackWebSocket.Peer, _ display: ThyraRPC.TerminalAttachParamsDisplay, grant: Bool,
+                    owners: [ThyraRPC.CollaborationDisplayOwner]) async throws {
+            let rpc = try await peer.request(.terminalAttach)
+            #expect(rpc.params?["display"] == .string(display.rawValue))
+            try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil, controls_display: grant))
+            try await presence(peer, owners)
+        }
+        func presence(_ peer: LoopbackWebSocket.Peer, _ owners: [ThyraRPC.CollaborationDisplayOwner]) async throws {
+            let rpc = try await peer.request(.collaborationUpdate)
+            try await peer.reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                participants: [], pane_claims: [], display_owners: owners, lease_ttl_ms: 45000)))
+        }
+        await session.preparePresentation(active: true, mode: .control)
+        async let started: Void = session.start(size: .default)
+        let first = try await server.accept()
+        try await first.hello()
+        try await first.list([stagePane("p")])
+        try await attach(first, .take, grant: true, owners: [owner("phone")])
+        try await started
+        #expect(await controlled.next() == true)
+
+        // Much later the bridge restarts. Reconnecting alone only joins, but
+        // nobody holds the pane now, so this session resumes control.
+        await session.endOpening()
+        first.close()
+        let second = try await server.accept()
+        defer { second.close() }
+        try await second.hello()
+        try await second.list([stagePane("p")])
+        #expect(await controlled.next() == false)
+        try await attach(second, .join, grant: false, owners: [])
+        try await presence(second, [])
+        let resize = try await second.request(.terminalResize)
+        try await second.reply(resize, result: ThyraRPC.TerminalResizeResult(ok: true, skipped: true))
+        let take = try await second.request(.terminalDisplay)
+        #expect(take.params?["action"] == .string("take"))
+        try await second.reply(take, result: ThyraRPC.TerminalDisplayResult(display_owners: [owner("phone")]))
+        let focus = try await second.request(.terminalFocus)
+        try await second.reply(focus, result: ThyraRPC.TerminalFocusResult(ok: true))
+        #expect(await controlled.next() == true)
+        let refit = try await second.request(.terminalResize)
+        try await second.reply(refit, result: ThyraRPC.TerminalResizeResult(ok: true))
+
+        // A desktop takes it, and later the person brings the app back.
+        try await second.event("collaboration.display", convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [owner("desktop")])))
+        #expect(await controlled.next() == false)
+        async let reopened: Void = session.reopen()
+        try await second.detach("t")
+        try await attach(second, .take, grant: true, owners: [owner("phone")])
+        await reopened
+        #expect(await controlled.next() == true)
+        async let closed: Void = session.close()
+        try await second.detach("t")
+        await closed
     }
 
     @Test func explicitTakeOverridesInFlightJoinAndReportsPinnedPeer() async throws {
@@ -314,8 +385,8 @@ extension PaneDisplayTests {
         async let exercise: Void = {
             await session.preparePresentation(active: true, mode: .control)
             try await session.start(size: grid)
-            // Park and return via automatic join, then trigger an explicit Take control
-            // while that join is still in flight on the wire.
+            // Park and return, then trigger an explicit Take control while
+            // that attach is still in flight on the wire.
             await session.setActive(false)
             async let rejoin: Void = session.setActive(true)
             for await _ in joinSent { break }
@@ -351,7 +422,7 @@ extension PaneDisplayTests {
                         data: try convert(ThyraRPC.CollaborationDisplayEvent(display_owners: [desktopPin]))
                     ))
                 } else {
-                    #expect(params.display == .join)
+                    #expect(params.display == .take)
                     joinReady.yield()
                     joinReady.finish()
                     try await Task.sleep(for: .milliseconds(40))
@@ -384,4 +455,8 @@ extension PaneDisplayTests {
         #expect(box.pinnedEvents.last == false)
         #expect(box.controlEvents.contains(true))
     }
+}
+
+private extension ThyraSession {
+    func endOpening() { openingUntil = nil }
 }

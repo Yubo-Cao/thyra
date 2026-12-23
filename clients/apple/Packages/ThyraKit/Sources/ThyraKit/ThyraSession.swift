@@ -143,6 +143,15 @@ public actor ThyraSession: TerminalSession {
     private var mode = DisplayMode.control
     private var controlsDisplay = false
     private var openedControl = false
+    /// Set while a person is opening the pane: attaching then takes control.
+    /// A later reconnect by itself only resumes it.
+    var openingUntil: ContinuousClock.Instant?
+    private static let openingGrace: Duration = .seconds(30)
+    /// The first connection may take long; its attach still opens the pane.
+    private static let openingLimit: Duration = .seconds(3600)
+    private var opening: Bool { openingUntil.map { $0 > .now } ?? false }
+    /// This session controlled the pane when its connection dropped.
+    private var controlledBeforeLoss = false
     /// An explicit fit requested before the stream was attached.
     private var takeOnAttach = false
     private var controlHandler: (@MainActor @Sendable (Bool) -> Void)?
@@ -225,6 +234,7 @@ public actor ThyraSession: TerminalSession {
         openedControl = restored
         self.mode = mode
         presentation = active ? .active : .parked
+        openingUntil = active ? .now + Self.openingLimit : nil
     }
 
     public func start(size: TerminalSize) async throws {
@@ -320,11 +330,12 @@ public actor ThyraSession: TerminalSession {
                     return
                 }
                 let controlling = role == .lead && presentation == .active && mode == .control
-                // Opening, switching to or returning to a pane only watches it:
-                // join resumes this device's own display claim and otherwise
-                // follows the current grid. Typing, pasting or an explicit fit
-                // takes the display (focusForTyping / focus(explicit:)).
-                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? .join : nil
+                // A person opening or returning to a pane controls it, unless
+                // the bridge finds another client typing there now. A reconnect
+                // joins: it resumes this device's own display claim and
+                // otherwise follows the current grid until typing, pasting or
+                // an explicit fit takes it (focusForTyping / focus(explicit:)).
+                let intent: ThyraRPC.TerminalAttachParamsDisplay? = controlling ? (opening ? .take : .join) : nil
                 let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
                 assembler.continuous = caps?.terminal_stream_continuous == true
                 assembler.restart(resuming: canResume)
@@ -334,7 +345,10 @@ public actor ThyraSession: TerminalSession {
                                                              resumeSeq: assembler.lastSeq,
                                                              lowBandwidth: requestedBandwidth, theme: viewerTheme)
                 guard context == next, !closed, !Task.isCancelled else { return }
-                if controlling { openedControl = true }
+                if controlling {
+                    openedControl = true
+                    openingUntil = openingUntil.map { min($0, .now + Self.openingGrace) }
+                }
                 attached = true
                 // Settings may have changed during an unusually long attach.
                 // reportTheme deduplicates against the inline or legacy theme.
@@ -366,7 +380,11 @@ public actor ThyraSession: TerminalSession {
                     if takeOnAttach {
                         takeOnAttach = false
                         await focus(explicit: true)
+                    } else if controlledBeforeLoss, await connection.isVacant(terminal: terminal) {
+                        // The bridge restarted and forgot who controlled it.
+                        await focus()
                     }
+                    controlledBeforeLoss = false
                 } else if controlling && mode == .view {
                     await connection.releaseDisplay(viewer: id, terminal: terminal, in: next)
                 }
@@ -437,6 +455,7 @@ public actor ThyraSession: TerminalSession {
             resync?.cancel()
             output.yield(.status(status))
             await updateReconnecting(true)
+            if controlsDisplay { controlledBeforeLoss = true }
             await updateControl(false)
         case .ready(let context, _):
             _ = await activate(context)
@@ -869,7 +888,9 @@ public actor ThyraSession: TerminalSession {
         let leavingControl = role == .lead && presentation == .active && self.mode == .control
         let explicit = presentation == .active && self.mode == .view && mode == .control
         self.mode = mode
+        if presentation != .active || !active { openingUntil = active ? .now + Self.openingLimit : nil }
         presentation = active ? .active : .parked
+        if !active { controlledBeforeLoss = false }
         if !active || mode == .view { takeOnAttach = false }
         guard let context else { return }
         if attached && (!active || leavingControl) {
@@ -888,6 +909,18 @@ public actor ThyraSession: TerminalSession {
             if explicit { takeOnAttach = true }
             if attaching == nil { await activate(context).value }
         }
+    }
+
+    /// The app returned to the foreground with this pane on screen. Its socket
+    /// can be long dead without knowing it, so the next attach opens the pane too.
+    public func reopen() async {
+        guard !closed, role == .lead, presentation == .active, mode == .control else { return }
+        openingUntil = max(openingUntil ?? .now, .now + Self.openingGrace)
+        if !attached, let attaching { await attaching.value }
+        guard let context, attached, !controlsDisplay else { return }
+        await park(in: context)
+        guard !closed, presentation == .active, self.context == context else { return }
+        await activate(context).value
     }
 
     /// Register this window as a passive controller candidate: resume this
