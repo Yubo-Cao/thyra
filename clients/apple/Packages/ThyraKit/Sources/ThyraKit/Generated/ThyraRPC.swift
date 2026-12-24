@@ -237,6 +237,7 @@ public enum ThyraRPC {
         public let `remote_mic_channel`: Bool?
         public let `remote_mic_start`: Bool?
         public let `pane_move_workspace`: Bool?
+        public let `workspace_parent`: Bool?
         public let `terminal_stream_ansi`: Bool?
         public let `terminal_stream_continuous`: Bool?
         public let `terminal_local_history`: Bool?
@@ -248,7 +249,7 @@ public enum ThyraRPC {
         public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `pane_move_workspace`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `pane_move_workspace`: Bool? = nil, `workspace_parent`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
@@ -262,6 +263,7 @@ public enum ThyraRPC {
             self.`remote_mic_channel` = `remote_mic_channel`
             self.`remote_mic_start` = `remote_mic_start`
             self.`pane_move_workspace` = `pane_move_workspace`
+            self.`workspace_parent` = `workspace_parent`
             self.`terminal_stream_ansi` = `terminal_stream_ansi`
             self.`terminal_stream_continuous` = `terminal_stream_continuous`
             self.`terminal_local_history` = `terminal_local_history`
@@ -704,12 +706,13 @@ public enum ThyraRPC {
         public let `tab_count`: Int
         public let `cwd`: String?
         public let `group`: String?
+        public let `parent`: String?
         public let `active_tab_id`: String?
         public let `agent_status`: String
         public let `worktree`: WorktreeInfo?
         public let `access`: WorkspaceAccess?
         public let `capabilities`: [WorkspaceCapability]?
-        public init(`workspace_id`: String, `number`: Int, `label`: String, `focused`: Bool, `pane_count`: Int, `tab_count`: Int, `cwd`: String? = nil, `group`: String? = nil, `active_tab_id`: String? = nil, `agent_status`: String, `worktree`: WorktreeInfo? = nil, `access`: WorkspaceAccess? = nil, `capabilities`: [WorkspaceCapability]? = nil) {
+        public init(`workspace_id`: String, `number`: Int, `label`: String, `focused`: Bool, `pane_count`: Int, `tab_count`: Int, `cwd`: String? = nil, `group`: String? = nil, `parent`: String? = nil, `active_tab_id`: String? = nil, `agent_status`: String, `worktree`: WorktreeInfo? = nil, `access`: WorkspaceAccess? = nil, `capabilities`: [WorkspaceCapability]? = nil) {
             self.`workspace_id` = `workspace_id`
             self.`number` = `number`
             self.`label` = `label`
@@ -718,6 +721,7 @@ public enum ThyraRPC {
             self.`tab_count` = `tab_count`
             self.`cwd` = `cwd`
             self.`group` = `group`
+            self.`parent` = `parent`
             self.`active_tab_id` = `active_tab_id`
             self.`agent_status` = `agent_status`
             self.`worktree` = `worktree`
@@ -3002,9 +3006,11 @@ public enum ThyraRPC {
     public struct WorkspaceArrangeParamsWorkspacesItem: Codable, Sendable {
         public let `workspace_id`: String
         public let `group`: String
-        public init(`workspace_id`: String, `group`: String) {
+        public let `parent`: String?
+        public init(`workspace_id`: String, `group`: String, `parent`: String? = nil) {
             self.`workspace_id` = `workspace_id`
             self.`group` = `group`
+            self.`parent` = `parent`
         }
     }
 

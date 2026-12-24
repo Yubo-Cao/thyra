@@ -16,8 +16,10 @@ import type {
   HerdrAppTab,
 } from "./types";
 import {
+  outermostWorkspace,
   STANDALONE_SPACE_ID,
   workspaceGroupPath,
+  workspaceParents,
 } from "../../../shared/workspaceGroup";
 
 export { STANDALONE_SPACE_ID };
@@ -746,6 +748,8 @@ export function projectTopology(args: {
   };
 
   const spaceIds = args.doc.spaces.map((s) => s.id);
+  const spaceById = new Map(args.doc.spaces.map((s) => [s.id, s]));
+  const parents = workspaceParents(args.doc.spaces);
   const focusedWorkspaceId =
     args.focus.workspaceId && spaceIds.includes(args.focus.workspaceId)
       ? args.focus.workspaceId
@@ -846,7 +850,10 @@ export function projectTopology(args: {
       wsTabs[0]!.focused = true;
     }
 
-    const group = workspaceGroupPath(space.group);
+    const group = workspaceGroupPath(
+      spaceById.get(outermostWorkspace(parents, workspaceId))?.group,
+    );
+    const parent = parents.get(workspaceId);
     workspaces.push({
       workspace_id: workspaceId,
       number: workspaces.length + 1,
@@ -856,10 +863,17 @@ export function projectTopology(args: {
       tab_count: wsTabs.length,
       ...(firstCwd ? { cwd: firstCwd } : {}),
       ...(group ? { group } : {}),
+      ...(parent ? { parent } : {}),
       active_tab_id: effectiveActiveTabId,
       agent_status: aggregateAgentStatus(wsStatuses),
     });
   }
+
+  // A parent without terminals is not shown, so neither is the nesting.
+  const shown = new Set(workspaces.map((w) => w.workspace_id));
+  for (const workspace of workspaces)
+    if (workspace.parent && !shown.has(workspace.parent))
+      delete workspace.parent;
 
   // Expose any live `hc` terminals not yet referenced in `doc("herdr-app")`.
   const unplaced = [...terminalById.values()]

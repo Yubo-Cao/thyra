@@ -99,6 +99,8 @@ export interface BridgeCapabilities {
   remote_mic_start?: boolean;
   /** `pane.move` accepts another workspace as the destination. */
   pane_move_workspace?: boolean;
+  /** `workspace.arrange` puts a workspace inside another (`parent`). */
+  workspace_parent?: boolean;
   terminal_stream_ansi?: boolean;
   /**
    * `terminal.bytes` is the terminal's continuous VT output, not viewport
@@ -265,6 +267,8 @@ export interface Workspace {
   cwd?: string;
   /** The folder it is filed in, as a `/`-separated path. Instance admins only. */
   group?: string;
+  /** The workspace it is nested in, whose folder it shares. Instance admins only. */
+  parent?: string;
   active_tab_id?: string;
   agent_status: string;
   worktree?: WorktreeInfo;

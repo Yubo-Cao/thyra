@@ -72,5 +72,6 @@ export const BRIDGE_RPC_CAPABILITIES = {
   remote_mic_channel: true,
   remote_mic_start: true,
   pane_move_workspace: true,
+  workspace_parent: true,
   compact_events: true,
 } as const satisfies Partial<Record<BridgeCapability, true>>;

@@ -251,11 +251,20 @@ export interface Methods {
    * that exists while a workspace is filed under it; "" is the top level.
    * With `before_workspace_id` the listed workspaces also move, in the listed
    * order, in front of that one, or to the end when it is null.
-   * @throws A listed workspace no longer exists.
+   * With the capability `workspace_parent`, `parent` nests a workspace in
+   * another one, whose folder it then shares; "" takes it out. Left out, it
+   * stays nested unless its folder is no longer its parent's. What is nested in
+   * a workspace moves with it, and moves up when that workspace closes.
+   * @throws A listed workspace or parent no longer exists, or a workspace would
+   * be inside itself.
    */
   "workspace.arrange": {
     params: {
-      workspaces: Array<{ workspace_id: string; group: string }>;
+      workspaces: Array<{
+        workspace_id: string;
+        group: string;
+        parent?: string;
+      }>;
       before_workspace_id?: string | null;
     };
     result: HerdrOk;

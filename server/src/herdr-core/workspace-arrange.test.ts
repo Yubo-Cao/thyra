@@ -112,4 +112,74 @@ describe.skipIf(!hcBin)("workspace folders in the shared document", () => {
       ["c", "Personal"],
     ]);
   }, 20_000);
+
+  test("nests workspaces, keeps them together, and moves them up on close", async () => {
+    const adapter = connect();
+    const create = async (label: string): Promise<string> =>
+      (
+        await adapter.call("workspace.create", {
+          cwd: hc.root,
+          label,
+          argv: ["/bin/sh", "-c", "sleep 600"],
+        })
+      ).workspace.workspace_id;
+    const [top, mid, low] = [
+      await create("top"),
+      await create("mid"),
+      await create("low"),
+    ];
+    const names = new Map([
+      [top, "top"],
+      [mid, "mid"],
+      [low, "low"],
+    ]);
+    const listed = async () =>
+      ((await adapter.call("workspace.list", {})).workspaces as Workspace[])
+        .filter((w) => names.has(w.workspace_id))
+        .map((w) => [w.label, w.group, w.parent && names.get(w.parent)]);
+    const arrange = (
+      workspace_id: string,
+      group: string,
+      parent?: string,
+    ): Promise<unknown> =>
+      adapter.call("workspace.arrange", {
+        workspaces: [{ workspace_id, group, parent }],
+      });
+    await arrange(mid, "", top);
+    await arrange(low, "ignored", mid);
+    await arrange(top, "Research");
+    const nested = [
+      ["top", "Research", undefined],
+      ["mid", "Research", "top"],
+      ["low", "Research", "mid"],
+    ];
+    expect(await listed()).toEqual(nested);
+    await expect(arrange(top, "", low)).rejects.toThrow("inside itself");
+    await expect(arrange(top, "", "gone")).rejects.toThrow("not found: gone");
+    expect(await listed()).toEqual(nested);
+
+    // An older client renames the folder, then files one workspace elsewhere.
+    await adapter.call("workspace.arrange", {
+      workspaces: [top, mid, low].map((workspace_id) => ({
+        workspace_id,
+        group: "R",
+      })),
+    });
+    expect((await listed()).map(([, , parent]) => parent)).toEqual([
+      undefined,
+      "top",
+      "mid",
+    ]);
+    await arrange(low, "Other");
+    expect((await listed())[2]).toEqual(["low", "Other", undefined]);
+
+    await arrange(low, "", mid);
+    await adapter.call("workspace.close", { workspace_id: mid });
+    expect(await listed()).toEqual([
+      ["top", "R", undefined],
+      ["low", "R", "top"],
+    ]);
+    await arrange(low, "", "");
+    expect((await listed())[1]).toEqual(["low", undefined, undefined]);
+  }, 20_000);
 });

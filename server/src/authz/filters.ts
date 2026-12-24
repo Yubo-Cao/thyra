@@ -56,12 +56,13 @@ function record(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** Folders organize the admin's list; their names are not for people a workspace is shared with. */
+/** Folders and nesting organize the admin's list; their names are not for people a workspace is shared with. */
 export function withoutGroup(
   workspace: Record<string, unknown>,
 ): Record<string, unknown> {
   const visible = { ...workspace };
   delete visible.group;
+  delete visible.parent;
   return visible;
 }
 

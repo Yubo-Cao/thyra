@@ -1168,7 +1168,7 @@
     },
     {
       "name": "workspace.arrange",
-      "description": "File workspaces in folders and reorder them. A folder is a `/`-separated path that exists while a workspace is filed under it; \"\" is the top level. With `before_workspace_id` the listed workspaces also move, in the listed order, in front of that one, or to the end when it is null.",
+      "description": "File workspaces in folders and reorder them. A folder is a `/`-separated path that exists while a workspace is filed under it; \"\" is the top level. With `before_workspace_id` the listed workspaces also move, in the listed order, in front of that one, or to the end when it is null. With the capability `workspace_parent`, `parent` nests a workspace in another one, whose folder it then shares; \"\" takes it out. Left out, it stays nested unless its folder is no longer its parent's. What is nested in a workspace moves with it, and moves up when that workspace closes.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -1182,6 +1182,9 @@
                   "type": "string"
                 },
                 "group": {
+                  "type": "string"
+                },
+                "parent": {
                   "type": "string"
                 }
               },
@@ -1211,7 +1214,7 @@
         "schema": {
           "$ref": "#/components/schemas/RpcError"
         },
-        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. A listed workspace no longer exists."
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. A listed workspace or parent no longer exists, or a workspace would\nbe inside itself."
       },
       "x-scope": "connection"
     },
@@ -3619,6 +3622,10 @@
             "type": "boolean",
             "description": "`pane.move` accepts another workspace as the destination."
           },
+          "workspace_parent": {
+            "type": "boolean",
+            "description": "`workspace.arrange` puts a workspace inside another (`parent`)."
+          },
           "terminal_stream_ansi": {
             "type": "boolean"
           },
@@ -4210,6 +4217,10 @@
           "group": {
             "type": "string",
             "description": "The folder it is filed in, as a `/`-separated path. Instance admins only."
+          },
+          "parent": {
+            "type": "string",
+            "description": "The workspace it is nested in, whose folder it shares. Instance admins only."
           },
           "active_tab_id": {
             "type": "string"
@@ -7522,6 +7533,9 @@
                   "type": "string"
                 },
                 "group": {
+                  "type": "string"
+                },
+                "parent": {
                   "type": "string"
                 }
               },

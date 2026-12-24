@@ -17,6 +17,7 @@ export type BridgeCapability =
   | "remote_mic_channel"
   | "remote_mic_start"
   | "pane_move_workspace"
+  | "workspace_parent"
   | "terminal_stream_ansi"
   | "terminal_stream_continuous"
   | "terminal_local_history"

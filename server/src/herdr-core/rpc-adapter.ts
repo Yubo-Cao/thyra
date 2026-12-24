@@ -10,7 +10,11 @@ import type {
   Workspace,
 } from "../../../shared/protocol/generated";
 import type { TerminalKey } from "../../../shared/terminalKey";
-import { workspaceGroupPath } from "../../../shared/workspaceGroup";
+import {
+  outermostWorkspace,
+  workspaceGroupPath,
+  workspaceParents,
+} from "../../../shared/workspaceGroup";
 import {
   type HcEventSubscription,
   HcRpcError,
@@ -99,6 +103,20 @@ function herdrOk(): HerdrOk {
 
 function decodeBase64(b64: string): string {
   return Buffer.from(b64, "base64").toString("utf8");
+}
+
+/** What was nested in a workspace that closed moves up to where that one was. */
+function liftNested(before: HerdrAppDocument, after: HerdrAppDocument): void {
+  const open = new Set(after.spaces.map((space) => space.id));
+  if (before.spaces.every((space) => open.has(space.id))) return;
+  const parents = workspaceParents(before.spaces);
+  for (const space of after.spaces) {
+    let parent = parents.get(space.id);
+    if (!parent || open.has(parent)) continue;
+    while (parent && !open.has(parent)) parent = parents.get(parent);
+    if (parent) space.parent = parent;
+    else delete space.parent;
+  }
 }
 
 /**
@@ -337,6 +355,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         this.docCache = { doc: current, version, at: Date.now() };
         return result;
       }
+      liftNested(current, next);
       try {
         const saved = (await this.client.call("doc.set", {
           name: HERDR_APP_DOC_NAME,
@@ -798,7 +817,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       JSON.stringify(
         list
           .filter((w) => keep.has(w.workspace_id))
-          .map((w) => [w.workspace_id, w.group]),
+          .map((w) => [w.workspace_id, w.group, w.parent]),
       );
     if (
       arranged(next.workspaces, prevWs) !== arranged(prev.workspaces, nextWs)
@@ -1504,6 +1523,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     params: Record<string, unknown>,
   ): Promise<void> {
     const groups = new Map<string, string>();
+    const nested = new Map<string, string>();
     for (const item of Array.isArray(params.workspaces)
       ? params.workspaces
       : []) {
@@ -1511,6 +1531,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       if (!id || typeof item.group !== "string")
         throw new Error("workspace_id and group required");
       groups.set(id, workspaceGroupPath(item.group));
+      if (typeof item.parent === "string") nested.set(id, item.parent);
     }
     const before = params.before_workspace_id;
     await this.mutateDoc((doc) => {
@@ -1520,8 +1541,37 @@ export class HerdrCoreAdapter extends EventEmitter {
         if (!space) throw new Error(`workspace not found: ${id}`);
         if (group) space.group = group;
         else delete space.group;
+        const parent = nested.get(id);
+        if (parent) {
+          if (!byId.has(parent))
+            throw new Error(`workspace not found: ${parent}`);
+          space.parent = parent;
+        } else if (parent === "") delete space.parent;
         return space;
       });
+      const parents = workspaceParents(doc.spaces);
+      for (const [id, parent] of nested)
+        if (parent && parents.get(id) !== parent)
+          throw new Error("a workspace cannot be inside itself");
+      // An older client files a nested workspace by its folder alone.
+      for (const space of listed) {
+        const parent = parents.get(space.id);
+        if (
+          parent &&
+          !nested.has(space.id) &&
+          workspaceGroupPath(byId.get(parent)!.group) !== groups.get(space.id)
+        ) {
+          delete space.parent;
+          parents.delete(space.id);
+        }
+      }
+      // Whatever is nested is filed where the outermost workspace is.
+      for (const id of parents.keys()) {
+        const space = byId.get(id)!;
+        const { group } = byId.get(outermostWorkspace(parents, id))!;
+        if (group) space.group = group;
+        else delete space.group;
+      }
       if (before !== undefined) {
         const rest = doc.spaces.filter((space) => !groups.has(space.id));
         const at = rest.findIndex((space) => space.id === before);
