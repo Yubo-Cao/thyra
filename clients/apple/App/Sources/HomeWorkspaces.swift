@@ -117,6 +117,7 @@ struct HomeWorkspace: View {
                     }
                 }
             }
+            .workspaceRow(model, item.server, .workspace(workspace.id), sideways: layout.cards)
             .swipeActions(allowsFullSwipe: false) {
                 Button("Close", role: .destructive) { close = true }
                 Button("Rename") { draft = title; rename = true }.tint(.terminalAccent)

@@ -85,7 +85,8 @@ struct WorkspaceCard: View {
                 WorkspaceStatus(workspace: item.workspace, live: live).font(.subheadline)
                     .padding(.trailing, 42)
             } else {
-                Text(sidebarText(item.server.name)).font(.caption).foregroundStyle(.secondary)
+                Text(([item.server.name] + (item.workspace.group ?? "").split(separator: "/").map(String.init))
+                    .map(sidebarText).joined(separator: " / ")).font(.caption).foregroundStyle(.secondary)
             }
             let expanded = model.expanded(item, on: route)
             if route == .overview {

@@ -21,8 +21,8 @@ extension AppEnvironment {
 
     func arrange(_ tree: ThyraWorkspaceModel, _ action: @escaping @MainActor () async throws -> Void) {
         Task {
-            guard tree.state == .connected else {
-                error = "Reconnect to change folders."
+            guard tree.state == .connected || fake else {
+                error = "Reconnect to organize workspaces."
                 return
             }
             do { try await action() } catch { self.error = error.localizedDescription }
@@ -93,6 +93,7 @@ struct FolderRow: View {
                 }
             }
         }
+        .workspaceRow(model, server, .folder(folder.path))
         .alert("Rename Folder", isPresented: $renaming) {
             TextField("Folder name", text: $draft)
             Button("Cancel", role: .cancel) {}

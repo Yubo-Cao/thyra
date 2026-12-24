@@ -138,6 +138,11 @@ public final class ThyraWorkspaceModel {
     public private(set) var state: ConnectionState = .idle
     /// Folders and order are shared: only instance admins change them.
     public private(set) var canArrange = false
+    /// Newer servers move a pane into another workspace.
+    public private(set) var canMovePanes = false
+    /// Panes on their way to another workspace.
+    public private(set) var moving: Set<String> = []
+    @ObservationIgnored private var arranging: [(id: UUID, request: ThyraRPC.WorkspaceArrangeParams)] = []
     public private(set) var lastError: String?
     @ObservationIgnored public var onSnapshot: (([Workspace]) -> Void)?
     @ObservationIgnored private var enrichment: Task<Void, Never>?
@@ -457,6 +462,10 @@ public final class ThyraWorkspaceModel {
         return result
     }
 
+    private func arranged(_ tree: [Workspace]) -> [Workspace] {
+        arranging.reduce(tree) { $1.request.applied(to: $0) }
+    }
+
     private func applyTopologyEvent(_ event: ThyraRPC.HerdrEventMsg) {
         switch event.name {
         case "tab.focused":
@@ -542,13 +551,15 @@ public final class ThyraWorkspaceModel {
             try Task.checkCancellation()
             guard context == scope else { throw ThyraClient.Failure.disconnected }
             let owner = await connection.draftOwner(in: scope)
-            let principal = await connection.hello?.principal
+            let hello = await connection.hello
+            let principal = hello?.principal
             let snapshot = await Self.treeOffMain(workspaces, tabs, panes, agents)
             guard !Task.isCancelled, context == scope else { throw CancellationError() }
-            let tree = applyingLayouts(snapshot, since: version)
+            let tree = arranged(applyingLayouts(snapshot, since: version))
             let firstSnapshot = !liveTree
             draftOwner = owner
             canArrange = principal?.kind == .local || principal?.role == .admin
+            canMovePanes = canArrange && hello?.capabilities.pane_move_workspace == true
             liveTree = true
             refreshRevision += 1
             finishWaiters()
@@ -565,7 +576,7 @@ public final class ThyraWorkspaceModel {
                     self.agents = result.agents
                     let snapshot = await Self.treeOffMain(workspaces, tabs, panes, result.agents)
                     guard !Task.isCancelled, self.context == scope else { return }
-                    let updated = self.applyingLayouts(snapshot, since: version)
+                    let updated = self.arranged(self.applyingLayouts(snapshot, since: version))
                     if updated != self.workspaces {
                         self.workspaces = updated
                         self.onSnapshot?(updated)
@@ -706,11 +717,72 @@ public final class ThyraWorkspaceModel {
         try await mutate(.workspaceRename, ThyraRPC.WorkspaceRenameParams(workspace_id: id, label: title), ThyraRPC.WorkspaceRenameResult.self)
     }
 
-    func arrange(_ workspaces: [ThyraRPC.WorkspaceArrangeParamsWorkspacesItem]) async throws {
-        guard !workspaces.isEmpty else { return }
-        try await mutate(.workspaceArrange, ThyraRPC.WorkspaceArrangeParams(workspaces: workspaces),
-                         ThyraRPC.WorkspaceArrangeResult.self)
+    /// Shown at once and kept over older reads until the server has answered.
+    public func arrange(_ request: ThyraRPC.WorkspaceArrangeParams) async throws {
+        guard !request.workspaces.isEmpty else { return }
+        let id = UUID(), before = workspaces
+        arranging.append((id, request))
+        workspaces = request.applied(to: before)
+        #if DEBUG
+        if subscription == nil { arranging = []; return }
+        #endif
+        do {
+            guard let context else { throw ThyraClient.Failure.disconnected }
+            _ = try await connection.call(.workspaceArrange, request, as: ThyraRPC.WorkspaceArrangeResult.self, in: context)
+            arranging.removeAll { $0.id == id }
+            // This read was already under way and may predate the change.
+            if let refresh { _ = try? await refresh.value }
+            if self.context == context { try await reload(in: context) }
+        } catch {
+            if arranging.contains(where: { $0.id == id }) {
+                arranging.removeAll { $0.id == id }
+                let order = Dictionary(uniqueKeysWithValues: before.enumerated().map { ($1.id, ($0, $1.group)) })
+                workspaces = workspaces.enumerated().map { index, row in
+                    var row = row
+                    if let old = order[row.id] { row.group = old.1 }
+                    return (order[row.id]?.0 ?? index, row)
+                }.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+            scheduleRefresh(immediate: true)
+            throw error
+        }
     }
+
+    /// Move a pane into another workspace. Its program keeps running, and a
+    /// workspace this leaves empty closes.
+    public func movePane(_ paneID: String, to workspace: String) async throws {
+        let target = pane(paneID)?.paneID ?? paneID
+        moving.insert(target)
+        defer { moving.remove(target) }
+        #if DEBUG
+        if subscription == nil { workspaces = Self.moving(target, to: workspace, in: workspaces); return }
+        #endif
+        try await mutate(.paneMove, ThyraRPC.PaneMoveParams(destination: .init(type: .workspace, workspace_id: workspace),
+                                                           pane_id: target), ThyraRPC.PaneMoveResult.self)
+    }
+
+    #if DEBUG
+    /// The server's rule, for windows without one.
+    nonisolated static func moving(_ paneID: String, to workspace: String, in tree: [Workspace]) -> [Workspace] {
+        guard let from = tree.first(where: { $0.tabs.contains { $0.panes.contains { $0.paneID == paneID } } }),
+              var tab = from.tabs.first(where: { $0.panes.contains { $0.paneID == paneID } }),
+              from.id != workspace, tree.contains(where: { $0.id == workspace }) else { return tree }
+        if tab.panes.count > 1 {
+            let panes = tab.panes.filter { $0.paneID == paneID }
+            tab = Tab(id: "tab-" + paneID, title: "\((tree.first { $0.id == workspace }?.tabs.count ?? 0) + 1)", panes: panes)
+        }
+        return tree.compactMap { row in
+            var row = row
+            row.tabs = row.tabs.compactMap { old in
+                var old = old
+                old.panes.removeAll { $0.paneID == paneID }
+                return old.panes.isEmpty ? nil : old
+            }
+            if row.id == workspace { row.tabs.append(tab) }
+            return row.tabs.isEmpty ? nil : row
+        }
+    }
+    #endif
 
     public func closeWorkspace(_ id: String, closeGroup: Bool = false) async throws {
         let panes = Set(workspaces.filter { $0.id == id }.flatMap(\.tabs).flatMap(\.panes).map(\.paneID))

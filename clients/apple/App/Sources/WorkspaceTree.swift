@@ -84,7 +84,7 @@ private struct WorkspaceRows: View {
     @State private var collapsed = false
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
             Button {
                 withAnimation(SpringParameters.chrome) { collapsed.toggle() }
             } label: {
@@ -110,9 +110,9 @@ private struct WorkspaceRows: View {
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("workspace." + workspace.id)
+            .workspaceRow(model, server, .workspace(workspace.id))
             if !collapsed {
-                WorkspaceTabs(model: model, server: server, tree: tree, workspace: workspace)
-                    .padding(.bottom, TreeSpacing.workspace)
+                WorkspaceTabs(model: model, server: server, tree: tree, workspace: workspace, bottom: TreeSpacing.workspace)
             }
         }
         .buttonStyle(.plain)
@@ -135,22 +135,29 @@ struct WorkspaceTabs: View {
     let workspace: ThyraWorkspaceModel.Workspace
     var item: WorkspaceDestination?
     var route: NavigationMotion.Route = .home
+    /// Space under the last session.
+    var bottom: CGFloat = 0
 
+    // A List drags whole rows, so each session is one, with the heading above
+    // it in the first.
     var body: some View {
         ForEach(Array(workspace.tabs.enumerated()), id: \.element.id) { index, tab in
             let name = tab.name(at: index)
             let split = tab.panes.count > 1
-            VStack(spacing: 0) {
-                if split {
-                    TabHeader(model: model, server: server, tab: tab, name: name, item: item)
-                }
-                ForEach(tab.panes) { pane in
-                    SessionRow(model: model, server: server, tree: tree, tab: tab,
+            ForEach(tab.panes) { pane in
+                let first = pane.id == tab.panes.first?.id
+                VStack(spacing: 0) {
+                    if split, first {
+                        TabHeader(model: model, server: server, tab: tab, name: name, item: item)
+                    }
+                    SessionRow(model: model, server: server, tree: tree, workspace: workspace.id, tab: tab,
                                tabName: split || workspace.names(tab) ? name : nil, pane: pane,
                                item: item, route: route)
                 }
+                .padding(.top, index > 0 && first ? TreeSpacing.tab : 0)
+                .padding(.bottom, tab.id == workspace.tabs.last?.id && pane.id == tab.panes.last?.id ? bottom : 0)
+                .workspaceDrop(model, server, .sessions(workspace.id))
             }
-            .padding(.top, index == 0 ? 0 : TreeSpacing.tab)
         }
     }
 }
@@ -203,6 +210,7 @@ struct SessionRow: View {
     let model: AppEnvironment
     let server: ThyraServerProfile
     let tree: ThyraWorkspaceModel
+    let workspace: String
     let tab: ThyraWorkspaceModel.Tab
     /// Nil for a workspace's only tab until someone names it.
     let tabName: String?
@@ -289,6 +297,7 @@ struct SessionRow: View {
                 draft = pane.label ?? name
                 renaming = true
             }
+            MoveToWorkspace(model: model, tree: tree, paneID: pane.paneID)
             Button("Split Right", systemImage: "rectangle.split.2x1") {
                 perform { try await tree.splitPane(pane.paneID, vertical: true) }
             }
@@ -309,6 +318,8 @@ struct SessionRow: View {
                 }
             }
         }
+        .opacity(tree.moving.contains(pane.paneID) ? 0.4 : 1)
+        .workspaceDrag(model, server, .pane(pane.paneID, workspace: workspace))
         .alert("Rename Pane", isPresented: $renaming) {
             TextField("Automatic title", text: $draft)
             Button("Cancel", role: .cancel) {}

@@ -590,6 +590,7 @@ final class AppEnvironment {
 
     let previews = PreviewCache()
     let preloader = ScreenPreloader()
+    let drag = WorkspaceDrag()
     @ObservationIgnored lazy var navigation: NavigationDriver = {
         let driver = NavigationDriver()
         driver.model = self

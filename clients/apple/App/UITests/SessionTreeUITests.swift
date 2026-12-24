@@ -123,4 +123,99 @@ final class SessionTreeUITests: XCTestCase {
         personal.tap()
         XCTAssertTrue(side.waitForExistence(timeout: 5))
     }
+
+    /// Workspaces, folders and sessions are organized by dragging their rows.
+    func testDragging() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-sessions", "--navigation-test", "--session-tree", "--folders", "--home",
+                               "--settings-json", studio]
+        app.launch()
+        func capture(_ name: String) {
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = (pad ? "iPad-" : "iPhone-") + "drag-" + name
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        func row(_ id: String) -> XCUIElement { app.buttons[id].firstMatch }
+        /// `x` and `y` are where on the target the finger lets go.
+        func drag(_ from: String, to target: String, x: CGFloat = 0.5, y: CGFloat = 0.5) {
+            XCTAssertTrue(row(from).waitForExistence(timeout: 5), "\(from)\n\(app.debugDescription)")
+            for _ in 0..<4 where !row(from).isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(row(target).exists, "\(target)\n\(app.debugDescription)")
+            row(from).coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.5)).press(
+                forDuration: 0.6, thenDragTo: row(target).coordinate(withNormalizedOffset: .init(dx: x, dy: y)),
+                withVelocity: 300, thenHoldForDuration: 0.6)
+        }
+        func value(_ id: String, _ expected: String) {
+            let match = NSPredicate(format: "value == %@", expected)
+            let done = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: row(id))], timeout: 5)
+            if done != .completed { capture("failed") }
+            XCTAssertEqual(done, .completed, "\(id): \(row(id).value ?? "")")
+        }
+        let side = "folder.Personal/Side projects"
+        XCTAssertTrue(row("folder.Personal").waitForExistence(timeout: 8), app.debugDescription)
+        value("folder.Personal", "Expanded, 3 workspaces")
+        // Fold the sessions away, so that every row is on screen.
+        for title in ["thyra", "site"] {
+            let tabs = row("Tabs in " + title)
+            if tabs.value as? String == "Expanded" { tabs.tap() }
+        }
+        capture("before")
+
+        // Onto a folder: filed there.
+        drag("home.w3", to: "folder.Personal", y: 0.7)
+        value("folder.Personal", "Expanded, 4 workspaces")
+        capture("filed")
+
+        // By an edge: beside that row, in its folder.
+        if pad { drag("home.w2", to: "home.w0", x: 0.06) } else { drag("home.w2", to: "home.w0", y: 0.1) }
+        value(side, "Expanded, 3 workspaces")
+        let first = row("home.w2").frame, second = row("home.w0").frame
+        XCTAssertTrue(pad ? first.minX < second.minX : first.minY < second.minY)
+        capture("reordered")
+
+        // A session onto another workspace: it moves there.
+        row("Tabs in site").tap()
+        XCTAssertTrue(row("pane.p7").waitForExistence(timeout: 5))
+        drag("pane.p7", to: "home.w2")
+        XCTAssertTrue(app.staticTexts["config"].firstMatch.exists || row("home.w2").exists)
+        if (row("Tabs in config").value as? String) == "Collapsed" { row("Tabs in config").tap() }
+        let moved = NSPredicate { _, _ in
+            let pane = row("pane.p7")
+            return pane.exists && row("home.w2").exists && pane.frame.minY > row("home.w2").frame.minY
+                && row("pane.p8").exists && pane.frame.minX == row("pane.p8").frame.minX
+                && (self.pad || pane.frame.maxY <= row("home.w0").frame.minY)
+        }
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: moved, evaluatedWith: nil)], timeout: 6), .completed,
+                       app.debugDescription)
+        capture("session-moved")
+        // Its old workspace has one tab left, which starts folded.
+        if (row("Tabs in site").value as? String) == "Collapsed" { row("Tabs in site").tap() }
+        XCTAssertTrue(row("pane.p4").waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(row("pane.p4").frame.minY, row("home.w1").frame.minY)
+
+        // Onto a workspace: a new folder for both, named right away.
+        row("Tabs in site").tap()
+        drag("home.w3", to: "home.w1")
+        let alert = app.alerts["Name This Folder"]
+        let named = alert.waitForExistence(timeout: 6)
+        capture("naming")
+        XCTAssertTrue(named, app.debugDescription)
+        let field = alert.textFields.firstMatch
+        XCTAssertEqual(field.value as? String, "site")
+        field.tap()
+        field.typeText("s")
+        alert.buttons["Save"].tap()
+        XCTAssertTrue(row(side + "/sites").waitForExistence(timeout: 5), app.debugDescription)
+        value(side + "/sites", "Expanded, 2 workspaces")
+
+        // A whole folder, out to the top level.
+        drag(side + "/sites", to: "server.Studio")
+        XCTAssertTrue(row("folder.sites").waitForExistence(timeout: 5), app.debugDescription)
+        capture("folder-out")
+        // What is folded outlives the test.
+        row("Tabs in thyra").tap()
+    }
 }

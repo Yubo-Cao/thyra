@@ -132,6 +132,7 @@ struct TerminalWindow: View {
         .modifier(PromptPresenter(credentials: model.credentials, enabled: model.panel == nil))
         .modifier(TerminationPresenter(model: model, enabled: model.panel == nil))
         .modifier(IssuePresenter(model: model, enabled: model.panel == nil))
+        .modifier(FolderNamePresenter(model: model))
         .onAppear(perform: restoreWindow)
         .onChange(of: TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark), initial: true) {
             _, theme in model.updateTheme(theme)

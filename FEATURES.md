@@ -17,6 +17,10 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   agents. Folders are shared by all your devices; what is folded is remembered
   per browser. A folder exists while it holds a workspace, and only instance
   admins see or change folders.
+- On iPhone and iPad, long-press a workspace, folder or session and drag it.
+  Dropping a workspace on another one puts both in a new folder. Dropping a
+  session on a workspace moves it there while its program keeps running; a
+  workspace left without sessions closes. The same moves are in the row's menu.
 - A workspace holds tabs, and a tab is a split tree of terminals. The sidebar
   lists every workspace with each terminal (a session) in it by its own name:
   the name you gave it, the title its agent or program set (an agent's current

@@ -126,6 +126,7 @@ struct WorkspaceOverview: View {
                                             }
                                         }
                                     }
+                                    .workspaceRow(model, item.server, .workspace(item.workspace.id), sideways: true)
                                     if model.expanded(item, on: .overview) {
                                         WorkspaceSessions(model: model, item: item, route: .overview)
                                     }

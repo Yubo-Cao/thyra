@@ -108,6 +108,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSUserActivityTypes: [fun.yubo.thyra.move-terminal]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: fun.yubo.thyra.workspace-item
+            UTTypeDescription: Thyra workspace
+            UTTypeConformsTo: []
         UILaunchScreen: {}
         UIUserInterfaceStyle: Automatic
         ITSAppUsesNonExemptEncryption: false

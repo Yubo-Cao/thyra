@@ -256,6 +256,7 @@ private struct ServerRows: View {
         .accessibilityIdentifier("server." + server.name)
         .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
         .contextMenu { Button("Edit Server", systemImage: "pencil") { model.panel = .server(server) } }
+        .workspaceDrop(model, server, .end)
         .swipeActions { Button("Edit") { model.panel = .server(server) }.tint(.terminalAccent) }
         if let tree, !collapsed {
             if tree.state != .connected && !model.fake { ServerStatus(tree: tree, fake: model.fake) }
@@ -309,9 +310,9 @@ private struct ServerRows: View {
                         // disclosure animates. Resizing the header centers it over
                         // the first session during the list's height change.
                         if model.expanded(item, on: .home) {
-                            WorkspaceSessions(model: model, item: item, route: .home)
+                            WorkspaceTabs(model: model, server: server, tree: tree, workspace: item.workspace,
+                                          item: item, bottom: TreeSpacing.workspace)
                                 .padding(.leading, CGFloat(depth) * FolderMetrics.indent)
-                                .padding(.bottom, TreeSpacing.workspace)
                         }
                     }
                 }
@@ -324,6 +325,7 @@ private struct ServerRows: View {
             } else {
                 ServerTree(model: model, server: server, tree: tree)
             }
+            WorkspaceDropEnd(model: model, server: server)
         }
     }
 
