@@ -69,7 +69,9 @@ import {
 } from "../../terminalScrollOverscan";
 import { detectPromptBox } from "termglide/agents";
 import {
+  clearOfLabel,
   detectBandShift,
+  floatingRow,
   type BandShift,
   FlickCarry,
   locateScreen,
@@ -455,6 +457,10 @@ export function terminalLocalHistory() {
     : { attach: 2_000, scrollback: 10_000 };
 }
 
+/** The row a program floats a label over, or -1. */
+const labelRow = (rows: readonly CachedRow[]) =>
+  floatingRow(rows.map(({ key }) => key));
+
 const reportDecoder = new TextDecoder();
 /** Input that reports to the program instead of typing: a wheel, or focus. */
 function reportsOnly(input: Uint8Array): boolean {
@@ -526,7 +532,8 @@ export function createTerminalSmoothScroll(options: {
     const last = seen;
     seen = null;
     if (!last || last.cols !== rows[0].cols) return null;
-    const { regionTop, regionBottom } = last.band;
+    const clear = clearOfLabel(last.band, labelRow(rows));
+    const { regionTop, regionBottom } = clear;
     const screen = rows.slice(regionTop, regionBottom + 1);
     const text = [
       ...last.above,
@@ -538,8 +545,8 @@ export function createTerminalSmoothScroll(options: {
       scrollDigest(screen),
       last.above.length,
     );
-    if (at === null || screen.length !== last.rows.length) return null;
-    band = last.band;
+    if (at === null || rows.length <= last.band.regionBottom) return null;
+    band = clear;
     return {
       above: text.slice(0, Math.max(0, at)),
       below: text.slice(at + screen.length),
@@ -706,6 +713,17 @@ export function createTerminalSmoothScroll(options: {
     const previous = previousScreen;
     const current = snapshotRenderState(state, previous?.rows);
     const grid = term.deviceGrid();
+    const clear = band && clearOfLabel(band, labelRow(current.rows));
+    if (band && clear !== band) {
+      // The text the label lies on is what stood there before it came.
+      if (previous && labelRow(previous.rows) < 0)
+        f.cover(
+          previous.rows
+            .slice(clear!.regionBottom + 1, band.regionBottom + 1)
+            .map((row) => ({ row, pixels: null })),
+        );
+      band = clear;
+    }
     if (previous && f.inFlight) {
       const preferredSign = f.preferredSign;
       const from = scrollDigest(previous.rows);

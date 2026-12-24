@@ -300,7 +300,7 @@ private struct ServerRows: View {
                     switch row {
                     case .folder(let folder, let count):
                         FolderRow(model: model, server: server, tree: tree, folder: folder, count: count)
-                    case .item(let item, let depth):
+                    case .item(let item, let depth, _):
                         // List cross-fades inserted rows underneath their moving neighbours.
                         // Keep the moving title legible as it passes over session previews.
                         HomeWorkspace(model: model, item: item, tree: tree)
@@ -331,7 +331,8 @@ private struct ServerRows: View {
     }
 
     private func rows(_ items: [WorkspaceDestination]) -> [WorkspaceFolderRow<WorkspaceDestination>] {
-        WorkspaceFolderRow.outline(items, collapsed: searching ? [] : model.collapsedFolders(on: server)) { $0.workspace.group ?? "" }
+        WorkspaceFolderRow.outline(items, collapsed: searching ? [] : model.collapsedFolders(on: server),
+                                   group: { $0.workspace.group ?? "" }, id: \.workspace.id, parent: \.workspace.parent)
     }
 
     /// Cards run in grids between the folders that divide them.
@@ -341,7 +342,7 @@ private struct ServerRows: View {
             switch row {
             case .folder(let folder, let count):
                 blocks.append(.init(id: row.id, content: .folder(folder, count)))
-            case .item(let item, _):
+            case .item(let item, _, _):
                 if case .items(let run) = blocks.last?.content {
                     blocks[blocks.count - 1].content = .items(run + [item])
                 } else {

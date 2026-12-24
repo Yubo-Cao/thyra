@@ -52,13 +52,14 @@ struct ServerTree: View {
         if tree.state == .connected, tree.workspaceRows.isEmpty {
             Text("No workspaces").font(.footnote).foregroundStyle(.secondary)
         }
-        let rows = WorkspaceFolderRow.outline(tree.workspaceRows, collapsed: model.collapsedFolders(on: server), group: \.group)
+        let rows = WorkspaceFolderRow.outline(tree.workspaceRows, collapsed: model.collapsedFolders(on: server), group: \.group,
+                                              id: \.id, parent: \.parent)
         ForEach(rows, id: \.id) { row in
             switch row {
             case .folder(let folder, let count):
                 FolderRow(model: model, server: server, tree: tree, folder: folder, count: count)
-            case .item(let row, let depth):
-                WorkspaceRows(model: model, server: server, tree: tree, row: row)
+            case .item(let row, let depth, let nested):
+                WorkspaceRows(model: model, server: server, tree: tree, row: row, nested: nested)
                     .padding(.leading, CGFloat(depth) * FolderMetrics.indent)
             }
         }
@@ -69,7 +70,7 @@ extension WorkspaceFolderRow where Item == ThyraWorkspaceModel.WorkspaceRow {
     var id: String {
         switch self {
         case .folder(let folder, _): "folder:" + folder.path
-        case .item(let row, _): row.id
+        case .item(let row, _, _): row.id
         }
     }
 }
@@ -81,16 +82,21 @@ private struct WorkspaceRows: View {
     @Environment(\.sidebarRowHeight) private var sidebarRowHeight
     let row: ThyraWorkspaceModel.WorkspaceRow
     private var workspace: ThyraWorkspaceModel.Workspace { row.value }
-    @State private var collapsed = false
+    let nested: Int
+    @State private var folded = false
 
     var body: some View {
+        // A parent folds with what is nested in it, wherever the list shows it.
+        let collapsed = nested > 0 ? model.hidesNested(in: workspace.id, on: server) : folded
         Group {
             Button {
-                withAnimation(SpringParameters.chrome) { collapsed.toggle() }
+                if nested > 0 { model.toggleNested(in: workspace.id, on: server) }
+                else { withAnimation(SpringParameters.chrome) { folded.toggle() } }
             } label: {
                 HStack(spacing: 6) {
                     TreeChevron(collapsed: collapsed)
                     Text(sidebarText(workspace.title)).font(.subheadline.bold()).lineLimit(1)
+                    if collapsed && nested > 0 { NestedCount(count: nested) }
                     Spacer(minLength: 0)
                     if tree.state == .connected || model.fake {
                         ForEach(PaneActivity.summary(workspace), id: \.activity) { item in

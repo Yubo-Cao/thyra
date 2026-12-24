@@ -100,6 +100,8 @@ public final class ThyraWorkspaceModel {
         public var canEdit: Bool?
         /// The folder it is filed in (see `WorkspaceFolder`).
         public var group: String?
+        /// The workspace it is nested in.
+        public var parent: String?
         public init(id: String, title: String, tabs: [Tab], activeTabID: String? = nil) {
             self.id = id; self.title = title; self.tabs = tabs; self.activeTabID = activeTabID
         }
@@ -112,14 +114,19 @@ public final class ThyraWorkspaceModel {
     @MainActor @Observable public final class WorkspaceRow: Identifiable {
         public nonisolated let id: String
         public fileprivate(set) var value: Workspace {
-            didSet { if group != value.group ?? "" { group = value.group ?? "" } }
+            didSet {
+                if group != value.group ?? "" { group = value.group ?? "" }
+                if parent != value.parent { parent = value.parent }
+            }
         }
-        /// Observed on its own: the list's folders do not depend on statuses.
+        /// Observed on their own: the list's outline does not depend on statuses.
         public private(set) var group: String
+        public private(set) var parent: String?
 
         fileprivate init(_ value: Workspace) {
             id = value.id
             group = value.group ?? ""
+            parent = value.parent
             self.value = value
         }
     }
@@ -140,6 +147,14 @@ public final class ThyraWorkspaceModel {
     public private(set) var canArrange = false
     /// Newer servers move a pane into another workspace.
     public private(set) var canMovePanes = false
+    /// Newer servers put a workspace inside another one.
+    private var canNest = false
+    public var nests: Bool {
+        #if DEBUG
+        if subscription == nil { return true }
+        #endif
+        return canNest
+    }
     /// Panes on their way to another workspace.
     public private(set) var moving: Set<String> = []
     @ObservationIgnored private var arranging: [(id: UUID, request: ThyraRPC.WorkspaceArrangeParams)] = []
@@ -571,6 +586,7 @@ public final class ThyraWorkspaceModel {
             draftOwner = owner
             canArrange = principal?.kind == .local || principal?.role == .admin
             canMovePanes = canArrange && hello?.capabilities.pane_move_workspace == true
+            canNest = canArrange && hello?.capabilities.workspace_parent == true
             liveTree = true
             refreshRevision += 1
             finishWaiters()
@@ -634,6 +650,7 @@ public final class ThyraWorkspaceModel {
             workspace.canEdit = ws.capabilities?.contains(.edit) ?? ws.access.map { $0 == .owner || $0 == .editor }
             workspace.activeTabID = ws.active_tab_id
             workspace.group = ws.group
+            workspace.parent = ws.parent
             workspace.state = ws.agent_status
             return workspace
         }
@@ -747,10 +764,10 @@ public final class ThyraWorkspaceModel {
         } catch {
             if arranging.contains(where: { $0.id == id }) {
                 arranging.removeAll { $0.id == id }
-                let order = Dictionary(uniqueKeysWithValues: before.enumerated().map { ($1.id, ($0, $1.group)) })
+                let order = Dictionary(uniqueKeysWithValues: before.enumerated().map { ($1.id, ($0, $1.group, $1.parent)) })
                 workspaces = workspaces.enumerated().map { index, row in
                     var row = row
-                    if let old = order[row.id] { row.group = old.1 }
+                    if let old = order[row.id] { row.group = old.1; row.parent = old.2 }
                     return (order[row.id]?.0 ?? index, row)
                 }.sorted { $0.0 < $1.0 }.map(\.1)
             }

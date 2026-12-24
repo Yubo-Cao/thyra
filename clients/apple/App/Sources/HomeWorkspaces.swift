@@ -70,7 +70,10 @@ struct HomeWorkspace: View {
                         .accessibilityIdentifier("home." + workspace.id)
                         .hoverEffect(.lift)
                         .focusable()
-                        disclosure(title)
+                        HStack(spacing: 0) {
+                            NestedToggle(model: model, item: item, tree: tree)
+                            disclosure(title)
+                        }
                     }
                 } else {
                     HStack(spacing: 4) {
@@ -97,6 +100,7 @@ struct HomeWorkspace: View {
                         }
                         .disabled(panes.isEmpty)
                         .accessibilityIdentifier("home." + workspace.id)
+                        NestedToggle(model: model, item: item, tree: tree)
                         disclosure(title)
                     }
                 }
@@ -107,6 +111,7 @@ struct HomeWorkspace: View {
                 Button("Rename Workspace", systemImage: "pencil") { draft = title; rename = true }
                 if tree.canArrange || model.fake {
                     MoveToFolder(tree: tree, current: workspace.group ?? "", naming: $naming, action: file)
+                    NestWorkspace(model: model, tree: tree, workspace: workspace)
                 }
                 Button(role: .destructive) { close = true } label: {
                     Label {

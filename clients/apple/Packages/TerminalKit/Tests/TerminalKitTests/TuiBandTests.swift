@@ -199,3 +199,31 @@ private func drawApp(_ terminal: Terminal, line: Int, rows: Int) {
         #expect(taken.count == 3)
     }
 }
+
+/// Claude Code floats a label over the last line while it is scrolled up.
+@MainActor @Test func aFloatingLabelStaysOutOfTheBand() async throws {
+    await TerminalCore.warmUp()
+    let follower = try #require(ScrollFollower(height: 20, rowHeight: 20, scale: 2, now: 0, roundTripMs: 90, rowsPerWheel: 1))
+    let rows = 20, label = 16
+    let terminal = Terminal(delegate: Sink(), options: TerminalOptions(cols: 60, rows: rows, scrollback: 0))
+    func digest(line: Int, floats: Bool) -> TuiScreenDigest {
+        drawApp(terminal, line: line, rows: rows)
+        if floats { terminal.feed(text: "\u{1b}[\(label + 1);25H Jump to bottom (ctrl+end) \u{2193} ") }
+        let snapshot = terminal.contentSnapshot(region: .viewport)
+        var digest = TuiScreenDigest(rows: snapshot.rows, columns: snapshot.dimensions.cols)
+        digest.pin(snapshot.rows)
+        return digest
+    }
+    let bottom = digest(line: 100, floats: false)
+    let up = digest(line: 97, floats: true)
+    let further = digest(line: 92, floats: true)
+    #expect(bottom.floating == nil && up.floating == label && further.floating == label)
+    for (from, to, shift) in [(bottom, up, -3), (up, further, -5), (further, up, 5), (up, bottom, 3)] {
+        guard case .shift(let band, let found) = follower.change(from, to, region: nil) else {
+            Issue.record("no scroll")
+            continue
+        }
+        #expect(found == shift)
+        #expect(from.clear(to.clear(band)) == 0...(label - 1))
+    }
+}

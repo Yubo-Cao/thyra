@@ -196,25 +196,31 @@ final class SessionTreeUITests: XCTestCase {
         XCTAssertTrue(row("pane.p4").waitForExistence(timeout: 5))
         XCTAssertGreaterThan(row("pane.p4").frame.minY, row("home.w1").frame.minY)
 
-        // Onto a workspace: a new folder for both, named right away.
+        // Onto a workspace: nested in it.
         row("Tabs in site").tap()
         drag("home.w3", to: "home.w1")
-        let alert = app.alerts["Name This Folder"]
-        let named = alert.waitForExistence(timeout: 6)
-        capture("naming")
-        XCTAssertTrue(named, app.debugDescription)
-        let field = alert.textFields.firstMatch
-        XCTAssertEqual(field.value as? String, "site")
-        field.tap()
-        field.typeText("s")
-        alert.buttons["Save"].tap()
-        XCTAssertTrue(row(side + "/sites").waitForExistence(timeout: 5), app.debugDescription)
-        value(side + "/sites", "Expanded, 2 workspaces")
+        XCTAssertTrue(row("nested.w1").waitForExistence(timeout: 6), app.debugDescription)
+        value(side, "Expanded, 4 workspaces")
+        if !pad { XCTAssertGreaterThan(row("home.w3").frame.minX, row("home.w1").frame.minX) }
+        capture("nested")
+        row("nested.w1").tap()
+        XCTAssertTrue(row("home.w3").waitForNonExistence(timeout: 5))
+        capture("nested-hidden")
+        row("nested.w1").tap()
+        XCTAssertTrue(row("home.w3").waitForExistence(timeout: 5))
 
-        // A whole folder, out to the top level.
-        drag(side + "/sites", to: "server.Studio")
-        XCTAssertTrue(row("folder.sites").waitForExistence(timeout: 5), app.debugDescription)
+        // A whole folder, out to the top level, with what is nested in it.
+        drag(side, to: "server.Studio")
+        XCTAssertTrue(row("folder.Side projects").waitForExistence(timeout: 5), app.debugDescription)
+        value("folder.Side projects", "Expanded, 4 workspaces")
+        XCTAssertTrue(row("nested.w1").exists)
         capture("folder-out")
+
+        // Out of its parent again, from the menu.
+        row("home.w3").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Move into Workspace"].waitForExistence(timeout: 5))
+        app.buttons["Move Out of site"].tap()
+        XCTAssertTrue(row("nested.w1").waitForNonExistence(timeout: 5))
         // What is folded outlives the test.
         row("Tabs in thyra").tap()
     }

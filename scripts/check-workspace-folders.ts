@@ -106,7 +106,7 @@ try {
   // A typed path makes the folders.
   const file = async (name: string, folder: string) => {
     await row(name).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Move to folder…" }).click();
+    await page.getByRole("menuitem", { name: "Move to…" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("New folder").fill(folder);
     await shot(`move-${name}`);
@@ -199,6 +199,102 @@ try {
       .map((w) => ({ workspace_id: w.workspace_id, group: "Research" })),
   });
   await reads(["0 Personal", "0 Research", "1 solps", "1 msno", "1 nhits"]);
+
+  // Dropping on the middle of a workspace nests there.
+  const nest = (name: string, into: string) => row(name).dragTo(row(into));
+  await nest("msno", "solps");
+  await reads(["0 Personal", "0 Research", "1 solps", "2 msno", "1 nhits"]);
+  await nest("nhits", "msno");
+  await reads(["0 Personal", "0 Research", "1 solps", "2 msno", "3 nhits"]);
+  await shot("nested");
+  // A parent cannot go into its own nest.
+  await nest("solps", "nhits");
+  await reads(["0 Personal", "0 Research", "1 solps", "2 msno", "3 nhits"]);
+  // The parent takes its nest along, out of the folder and back.
+  await row("solps").dragTo(row("Personal"), {
+    targetPosition: { x: 60, y: 2 },
+  });
+  await reads(["0 solps", "1 msno", "2 nhits", "0 Personal"]);
+  const nestedNow = async () => {
+    const list = (await herdr!.call("workspace.list", {})) as {
+      workspaces: Workspace[];
+    };
+    const names = new Map(
+      list.workspaces.map((w) => [w.workspace_id, w.label]),
+    );
+    return list.workspaces
+      .filter((w) => w.parent)
+      .map((w) => `${w.label} in ${names.get(w.parent!)}, ${w.group}`);
+  };
+  assert.deepEqual(await nestedNow(), [
+    "msno in solps, undefined",
+    "nhits in msno, undefined",
+  ]);
+  await row("solps").dragTo(row("Personal"));
+  await row("Personal").click();
+  await reads([
+    "0 Personal",
+    "1 School",
+    "2 caltech",
+    "1 thyra",
+    "1 dotfiles",
+    "1 solps",
+    "2 msno",
+    "3 nhits",
+  ]);
+  assert.deepEqual(await nestedNow(), [
+    "msno in solps, Personal",
+    "nhits in msno, Personal",
+  ]);
+  // Folded, a parent hides its nest and carries the selection.
+  await row("nhits").click();
+  await row("solps")
+    .getByRole("button", { name: "Collapse workspace" })
+    .click();
+  await reads([
+    "0 Personal",
+    "1 School",
+    "2 caltech",
+    "1 thyra",
+    "1 dotfiles",
+    "1 solps",
+  ]);
+  await tree
+    .locator(".workspace-row.is-focused", { hasText: "solps" })
+    .waitFor();
+  await shot("nested-folded");
+  await row("solps").getByRole("button", { name: "Expand workspace" }).click();
+
+  // Beside a nested row is beside it in its parent; the menu moves up and in.
+  await row("nhits").dragTo(row("msno"), { targetPosition: { x: 60, y: 2 } });
+  const personal = [
+    "0 Personal",
+    "1 School",
+    "2 caltech",
+    "1 thyra",
+    "1 dotfiles",
+    "1 solps",
+  ];
+  await reads([...personal, "2 nhits", "2 msno"]);
+  await row("nhits").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move out of solps" }).click();
+  await reads([...personal, "2 msno", "1 nhits"]);
+  await row("nhits").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move to…" }).click();
+  await shot("move-choices");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "msno", exact: true })
+    .click();
+  await reads([...personal, "2 msno", "3 nhits"]);
+  // Dragged back out to the end of the top level.
+  await row("msno").hover();
+  await page.mouse.down();
+  await page.mouse.move(300, 300, { steps: 4 });
+  const end = (await tree.locator(".workspace-tree-end").boundingBox())!;
+  await page.mouse.move(end.x + 60, end.y + end.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await reads([...personal, "0 msno", "1 nhits"]);
 
   // The phone's sidebar is the same tree.
   await page.setViewportSize({ width: 390, height: 780 });

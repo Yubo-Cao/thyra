@@ -3,10 +3,10 @@ import Testing
 @testable import ThyraKit
 
 private func outline(_ items: [(String, String)], collapsed: Set<String> = []) -> [String] {
-    WorkspaceFolderRow.outline(items, collapsed: collapsed) { $0.1 }.map { row in
+    WorkspaceFolderRow.outline(items, collapsed: collapsed, group: \.1, id: \.0, parent: { _ in nil }).map { row in
         switch row {
         case .folder(let folder, let count): "\(folder.depth) \(folder.name)(\(count))"
-        case .item(let item, let depth): "\(depth) \(item.0)"
+        case .item(let item, let depth, _): "\(depth) \(item.0)"
         }
     }
 }
@@ -41,33 +41,37 @@ private func outline(_ items: [(String, String)], collapsed: Set<String> = []) -
     #expect(tree.workspaceRows[0].value.tabs[0].panes[0].state == "working")
 }
 
-/// "a:R/x b" -> workspaces in that order, and an outline like the web tests' "R(x(a)) b".
+/// "a:R/x b c@b" -> workspaces in that order, c nested in b, and an outline like the web tests' "R(x(a)) b[c]".
 private func workspaces(_ spec: String) -> [ThyraWorkspaceModel.Workspace] {
     spec.split(separator: " ").map { item in
-        let parts = item.split(separator: ":").map(String.init)
+        let nested = item.split(separator: "@").map(String.init)
+        let parts = nested[0].split(separator: ":").map(String.init)
         var workspace = ThyraWorkspaceModel.Workspace(id: parts[0], title: parts[0], tabs: [])
+        workspace.parent = nested.count > 1 ? nested[1] : nil
         workspace.group = parts.count > 1 ? parts[1] : nil
         return workspace
     }
 }
 
 private func drop(_ spec: String, _ item: WorkspaceTreeItem, _ position: WorkspaceDropPosition,
-                  _ target: WorkspaceTreeItem?) -> String {
+                  _ target: WorkspaceTreeItem?, nests: Bool = false) -> String {
     let tree = workspaces(spec)
-    guard let plan = WorkspaceDropPlan(tree.map { ($0.id, $0.title, $0.group ?? "") }, dropping: item, position, target)
+    guard let plan = WorkspaceDropPlan(tree, dropping: item, position, target, nests: nests)
     else { return "unchanged" }
+    if nests { return nestedOutline(plan.request.applied(to: tree)) }
     var result = "", depth = 0
     func close(to next: Int) {
         while depth > next { result += ")"; depth -= 1 }
         if !result.isEmpty, result.last != "(" { result += " " }
     }
-    for row in WorkspaceFolderRow.outline(plan.request.applied(to: tree), group: { $0.group ?? "" }) {
+    for row in WorkspaceFolderRow.outline(plan.request.applied(to: tree), group: { $0.group ?? "" },
+                                              id: \.id, parent: \.parent) {
         switch row {
         case .folder(let folder, _):
             close(to: folder.depth)
             result += folder.name + "("
             depth = folder.depth + 1
-        case .item(let item, let at):
+        case .item(let item, let at, _):
             close(to: at)
             result += item.id
         }
@@ -105,10 +109,55 @@ private func drop(_ spec: String, _ item: WorkspaceTreeItem, _ position: Workspa
     #expect(drop("a b:R", .folder("R"), .into, .workspace("a")) == "a(a R(b))")
     #expect(drop("a:R b:R", .folder("R"), .into, .workspace("a")) == "unchanged")
     #expect(drop("a hc-terminals", .workspace("a"), .into, .workspace("hc-terminals")) == "unchanged")
-    let taken = [("1", "x/y", ""), ("2", "b", ""), ("3", "c", "x y")]
-    let plan = try #require(WorkspaceDropPlan(taken.map { (id: $0.0, title: $0.1, group: $0.2) },
-                                              dropping: .workspace("2"), .into, .workspace("1")))
+    var taken = workspaces("1 2 3")
+    taken[0].title = "x/y"
+    taken[2].group = "x y"
+    let plan = try #require(WorkspaceDropPlan(taken, dropping: .workspace("2"), .into, .workspace("1"), nests: false))
     #expect(plan.newFolder?.path == "x y 2")
+}
+
+/// Indentation as brackets: "R/" is a folder.
+private func nestedOutline(_ tree: [ThyraWorkspaceModel.Workspace], collapsed: Set<String> = []) -> String {
+    WorkspaceFolderRow.outline(tree, collapsed: collapsed, group: { $0.group ?? "" }, id: \.id, parent: \.parent).map { row in
+        switch row {
+        case .folder(let folder, let count): String(repeating: ">", count: folder.depth) + folder.name + "/\(count)"
+        case .item(let item, let depth, let nested):
+            String(repeating: ">", count: depth) + item.id + (nested > 0 ? "+\(nested)" : "")
+        }
+    }.joined(separator: " ")
+}
+
+@Test func workspacesNestInWorkspaces() {
+    let tree = workspaces("a b@a c@b d:R e@d lost@gone x@y y@x")
+    #expect(nestedOutline(tree) == "a+2 >b+1 >>c R/2 >d+1 >>e lost x y")
+    #expect(nestedOutline(tree, collapsed: ["/a", "R"]) == "a+2 R/2 lost x y")
+}
+
+@Test func droppingOnAWorkspaceNestsThere() throws {
+    func w(_ id: String) -> WorkspaceTreeItem { .workspace(id) }
+    func move(_ spec: String, _ item: WorkspaceTreeItem, _ position: WorkspaceDropPosition, _ target: WorkspaceTreeItem?) -> String {
+        drop(spec, item, position, target, nests: true)
+    }
+    #expect(move("a b c", w("c"), .into, w("a")) == "a+1 >c b")
+    // Last among the ones already there, and with what it holds itself.
+    #expect(move("a b@a c d@c", w("c"), .into, w("a")) == "a+3 >b >c+1 >>d")
+    #expect(move("a:R b", w("b"), .into, w("a")) == "R/2 >a+1 >>b")
+    // Beside a nested one it is nested too; anywhere else it comes out.
+    #expect(move("a b@a c", w("c"), .before, w("b")) == "a+2 >c >b")
+    #expect(move("a b@a c", w("b"), .after, w("a")) == "a b c")
+    #expect(move("a b@a c", w("b"), .before, nil) == "a c b")
+    #expect(move("a b@a c:R", w("b"), .into, .folder("R")) == "a R/2 >c >b")
+    // A parent takes its nested ones along.
+    #expect(move("a b@a c:R", w("a"), .into, .folder("R")) == "R/3 >c >a+1 >>b")
+    #expect(move("a:R b:R@a c", .folder("R"), .after, w("c")) == "c R/2 >a+1 >>b")
+    for (spec, item, position, target) in [
+        ("a b@a c@b", w("a"), WorkspaceDropPosition.into, w("c")), ("a b@a", w("a"), .before, w("b")),
+        ("a b@a", w("b"), .into, w("a")), ("a b:R", .folder("R"), .into, w("a")),
+        ("a b@a c:R", .folder("R"), .before, w("b")), ("a hc-terminals", w("a"), .into, w("hc-terminals")),
+    ] { #expect(move(spec, item, position, target) == "unchanged", "\(spec)") }
+    // Taking it out where it already stands still has something to ask.
+    let out = try #require(WorkspaceDropPlan(workspaces("a b@a"), dropping: w("b"), .after, w("a"), nests: true))
+    #expect(out.request.workspaces.first?.parent == "" && out.request.before_workspace_id == nil)
 }
 
 @Test @MainActor func arrangingShowsAtOnceAndRollsBack() async throws {

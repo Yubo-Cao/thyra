@@ -1,3 +1,4 @@
+import { FLOATING_ROW, floatingRow } from "termglide/scroll";
 import {
   isWideTerminalCharacter,
   parseTerminalColor,
@@ -206,8 +207,10 @@ export function snapshotRenderState(
 
 /** The rows' text for termglide, whatever their colours. */
 export function scrollDigest(rows: readonly CachedRow[]) {
+  const floating = floatingRow(rows.map(({ key }) => key));
   return {
-    hashes: rows.map(({ key }) => {
+    hashes: rows.map(({ key }, row) => {
+      if (row === floating) return FLOATING_ROW;
       let hash = 5381;
       for (let i = 0; i < key.length; i++)
         hash = (Math.imul(hash, 33) + key.charCodeAt(i)) | 0;

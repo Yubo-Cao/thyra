@@ -104,11 +104,30 @@ export const workspaceActions = {
     );
   },
 
-  /** File workspaces in folders and reorder them; null does nothing. */
+  /** File, nest and reorder workspaces; null does nothing. */
   arrangeWorkspaces(arrangement: RpcParams<"workspace.arrange"> | null) {
     if (!arrangement) return;
     return action(
-      (lease) => lease.client.call("workspace.arrange", arrangement),
+      async (lease) => {
+        if (!state.nesting)
+          return lease.client.call("workspace.arrange", {
+            ...arrangement,
+            workspaces: arrangement.workspaces.map(
+              ({ workspace_id, group }) => ({ workspace_id, group }),
+            ),
+          });
+        const { arrangedWorkspaces } = await import("../workspaceGroupEdits");
+        const before = state.workspaces;
+        const shown = arrangedWorkspaces(before, arrangement);
+        setForConnection(lease, { workspaces: shown });
+        try {
+          return await lease.client.call("workspace.arrange", arrangement);
+        } catch (error) {
+          if (state.workspaces === shown)
+            setForConnection(lease, { workspaces: before });
+          throw error;
+        }
+      },
       { refresh: "immediate" },
     );
   },

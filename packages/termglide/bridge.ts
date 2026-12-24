@@ -136,6 +136,7 @@ export const bridge = {
       nudge: (rows: number, now: number) => f.nudge(rows, now),
       redraw: (rows: number, exited: number[], height: number, now: number) =>
         f.redraw(rows, exited, height, now),
+      cover: (rows: number[]) => f.cover(rows),
       lostOverlap: (now: number) => f.lostOverlap(now),
       // The nearest `count` rows on each side of the app's screen, or all.
       rows: (count = Infinity) => [
@@ -228,6 +229,7 @@ export const bridge = {
       : undefined;
     return core.lostOverlap(a, b, preferredSign, bounds) ? [1] : [];
   },
+  floating: (rows: string[]) => core.floatingRow(rows),
   // The row of `text` the screen's first row stands on now, or [].
   locate(
     [hashes, nonBlank]: [number[], number[]],

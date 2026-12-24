@@ -22,6 +22,7 @@ import { lazyPanel } from "../lazyWithReload";
 import { worktreeCreationSource } from "../worktree";
 import {
   buildWorkspaceTree,
+  nestedIn,
   type TreeDropPosition,
   type TreeItemRef,
   treeItemKey,
@@ -203,16 +204,13 @@ export function WorkspaceTree({
   );
   const connectionClient = useConnectionClient();
   const host = useHostCapable();
+  const nesting = useStoreSelector((state) => state.nesting === true);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null);
   const [sessionMenu, setSessionMenu] = useState<SessionMenuState | null>(null);
   const [groupMenu, setGroupMenu] = useState<GroupMenuState | null>(null);
   const [dragged, setDragged] = useState<TreeItemRef | null>(null);
-  /** The row a drop would land by; a null key is the end of the tree. */
-  const [dropTarget, setDropTarget] = useState<{
-    key: string | null;
-    position: TreeDropPosition;
-  } | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [createGroup, setCreateGroup] = useState("");
   const createIn = (group: string) => {
@@ -318,7 +316,11 @@ export function WorkspaceTree({
     setPinnedWorkspaceKeys((current) =>
       setWorkspacePinned(current, workspace, pinned),
     );
-    if (!pinned && workspace.worktree?.is_linked_worktree) {
+    if (
+      !pinned &&
+      workspace.worktree?.is_linked_worktree &&
+      !tree.parentOf.has(workspace.workspace_id)
+    ) {
       const parent = worktreeCreationSource(s.workspaces, workspace);
       if (parent) {
         setCollapsedWorktreeGroupKeys((current) =>
@@ -361,6 +363,10 @@ export function WorkspaceTree({
         position,
       )) ??
     null;
+  const positionAt = (
+    target: TreeItemRef | null,
+    e: React.DragEvent<HTMLElement>,
+  ) => dropPosition(target, e, nesting && !!dragged && !("group" in dragged));
   const clearWorkspaceDrag = useCallback(() => {
     setDragged(null);
     setDropTarget(null);
@@ -377,7 +383,7 @@ export function WorkspaceTree({
   );
   const onDragOver = useStableCallback(
     (target: TreeItemRef | null, e: React.DragEvent<HTMLElement>) => {
-      const position = dropPosition(target, e);
+      const position = positionAt(target, e);
       if (!arrangementAt(target, position)) {
         setDropTarget(null);
         return;
@@ -395,7 +401,7 @@ export function WorkspaceTree({
   const onDrop = useStableCallback(
     (target: TreeItemRef | null, e: React.DragEvent<HTMLElement>) => {
       e.preventDefault();
-      store.arrangeWorkspaces(arrangementAt(target, dropPosition(target, e)));
+      store.arrangeWorkspaces(arrangementAt(target, positionAt(target, e)));
       clearWorkspaceDrag();
     },
   );
@@ -451,8 +457,6 @@ export function WorkspaceTree({
     (workspace) => workspace.focused && workspace.worktree,
   );
 
-  const dropClass = (key: string) =>
-    host && dropTarget?.key === key ? `drop-${dropTarget.position}` : "";
   const draggedKey = dragged ? treeItemKey(dragged) : null;
   const renderNodes = (nodes: WorkspaceTreeNode[], depth: number): ReactNode =>
     nodes.map((node) => {
@@ -472,8 +476,9 @@ export function WorkspaceTree({
             handlers={handlers}
             // Reordering changes every user's list: instance admins only.
             workspaceDrag={host ? workspaceDrag : undefined}
-            isDragging={host && draggedKey === w.workspace_id}
-            dropClass={dropClass(w.workspace_id)}
+            draggedKey={draggedKey}
+            dropTarget={dropTarget}
+            nesting={nesting}
           />
         );
       }
@@ -490,7 +495,7 @@ export function WorkspaceTree({
           )}
           tabsByWorkspace={tabsByWorkspace}
           panesByTab={panesByTab}
-          dropClass={`${dropClass(key)} ${draggedKey === key ? "is-dragging" : ""}`}
+          dropClass={`${dropClass(dropTarget, key)} ${draggedKey === key ? "is-dragging" : ""}`}
           dragProps={{
             draggable: host,
             onDragStart: (e) => onDragStart(item, e),
@@ -560,6 +565,7 @@ export function WorkspaceTree({
       <Latched open={!!menu}>
         <ContextMenu
           state={menu}
+          tree={tree}
           pinnedWorkspaceKeys={pinnedWorkspaceSet}
           onPinnedChange={updatePinnedWorkspace}
           onOpenEditor={onOpenEditor}
@@ -609,15 +615,27 @@ export function WorkspaceTree({
   );
 }
 
-/** A folder's upper edge drops before it, the rest of its row into it. */
+/** The row a drop would land by; a null key is the end of the tree. */
+type DropTarget = { key: string | null; position: TreeDropPosition };
+
+function dropClass(target: DropTarget | null, key: string): string {
+  return target?.key === key ? `drop-${target.position}` : "";
+}
+
+/**
+ * A folder's upper edge drops before it, the rest of its row into it. A
+ * workspace's edges drop beside it and, with `nesting`, its middle into it.
+ */
 function dropPosition(
   target: TreeItemRef | null,
   e: React.DragEvent<HTMLElement>,
+  nesting: boolean,
 ): TreeDropPosition {
   if (!target) return "before";
   const rect = e.currentTarget.getBoundingClientRect();
   const at = (e.clientY - rect.top) / rect.height;
   if ("group" in target) return at < 0.3 ? "before" : "into";
+  if (nesting && at >= 0.3 && at <= 0.7) return "into";
   return at < 0.5 ? "before" : "after";
 }
 
@@ -640,26 +658,16 @@ type WorkspaceRowHandlers = {
   onSessionContextMenu: (pane: Pane, x: number, y: number, tab?: Tab) => void;
 };
 
-/** Whether a focused workspace hides under `workspace`'s worktree children. */
-function workspaceSubtreeIsFocused(
-  workspace: Workspace,
-  childrenByParent: ReadonlyMap<string, Workspace[]>,
-): boolean {
-  if (workspace.focused) return true;
-  return (childrenByParent.get(workspace.workspace_id) ?? []).some((child) =>
-    workspaceSubtreeIsFocused(child, childrenByParent),
-  );
-}
-
 /** The session row the browser has selected, as the tree marks it. */
 function sessionIsSelected(pane: Pane, activePaneId: string | null) {
   return pane.pane_id === activePaneId || (!activePaneId && pane.focused);
 }
 
 /**
- * A workspace and, beneath it, its tab headings, its sessions, and its
- * worktree workspaces. Folded, it shows its tab count and its agents' icons
- * instead.
+ * A workspace and, beneath it, its tab headings, its sessions, and the
+ * workspaces nested in it with its worktrees. Folded, it shows its tab count
+ * and its agents' icons instead; with `nesting` they include what is nested,
+ * and it carries the selection for the workspace it hides.
  */
 const WorkspaceRow = memo(function WorkspaceRowView({
   w,
@@ -672,9 +680,10 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   collapsedWorktreeGroupKeys,
   handlers,
   workspaceDrag,
-  isDragging = false,
-  dropClass = "",
-  nested = false,
+  draggedKey,
+  dropTarget,
+  nesting,
+  parent,
 }: {
   w: Workspace;
   depth: number;
@@ -686,15 +695,16 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   collapsedWorktreeGroupKeys: ReadonlySet<string>;
   handlers: WorkspaceRowHandlers;
   workspaceDrag?: WorkspaceDragHandlers;
-  isDragging?: boolean;
-  dropClass?: string;
-  /** A worktree shown under its checkout. */
-  nested?: boolean;
+  draggedKey: string | null;
+  dropTarget: DropTarget | null;
+  /** The server nests workspaces, so rows under a parent can be dragged. */
+  nesting: boolean;
+  /** The workspace it shows under. */
+  parent?: Workspace;
 }) {
   const item = { workspaceId: w.workspace_id };
   const children = childrenByParent.get(w.workspace_id) ?? [];
   const tabs = tabsByWorkspace.get(w.workspace_id) ?? EMPTY_TABS;
-  const tabCount = tabs.length;
   const entries = useMemo(
     () => workspaceTreeEntries(tabs, panesByTab),
     [panesByTab, tabs],
@@ -708,16 +718,32 @@ const WorkspaceRow = memo(function WorkspaceRowView({
       (entry) =>
         entry.kind === "session" && sessionIsSelected(entry.pane, activePaneId),
     );
-  const hiddenDescendantActive = children.some((child) =>
-    workspaceSubtreeIsFocused(child, childrenByParent),
+  const nested = useMemo(
+    () => nestedIn(childrenByParent, w.workspace_id),
+    [childrenByParent, w.workspace_id],
   );
+  const hiddenDescendantActive = nested.some((each) => each.focused);
+  const marked = w.focused || (nesting && collapsed && hiddenDescendantActive);
   // Folded, the row stands in for its sessions: their agents ride on it.
+  const foldedTabs = useMemo(
+    () =>
+      collapsed && nesting
+        ? [
+            ...tabs,
+            ...nested.flatMap(
+              (each) => tabsByWorkspace.get(each.workspace_id) ?? EMPTY_TABS,
+            ),
+          ]
+        : tabs,
+    [collapsed, nested, nesting, tabs, tabsByWorkspace],
+  );
+  const tabCount = foldedTabs.length;
   const foldedAgents = useMemo(
     () =>
       collapsed
-        ? tabs.flatMap((tab) => panesByTab.get(tab.tab_id) ?? EMPTY_PANES)
+        ? foldedTabs.flatMap((tab) => panesByTab.get(tab.tab_id) ?? EMPTY_PANES)
         : EMPTY_PANES,
-    [collapsed, panesByTab, tabs],
+    [collapsed, foldedTabs, panesByTab],
   );
   const tabCountVisible = collapsed && tabCount > 1;
   const tabsText = t("{count} tabs", { count: tabCount });
@@ -738,11 +764,11 @@ const WorkspaceRow = memo(function WorkspaceRowView({
   return (
     <>
       <div
-        className={`tree-row workspace-row clickable-row ${w.focused ? "is-focused" : ""} ${
+        className={`tree-row workspace-row clickable-row ${marked ? "is-focused" : ""} ${
           w.focused && selectedSessionShown ? "has-active-child" : ""
-        } ${nested ? "is-child" : ""} ${
+        } ${parent ? "is-child" : ""} ${
           tabCountVisible ? "has-tab-count" : ""
-        } ${isDragging ? "is-dragging" : ""} ${dropClass}`}
+        } ${draggedKey === w.workspace_id ? "is-dragging" : ""} ${dropClass(dropTarget, w.workspace_id)}`}
         style={{
           paddingLeft: treeInset(WORKSPACE_INSET + depth * TREE_DEPTH_INDENT),
         }}
@@ -852,7 +878,11 @@ const WorkspaceRow = memo(function WorkspaceRowView({
         {w.worktree ? (
           <GitTail
             status={w.worktree.git_status}
-            tail={workspaceGitTail(w, nested && w.worktree.is_linked_worktree)}
+            tail={workspaceGitTail(
+              w,
+              w.worktree.is_linked_worktree &&
+                parent?.worktree?.repo_key === w.worktree.repo_key,
+            )}
           />
         ) : null}
         <AgentIconStack panes={foldedAgents} />
@@ -909,7 +939,7 @@ const WorkspaceRow = memo(function WorkspaceRowView({
               key={child.workspace_id}
               w={child}
               depth={depth + 1}
-              nested
+              parent={w}
               childrenByParent={childrenByParent}
               tabsByWorkspace={tabsByWorkspace}
               panesByTab={panesByTab}
@@ -917,6 +947,10 @@ const WorkspaceRow = memo(function WorkspaceRowView({
               pinnedWorkspaceKeys={pinnedWorkspaceKeys}
               collapsedWorktreeGroupKeys={collapsedWorktreeGroupKeys}
               handlers={handlers}
+              workspaceDrag={nesting ? workspaceDrag : undefined}
+              draggedKey={draggedKey}
+              dropTarget={dropTarget}
+              nesting={nesting}
             />
           ))}
         </>

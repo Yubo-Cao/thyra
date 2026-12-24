@@ -408,7 +408,7 @@ private struct TerminalPage: View {
                     let value = "\(drags)|" + (UIPasteboard.general.string ?? "")
                     Text(value).lineLimit(1).font(.caption2).opacity(0.02)
                         .accessibilityIdentifier("app.copy").accessibilityValue(value)
-                    let rows = "\(TerminalDiagnostics.blankFrames)|\(TerminalDiagnostics.seenRows)|\(TerminalDiagnostics.drawnRows)|\(FakeSession.footprint)"
+                    let rows = "\(TerminalDiagnostics.blankFrames)|\(TerminalDiagnostics.seenRows)|\(TerminalDiagnostics.drawnRows)|\(FakeSession.footprint)|\(TerminalDiagnostics.labelledRows)"
                     Text(rows).font(.caption2).opacity(0.02)
                         .accessibilityIdentifier("app.rows").accessibilityValue(rows)
                 }.allowsHitTesting(false)

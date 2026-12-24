@@ -3,7 +3,10 @@ import {
   ScrollFollower,
   ScrollMomentum,
   FlickCarry,
+  clearOfLabel,
   detectBandShift,
+  FLOATING_ROW,
+  floatingRow,
   locateScreen,
   lostOverlap,
   wheelBatches,
@@ -688,4 +691,80 @@ test("a table that repeats is not taken for a smaller scroll", () => {
     expect(
       detectBandShift(screen(320, 7001), screen(320 + rows, 7002))?.shiftLines,
     ).toBe(rows);
+});
+
+test("a label that comes over the last row is never remembered as text", () => {
+  // Claude Code 2.1.358, scrolled up: the label covers half of a line.
+  const label = " Jump to bottom (ctrl+end) \u2193 ";
+  const line = (i: number) => `Line ${i} ${"word ".repeat(3 + (i % 9))}`;
+  const height = 24;
+  const screen = (top: number, labelled: boolean) => {
+    const rows = range(top, height).map(line);
+    if (labelled)
+      rows[height - 1] = rows[height - 1]!.padEnd(60).slice(0, 60) + label;
+    return [...rows, "", "-".repeat(80), "> ", "-".repeat(80), "  manual mode"];
+  };
+  const read = (rows: string[]) => {
+    const floating = floatingRow(rows);
+    return {
+      hashes: rows.map((row, i) =>
+        i === floating ? FLOATING_ROW : Number(Bun.hash.crc32(row.trimEnd())),
+      ),
+      nonBlank: rows.map((row) => row.trim() !== ""),
+    };
+  };
+  let top = 377;
+  let shown = screen(top, false);
+  let band: { regionTop: number; regionBottom: number } | null = null;
+  const follower = new ScrollFollower<string>({
+    ...options,
+    height: height + 1,
+    keep: 500,
+  });
+  let now = 0;
+  const draw = (next: string[]) => {
+    const clear = band && clearOfLabel(band, floatingRow(next));
+    if (band && clear !== band) {
+      if (floatingRow(shown) < 0)
+        follower.cover(
+          shown.slice(clear!.regionBottom + 1, band.regionBottom + 1),
+        );
+      band = clear;
+    }
+    const shift = detectBandShift(read(shown), read(next));
+    if (shift) {
+      band = shift;
+      const k = Math.abs(shift.shiftLines);
+      const first =
+        shift.shiftLines < 0 ? shift.regionBottom - k + 1 : shift.regionTop;
+      follower.redraw(
+        -shift.shiftLines,
+        shown.slice(first, first + k),
+        shift.regionBottom - shift.regionTop + 1,
+        now,
+      );
+    }
+    shown = next;
+    const text = [
+      ...follower.above,
+      ...shown.slice(band!.regionTop, band!.regionBottom + 1),
+      ...follower.below,
+    ].filter(Boolean);
+    const from = Number(text[0]!.split(" ")[1]);
+    expect(text).toEqual(text.map((_, i) => line(from + i)));
+  };
+  const steps = [-3, -8, -1, -8, -5, -12, 4, 8, -8, -2, 7, 8, 8];
+  for (const [i, step] of steps.entries()) {
+    follower.nudge(-step, now);
+    for (let n = 0; follower.requested === follower.drawn && n < 99; n++)
+      follower.frame((now += 8));
+    top += step;
+    // The label comes in a frame of its own, after two scrolls without it.
+    draw(screen(top, i > 1));
+    if (i === 1) draw(screen(top, true));
+  }
+  // Everything that was passed is still there, back to the first row.
+  expect(follower.below.filter(Boolean).at(-1)).toBe(line(400));
+  expect(follower.above[0]).toBe(line(340));
+  expect(floatingRow(["He said Jump to bottom is a label", "> "])).toBe(-1);
 });

@@ -84,6 +84,8 @@ final class TuiBandOverlay: UIView {
     public static var blankFrames = 0
     /// Rows remembered around the app's screen, and how many of them have pictures.
     public static var seenRows = 0, drawnRows = 0
+    /// Remembered rows shown with a floating label in them.
+    public static var labelledRows = 0
 }
 #endif
 
@@ -196,7 +198,9 @@ final class TuiBandScroller {
     private func screen() -> (digest: TuiScreenDigest, content: TerminalContentSnapshot)? {
         guard let snapshot = grid.terminalContentSnapshot(region: .viewport),
               snapshot.rows.count == snapshot.dimensions.rows else { return nil }
-        return (TuiScreenDigest(rows: snapshot.rows, columns: snapshot.dimensions.cols), snapshot)
+        var digest = TuiScreenDigest(rows: snapshot.rows, columns: snapshot.dimensions.cols)
+        digest.pin(snapshot.rows)
+        return (digest, snapshot)
     }
 
     private func begin() {
@@ -214,7 +218,7 @@ final class TuiBandScroller {
         // A recognized prompt gives the bottom edge even before the first reply.
         let box = PromptBoxDetector.detect(rows: content.rows.map(\.text), cursorRow: content.cursorRow - content.liveTopRow,
                                            cursorCol: content.cursorColumn, columns: digest.columns)
-        if let box, box.boxTop > 0 { region = 0...(box.boxTop - 1) }
+        if let box, box.boxTop > 0 { region = digest.clear(0...(box.boxTop - 1)) }
     }
 
     /// What was seen around the screen as it is now, by ID.
@@ -222,7 +226,7 @@ final class TuiBandScroller {
         defer { transcript = nil }
         guard let transcript, let previous, transcriptLook?.font == grid.font, transcriptLook?.size == grid.bounds.size,
               let around = transcript.around(previous) else { return ([], []) }
-        region = transcript.band
+        region = previous.clear(transcript.band)
         measured = true
         return (around.above.map(remember), around.below.map(remember))
     }
@@ -300,6 +304,7 @@ final class TuiBandScroller {
         let missing = Int(abs(follower.offset).rounded(.up)) - follower.skipped - follower.showing.count
         if missing > 0, follower.skipped < region.count { TerminalDiagnostics.blankFrames += 1 }
         TerminalDiagnostics.seenRows = seen.count
+        TerminalDiagnostics.labelledRows += follower.showing.count { seen[$0]?.runs.contains { $0.text.contains("Jump to") } == true }
         TerminalDiagnostics.drawnRows = drawn.count
         #endif
         let first = offset > 0 ? -follower.skipped - follower.showing.count : region.count + follower.skipped
@@ -321,6 +326,17 @@ final class TuiBandScroller {
             self.content = next
         }
         let old = rows
+        /// Rows that a label came over. They are remembered below the band.
+        var covered: [Int] = []
+        if let region {
+            let clear = current.clear(region)
+            // The text the label lies on is what stood there before it came.
+            if clear != region, previous.floating == nil {
+                covered = Array(old[region].suffix(region.count - clear.count))
+                follower.cover(covered)
+            }
+            self.region = clear
+        }
         /// The rows of the new screen: those of `band` came from `shift` rows away.
         func carry(_ shift: Int = 0, _ band: ClosedRange<Int>? = nil) {
             rows = old.indices.map { row in
@@ -348,7 +364,7 @@ final class TuiBandScroller {
             region = band
             measured = true
             carry(shift, band)
-            drop(Set(old).subtracting(rows).subtracting(exited))
+            drop(Set(old).subtracting(rows).subtracting(exited).subtracting(covered))
             releaseFarPictures()
             #if DEBUG
             TerminalDiagnostics.bandShifts += 1
@@ -367,7 +383,7 @@ final class TuiBandScroller {
             measured = false
         }
         carry()
-        drop(lost ? Set(seen.keys).subtracting(rows) : Set(old).subtracting(rows))
+        drop(lost ? Set(seen.keys).subtracting(rows) : Set(old).subtracting(rows).subtracting(covered))
     }
 }
 

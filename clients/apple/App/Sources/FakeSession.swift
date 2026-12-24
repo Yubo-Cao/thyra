@@ -137,6 +137,9 @@
         }
 
         private var lastRedraw: Task<Void, Never>?
+        /// Claude Code's label over the last line. It comes a moment after the scroll.
+        private static let labels = ProcessInfo.processInfo.arguments.contains("--float-label")
+        private var labelled = false
 
         func scroll(lines: Int, target: TerminalScrollTarget) async {
             guard Self.appScroll, lines != 0 else { return }
@@ -166,6 +169,7 @@
                     try? await Task.sleep(for: .milliseconds(150))
                     guard let self else { return }
                     clock += 1
+                    labelled = Self.labels && appTop < bottom
                     paintApp()
                 }
             }
@@ -220,6 +224,9 @@
             var screen = "\u{1b}[?1049h\u{1b}[?\(Self.agentCopy ? 1002 : 1000)h\u{1b}[?1006h\u{1b}[?25l"
             for row in 0..<band {
                 screen += "\u{1b}[\(row + 1);1H\u{1b}[2K" + transcript(appTop + row)
+            }
+            if labelled && appTop < bottom {
+                screen += "\u{1b}[\(band);\(max(1, width / 2 - 8))H\u{1b}[7m Jump to bottom (ctrl+end) \u{2193} \u{1b}[0m"
             }
             let rule = String(repeating: "\u{2500}", count: width)
             screen += "\u{1b}[\(band + 1);1H\u{1b}[2K" + rule

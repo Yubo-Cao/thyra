@@ -5,8 +5,8 @@ import {
   workspaceGroupPath,
 } from "../../../shared/workspaceGroup";
 import { t } from "../i18n";
-import { store } from "../store";
-import { moveToGroup } from "../workspaceGroupEdits";
+import { store, useStoreSelector } from "../store";
+import { moveInto, moveToGroup } from "../workspaceGroupEdits";
 import type { WorkspaceTreeModel } from "../workspaceGroups";
 import { TextInputDialog } from "./ModalDialogs";
 import { MoveToFolderDialog } from "./MoveToFolderDialog";
@@ -26,6 +26,7 @@ export function WorkspaceGroupMenu({
   onCreate: (path: string) => void;
   tree: WorkspaceTreeModel;
 }) {
+  const workspaces = useStoreSelector((state) => state.workspaces);
   const [shown, setShown] = useState(state);
   if (state && state !== shown) setShown(state);
   const [prompt, setPrompt] = useState<"rename" | "move" | null>(null);
@@ -87,10 +88,15 @@ export function WorkspaceGroupMenu({
       <MoveToFolderDialog
         open={prompt === "move"}
         name={groupName(path)}
-        current={parent}
-        moving={path}
+        current={{ group: parent }}
+        tree={tree}
+        moving={{ group: path }}
         onClose={() => setPrompt(null)}
-        onSubmit={(folder) => move(under(folder, groupName(path)))}
+        onSubmit={(to) =>
+          store.arrangeWorkspaces(
+            moveInto(tree, workspaces, { group: path }, to),
+          )
+        }
       />
     </>
   );

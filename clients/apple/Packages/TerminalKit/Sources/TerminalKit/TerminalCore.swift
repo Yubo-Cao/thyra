@@ -43,7 +43,7 @@ final class CoreFunctions {
             return nil
         }
         self.init(bridge, runtime: Runtime(context), names: [
-            "follower", "band", "locate", "momentum", "flickCarry", "echoEnabled", "echo",
+            "follower", "band", "locate", "floating", "momentum", "flickCarry", "echoEnabled", "echo",
             "undimmedLine", "detect", "selection", "output"
         ])
     }

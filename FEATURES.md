@@ -10,15 +10,21 @@ A Web/PWA client for a running [Herdr](https://herdr.dev) server.
   group under their repository; pins and collapsed groups stay in this browser.
 - File workspaces in folders nested to any depth, such as `Research` and
   `Personal/School`. Drag a workspace or a whole folder onto a folder, before or
-  after a row, or past the last row for the top level; or choose **Move to
-  folder…** from its menu and pick a folder or type a new path. A folder's menu
+  after a row, or past the last row for the top level; or choose **Move
+  to…** from its menu and pick a folder or type a new path. A folder's menu
   renames it, moves it, adds a workspace, or removes the folder and keeps its
   workspaces. A folded folder shows how many workspaces it holds and their
   agents. Folders are shared by all your devices; what is folded is remembered
   per browser. A folder exists while it holds a workspace, and only instance
   admins see or change folders.
+- Put a workspace inside another one, to any depth: drag it onto the middle of
+  the other's row, or choose it under **Move to…** (**Move into Workspace** on
+  iPhone and iPad). It shows below its parent, shares its folder and moves with
+  it. Fold the parent to hide it. Drop it beside another row, on a folder or
+  past the last row to take it out. When a parent closes, what is inside it
+  moves up a level and keeps running.
 - On iPhone and iPad, long-press a workspace, folder or session and drag it.
-  Dropping a workspace on another one puts both in a new folder. Dropping a
+  Dropping a
   session on a workspace moves it there while its program keeps running; a
   workspace left without sessions closes. The same moves are in the row's menu.
 - A workspace holds tabs, and a tab is a split tree of terminals. The sidebar

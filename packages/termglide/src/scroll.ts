@@ -7,6 +7,22 @@ export interface BandDigest {
   nonBlank: ArrayLike<boolean | number>;
 }
 
+/** Stands for a row that a floating label covers. */
+export const FLOATING_ROW = 2;
+
+/**
+ * The row Claude Code floats "Jump to bottom" over while it is scrolled up, or
+ * -1. The label stays where it is and hides part of the text it lies on, so the
+ * row is pinned chrome and never a row of the transcript. A digest gives it
+ * `FLOATING_ROW` for a hash: the band of `detectBandShift` then ends above it.
+ */
+export function floatingRow(rows: readonly string[]): number {
+  for (let row = rows.length - 1; row >= 0; row--)
+    if (/ Jump to bottom \([^()]+\)(?: \u2193| |$)/.test(rows[row]!))
+      return row;
+  return -1;
+}
+
 export type BandShift = {
   /** Inclusive first scrolling row. */
   regionTop: number;
@@ -188,6 +204,21 @@ function scoreRegionShift(
   )
     return null;
   return nonBlankMatches - 2 * (nonBlankOverlap - nonBlankMatches);
+}
+
+/**
+ * A measured band without the label at its end, or the band itself. The label
+ * may come a moment after the scroll that called for it: the band then has to
+ * give up the rows from there on, or they would be remembered with the label.
+ */
+export function clearOfLabel<
+  Band extends Pick<BandShift, "regionTop" | "regionBottom">,
+>(band: Band, label: number): Band {
+  return label > band.regionTop &&
+    label <= band.regionBottom &&
+    band.regionBottom - label <= PINNED_ROWS
+    ? { ...band, regionBottom: label - 1 }
+    : band;
 }
 
 /** After a failed detection, distinguish a replacement from edits and streaming output. */
@@ -695,6 +726,12 @@ export class ScrollFollower<Row> {
       left -= count;
       if (!flight.rows) this.flights.shift();
     }
+  }
+
+  /** The app covered its last rows with a label: they are below its band now. */
+  cover(rows: readonly Row[]) {
+    this.#below = [...rows, ...this.below];
+    this.height = Math.max(1, this.height - rows.length);
   }
 
   lostOverlap(now: number) {

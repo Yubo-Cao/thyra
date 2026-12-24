@@ -230,7 +230,7 @@ final class StageUITests: XCTestCase {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let settings = #"{"promptComposer":"off","appearance":{"fontSize":13},"servers":[{"name":"Studio","origin":"https://example.invalid"}]}"#
-        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll", "--agent-copy",
+        app.launchArguments = ["--fake-sessions", "--stage-test", "zoomed", "--local-history", "--app-scroll", "--agent-copy", "--float-label",
                                "--software-keyboard", "--test-window-style", "--settings-json", settings]
         app.launch()
         XCTAssertTrue(active.waitForExistence(timeout: 20))
@@ -271,6 +271,7 @@ final class StageUITests: XCTestCase {
         print("ROWS after scrolling", 3000 - numbers(scrolls)[1], numbers(rows))
         shot("seen-rows-far")
         XCTAssertLessThan(numbers(rows)[2], 400)
+        XCTAssertEqual(numbers(rows)[4], 0, "a floating label was remembered as text")
     }
 
     private func launchSlowPrompt(_ extra: [String] = []) {

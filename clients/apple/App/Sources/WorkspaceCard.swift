@@ -29,6 +29,8 @@ struct WorkspaceCard: View {
             #endif
             return loadedPane == pane?.paneID ? text : ""
         }
+        // Cards stand side by side, so a nested one names where it is.
+        let parents = model.workspaces[item.server.id]?.parents(of: item.workspace.id).map(\.title) ?? []
         let splitRow = preview.split(in: model)
         let latestActivity = splitRow?.panes.compactMap(\.lastActivity).max() ?? pane?.lastActivity
         let read = PreviewRead(pane: pane?.paneID, activity: latestActivity, ready: showing && live)
@@ -82,10 +84,15 @@ struct WorkspaceCard: View {
                 Text(sidebarText(item.workspace.title)).font(route == .home ? .title3.weight(.semibold) : .headline)
             }
             if route == .home {
+                if let parent = parents.last {
+                    Label("In " + sidebarText(parent), systemImage: "square.stack.3d.down.right")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
                 WorkspaceStatus(workspace: item.workspace, live: live).font(.subheadline)
                     .padding(.trailing, 42)
             } else {
-                Text(([item.server.name] + (item.workspace.group ?? "").split(separator: "/").map(String.init))
+                Text(([item.server.name] + (item.workspace.group ?? "").split(separator: "/").map(String.init)
+                      + parents)
                     .map(sidebarText).joined(separator: " / ")).font(.caption).foregroundStyle(.secondary)
             }
             let expanded = model.expanded(item, on: route)

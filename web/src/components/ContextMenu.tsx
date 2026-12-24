@@ -11,8 +11,8 @@ import {
 } from "../terminalComposer";
 import { luckyWorktreeBranchName } from "../luckyName";
 import { STANDALONE_SPACE_ID } from "../../../shared/workspaceGroup";
-import { moveToGroup } from "../workspaceGroupEdits";
-import { buildWorkspaceTree } from "../workspaceGroups";
+import { dropInTree, moveInto } from "../workspaceGroupEdits";
+import type { WorkspaceTreeModel } from "../workspaceGroups";
 import { ConfirmDialog, TextInputDialog } from "./ModalDialogs";
 import { MoveToFolderDialog } from "./MoveToFolderDialog";
 import { WorktreeOpenDialog } from "./WorktreeOpenDialog";
@@ -50,12 +50,14 @@ type Opened = {
 /** The workspace right-click / long-press menu and the dialogs it opens. */
 export function ContextMenu({
   state,
+  tree,
   pinnedWorkspaceKeys,
   onPinnedChange,
   onOpenEditor,
   onClose,
 }: {
   state: ContextMenuState | null;
+  tree: WorkspaceTreeModel;
   pinnedWorkspaceKeys: ReadonlySet<string>;
   onPinnedChange: (workspace: Workspace, pinned: boolean) => void;
   onOpenEditor?: (workspace: Workspace) => void;
@@ -68,6 +70,7 @@ export function ContextMenu({
   const connectionGeneration = useStoreSelector(
     (state) => state.connectionGeneration,
   );
+  const nesting = useStoreSelector((state) => state.nesting === true);
   const panes = useStoreSelector(selectPanesWithoutActivity);
   const [opened, setOpened] = useState<Opened | null>(null);
   const close = () => setOpened(null);
@@ -76,6 +79,16 @@ export function ContextMenu({
   const closingPaneIds = panes
     .filter((pane) => pane.workspace_id === openedId("close-workspace"))
     .map((pane) => pane.pane_id);
+
+  const movingId = openedId("move") ?? "";
+  const holder = nesting ? tree.parentOf.get(movingId) : undefined;
+  const currentPlace = holder
+    ? { workspaceId: holder }
+    : {
+        group:
+          workspaces.find((each) => each.workspace_id === movingId)?.group ??
+          "",
+      };
 
   // The menu keeps its last workspace while it animates closed.
   const shown = useRef(state);
@@ -95,6 +108,8 @@ export function ContextMenu({
   const sections = (() => {
     if (!w) return [];
     const pinned = isWorkspacePinned(pinnedWorkspaceKeys, w);
+    const parent =
+      nesting && workspaces.find((each) => each.workspace_id === w.parent);
     const creationSource = worktreeCreationSource(workspaces, w);
     const open = (kind: Opened["kind"], value = w.label, id = w.workspace_id) =>
       setOpened({ kind, workspaceId: id, value });
@@ -178,9 +193,29 @@ export function ContextMenu({
             ? [
                 {
                   id: "move",
-                  label: t("Move to folder…"),
+                  label: nesting ? t("Move to…") : t("Move to folder…"),
                   onAction: () => open("move"),
                 },
+                ...(parent
+                  ? [
+                      {
+                        id: "move-out",
+                        label: t("Move out of {name}", {
+                          name: workspaceDisplayName(parent),
+                        }),
+                        onAction: () =>
+                          store.arrangeWorkspaces(
+                            dropInTree(
+                              tree,
+                              workspaces,
+                              { workspaceId: w.workspace_id },
+                              { workspaceId: parent.workspace_id },
+                              "after",
+                            ),
+                          ),
+                      },
+                    ]
+                  : []),
               ]
             : []),
           ...(owner
@@ -301,19 +336,14 @@ export function ContextMenu({
       <MoveToFolderDialog
         open={opened?.kind === "move"}
         name={opened?.value ?? ""}
-        current={
-          workspaces.find((each) => each.workspace_id === openedId("move"))
-            ?.group ?? ""
-        }
+        current={currentPlace}
+        tree={tree}
+        moving={{ workspaceId: movingId }}
         onClose={close}
-        onSubmit={(folder) => {
+        onSubmit={(to) => {
           if (!opened) return;
           store.arrangeWorkspaces(
-            moveToGroup(
-              buildWorkspaceTree(workspaces, pinnedWorkspaceKeys),
-              { workspaceId: opened.workspaceId },
-              folder,
-            ),
+            moveInto(tree, workspaces, { workspaceId: opened.workspaceId }, to),
           );
         }}
       />

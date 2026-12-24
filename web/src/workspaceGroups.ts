@@ -2,6 +2,7 @@ import {
   groupName,
   parentGroup,
   workspaceGroupPath,
+  workspaceParents,
 } from "../../shared/workspaceGroup";
 import type { Workspace } from "./types";
 import { isWorkspacePinned } from "./workspacePins";
@@ -12,7 +13,7 @@ export type WorkspaceGroupNode = {
   path: string;
   name: string;
   nodes: WorkspaceTreeNode[];
-  /** Every workspace shown beneath it, worktree children included. */
+  /** Every workspace shown beneath it, to any depth. */
   workspaces: Workspace[];
 };
 export type WorkspaceTreeNode =
@@ -29,17 +30,42 @@ export function treeItemKey(item: TreeItemRef): string {
 
 /**
  * The sidebar's folders and workspaces. A folder stands where its first
- * workspace does in the shared order; pins lead their own folder. A linked
- * worktree shows under its checkout, wherever it was filed itself.
+ * workspace does in the shared order; pins lead their own folder. A nested
+ * workspace shows under its parent and, unless nested elsewhere, a linked
+ * worktree under its checkout, wherever it was filed itself.
  */
 export function buildWorkspaceTree(
   workspaces: Workspace[],
   pinned: ReadonlySet<string>,
 ) {
-  const { topLevel, childrenByParent } = buildWorkspaceHierarchy(
-    workspaces,
-    pinned,
+  const checkoutOf = new Map<string, string>();
+  for (const [checkout, linked] of buildWorkspaceHierarchy(workspaces, pinned)
+    .childrenByParent)
+    for (const { workspace_id } of linked)
+      checkoutOf.set(workspace_id, checkout);
+  /** The workspace each one shows under, nested there or as its worktree. */
+  const parentOf = workspaceParents(
+    workspaces.map(({ workspace_id, parent }) => ({
+      id: workspace_id,
+      parent,
+    })),
   );
+  // A checkout nested in its own worktree stays there.
+  for (const [id, checkout] of checkoutOf)
+    if (!parentOf.has(id) && !isWithin(parentOf, checkout, id))
+      parentOf.set(id, checkout);
+  const pinFirst = (a: Workspace, b: Workspace) =>
+    Number(isWorkspacePinned(pinned, b)) - Number(isWorkspacePinned(pinned, a));
+  const inOrder = [...workspaces].sort((a, b) => a.number - b.number);
+  const childrenByParent = new Map<string, Workspace[]>();
+  for (const workspace of inOrder) {
+    const parent = parentOf.get(workspace.workspace_id);
+    if (!parent) continue;
+    const children = childrenByParent.get(parent);
+    if (children) children.push(workspace);
+    else childrenByParent.set(parent, [workspace]);
+  }
+  for (const children of childrenByParent.values()) children.sort(pinFirst);
   const nodes: WorkspaceTreeNode[] = [];
   const groups = new Map<string, WorkspaceGroupNode>();
   const groupOf = new Map<string, string>();
@@ -60,12 +86,13 @@ export function buildWorkspaceTree(
   };
   const siblings = (path: string) => (path ? ensureGroup(path).nodes : nodes);
 
-  for (const workspace of [...topLevel].sort((a, b) => a.number - b.number)) {
+  for (const workspace of inOrder) {
+    if (parentOf.has(workspace.workspace_id)) continue;
     const path = workspaceGroupPath(workspace.group);
     siblings(path).push({ kind: "workspace", workspace });
     const shown = [
       workspace,
-      ...(childrenByParent.get(workspace.workspace_id) ?? []),
+      ...nestedIn(childrenByParent, workspace.workspace_id),
     ];
     for (const each of shown) groupOf.set(each.workspace_id, path);
     for (let at = path; at; at = parentGroup(at))
@@ -77,7 +104,29 @@ export function buildWorkspaceTree(
     );
   for (const list of [nodes, ...[...groups.values()].map((g) => g.nodes)])
     list.sort((a, b) => leads(b) - leads(a));
-  return { nodes, childrenByParent, groups, groupOf };
+  return { nodes, childrenByParent, parentOf, checkoutOf, groups, groupOf };
+}
+
+/** Every workspace shown under `id`, to any depth, in the tree's order. */
+export function nestedIn(
+  childrenByParent: ReadonlyMap<string, Workspace[]>,
+  id: string,
+): Workspace[] {
+  return (childrenByParent.get(id) ?? []).flatMap((child) => [
+    child,
+    ...nestedIn(childrenByParent, child.workspace_id),
+  ]);
+}
+
+/** Whether `id` is `outer` or shows somewhere under it. */
+export function isWithin(
+  parentOf: ReadonlyMap<string, string>,
+  id: string,
+  outer: string,
+): boolean {
+  for (let at: string | undefined = id; at; at = parentOf.get(at))
+    if (at === outer) return true;
+  return false;
 }
 
 export type WorkspaceTreeModel = ReturnType<typeof buildWorkspaceTree>;

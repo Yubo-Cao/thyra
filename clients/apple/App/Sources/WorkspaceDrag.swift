@@ -100,8 +100,11 @@ enum WorkspaceDropTarget: Equatable {
 
     /// A row's edges insert beside it and its middle takes the item in. A
     /// folder is only entered or preceded: the next row stands after it.
-    func position(_ point: CGFloat, of length: CGFloat, for item: WorkspaceDrag.Item) -> WorkspaceDropPosition {
+    func position(_ point: CGFloat, of length: CGFloat, for item: WorkspaceDrag.Item,
+                  nests: Bool) -> WorkspaceDropPosition {
         switch (self, item) {
+        // A folder goes beside a workspace, never inside one.
+        case (.row(.workspace), .tree(.folder)) where nests: point < length / 2 ? .before : .after
         case (_, .pane), (.end, _): .into
         case (.sessions, _): .after
         case (.row(.folder), _): point < length * 0.3 ? .before : .into
@@ -217,7 +220,8 @@ final class WorkspaceDropSurface: UIView, UIDropInteractionDelegate {
     private func landing(at point: CGPoint) -> Landing? {
         guard let item = drag.item, let spot = spot(at: point), spot.row.server.id == drag.server else { return nil }
         let row = spot.row, local = spot.convert(point, from: nil), size = spot.bounds
-        let position = row.target.position(row.sideways ? local.x : local.y, of: row.sideways ? size.width : size.height, for: item)
+        let position = row.target.position(row.sideways ? local.x : local.y, of: row.sideways ? size.width : size.height, for: item,
+                                           nests: row.model.workspaces[row.server.id]?.nests == true)
         return row.model.drop(item, position, row.target, on: row.server).map {
             Landing(row: row.server.id.uuidString + row.target.id, position: position, action: $0)
         }

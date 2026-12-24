@@ -154,7 +154,10 @@ function init() {
     draftHello = hello;
     handleHello(hello.default_connection_id);
     routeDrafts();
-    set({ host: hostCapable(hello.principal) });
+    set({
+      host: hostCapable(hello.principal),
+      nesting: hello.capabilities?.workspace_parent === true,
+    });
     setAgentSessionsAvailable(hello.capabilities.agent_sessions === true);
     void refreshAgentBrowserStatus(state.host !== false);
     // A deploy restarted the bridge under this open page: offer a reload

@@ -7,7 +7,30 @@ struct TuiScreenDigest: Equatable, Sendable {
     /// Whether a row shows any character.
     var nonBlank: [Bool]
     var columns: Int
+    /// The row a label floats over (see `floatingRow` in termglide). It stays
+    /// where it is, so the band ends above it.
+    private(set) var floating: Int?
     var rows: Int { hashes.count }
+
+    init(hashes: [Int], nonBlank: [Bool], columns: Int) {
+        self.hashes = hashes
+        self.nonBlank = nonBlank
+        self.columns = columns
+    }
+
+    @MainActor mutating func pin(_ rows: [TerminalContentRowSnapshot]) {
+        guard let row = TerminalCore.bridge?.call("floating", [rows.map(\.text)])?.toInt32(), hashes.indices.contains(Int(row))
+        else { return }
+        floating = Int(row)
+        // `FLOATING_ROW`: the same whatever text the label lies on.
+        hashes[Int(row)] = 2
+    }
+
+    /// `band` without a label near its end.
+    func clear(_ band: ClosedRange<Int>) -> ClosedRange<Int> {
+        guard let floating, floating > band.lowerBound, band.contains(floating), band.upperBound - floating <= 2 else { return band }
+        return band.lowerBound...(floating - 1)
+    }
 }
 
 extension TuiScreenDigest {
@@ -83,7 +106,7 @@ final class ScrollFollower {
         guard let core = TerminalCore.bridge,
               let follower = core.make("follower", [height, rowHeight, scale, now * 1000, roundTripMs ?? 60, rowsPerWheel, end,
                                                 keep, above, below],
-                methods: ["touch", "drag", "release", "redraw", "lostOverlap", "frame", "rows"]) else { return nil }
+                methods: ["touch", "drag", "release", "redraw", "cover", "lostOverlap", "frame", "rows"]) else { return nil }
         self.core = core
         self.follower = follower
         self.end = end
@@ -95,6 +118,8 @@ final class ScrollFollower {
     func redraw(_ rows: Int, exited: [Int], height: Int, now: Double) {
         follower.call("redraw", [rows, exited, height, now * 1000])
     }
+    /// The app covered its last rows with a label.
+    func cover(_ rows: [Int]) { follower.call("cover", [rows]) }
     /// Remembered rows, the nearest `count` on each side or all.
     func rows(nearest count: Int? = nil) -> (above: [Int], below: [Int]) {
         guard let a = follower.call("rows", count.map { [$0] } ?? [])?.toArray() as? [[Int]], a.count == 2 else { return ([], []) }
@@ -161,13 +186,14 @@ struct TuiTranscript {
     /// viewer may have moved, or nil if it is not in what was seen.
     func around(_ screen: TuiScreenDigest) -> (above: [TuiSeenRow], below: [TuiSeenRow])? {
         guard columns == screen.columns, band.upperBound < screen.rows else { return nil }
-        let hashes = Array(screen.hashes[band])
+        let shown = screen.clear(band)
+        let hashes = Array(screen.hashes[shown])
         if hashes == rows.map(\.hash) { return (above, below) }
         let text = above + rows + below
         guard let at = (TerminalCore.bridge?.call("locate", [
             [text.map(\.hash), text.map(\.nonBlank)] as [Any],
-            [hashes, Array(screen.nonBlank[band])] as [Any], above.count,
+            [hashes, Array(screen.nonBlank[shown])] as [Any], above.count,
         ])?.toArray() as? [Int])?.first else { return nil }
-        return (Array(text.prefix(max(0, at))), Array(text.dropFirst(at + rows.count)))
+        return (Array(text.prefix(max(0, at))), Array(text.dropFirst(at + hashes.count)))
     }
 }

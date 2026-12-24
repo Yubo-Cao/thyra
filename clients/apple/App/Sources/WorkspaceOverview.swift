@@ -45,8 +45,8 @@ extension AppEnvironment {
 
     func visibleWorkspaces(on server: ThyraServerProfile, includeGhost: Bool = false) -> [ThyraWorkspaceModel.Workspace] {
         // The order the lists show, so a swipe goes to the next one on screen.
-        let ordered = WorkspaceFolderRow.outline(workspaces[server.id]?.workspaces ?? []) { $0.group ?? "" }
-            .compactMap { row in if case .item(let workspace, _) = row { workspace } else { nil } }
+        let ordered = WorkspaceFolderRow.outline(workspaces[server.id]?.workspaces ?? [])
+            .compactMap { row in if case .item(let workspace, _, _) = row { workspace } else { nil } }
         var result = ordered.compactMap { item -> ThyraWorkspaceModel.Workspace? in
             guard !closedPanes.isEmpty else { return item }
             var row = item

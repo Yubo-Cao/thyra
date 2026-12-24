@@ -12,8 +12,18 @@ extension AppEnvironment {
         return Set(settings.collapsedWorkspaces.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
     }
 
-    func toggle(_ folder: WorkspaceFolder, on server: ThyraServerProfile) {
-        let key = folderKey(folder.path, on: server)
+    func toggle(_ folder: WorkspaceFolder, on server: ThyraServerProfile) { fold(folder.path, on: server) }
+
+    func hidesNested(in workspace: String, on server: ThyraServerProfile) -> Bool {
+        settings.collapsedWorkspaces.contains(folderKey(WorkspaceFolderRow<Never>.key(nestedIn: workspace), on: server))
+    }
+
+    func toggleNested(in workspace: String, on server: ThyraServerProfile) {
+        fold(WorkspaceFolderRow<Never>.key(nestedIn: workspace), on: server)
+    }
+
+    private func fold(_ path: String, on server: ThyraServerProfile) {
+        let key = folderKey(path, on: server)
         withAnimation(SpringParameters.chrome) {
             if settings.collapsedWorkspaces.remove(key) == nil { settings.collapsedWorkspaces.insert(key) }
         }
@@ -34,8 +44,81 @@ extension WorkspaceFolderRow where Item == WorkspaceDestination {
     var id: String {
         switch self {
         case .folder(let folder, _): "folder:" + folder.path
-        case .item(let item, _): item.workspace.id
+        case .item(let item, _, _): item.workspace.id
         }
+    }
+}
+
+/// The server's list as the app shows it, with nothing folded.
+extension WorkspaceFolderRow where Item == ThyraWorkspaceModel.Workspace {
+    static func outline(_ items: [Item]) -> [Self] {
+        outline(items, group: { $0.group ?? "" }, id: \.id, parent: \.parent)
+    }
+}
+
+/// How many workspaces are nested in one.
+struct NestedCount: View {
+    let count: Int
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "square.stack.3d.down.right")
+            Text(count, format: .number).monospacedDigit()
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+        .accessibilityElement().accessibilityLabel("\(count) nested")
+    }
+}
+
+/// Shows or hides the workspaces nested in one.
+struct NestedToggle: View {
+    let model: AppEnvironment
+    let item: WorkspaceDestination
+    let tree: ThyraWorkspaceModel
+
+    var body: some View {
+        let count = tree.nested(in: item.workspace.id).count
+        if count > 0 {
+            let hidden = model.hidesNested(in: item.workspace.id, on: item.server)
+            Button { model.toggleNested(in: item.workspace.id, on: item.server) } label: {
+                NestedCount(count: count).opacity(hidden ? 1 : 0.7)
+                    .padding(.horizontal, 6).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Workspaces in " + sidebarText(item.workspace.title))
+            .accessibilityValue((hidden ? "Collapsed" : "Expanded") + ", \(count)")
+            .accessibilityIdentifier("nested." + item.workspace.id)
+        }
+    }
+}
+
+/// Nesting for those who do not drag.
+struct NestWorkspace: View {
+    let model: AppEnvironment
+    let tree: ThyraWorkspaceModel
+    let workspace: ThyraWorkspaceModel.Workspace
+
+    var body: some View {
+        if tree.nests, workspace.id != WorkspaceDropPlan.standalone {
+            let parent = tree.parent(of: workspace.id)
+            let inside = Set(tree.nested(in: workspace.id))
+            let targets = tree.workspaces.filter {
+                $0.id != workspace.id && $0.id != parent?.id && $0.id != WorkspaceDropPlan.standalone && !inside.contains($0.id)
+            }
+            if !targets.isEmpty {
+                Menu("Move into Workspace", systemImage: "square.stack.3d.down.right") {
+                    ForEach(targets) { target in
+                        Button(sidebarText(target.title)) { move(.into, target) }
+                    }
+                }
+            }
+            if let parent {
+                Button("Move Out of " + sidebarText(parent.title), systemImage: "arrow.up.left") { move(.after, parent) }
+            }
+        }
+    }
+
+    private func move(_ position: WorkspaceDropPosition, _ target: ThyraWorkspaceModel.Workspace) {
+        guard let plan = tree.plan(dropping: .workspace(workspace.id), position, .workspace(target.id)) else { return }
+        model.arrange(tree) { try await tree.arrange(plan.request) }
     }
 }
 

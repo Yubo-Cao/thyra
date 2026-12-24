@@ -51,6 +51,8 @@ export interface State extends ServerSessionState {
   status: ConnectionStatus;
   /** Host-wide actions are offered (`hostCapable` of the hello principal). */
   host?: boolean;
+  /** Workspaces can be put inside one another (`workspace_parent`). */
+  nesting?: boolean;
   connectionPaused: boolean;
   /**
    * What carries the bridge when its public listener offers a data channel

@@ -1,19 +1,28 @@
-import { Folder, FolderRoot } from "lucide-react";
+import { Folder, FolderRoot, SquareTerminal } from "lucide-react";
 import { useState } from "react";
-import { groupName, workspaceGroupPath } from "../../../shared/workspaceGroup";
+import { workspaceGroupPath } from "../../../shared/workspaceGroup";
 import { t } from "../i18n";
 import { useStoreSelector } from "../store";
-import { groupContains, workspaceGroupPaths } from "../workspaceGroupEdits";
+import { groupContains, moveChoices } from "../workspaceGroupEdits";
+import {
+  type TreeItemRef,
+  treeItemKey,
+  type WorkspaceTreeModel,
+} from "../workspaceGroups";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import { TextField } from "./ui/TextField";
 import { TREE_DEPTH_INDENT, treeInset } from "./treeIndent";
 
-/** Pick a folder, or type a new one: "/" nests it. */
+/**
+ * Pick a folder, or type a new one: "/" nests it. A workspace can also go
+ * inside another one where the server allows it.
+ */
 export function MoveToFolderDialog({
   open,
   name,
   current,
+  tree,
   moving,
   onSubmit,
   onClose,
@@ -21,29 +30,33 @@ export function MoveToFolderDialog({
   open: boolean;
   /** What is moving, for the title. */
   name: string;
-  /** The folder it is in now. */
-  current: string;
-  /** The path of a moving folder, which cannot go inside itself. */
-  moving?: string;
-  onSubmit: (folder: string) => void;
+  /** The folder or workspace it is in now. */
+  current: TreeItemRef;
+  tree: WorkspaceTreeModel;
+  /** Cannot go inside itself. */
+  moving: TreeItemRef;
+  onSubmit: (to: TreeItemRef) => void;
   onClose: () => void;
 }) {
   const workspaces = useStoreSelector((state) => state.workspaces);
+  const nesting = useStoreSelector((state) => state.nesting === true);
   const [value, setValue] = useState("");
   const [wasOpen, setWasOpen] = useState(false);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) setValue("");
   }
-  const choose = (folder: string) => {
-    onSubmit(folder);
+  const choose = (to: TreeItemRef) => {
+    onSubmit(to);
     onClose();
   };
   const typed = workspaceGroupPath(value);
-  const inside = !!moving && !!typed && groupContains(moving, typed);
-  const choices = ["", ...workspaceGroupPaths(workspaces)].filter(
-    (path) => !moving || !path || !groupContains(moving, path),
-  );
+  const inside =
+    "group" in moving && !!typed && groupContains(moving.group, typed);
+  const choices = [
+    { to: { group: "" }, name: t("Top level"), depth: 0 },
+    ...moveChoices(tree, workspaces, moving, nesting),
+  ];
   return (
     <Dialog
       open={open}
@@ -54,7 +67,7 @@ export function MoveToFolderDialog({
       size="sm"
       bodyClassName="ui-dialog-stack"
       onSubmit={() => {
-        if (typed && !inside) choose(typed);
+        if (typed && !inside) choose({ group: typed });
       }}
       footer={
         <>
@@ -73,22 +86,26 @@ export function MoveToFolderDialog({
       }
     >
       <div className="folder-choices">
-        {choices.map((path) => (
+        {choices.map(({ to, name, depth }) => (
           <Button
-            key={path}
+            key={treeItemKey(to)}
             variant="ghost"
             size="md"
             className="folder-choice"
-            disabled={path === current}
+            disabled={treeItemKey(to) === treeItemKey(current)}
             style={{
-              paddingLeft: treeInset(
-                8 + (path ? path.split("/").length : 0) * TREE_DEPTH_INDENT,
-              ),
+              paddingLeft: treeInset(8 + depth * TREE_DEPTH_INDENT),
             }}
-            onClick={() => choose(path)}
+            onClick={() => choose(to)}
           >
-            {path ? <Folder size={14} /> : <FolderRoot size={14} />}
-            {path ? groupName(path) : t("Top level")}
+            {"workspaceId" in to ? (
+              <SquareTerminal size={14} />
+            ) : to.group ? (
+              <Folder size={14} />
+            ) : (
+              <FolderRoot size={14} />
+            )}
+            {name}
           </Button>
         ))}
       </div>

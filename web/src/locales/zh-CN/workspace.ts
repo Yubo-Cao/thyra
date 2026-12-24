@@ -14,6 +14,8 @@ export default {
   "New folder": "新建文件夹",
   "Top level": "顶层",
   "Move to folder…": "移动到文件夹…",
+  "Move to…": "移动到…",
+  "Move out of {name}": "移出 {name}",
   'Move "{name}"': "移动“{name}”",
   Move: "移动",
   "Research/Simulations": "科研/模拟",
