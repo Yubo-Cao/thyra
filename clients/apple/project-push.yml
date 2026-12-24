@@ -14,6 +14,7 @@ targets:
     entitlements:
       properties:
         aps-environment: $(PUSH_ENVIRONMENT)
+        com.apple.developer.usernotifications.time-sensitive: true
         com.apple.security.application-groups: [group.fun.yubo.thyra]
     info:
       properties:

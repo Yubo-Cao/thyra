@@ -57,8 +57,20 @@ enum PushVault {
         content.threadIdentifier = alert.thread
         content.categoryIdentifier = alert.category
         if let badge = alert.push?.badge { content.badge = NSNumber(value: badge) }
-        if alert.push?.notification?.priority == .low { content.interruptionLevel = .passive }
-        else { content.sound = .default }
+        PushUrgency.apply(alert.push?.notification?.priority, to: content)
         return content
+    }
+}
+
+enum PushUrgency {
+    /// High breaks through Focus in builds signed for it, and is a normal alert in the others.
+    static func apply(_ priority: ThyraRPC.NotificationEventPriority?, to content: UNMutableNotificationContent) {
+        switch priority {
+        case .low: content.interruptionLevel = .passive
+        case .high:
+            content.interruptionLevel = .timeSensitive
+            content.sound = .default
+        default: content.sound = .default
+        }
     }
 }

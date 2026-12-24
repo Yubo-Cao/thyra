@@ -144,6 +144,10 @@ public final class ThyraWorkspaceModel {
     public private(set) var moving: Set<String> = []
     @ObservationIgnored private var arranging: [(id: UUID, request: ThyraRPC.WorkspaceArrangeParams)] = []
     public private(set) var lastError: String?
+    /// Cards from agents that this account has not opened.
+    public private(set) var unreadMessages = 0
+    /// Changes whenever the inbox does.
+    public private(set) var messagesRevision = 0
     @ObservationIgnored public var onSnapshot: (([Workspace]) -> Void)?
     @ObservationIgnored private var enrichment: Task<Void, Never>?
     @ObservationIgnored private var agents: [ThyraRPC.AgentInfo] = []
@@ -258,6 +262,7 @@ public final class ThyraWorkspaceModel {
                     state = .failed(reason)
                 case .push(let push):
                     if case .notificationPush(let notice) = push { onNotification?(notice); continue }
+                    if case .messageBoardPush = push { await refreshMessages(); continue }
                     guard let context, context.matches(push), case .herdrEventMsg(let event) = push else { continue }
                     if event.name == "draft.changed" {
                         if let change = try? convert(event.data, to: ThyraRPC.DraftChangedEvent.self) {
@@ -318,6 +323,12 @@ public final class ThyraWorkspaceModel {
         agents = []
         state = .idle
         if let id { Task { await connection.unsubscribe(id) } }
+    }
+
+    /// Read the inbox count. Guests have no inbox: they keep a count of zero.
+    public func refreshMessages() async {
+        if let page = try? await messages(limit: 1) { unreadMessages = page.unread_count }
+        messagesRevision += 1
     }
 
     public func foreground() async { await connection.foreground() }

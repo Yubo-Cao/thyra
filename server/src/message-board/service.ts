@@ -4,7 +4,6 @@ import {
   type BoardMessage,
   MESSAGE_HTML_MAX_BYTES,
   type MessageBoardList,
-  type MessageSource,
 } from "../../../shared/messageBoard";
 import { parseAnswers, parseQuestions } from "./questions";
 
@@ -103,8 +102,6 @@ export function createMessageBoard(
     id: string,
     event: "created" | "updated",
   ) => void = () => {},
-  /** Where an agent's terminal is, when it names only the terminal. */
-  locate: (source: MessageSource) => MessageSource = (source) => source,
 ) {
   function get(owner: string, id: unknown) {
     string(id, "id", 200, true);
@@ -246,7 +243,7 @@ export function createMessageBoard(
         const s = object(p.source);
         fields(s, ["connection_id", "workspace_id", "pane_id"]);
         for (const [k, v] of Object.entries(s)) string(v, k, 200, true);
-        source = JSON.stringify(locate(s as MessageSource));
+        source = JSON.stringify(s);
       }
       const attachments = p.attachments ?? [];
       if (!Array.isArray(attachments) || attachments.length > 20)

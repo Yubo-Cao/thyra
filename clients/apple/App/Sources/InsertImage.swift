@@ -93,7 +93,7 @@ enum PaneImage {
     func insert(_ png: Data, caption: String? = nil, from route: InspectorRoute, in model: AppEnvironment) async throws {
         guard progress == nil else { throw SettingsFailure.invalid("Another upload is in progress.") }
         let tab = try route.target(in: model)
-        let paneID = try route.paneID(in: model)
+        guard let paneID = try route.paneID(in: model) else { throw ThyraClient.Failure.disconnected }
         progress = "Preparing image"
         defer { progress = nil }
         try await deliver(to: tab, paneID: paneID, forDraft: tab.isComposerVisible, count: 1, caption: caption, read: { _ in

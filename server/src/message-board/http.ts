@@ -1,4 +1,7 @@
-import { MESSAGE_HTML_MAX_BYTES } from "../../../shared/messageBoard";
+import {
+  MESSAGE_HTML_MAX_BYTES,
+  type MessageSource,
+} from "../../../shared/messageBoard";
 import { BoardError, type createMessageBoard } from "./service";
 
 /** Room for a page of MESSAGE_HTML_MAX_BYTES, escaped as JSON. */
@@ -8,6 +11,8 @@ export const AGENT_BOARD_PATH = "/api/agent/message-board";
 export async function handleAgentBoard(
   req: Request,
   board: ReturnType<typeof createMessageBoard>,
+  /** Where an agent's terminal is: agents know only their terminal's id. */
+  locate?: (source: MessageSource) => Promise<MessageSource>,
 ): Promise<Response> {
   const headers = { "cache-control": "no-store" };
   try {
@@ -53,6 +58,14 @@ export async function handleAgentBoard(
     )
       throw new BoardError("invalid_params", "invalid request");
     board.authenticate(secret, input.method);
+    const source = input.params?.source;
+    if (
+      locate &&
+      input.method === "create" &&
+      typeof source?.pane_id === "string" &&
+      source.workspace_id === undefined
+    )
+      input.params.source = await locate(source);
     return Response.json(
       {
         result: board.execute(

@@ -225,6 +225,21 @@ extension WorkspaceTests {
         #expect(!WorkspaceFiles.absolute("folder/src"))
     }
 
+    @Test func livePageAddressKeepsItsFolder() throws {
+        let context = ThyraConnection.Context(epoch: UUID(), id: "local", generation: 7)
+        let upgrade = try ThyraConnection.upgrade(origin: #require(URL(string: "https://example.invalid")), cookie: "test=mock", nonce: "")
+        func request(_ path: String) throws -> URLRequest {
+            try WorkspaceFiles.pageRequest(.init(workspace_id: "w:1", checkout_path: "/", root: "/", path: path, size: 1,
+                mtime_ms: 0, text: "", binary: false, truncated: false), upgrade: upgrade, scope: context)
+        }
+        let host = try request("/tmp/my run/50%.html")
+        #expect(host.url?.absoluteString ==
+            "https://example.invalid/api/connections/local/file/raw/7/w%3A1/filesystem/-/tmp/my%20run/50%25.html")
+        #expect(host.value(forHTTPHeaderField: "Sec-Fetch-Dest") == "iframe")
+        #expect(try request("docs/a.html").url?.path().hasSuffix("/7/w%3A1/workspace/-/docs/a.html") == true)
+        #expect(throws: URLError.self) { try request("../a.html") }
+    }
+
     @Test func scopedUploadPreservesHostPathAndFilename() throws {
         let context = ThyraConnection.Context(epoch: UUID(), id: "remote dev", generation: 7)
         let upgrade = try ThyraConnection.upgrade(origin: #require(URL(string: "https://example.invalid")), cookie: "test=mock", nonce: "")

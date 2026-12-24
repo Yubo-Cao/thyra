@@ -638,7 +638,8 @@ The iPhone and iPad app supports live alerts on a connected WebSocket.
 For background delivery, install a push-enabled build and pair the server in
 **Settings > Notifications > Push Senders**. The app can show terminal output
 and message previews on the lock screen. Choose **Show Previews > When Unlocked**
-in iOS if these should stay private.
+in iOS if these should stay private. Messages with high priority are time
+sensitive in these builds and can break through Focus; low priority is silent.
 
 Keep Web Push enabled and allow outbound HTTPS to the publisher relay.
 `THYRA_PUSH_RELAY_ORIGIN` defaults to `https://push.thyra.yubo.fun`. It must
@@ -689,6 +690,18 @@ env_vars = ["THYRA_BOARD_URL", "THYRA_BOARD_TOKEN"]
 Set those environment variables in the process that starts Codex, with the token supplied from private configuration.
 MCP tools are `leave_message`, `get_message`, `list_messages`, and `update_message`.
 Use create and get scopes for a question and answer. See the [agent instructions](../AGENTS.md#notify-or-ask-the-owner).
+The short commands need no JSON. Without the two variables they use the first unexpired `{"url","token","expires_at"}` file in `~/.config/thyra/agent-clients` (`%APPDATA%\thyra\agent-clients` on Windows), so save an issued token there with mode 0600:
+
+```bash
+thyra show results/report.html loss.png --note "Loss fell to **0.12**"
+thyra ask "Which model next?" --option Small --option Large --other
+thyra ask --form questions.json --title "Next run" --wait 600
+thyra card --html tuner.html --title "Tune the threshold" --wait 600
+```
+
+`thyra ask --help` lists every option. `ask` waits and prints the answer; exit status 3 means there is no answer yet.
+Files are references: they open from the host where Thyra runs, with the reader's own access, and show their current content.
+
 For a shell client, the same operations accept a JSON argument:
 
 ```bash
@@ -698,6 +711,7 @@ thyra message-board update_message '{"id":"<message-id>","pinned":true,"read":fa
 ```
 
 `create`, `list`, `get`, and `update` are also accepted CLI operation names.
+`body` may be Markdown with `"format":"markdown"`, `questions` is a form, and `html` is one page of up to 1 MiB. Use at most one of `choices`, `questions` and `html`.
 Creation supports up to 20 attachments: a URL attachment uses `{"label":"Report","kind":"url","url":"https://example.com/report"}` and optional HTTP(S) `preview_url` and `download_url`.
 A file attachment uses `{"label":"Report","kind":"file","path":"report.html"}` with message-level `source: {"connection_id":"...","workspace_id":"..."}` and optional `pane_id`.
 Open the source connection in Thyra before opening its file attachment; missing files and revoked workspace access leave the message intact.

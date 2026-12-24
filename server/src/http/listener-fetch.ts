@@ -1,5 +1,6 @@
 import { workspaceFileAccess } from "../authz/authorize";
 import type { Server } from "bun";
+import type { MessageSource } from "../../../shared/messageBoard";
 import { isHtmlPath } from "../../../shared/filePreview";
 import { createPreviewGrants } from "./preview-grants";
 import type { AccessControl } from "../auth/access";
@@ -235,6 +236,24 @@ export function createListenerFetch(deps: {
     );
   }
 
+  /** An agent's HC_TERMINAL_ID, as the pane that clients show it in. */
+  async function locateAgent(source: MessageSource): Promise<MessageSource> {
+    const connection_id = source.connection_id ?? connectionManager.defaultId();
+    const id = source.pane_id;
+    if (!id || !connectionManager.has(connection_id)) return source;
+    const topology = connectionManager.readyRuntime(connection_id)?.topology;
+    const place =
+      (await topology?.locate({ terminal: id })) ??
+      (await topology?.locate({ pane: id }));
+    return place
+      ? {
+          connection_id,
+          workspace_id: place.workspace,
+          pane_id: place.pane ?? id,
+        }
+      : source;
+  }
+
   function rawGrant(
     route: ReturnType<typeof httpRoute>,
     access: RequestAccess,
@@ -340,7 +359,7 @@ export function createListenerFetch(deps: {
       return hostNotAllowedResponse(access.host);
     }
     if (url.pathname === AGENT_BOARD_PATH)
-      return handleAgentBoard(req, messageBoard);
+      return handleAgentBoard(req, messageBoard, locateAgent);
     const route = httpRoute(req, url, requestPathname);
     const grant = rawGrant(route, access);
     if (route.raw && route.raw.grant !== "-" && !grant)
@@ -509,7 +528,7 @@ export function createListenerFetch(deps: {
       });
     }
     if (url.pathname === AGENT_BOARD_PATH)
-      return handleAgentBoard(req, messageBoard);
+      return handleAgentBoard(req, messageBoard, locateAgent);
     const route = httpRoute(req, url, requestPathname);
     const grant = rawGrant(route, access);
     if (route.raw && route.raw.grant !== "-" && !grant)

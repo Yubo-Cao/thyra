@@ -181,6 +181,17 @@
     padding-inline-start: 22px;
   }
 
+  /* Radio: the checkbox with a solid square for its mark. */
+  .ui-radio .checkbox__indicator {
+    display: grid;
+    place-items: center;
+  }
+  .ui-radio-mark {
+    width: 6px;
+    height: 6px;
+    background: currentColor;
+  }
+
   /* Coarse pointers: the whole label row is the target; keep it 40px tall. */
   @media (pointer: coarse) {
     .ui-switch .switch__content,

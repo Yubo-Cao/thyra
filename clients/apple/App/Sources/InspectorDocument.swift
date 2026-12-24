@@ -178,7 +178,7 @@ struct InspectorDocument: View {
                 return .handled
             })
         } else if rendered {
-            HTMLDocument(text: editor.text).id(revision)
+            HTMLFile(files: files, file: file, text: editor.text).id(revision)
         } else {
             let theme = TerminalTheme.resolve(model.settings.value.appearance.theme, dark: scheme == .dark)
             CodeView(editor: editor, commands: commands, language: language, position: location.position,
@@ -218,7 +218,7 @@ struct InspectorDocument: View {
 
     @ToolbarContentBuilder private var actions: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if media != nil || (!binary && !rendered) {
+            if route.tabID != nil && (media != nil || (!binary && !rendered)) {
                 Button("Snip", systemImage: "viewfinder") {
                     region = nil
                     selecting = true
@@ -251,11 +251,13 @@ struct InspectorDocument: View {
                     Button("Share", systemImage: "square.and.arrow.up") { export(share: true) }
                     Button("Download", systemImage: "square.and.arrow.down") { export(share: false) }
                 }.disabled(downloading || editor.dirty)
-                Button("Insert Path in Pane", systemImage: "arrow.turn.down.left") {
-                    Task {
-                        guard let tab = try? route.target(in: model) else { return }
-                        await model.insertText(PaneImage.quote(path), into: tab)
-                        inserted = true
+                if route.tabID != nil {
+                    Button("Insert Path in Pane", systemImage: "arrow.turn.down.left") {
+                        Task {
+                            guard let tab = try? route.target(in: model) else { return }
+                            await model.insertText(PaneImage.quote(path), into: tab)
+                            inserted = true
+                        }
                     }
                 }
                 Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = path }

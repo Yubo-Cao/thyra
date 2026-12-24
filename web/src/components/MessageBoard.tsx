@@ -19,6 +19,7 @@ import { lazyPanel } from "../lazyWithReload";
 import {
   appendMessageBoardPage,
   applyMessageBoardChange,
+  applyMessageBoardReply,
   messageBoardRefreshLimit,
   refreshMessageBoardPages,
 } from "../messageBoardList";
@@ -190,6 +191,21 @@ function MessageBoardController({ onOpenFile }: MessageBoardProps) {
       setBusy(null);
     }
   };
+  // The card that asked shows a failure, next to the answer still in it.
+  const reply = async (id: string, text: string) => {
+    try {
+      await bridge.call("bridge.message_reply", {
+        message_id: id,
+        reply: text,
+      });
+      const answered = applyMessageBoardReply(pages.current.messages, id, text);
+      pages.current = { ...pages.current, messages: answered };
+      setMessages(answered);
+    } finally {
+      // Also after a failure: another device may have answered already.
+      void refresh();
+    }
+  };
   const show = () => {
     setOpen(true);
     void refresh();
@@ -223,6 +239,7 @@ function MessageBoardController({ onOpenFile }: MessageBoardProps) {
             busy,
             refresh,
             update,
+            reply,
             scope,
             onOpenFile,
           }}

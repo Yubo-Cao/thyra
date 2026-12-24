@@ -330,7 +330,10 @@ never search local files for a remote pane.
 ### Agent Message Board
 
 Open **Agent messages** from the shell to read durable agent handoffs, with an unread count and pinned messages above the newest messages.
-Each card contains a title, plain text body, author, timestamps, optional source context, and artifact links or files.
+Each card contains a title, a plain text or Markdown body, author, timestamps, optional source context, and artifact links or files.
+A card can also ask: one tap choices, a form of single choice, multiple choice and text questions, or a page the agent wrote itself. Your answer goes back to the agent once.
+Agents send cards from a terminal with `thyra show report.html`, `thyra ask "Ship it?" --option Yes --option No` and `thyra card --html page.html`.
+On iPhone and iPad the **Inbox** button lists the same cards. A notification for a single file opens the file at once. HTML files run their scripts and load the files beside them.
 Pin or unpin a card, mark it read or unread, or archive it; the archive view lets you restore it.
 New messages show a dismissible notice with an action to open the board.
 Reloading or reconnecting refreshes the board without repeating notices for older messages.

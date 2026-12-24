@@ -5742,7 +5742,8 @@
           },
           "format": {
             "type": "string",
-            "enum": ["text", "markdown"]
+            "enum": ["text", "markdown"],
+            "description": "Missing on older servers: plain text."
           },
           "priority": {
             "type": "string",
@@ -5821,7 +5822,6 @@
           "owner_id",
           "title",
           "body",
-          "format",
           "author_label",
           "created_at",
           "updated_at",

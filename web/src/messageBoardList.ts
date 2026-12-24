@@ -66,6 +66,20 @@ export function refreshMessageBoardPages(
   return { messages: [...page.messages, ...rest], cursor: current.cursor };
 }
 
+/** Records an accepted answer, which also marks the message read. */
+export function applyMessageBoardReply(
+  messages: BoardMessage[],
+  id: string,
+  reply: string,
+  now = Date.now(),
+): BoardMessage[] {
+  return messages.map((message) =>
+    message.id === id
+      ? { ...message, reply, read_at: message.read_at ?? now }
+      : message,
+  );
+}
+
 /**
  * Applies a saved change to the messages shown, so one kept from a later
  * page (which a refresh does not reload) is not left stale. A message whose

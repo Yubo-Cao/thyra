@@ -546,6 +546,11 @@ public actor ThyraConnection {
         return try WorkspaceFiles.request(file, pane: pane, upgrade: upgrade, scope: scope)
     }
 
+    func pageRequest(_ file: ThyraRPC.FilePreview, in scope: Context) throws -> URLRequest {
+        guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }
+        return try WorkspaceFiles.pageRequest(file, upgrade: upgrade, scope: scope)
+    }
+
     func uploadRequest(workspace: String, directory: String, filename: String, filesystem: Bool,
                        in scope: Context) throws -> URLRequest {
         guard try context(scope.id) == scope, let upgrade = socket?.originalRequest else { throw Failure.disconnected }

@@ -1,0 +1,16 @@
+.message-page-open {
+  margin: 12px 0;
+}
+.message-page-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.message-page-frame {
+  flex: 0 0 auto;
+  width: 100%;
+  /* Fits under the dialog header, so only the page itself scrolls. */
+  height: min(70vh, 620px);
+  border: 0;
+  background: white;
+}

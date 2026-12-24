@@ -25,11 +25,12 @@ struct InspectorRoute: Equatable {
     let workspace: WorkspaceDestination.ID
     let cwd: String?
     let file: InspectorLocation?
-    let tabID: UUID
+    /// Nil when an agent's card opened the file: there is no terminal to insert into.
+    let tabID: UUID?
 
     // Keep the document and workspace fixed, even if selection changes or the tree lags a move.
     @MainActor func target(in model: AppEnvironment) throws -> OpenTerminal {
-        guard let tab = model.tabs.first(where: { $0.id == tabID }), !tab.ended else {
+        guard let tabID, let tab = model.tabs.first(where: { $0.id == tabID }), !tab.ended else {
             throw ThyraClient.Failure.disconnected
         }
         return tab
@@ -41,7 +42,8 @@ struct InspectorRoute: Equatable {
         return item.canEdit != false
     }
 
-    @MainActor func paneID(in model: AppEnvironment) throws -> String {
+    @MainActor func paneID(in model: AppEnvironment) throws -> String? {
+        guard tabID != nil else { return nil }
         let tab = try target(in: model)
         guard let pane = tab.paneID ?? model.pane(for: tab)?.paneID else {
             throw ThyraClient.Failure.disconnected
@@ -70,6 +72,7 @@ protocol InspectorSource: Sendable {
     func stat(_ path: String) async throws -> ThyraRPC.FileStat
     func write(_ path: String, text: String, etag: String, force: Bool) async throws -> ThyraRPC.SavedFile
     func editorRequest() async throws -> URLRequest?
+    func pageURL(_ preview: ThyraRPC.FilePreview) async throws -> URL
 }
 extension WorkspaceFiles: InspectorSource {}
 
@@ -199,8 +202,10 @@ struct InspectorPage: View {
                         Button("Copy Path", systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = fullPath(for: entry, in: list)
                         }
-                        Button("Insert Path in Pane", systemImage: "arrow.turn.down.left") {
-                            insertEntryPath(entry, in: list)
+                        if route.tabID != nil {
+                            Button("Insert Path in Pane", systemImage: "arrow.turn.down.left") {
+                                insertEntryPath(entry, in: list)
+                            }
                         }
                     }
                 }

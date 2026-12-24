@@ -1767,7 +1767,7 @@ public enum ThyraRPC {
         public let `owner_id`: String
         public let `title`: String
         public let `body`: String
-        public let `format`: BoardMessageFormat
+        public let `format`: BoardMessageFormat?
         public let `priority`: BoardMessagePriority?
         public let `reply_requested`: Bool?
         public let `choices`: [String]?
@@ -1783,7 +1783,7 @@ public enum ThyraRPC {
         public let `archived_at`: Int?
         public let `source`: MessageSource?
         public let `attachments`: [MessageAttachment]
-        public init(`id`: String, `owner_id`: String, `title`: String, `body`: String, `format`: BoardMessageFormat, `priority`: BoardMessagePriority? = nil, `reply_requested`: Bool? = nil, `choices`: [String]? = nil, `questions`: [MessageQuestion]? = nil, `html`: String? = nil, `has_html`: Bool? = nil, `reply`: String? = nil, `author_label`: String, `created_at`: Int, `updated_at`: Int, `pinned`: Bool, `read_at`: Int?, `archived_at`: Int?, `source`: MessageSource? = nil, `attachments`: [MessageAttachment]) {
+        public init(`id`: String, `owner_id`: String, `title`: String, `body`: String, `format`: BoardMessageFormat? = nil, `priority`: BoardMessagePriority? = nil, `reply_requested`: Bool? = nil, `choices`: [String]? = nil, `questions`: [MessageQuestion]? = nil, `html`: String? = nil, `has_html`: Bool? = nil, `reply`: String? = nil, `author_label`: String, `created_at`: Int, `updated_at`: Int, `pinned`: Bool, `read_at`: Int?, `archived_at`: Int?, `source`: MessageSource? = nil, `attachments`: [MessageAttachment]) {
             self.`id` = `id`
             self.`owner_id` = `owner_id`
             self.`title` = `title`
@@ -1811,7 +1811,7 @@ public enum ThyraRPC {
             try values.encode(self.`owner_id`, forKey: .`owner_id`)
             try values.encode(self.`title`, forKey: .`title`)
             try values.encode(self.`body`, forKey: .`body`)
-            try values.encode(self.`format`, forKey: .`format`)
+            try values.encodeIfPresent(self.`format`, forKey: .`format`)
             try values.encodeIfPresent(self.`priority`, forKey: .`priority`)
             try values.encodeIfPresent(self.`reply_requested`, forKey: .`reply_requested`)
             try values.encodeIfPresent(self.`choices`, forKey: .`choices`)

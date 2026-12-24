@@ -74,6 +74,7 @@ actor SampleFiles: InspectorSource {
         return .init(workspace_id: "w", path: path, absolute_path: path, type: .file, size: text.utf8.count,
                      mtime_ms: 0, etag: String(version), writable: true, created: false)
     }
+    func pageURL(_ preview: ThyraRPC.FilePreview) async throws -> URL { throw URLError(.unsupportedURL) }
     func editorRequest() async throws -> URLRequest? {
         guard !ProcessInfo.processInfo.arguments.contains("--viewer") else { return nil }
         return URLRequest(url: URL(string: "https://example.invalid/vscode/")!)

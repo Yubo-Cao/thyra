@@ -760,7 +760,8 @@ export interface BoardMessage {
   owner_id: string;
   title: string;
   body: string;
-  format: "text" | "markdown";
+  /** Missing on older servers: plain text. */
+  format?: "text" | "markdown";
   priority?: "low" | "normal" | "high";
   reply_requested?: boolean;
   choices?: string[];

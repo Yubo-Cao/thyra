@@ -71,6 +71,37 @@ public struct WorkspaceFiles: Sendable {
         return request
     }
 
+    /// The address of an HTML file as a live page, with its scripts and neighboring files. The address
+    /// itself grants reading that folder for a short time, so the page's web view needs no login.
+    public func pageURL(_ preview: ThyraRPC.FilePreview) async throws -> URL {
+        let request = try await connection.pageRequest(preview, in: scope)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.data(for: request, delegate: DownloadPolicy())
+        guard let http = response as? HTTPURLResponse, http.statusCode == 307, let origin = request.url,
+              let location = http.value(forHTTPHeaderField: "Location"),
+              let url = URL(string: location, relativeTo: origin)?.absoluteURL,
+              url.scheme == origin.scheme, url.host == origin.host, url.port == origin.port
+        else { throw URLError(.badServerResponse) }
+        return url
+    }
+
+    static func pageRequest(_ file: ThyraRPC.FilePreview, upgrade: URLRequest, scope: ThyraConnection.Context) throws -> URLRequest {
+        func encode(_ part: String) throws -> String {
+            guard ![".", ".."].contains(part),
+                  let value = part.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_.~")))
+            else { throw URLError(.badURL) }
+            return value
+        }
+        let filesystem = file.scope == .filesystem || (file.scope == nil && absolute(file.path))
+        let parts = file.path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).filter { $0 != "." }.map(String.init)
+        let route = try ["file/raw", scope.generation.map(String.init) ?? "-", encode(file.workspace_id),
+                         filesystem ? "filesystem" : "workspace", "-"] + parts.map(encode)
+        var request = try scopedRequest(route.joined(separator: "/"), query: [], upgrade: upgrade, scope: scope)
+        request.setValue("iframe", forHTTPHeaderField: "Sec-Fetch-Dest")
+        return request
+    }
+
     func downloadRequest(_ preview: ThyraRPC.FilePreview) async throws -> URLRequest {
         // A retained preview can predate a pane move.
         try await connection.downloadRequest(preview, pane: currentPane() ?? preview.pane_id, in: scope)
@@ -178,7 +209,7 @@ public struct WorkspaceFiles: Sendable {
               let id = scope.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
         else { throw ThyraClient.Failure.invalidOrigin }
         parts.percentEncodedPath = "/api/connections/" + id + "/" + endpoint
-        parts.queryItems = query
+        if !query.isEmpty { parts.queryItems = query }
         parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = parts.url else { throw ThyraClient.Failure.invalidOrigin }
         var request = URLRequest(url: url)

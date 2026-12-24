@@ -22,6 +22,19 @@ export default {
   "Mark unread": "标为未读",
   "Restore to inbox": "恢复到收件箱",
   "Load more messages": "加载更多留言",
+  "Your answer": "你的回答",
+  "Your answer to {title}": "对“{title}”的回答",
+  "Other answer": "其他回答",
+  "Clear choice": "清除选择",
+  "Send answer": "发送回答",
+  "Sending answer": "正在发送回答",
+  "Answer sent": "回答已发送",
+  "Not answered": "未回答",
+  "Open page": "打开页面",
+  "Loading page": "正在加载页面",
+  "The page's answer is empty or cannot be sent":
+    "页面给出的回答为空或无法发送",
+  "The page's answer is too long": "页面给出的回答过长",
 
   // App shell
   "Loading terminal": "正在加载终端",

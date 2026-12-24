@@ -40,6 +40,10 @@ Idempotency keys are scoped to the owner and agent credential; a retry returns t
 Owner-filtered events identify changed records; browser reconnect refreshes durable state without replaying old notices.
 
 Attachments contain plain HTTP(S) links or workspace file references, never trusted markup.
+A message holds at most one of `choices`, `questions` or `html`. The server checks a form's answers against its questions before storing them, and an agent credential can never write a reply.
+A custom page is untrusted: clients draw it in a sandbox with an opaque origin and no credentials, and its only way out is `thyra.reply(value)`, stored as JSON. A page can call it without a tap, so its reply is not proof of the owner's consent.
+The public listener's content security policy also applies to such a page in the browser, so its scripts do not run there. The Apple app is not affected.
+The agent endpoint turns a source that names only a terminal (`HC_TERMINAL_ID`) into its connection, workspace and pane.
 A file reference does not authorize reading a file: opening it uses the current connection lease and existing workspace authorization and preview sandbox.
 Archiving and workspace closure preserve the message and its references.
 Agent credentials grant only selected board operations for one inbox, expire, can be revoked, and are stored as hashes.

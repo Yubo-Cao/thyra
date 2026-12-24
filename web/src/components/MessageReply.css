@@ -1,0 +1,62 @@
+.message-reply {
+  display: grid;
+  gap: 12px;
+  margin: 12px 0;
+}
+.message-reply-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.message-reply-choices > .button {
+  height: auto;
+  min-height: var(--ui-control-height);
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.message-reply-question {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.message-reply-prompt {
+  font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-reply-detail {
+  color: var(--muted);
+  font-size: var(--ui-font-size-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.message-reply-label {
+  color: var(--muted);
+  font-size: var(--ui-font-size-sm);
+  font-weight: 400;
+}
+.message-reply-send {
+  justify-self: start;
+}
+.message-reply-answers {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.message-reply-answers dt {
+  color: var(--muted);
+}
+.message-reply-answers dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.message-reply-answers .message-reply-skipped {
+  color: var(--muted);
+}
+/* The default control fill disappears on an unread card's tint. */
+.message-reply .ui-checkbox:not([data-selected="true"]) .checkbox__control {
+  background: color-mix(in srgb, var(--text) 24%, transparent);
+}

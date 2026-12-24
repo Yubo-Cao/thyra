@@ -265,6 +265,8 @@ export function createNotifications(deps: {
       if (delivered.has(key)) continue;
       const viewing =
         r.foreground &&
+        // A card is never on the screen that the agent runs in.
+        event?.kind !== "message" &&
         target?.connection_id === deps.defaultId() &&
         r.viewing.includes(target.pane_id);
       if (!r.foreground && r.subscription && deps.webPush.publicKey()) continue;

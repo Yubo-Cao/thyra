@@ -67,11 +67,21 @@ export function isSafeMarkdownUrl(value: string) {
   return ["http:", "https:", "mailto:"].includes(protocolMatch[0]);
 }
 
+/** True for a URL that means the same whatever page or workspace shows it. */
+export function isAbsoluteMarkdownUrl(value: string) {
+  return /^(?:https?:\/\/|mailto:)/i.test(value.trim());
+}
+
 type MarkdownRenderOptions = {
   breaks?: boolean;
   imageUrlResolver?: (source: string) => string | null;
   documentPath?: string;
   linkUrlResolver?: (path: string) => string;
+  /**
+   * The text belongs to no document: drop relative links and images instead
+   * of resolving them against this page.
+   */
+  standalone?: boolean;
 };
 
 export function sanitizeMarkdownHtml(
@@ -123,7 +133,12 @@ export function sanitizeMarkdownHtml(
         continue;
       }
       if (name === "href" || name === "src") {
-        if (!isSafeMarkdownUrl(attr.value)) {
+        if (
+          !isSafeMarkdownUrl(attr.value) ||
+          (options.standalone &&
+            !(name === "href" && attr.value.trim().startsWith("#")) &&
+            !isAbsoluteMarkdownUrl(attr.value))
+        ) {
           element.removeAttribute(attr.name);
           continue;
         }
@@ -197,6 +212,7 @@ export function MarkdownPreview({
   imageUrlResolver,
   documentPath,
   linkUrlResolver,
+  standalone = false,
   onOpenDocument,
   fragment,
 }: {
@@ -206,6 +222,7 @@ export function MarkdownPreview({
   imageUrlResolver?: (source: string) => string | null;
   documentPath?: string;
   linkUrlResolver?: (path: string) => string;
+  standalone?: boolean;
   onOpenDocument?: (path: string, fragment: string) => void;
   fragment?: string;
 }) {
@@ -216,8 +233,9 @@ export function MarkdownPreview({
         imageUrlResolver,
         documentPath,
         linkUrlResolver,
+        standalone,
       }),
-    [text, breaks, imageUrlResolver, documentPath, linkUrlResolver],
+    [text, breaks, imageUrlResolver, documentPath, linkUrlResolver, standalone],
   );
   const articleRef = useRef<HTMLElement | null>(null);
   useEffect(() => {

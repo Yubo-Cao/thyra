@@ -3,6 +3,7 @@ import type { BoardMessage } from "../../shared/messageBoard";
 import {
   appendMessageBoardPage,
   applyMessageBoardChange,
+  applyMessageBoardReply,
   messageBoardRefreshLimit,
   refreshMessageBoardPages,
 } from "./messageBoardList";
@@ -27,6 +28,12 @@ const ids = (messages: BoardMessage[]) => messages.map((item) => item.id);
 const list = (...names: string[]) => names.map((name) => message(name));
 
 describe("message board paging", () => {
+  test("an answer is recorded on its message and marks it read", () => {
+    const [a, b] = applyMessageBoardReply(list("a", "b"), "b", "Yes", 9);
+    expect(a).toEqual(message("a"));
+    expect(b).toEqual(message("b", { reply: "Yes", read_at: 9 }));
+  });
+
   test("a refresh asks for as much as is shown, within the server's limit", () => {
     expect(messageBoardRefreshLimit(0)).toBe(50);
     expect(messageBoardRefreshLimit(73)).toBe(73);

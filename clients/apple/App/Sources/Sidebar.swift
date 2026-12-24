@@ -202,6 +202,7 @@ struct Sidebar: View {
 
     @ToolbarContentBuilder private var actions: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
+            InboxButton(model: model)
             Button("Settings", systemImage: "gearshape") { model.panel = .settings }.accessibilityIdentifier(
                 "settings")
             Menu {

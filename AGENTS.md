@@ -168,7 +168,8 @@ release authorization before starting the release workflow.
 ## Notify or ask the owner
 
 In Yubo's environment, agents reach him only through the comms-mcp `owner_*`
-tools: `owner_message` for a durable note on this message board (it fills
+tools (or `thyra show`, `thyra ask` and `thyra card` in a terminal, for files,
+forms and custom pages): `owner_message` for a durable note on this message board (it fills
 `source.pane_id` from the agent's herdr-core terminal), `owner_ask` for a
 decision (board choices by default; silence, delivery or read status is never
 approval), `owner_alert` only when he must look now, and `owner_status` for

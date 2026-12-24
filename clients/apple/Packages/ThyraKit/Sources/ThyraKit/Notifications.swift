@@ -11,9 +11,21 @@ extension ThyraWorkspaceModel {
         try await connection.call(.bridgeNotificationsRegister, registration, as: ThyraRPC.BridgeNotificationsRegisterResult.self)
     }
 
-    public func openMessage(_ id: String) async throws -> ThyraRPC.BridgeMessageOpenResult {
+    public func messages(archived: Bool = false, limit: Int = 50, after cursor: String? = nil) async throws
+        -> ThyraRPC.MessageBoardList {
+        try await connection.call(.messageBoardList,
+            ThyraRPC.MessageBoardListParams(archived: archived, limit: limit, cursor: cursor), as: ThyraRPC.MessageBoardList.self)
+    }
+
+    public func updateMessage(_ id: String, pinned: Bool? = nil, read: Bool? = nil, archived: Bool? = nil) async throws {
+        _ = try await connection.call(.messageBoardUpdate,
+            ThyraRPC.MessageBoardUpdateParams(id: id, pinned: pinned, read: read, archived: archived),
+            as: ThyraRPC.BoardMessage.self)
+    }
+
+    public func openMessage(_ id: String) async throws -> ThyraRPC.BoardMessage {
         try await connection.call(.bridgeMessageOpen, ThyraRPC.BridgeMessageOpenParams(message_id: id),
-                                  as: ThyraRPC.BridgeMessageOpenResult.self)
+                                  as: ThyraRPC.BoardMessage.self)
     }
 
     public func answerMessage(_ id: String, reply: String) async throws {

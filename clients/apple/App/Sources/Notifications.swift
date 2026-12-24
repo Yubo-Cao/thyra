@@ -57,8 +57,7 @@ struct NotificationResponse: Sendable {
         content.title = event.title
         content.body = event.body
         content.categoryIdentifier = event.kind.rawValue
-        if event.priority == .low { content.interruptionLevel = .passive }
-        else { content.sound = .default }
+        PushUrgency.apply(event.priority, to: content)
         return content
     }
 }
@@ -135,7 +134,6 @@ private final class NotificationInbox {
     private var badges: [String: Int] = [:]
     private var seen: [String] = []
     private var responses: [NotificationResponse] = []
-    var message: InboxItem?
     private let device: String = {
         let key = "notifications.device"
         if let id = UserDefaults.standard.string(forKey: key) { return id }
@@ -191,6 +189,7 @@ private final class NotificationInbox {
             do {
                 let result = try await tree.registerNotifications(params)
                 if !Task.isCancelled { badge(id, result.badge) }
+                await tree.refreshMessages()
                 if subscription != nil && prefs.enabled && !result.relay {
                     PushRelay.shared.notice = profile.name + " has Web Push disabled."
                 }
@@ -230,7 +229,7 @@ private final class NotificationInbox {
             guard !seen.contains(key) else { return [] }
             seen = Array((seen + [key]).suffix(128))
         }
-        if let pane = event.target?.pane_id, windows.contains(where: { $0.viewingPane(server: server) == pane }) { return [] }
+        if event.kind != .message, let pane = event.target?.pane_id, windows.contains(where: { $0.viewingPane(server: server) == pane }) { return [] }
         return event.priority == .low ? [.banner, .list] : [.banner, .list, .sound]
     }
 
@@ -279,9 +278,7 @@ private final class NotificationInbox {
                                 model.routeMissingNotification(server: server, workspace: target.workspace_id)
                             }
                         }
-                        if let id = event.message_id {
-                            message = InboxItem(id: id, model: model, tree: tree, value: try await tree.openMessage(id))
-                        }
+                        if let id = event.message_id { model.panel = .card(server, id) }
                     } else if let id = event.message_id, response.action == "reply", let text = response.text {
                         try await tree.answerMessage(id, reply: text)
                     } else {
@@ -326,10 +323,6 @@ struct NotificationHost: ViewModifier {
         let subscription = Subscription(active: model.active, panes: Dictionary(uniqueKeysWithValues:
             panes.map { ($0, model.viewingPane(server: $0) ?? "") }), revision: PushRelay.shared.revision, options: inbox.options)
         content.task(id: subscription) { await inbox.update(model) }
-            .sheet(item: Binding(get: { inbox.message?.model === model ? inbox.message : nil },
-                                 set: { inbox.message = $0 })) { item in
-                MessageDetail(item: item)
-            }
     }
 }
 
@@ -348,47 +341,6 @@ struct NotificationSettings: View {
             if !inbox.allowed, let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                 Link("Notification Settings", destination: url)
             }
-        }
-    }
-}
-
-private struct InboxItem: Identifiable {
-    let id: String
-    let model: AppEnvironment
-    let tree: ThyraWorkspaceModel
-    let value: ThyraRPC.BridgeMessageOpenResult
-}
-
-private struct MessageDetail: View {
-    let item: InboxItem
-    @Environment(\.dismiss) private var dismiss
-    @State private var answer = ""
-    @State private var sending = false
-    @State private var failure: String?
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section { Text(item.value.body).textSelection(.enabled) } header: { Text(item.value.title) }
-                Section("Reply") {
-                    if let reply = item.value.reply { Text(reply) }
-                    else {
-                        ForEach(Array((item.value.choices ?? []).enumerated()), id: \.offset) { _, choice in
-                            Button(choice) { answer = choice }
-                        }
-                        TextField("Your reply", text: $answer, axis: .vertical)
-                        Button("Send") {
-                            sending = true
-                            Task {
-                                do { try await item.tree.answerMessage(item.id, reply: answer); dismiss() }
-                                catch { failure = error.localizedDescription; sending = false }
-                            }
-                        }.disabled(sending || answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if let failure { Text(failure).foregroundStyle(.red) }
-                    }
-                }
-            }
-            .navigationTitle("Message")
-            .toolbar { Button("Close") { dismiss() } }
         }
     }
 }

@@ -5,6 +5,9 @@ import type {
 } from "../../../shared/messageBoard";
 import { t, getLocale } from "../i18n";
 import type { FileExplorerEntry } from "../types";
+import { MarkdownPreview } from "./markdown";
+import { MessagePageButton } from "./MessagePage";
+import { MessageReply } from "./MessageReply";
 import { Button } from "./ui/Button";
 import { Dialog } from "./ui/Dialog";
 import "./MessageBoard.css";
@@ -36,6 +39,7 @@ type Props = {
   busy: string | null;
   refresh: (next?: string) => Promise<void>;
   update: (change: UpdateBoardMessage) => Promise<void>;
+  reply: (id: string, text: string) => Promise<void>;
   scope: { activeConnectionId: string; workspaces: { workspace_id: string }[] };
   onOpenFile: (
     workspaceId: string,
@@ -56,6 +60,7 @@ export function MessageBoardDialog({
   busy,
   refresh,
   update,
+  reply,
   scope,
   onOpenFile,
 }: Props) {
@@ -127,7 +132,16 @@ export function MessageBoardDialog({
                 {new Date(message.updated_at).toLocaleString(getLocale())}
               </div>
             ) : null}
-            <p className="message-board-body">{message.body}</p>
+            {message.format === "markdown" ? (
+              <MarkdownPreview
+                className="message-board-markdown"
+                text={message.body}
+                breaks
+                standalone
+              />
+            ) : message.body ? (
+              <p className="message-board-body">{message.body}</p>
+            ) : null}
             {message.attachments.length ? (
               <ul className="message-board-attachments">
                 {message.attachments.map((attachment, index) => {
@@ -229,6 +243,10 @@ export function MessageBoardDialog({
                 })}
               </ul>
             ) : null}
+            {message.has_html ? (
+              <MessagePageButton message={message} onReply={reply} />
+            ) : null}
+            <MessageReply message={message} onReply={reply} />
             <div className="message-board-actions">
               <Button
                 disabled={busy !== null}

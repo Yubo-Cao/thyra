@@ -6,6 +6,7 @@ import type { BoardMessage } from "../../../shared/messageBoard";
 import { openAccountDatabase } from "../accounts/database";
 import { messagePreview } from "../notifications/pipeline";
 import { agentCredential, attachmentFor, runSendCommand } from "./send";
+import { handleAgentBoard } from "./http";
 import { createMessageBoard } from "./service";
 
 const cleanup: (() => void)[] = [];
@@ -15,11 +16,7 @@ afterEach(() => {
 function board() {
   const db = openAccountDatabase(":memory:");
   cleanup.push(() => db.close());
-  return createMessageBoard(db, undefined, (source) => ({
-    ...source,
-    connection_id: "local",
-    workspace_id: "w1",
-  }));
+  return createMessageBoard(db);
 }
 function folder() {
   const dir = mkdtempSync(join(tmpdir(), "thyra-cards-"));
@@ -99,10 +96,27 @@ test("lists leave a page out, opening the message returns it", () => {
   expect(b.get("local", sent.id).html).toBe("<button>Go</button>");
 });
 
-test("a message that names only its terminal is given a place", () => {
-  const sent = create(board(), { title: "x", source: { pane_id: "t1" } });
-  expect(sent.source).toEqual({
-    pane_id: "t1",
+test("a message that names only its terminal is given a place", async () => {
+  const b = board();
+  const { token } = b.issue("local", {
+    label: "agent",
+    scopes: ["create"],
+    expires_at: Date.now() + 60000,
+  });
+  const response = await handleAgentBoard(
+    new Request("http://127.0.0.1/", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        method: "create",
+        params: { title: "x", source: { pane_id: "t1" } },
+      }),
+    }),
+    b,
+    async () => ({ connection_id: "local", workspace_id: "w1", pane_id: "p1" }),
+  );
+  expect((await response.json()).result.source).toEqual({
+    pane_id: "p1",
     connection_id: "local",
     workspace_id: "w1",
   });
