@@ -223,9 +223,15 @@ test.skipIf(process.platform === "win32")(
       // The page drops its WebSocket; the channel keeps serving.
       ws.close();
       await wsClosed.promise;
-      rpc({ id: "s1", method: "bridge.status", params: {} });
-      const status = await rtcJson((m) => m.id === "s1");
-      expect((status.result as { clients: number }).clients).toBe(1);
+      // The bridge can notice the closed socket a moment after the page does.
+      let clients = 0;
+      for (let i = 0; i < 50 && clients !== 1; i++) {
+        if (i) await Bun.sleep(20);
+        rpc({ id: `s${i}`, method: "bridge.status", params: {} });
+        const status = await rtcJson((m) => m.id === `s${i}`);
+        clients = (status.result as { clients: number }).clients;
+      }
+      expect(clients).toBe(1);
 
       // Revoking the session closes the RTC socket with 4001.
       expect(store.deleteSessionByHash(hashSecret(token), null)).toBe(true);
