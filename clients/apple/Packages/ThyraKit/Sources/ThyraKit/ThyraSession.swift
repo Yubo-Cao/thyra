@@ -968,7 +968,7 @@ public actor ThyraSession: TerminalSession {
         do {
             try await connection.attach(viewer: id, terminal: target, pane: pane, size: size, context: scope,
                                         lowBandwidth: lowBandwidth, historyLines: 0)
-            let deadline = ContinuousClock.now + .seconds(4)
+            let deadline = ContinuousClock.now + .seconds(8)
             while preloading, context == scope, terminal == target, assembler.lastSeq == nil, .now < deadline {
                 try await Task.sleep(for: .milliseconds(20))
             }

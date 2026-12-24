@@ -16,7 +16,6 @@ final class ScreenPreloader {
 
     static let ahead = 6
     static let kept = 12
-    private static let parallel = 3
     /// A busy agent repaints all the time. Reading it once in a while will do.
     private static let interval: TimeInterval = 30
 
@@ -116,7 +115,7 @@ final class ScreenPreloader {
     }
 
     private func run() async {
-        guard let model, model.sceneActive, !model.fake, !model.settings.value.lowBandwidthMode else { return }
+        guard let model, model.active, !model.fake, !model.settings.value.lowBandwidthMode else { return }
         // The pane on screen changes under its own viewer. Read it again once it is left.
         if model.showTerminal, let current = model.current, let server = current.session.descriptor.profileID {
             let shown = current.stage.map { Array($0.members.keys) } ?? [current.paneID].compactMap { $0 }
@@ -130,11 +129,7 @@ final class ScreenPreloader {
             return target.pane.lastActivity.map { $0 > read } ?? true
         }
         await withTaskGroup(of: Void.self) { group in
-            for (index, target) in due.enumerated() {
-                if index >= Self.parallel { await group.next() }
-                guard !Task.isCancelled else { break }
-                group.addTask { await self.read(target) }
-            }
+            for target in due { group.addTask { await self.read(target) } }
         }
         trim()
     }
