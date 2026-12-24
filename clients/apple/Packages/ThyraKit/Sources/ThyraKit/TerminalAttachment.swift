@@ -22,7 +22,7 @@ extension ThyraConnection {
     @discardableResult
     func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, display: ThyraRPC.TerminalAttachParamsDisplay? = nil,
                 surface: TerminalSize? = nil, refreshForNewViewer: Bool = true, resumeSeq: Int? = nil, lowBandwidth: Bool = false,
-                theme: ThyraRPC.HostTheme? = nil) async throws -> Bool {
+                historyLines: Int? = nil, theme: ThyraRPC.HostTheme? = nil) async throws -> Bool {
         guard try self.context() == context else { throw Failure.disconnected }
         let caps = hello?.capabilities
         let intent = hello?.participant_id == nil ? nil : display
@@ -66,7 +66,7 @@ extension ThyraConnection {
             binary: caps?.terminal_binary_frames == true ? true : nil,
             adaptive: caps?.terminal_stream_adaptive == true ? true : nil,
             // Seeds SwiftTerm's own scrollback in every full paint.
-            history_lines: caps?.terminal_local_history == true ? (lowBandwidth ? 300 : 1000) : nil)
+            history_lines: caps?.terminal_local_history == true ? historyLines ?? (lowBandwidth ? 300 : 1000) : nil)
         if let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
         if let existing = attachments[terminal] {
             existing.viewers.insert(viewer)

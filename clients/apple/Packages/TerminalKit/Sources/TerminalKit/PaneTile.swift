@@ -291,17 +291,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             parent?.view.setNeedsLayout()
             return
         }
-        if traitCollection.userInterfaceIdiom == .phone, let window = view.window,
-           let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
-            let local = window.convert(frame, from: window.screen.coordinateSpace)
-            // Accessory-only presentations are shorter than a software keyboard.
-            let software: Bool?
-            if note.name == UIResponder.keyboardWillHideNotification { software = false }
-            else if note.name == UIResponder.keyboardWillShowNotification,
-                    window.bounds.intersection(local).height >= 120 { software = true }
-            else { software = nil }
-            phoneSizing.move(softwareVisible: software, hardware: hasHardwareKeyboard,
-                             duration: .seconds(duration))
+        if traitCollection.userInterfaceIdiom == .phone {
+            phoneSizing.move(duration: .seconds(duration))
             scheduleKeyboardLayout()
         } else { keyboardSettles = .now + .seconds(duration) }
         resizeTask?.cancel()
@@ -486,6 +477,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // A pane leaves the screen at full height. Report the grid again on return.
+        if viewport != nil { lastSize = nil }
         grid?.cancelPredictions()
         cancelScroll()
     }
@@ -514,7 +507,8 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             pixelWidth: Int((grid.bounds.width * scale).rounded()),
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
         if viewport != nil, traitCollection.userInterfaceIdiom == .phone {
-            guard let settled = phoneSizing.grid(size, hardware: hasHardwareKeyboard) else { return }
+            guard let settled = phoneSizing.grid(size, height: (viewport ?? grid).bounds.height,
+                                                 hardware: hasHardwareKeyboard) else { return }
             size = settled
         }
         let measured = TerminalSize(columns: size.columns, rows: size.rows)

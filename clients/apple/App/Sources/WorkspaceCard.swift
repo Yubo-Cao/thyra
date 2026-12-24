@@ -42,6 +42,7 @@ struct WorkspaceCard: View {
                 .clipShape(.rect(cornerRadius: ZoomGeometry.radius))
                 .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
                 .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+                .preloads(pane, on: item.server, model: model)
                 .task(id: read) {
                     guard read.ready, let pane,
                           !model.previews.isFresh(preview.tab, pane: pane, route: route, selected: model.selected,

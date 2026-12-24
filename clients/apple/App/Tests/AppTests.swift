@@ -482,3 +482,16 @@ private actor ViewportRecorder: TerminalSession {
     #expect(dark.palette?[15] == "#eeeeec")
     #expect(TerminalTheme.resolve("github-light", dark: true).hostTheme.appearance == .light)
 }
+
+@MainActor @Test func preloadsReachForTheNearestSessions() throws {
+    let server = ThyraServerProfile(name: "Studio", origin: try #require(URL(string: "https://example.invalid")))
+    func pane(_ id: String) -> ThyraWorkspaceModel.Pane { .init(id: id, title: id, agent: nil, state: "idle", focused: false) }
+    let tabs = ["a", "b", "c", "d"].map { ThyraWorkspaceModel.Tab(id: "t" + $0, title: $0, panes: [pane($0)]) }
+    let item = WorkspaceDestination(server: server, workspace: .init(id: "w", title: "w", tabs: tabs))
+    let next = ScreenPreloader.siblings(of: .pane(pane("b"), server: server), in: item, neighbors: [(pane("x"), server)])
+    #expect(next.map(\.pane.id) == ["a", "c", "d", "x"])
+    let rows: [(target: ScreenPreloader.Target, middle: CGFloat)] = [
+        ((pane("top"), server), 80), ((pane("middle"), server), 420), ((pane("low"), server), 700),
+    ]
+    #expect(ScreenPreloader.nearest(rows, to: 437).map(\.pane.id) == ["middle", "low", "top"])
+}

@@ -146,7 +146,10 @@ struct TerminalWindow: View {
             // Only an actual background transition hands back its display.
             if phase == .background { model.navigation.finishImmediately() }
             if phase != .inactive { model.foreground(phase == .active) }
-            if phase == .active { model.consumePendingShares() }
+            if phase == .active {
+                model.preloader.wake()
+                model.consumePendingShares()
+            }
             if phase == .background { Task { await VoiceCapture.shared.endGrace() } }
         }
         .onOpenURL { url in model.handleIncomingURL(url) }

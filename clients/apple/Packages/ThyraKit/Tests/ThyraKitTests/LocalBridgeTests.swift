@@ -155,6 +155,63 @@ extension LocalBridgeTests {
         try await model.closeWorkspace(workspace.id)
     }
 
+    /// Reading a pane ahead of its opening must not size it, even once.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"] != nil))
+    @MainActor func preloadLeavesTheGridAlone() async throws {
+        let port = try #require(ProcessInfo.processInfo.environment["THYRAKIT_ISOLATED_PORT"].flatMap(UInt16.init))
+        let origin = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        let source = TestServerSource(profile: .init(name: "Loopback", origin: origin))
+        let model = ThyraWorkspaceModel(serverID: source.profile.id, source: source)
+        await model.connect()
+        defer { model.disconnect() }
+        let name = "Preload-\(UUID())"
+        try await model.createWorkspace(title: name)
+        let workspace = try #require(model.workspaces.first { $0.title == name })
+        let desktop = try ThyraConnection(origin: origin), phone = try ThyraConnection(origin: origin)
+        do {
+            let pane = try #require(workspace.tabs.first?.panes.first)
+            try await desktop.connect()
+            let scope = try await desktop.context()
+            let frames = await desktop.subscribe(UUID(), frames: true, terminal: pane.id)
+            _ = try await desktop.call(.terminalAttach, ThyraRPC.TerminalAttachParams(
+                terminal_id: pane.id, pane_id: pane.paneID, cols: 120, rows: 40),
+                as: ThyraRPC.TerminalAttachResult.self, in: scope)
+            try await Self.waitForFrame(frames, width: 120, following: false)
+            _ = try await desktop.call(.terminalInput, ThyraRPC.TerminalInputParams(
+                data: Data("printf '%s%s\\n' PRE LOADED\r".utf8).base64EncodedString(), terminal_id: pane.id),
+                as: ThyraRPC.TerminalInputResult.self, in: scope)
+            try await Task.sleep(for: .seconds(1))
+            let session = try ThyraSession(descriptor: .init(kind: .thyra, target: pane.id, title: name), connection: phone)
+            await session.preparePresentation(active: false, mode: .control, paneID: pane.paneID)
+            try await session.start(size: .init(columns: 66, rows: 53))
+            for _ in 0..<2 {
+                #expect(await session.preload())
+                #expect(await session.frameSize == TerminalSize(columns: 120, rows: 40))
+            }
+            await session.adoptRequest(size: .init(columns: 66, rows: 53))
+            await session.requestRepaint()
+            for await event in session.events {
+                guard case .output(let data) = event else { continue }
+                #expect(String(decoding: data, as: UTF8.self).contains("PRELOADED"))
+                break
+            }
+            let presence = try await desktop.call(.collaborationList, ThyraRPC.CollaborationListParams(),
+                as: ThyraRPC.CollaborationListResult.self, in: scope)
+            #expect(presence.snapshot.display_owners?.contains { $0.pane_id == pane.paneID } != true)
+            await session.setActive(true)
+            try await Self.waitForFrame(frames, width: 66, following: true)
+            await session.close()
+        } catch {
+            await desktop.close()
+            await phone.close()
+            try? await model.closeWorkspace(workspace.id)
+            throw error
+        }
+        await desktop.close()
+        await phone.close()
+        try await model.closeWorkspace(workspace.id)
+    }
+
     private static func waitForFrame(_ frames: AsyncStream<ThyraConnection.Update>, width: Int, following: Bool) async throws {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {

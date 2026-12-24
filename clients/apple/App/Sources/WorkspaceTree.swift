@@ -269,6 +269,7 @@ struct SessionRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .preloads(pane, on: server, model: model, enabled: route == .home || model.overview)
         .accessibilityIdentifier("pane." + pane.id)
         .accessibilityLabel([name, agent ? pane.agentDescription : nil, tabName].compactMap { $0 }.joined(separator: ", "))
         .accessibilityValue(

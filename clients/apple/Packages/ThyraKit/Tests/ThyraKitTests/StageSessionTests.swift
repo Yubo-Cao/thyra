@@ -242,3 +242,81 @@ extension StageSessionTests {
         await close
     }
 }
+
+struct PreloadTests {
+    /// A preload reads one screen as a passive viewer. Opening the pane paints
+    /// it before the pane attaches at this device's own size.
+    @Test(arguments: [false, true]) func readsTheScreenBeforeThePaneOpens(opensMeanwhile: Bool) async throws {
+        let server = try LoopbackWebSocket { _ in true }
+        defer { server.stop() }
+        let port = try await server.start()
+        let connection = try ThyraConnection(origin: #require(URL(string: "http://127.0.0.1:\(port)")),
+                                             options: .init(monitorPath: false))
+        let session = try ThyraSession(descriptor: .init(kind: .thyra, target: "t", title: ""), connection: connection)
+        let desk = TerminalSize(columns: 120, rows: 40), phone = TerminalSize(columns: 66, rows: 53)
+        await session.preparePresentation(active: false, mode: .control, paneID: "p")
+        async let started: Void = session.start(size: .default)
+        let peer = try await server.accept()
+        defer { peer.close() }
+        try await peer.hello()
+        try await started
+
+        let (passive, attached) = AsyncStream<Void>.makeStream()
+        let bridge = Task { () -> [String] in
+            var trace: [String] = []
+            func frame(_ text: String, _ size: TerminalSize) async throws {
+                try await peer.send(ThyraRPC.FrameMessage(connection_id: "local", terminal: .byteFrame(.init(
+                    terminal_id: "t", width: size.columns, height: size.rows, full: true,
+                    bytes: Data(text.utf8).base64EncodedString(), frame_seq: 1))))
+            }
+            while true {
+                let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
+                switch ThyraRPC.Method(rawValue: rpc.method) {
+                case .paneList:
+                    try await peer.reply(rpc, result: ThyraRPC.PaneListResult(panes: [stagePane("p")]))
+                case .terminalAttach:
+                    let params = try convert(rpc.params, to: ThyraRPC.TerminalAttachParams.self)
+                    trace.append("\(params.display?.rawValue ?? "passive") \(params.cols ?? 0)x\(params.rows ?? 0)")
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalAttachResult(ok: true, endpoint: nil,
+                        controls_display: params.display == nil ? nil : true))
+                    if params.display != nil { try await frame("live", phone) }
+                    else if opensMeanwhile { attached.yield() }
+                    else { try await frame("ready", desk) }
+                case .terminalFrameAck:
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalFrameAckResult(ok: true))
+                case .collaborationUpdate:
+                    try await peer.reply(rpc, result: ThyraRPC.CollaborationUpdateResult(snapshot: .init(
+                        participants: [], pane_claims: [], display_owners: [], lease_ttl_ms: 45000)))
+                case .terminalDetach:
+                    trace.append("detach")
+                    try await peer.reply(rpc, result: ThyraRPC.TerminalDetachResult(ok: true))
+                    if trace.contains(where: { $0.hasPrefix("take") }) { return trace }
+                default:
+                    trace.append(rpc.method)
+                }
+            }
+        }
+        async let read = session.preload()
+        if opensMeanwhile {
+            for await _ in passive { break }
+        } else {
+            #expect(await read)
+            #expect(await session.frameSize == desk)
+        }
+        await session.adoptRequest(size: phone)
+        await session.requestRepaint()
+        await session.setActive(true)
+        if opensMeanwhile { #expect(await !read) }
+        var painted: [String] = []
+        for await event in session.events {
+            guard case .output(let data) = event else { continue }
+            painted.append(String(decoding: data, as: UTF8.self))
+            if painted.last == "live" { break }
+        }
+        #expect(painted == (opensMeanwhile ? ["live"] : ["ready", "live"]))
+        await session.close()
+        let trace = try await bridge.value
+        #expect(trace == (opensMeanwhile ? ["passive 80x24", "take 66x53", "detach"]
+                                         : ["passive 80x24", "detach", "take 66x53", "detach"]))
+    }
+}

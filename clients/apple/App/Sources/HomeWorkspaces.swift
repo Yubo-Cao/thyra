@@ -93,6 +93,7 @@ struct HomeWorkspace: View {
                             .padding(.vertical, 10)
                             .contentShape(Rectangle())
                             .background(ZoomAnchor(driver: model.navigation, id: item.id, route: .home))
+                            .preloads(expanded ? nil : SessionPreview(item, model: model).pane, on: item.server, model: model)
                         }
                         .disabled(panes.isEmpty)
                         .accessibilityIdentifier("home." + workspace.id)

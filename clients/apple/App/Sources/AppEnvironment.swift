@@ -67,7 +67,16 @@ final class OpenTerminal: Identifiable {
     private(set) var controlsPane = false
     private(set) var remotePaneSize: TerminalSize?
     /// The grid this screen would size the pane to.
-    var localPaneSize: TerminalSize?
+    var localPaneSize: TerminalSize? {
+        didSet {
+            guard let localPaneSize else { return }
+            if restingGrid?.columns != localPaneSize.columns || localPaneSize.rows > restingGrid?.rows ?? 0 {
+                restingGrid = localPaneSize
+            }
+        }
+    }
+    /// That grid with the keyboard down.
+    @ObservationIgnored private var restingGrid: TerminalSize?
     /// Whether Fit to Screen would change the pane's grid.
     var fitChangesGrid: Bool {
         guard let remotePaneSize, let localPaneSize else { return true }
@@ -147,13 +156,14 @@ final class OpenTerminal: Identifiable {
     @ObservationIgnored var controller: UIViewController?
 
     init(_ backend: any TerminalSession, id: UUID = UUID(),
-         settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false, paneID: String? = nil) {
+         settings: SettingsStore? = nil, recorder: PaneRecorder? = nil, restored: Bool = false, paneID: String? = nil,
+         preloaded: WindowSession? = nil) {
         self.paneID = paneID
         terminalID = backend.descriptor.target
         self.settings = settings ?? recorder?.settings
         self.recorder = recorder ?? PaneRecorder(settings: settings)
         self.id = id
-        let window = WindowSession(backend, restored: restored, paneID: paneID)
+        let window = preloaded ?? WindowSession(backend, restored: restored, paneID: paneID)
         session = window
         outbox = CommandOutbox { entry in try await window.deliver(entry) }
         title = backend.descriptor.title
@@ -291,6 +301,9 @@ final class OpenTerminal: Identifiable {
     /// Presenting a pane takes control unless another client is typing in it.
     private func applyPresentation() {
         let visible = presenter != nil
+        // Leave the pane at full height, not at what the keyboard left of it.
+        // Switching apps keeps the grid: the keyboard returns with this one.
+        let resting = !visible && controlsPane && stage == nil && owner?.active == true ? restingGrid : nil
         if !visible {
             controlsPane = false
             takingControl = false
@@ -298,9 +311,16 @@ final class OpenTerminal: Identifiable {
         presentationRevision += 1
         let revision = presentationRevision
         presentationTask = Task { [session] in
-            await session.present(visible, revision: revision)
+            await session.present(visible, revision: revision, resting: resting)
         }
     }
+
+    /// Fetch this pane's screen ahead of its opening.
+    func preload(size: TerminalSize) async -> Bool {
+        guard !ended, !presented else { return false }
+        return await session.preload(size: size)
+    }
+
 
     func receive(_ event: SessionEvent) {
         // Thyra reports at the source, before an Error becomes UI text and
@@ -356,6 +376,7 @@ actor WindowSession: TerminalSession {
     private var startup: Task<Void, any Error>?
     private var closed = false
     private var ready = false
+    private var preloaded = false
     private var presented = false
     private var presentationRevision = 0
     private let restored: Bool
@@ -369,6 +390,20 @@ actor WindowSession: TerminalSession {
         guard startup == nil, !closed else { return }
         if let pane = backend as? ThyraSession { await pane.prepareViewer() }
         else { startup = Task { try await Logger.start(backend, size: .default) } }
+    }
+
+    /// Connect without a window and read the pane's screen once.
+    func preload(size: TerminalSize) async -> Bool {
+        guard !closed, !presented, let pane = backend as? ThyraSession else { return false }
+        if startup == nil {
+            preloaded = true
+            startup = Task {
+                await pane.preparePresentation(active: false, mode: .control, restored: restored, paneID: initialPaneID)
+                try await Logger.start(backend, size: size)
+            }
+        }
+        guard (try? await startup?.value) != nil, !closed, !presented else { return false }
+        return await pane.preload()
     }
 
     func start(size: TerminalSize) async throws {
@@ -386,6 +421,13 @@ actor WindowSession: TerminalSession {
             try await starting.value
             if closed { throw CancellationError() }
             ready = true
+            if preloaded, let pane = backend as? ThyraSession {
+                // Paint what the preload fetched, then open at this window's size.
+                preloaded = false
+                await pane.adoptRequest(size: self.size ?? size)
+                await pane.requestRepaint()
+                if presented { await pane.setActive(true) }
+            }
         } catch {
             ready = false
             startup = nil
@@ -436,11 +478,19 @@ actor WindowSession: TerminalSession {
         self.size = size
         await backend.resize(size)
     }
-    func present(_ visible: Bool, revision: Int) async {
+    func present(_ visible: Bool, revision: Int, resting: TerminalSize? = nil) async {
         guard !closed, revision > presentationRevision else { return }
         presentationRevision = revision
         presented = visible
-        if ready, let pane = backend as? ThyraSession { await pane.setActive(visible) }
+        if ready, !preloaded, let pane = backend as? ThyraSession {
+            if let resting {
+                size = resting
+                await pane.resize(resting)
+                // The pane can be back on screen by now.
+                guard revision == presentationRevision else { return }
+            }
+            await pane.setActive(visible)
+        }
     }
     func foreground() async {
         guard ready else { return }
@@ -539,6 +589,7 @@ final class AppEnvironment {
     }
 
     let previews = PreviewCache()
+    let preloader = ScreenPreloader()
     @ObservationIgnored lazy var navigation: NavigationDriver = {
         let driver = NavigationDriver()
         driver.model = self
@@ -646,6 +697,7 @@ final class AppEnvironment {
             if fake { for kind in SessionDescriptor.Kind.allCases { registry.register(FakeProvider(kind: kind)) } }
         #endif
         WindowDirectory.shared.windows.add(self)
+        preloader.model = self
         // SwiftUI can construct transient windows. Start only for retained scenes.
         if !fake { Task { [weak self] in self?.reconcileServers() } }
     }
@@ -662,6 +714,7 @@ final class AppEnvironment {
             self.identifyRestoredTabs(in: tree, server: server.id)
             self.reconcilePanes(model)
             self.reconcileStages(server: server)
+            self.preloader.refresh()
             cache?.save(tree)
             self.syncShareBridge()
         }
@@ -713,8 +766,9 @@ final class AppEnvironment {
                 panel = nil
                 return
             }
-            let tab = OpenTerminal(try registry.makeSession(for: descriptor), id: id,
-                                   settings: settings, restored: !prepare, paneID: identity)
+            let ready = preloader.take(identity, server: descriptor.profileID)
+            let tab = OpenTerminal(try ready?.backend ?? registry.makeSession(for: descriptor), id: id,
+                                   settings: settings, restored: !prepare, paneID: identity, preloaded: ready)
             tab.owner = self
             tabs.append(tab)
             rememberWorkspace(tab)
@@ -745,6 +799,7 @@ final class AppEnvironment {
         tab.lastSelected = .now
         selected = id
         showTerminal = true
+        preloader.wake()
         syncShareBridge()
     }
     func take(_ id: UUID, selectNext: Bool = true) -> OpenTerminal? {
@@ -868,6 +923,7 @@ final class AppEnvironment {
         guard returning else { return }
         settings.reload()
         reconcileServers()
+        preloader.wake()
         for tree in workspaces.values { Task { await tree.foreground() } }
         for tab in tabs where !tab.ended { Task { await tab.session.foreground() } }
     }
@@ -881,6 +937,7 @@ final class AppEnvironment {
             for member in stage.members.values where member !== stage.current { Task { await member.session.close() } }
         }
         for tab in tabs { Task { await tab.session.close() } }
+        preloader.close()
     }
 }
 

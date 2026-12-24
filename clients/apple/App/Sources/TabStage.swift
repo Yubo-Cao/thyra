@@ -111,9 +111,10 @@ final class TabStage {
         }
         for pane in row.panes where members[pane.paneID] == nil && !removed.contains(pane.paneID) {
             do {
-                let backend = try model.registry.makeSession(for: .pane(pane, server: server))
-                let tab = OpenTerminal(backend, id: id,
-                    settings: model.settings, restored: true, paneID: pane.paneID)
+                let ready = model.preloader.take(pane.paneID, server: server.id)
+                let backend = try ready?.backend ?? model.registry.makeSession(for: .pane(pane, server: server))
+                let tab = OpenTerminal(backend, id: id, settings: model.settings, restored: true,
+                                       paneID: pane.paneID, preloaded: ready)
                 tab.owner = model
                 model.rememberWorkspace(tab)
                 install(tab, as: pane.paneID)

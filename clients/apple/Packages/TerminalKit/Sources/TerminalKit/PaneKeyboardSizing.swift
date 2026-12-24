@@ -1,19 +1,21 @@
+import CoreGraphics
 import SessionKit
 
 /// Keep local layout following UIKit, but commit just the settled software
 /// keyboard transition to the remote PTY. A shortcut bar can move the guide
 /// even when a hardware keyboard is the only input device.
+///
+/// The measured height alone says whether a software keyboard came or went.
+/// Its notifications are no evidence: they are missed while another screen
+/// covers the terminal, and a stale one kept the next pane at half height.
 struct PaneKeyboardSizing {
-    private var visible = false
-    private var committedVisible = false
-    private var committed: TerminalSize?
+    /// Shortcut and suggestion bars move the guide by less than any software keyboard.
+    static let keyboardHeight: CGFloat = 120
+    private var committed: (size: TerminalSize, height: CGFloat)?
     private var settlingUntil: ContinuousClock.Instant?
     private var freezeRows = false
 
-    // A frame change alone only extends the layout deadline.
-    mutating func move(softwareVisible: Bool?, hardware: Bool, duration: Duration,
-                       now: ContinuousClock.Instant = .now) {
-        if let softwareVisible, !hardware { visible = softwareVisible }
+    mutating func move(duration: Duration, now: ContinuousClock.Instant = .now) {
         freezeRows = true
         let deadline = now + duration + .milliseconds(100)
         settlingUntil = max(settlingUntil ?? deadline, deadline)
@@ -23,7 +25,7 @@ struct PaneKeyboardSizing {
     // new landscape bounds. Never make those few rows the next baseline.
     mutating func rotate(duration: Duration, now: ContinuousClock.Instant = .now) {
         committed = nil
-        move(softwareVisible: nil, hardware: false, duration: duration, now: now)
+        move(duration: duration, now: now)
     }
 
     func deadline(at now: ContinuousClock.Instant = .now) -> ContinuousClock.Instant? {
@@ -31,18 +33,17 @@ struct PaneKeyboardSizing {
         return settlingUntil
     }
 
-    mutating func grid(_ measured: TerminalSize, hardware: Bool,
+    mutating func grid(_ measured: TerminalSize, height: CGFloat, hardware: Bool,
                        now: ContinuousClock.Instant = .now) -> TerminalSize? {
         guard deadline(at: now) == nil else { return nil }
         settlingUntil = nil
-        if committed?.columns != measured.columns { freezeRows = false }
-        if let committed, committed.columns == measured.columns,
-           (hardware || (freezeRows && committedVisible == visible)) {
-            return committed
+        if committed?.size.columns != measured.columns { freezeRows = false }
+        if let committed, committed.size.columns == measured.columns, hardware || freezeRows,
+           abs(committed.height - height) < Self.keyboardHeight {
+            return committed.size
         }
         // Rotation and font changes establish a new baseline as well.
-        committedVisible = visible
-        committed = measured
+        committed = (measured, height)
         return measured
     }
 }

@@ -432,12 +432,12 @@ public actor ThyraSession: TerminalSession {
         case .quality(let value):
             await reportQuality(value)
         case .binary(let scope, let frame):
-            guard scope == context, frame.terminalID == terminal, presentation != .parked else { return }
+            guard scope == context, frame.terminalID == terminal, presentation != .parked || preloading else { return }
             let result = assembler.apply(frame)
             await render(result, width: frame.width, height: frame.height, link: frame.linkFrame,
                          follow: frame.follow, history: frame.history, in: scope)
         case .invalidFrame(let scope, let target):
-            guard scope == context, target == terminal, presentation != .parked else { return }
+            guard scope == context, target == terminal, presentation != .parked || preloading else { return }
             if assembler.loseBase() == .resync { requestFullFrame(in: scope) }
         case .display(let scope, let controls):
             if context == scope {
@@ -452,6 +452,7 @@ public actor ThyraSession: TerminalSession {
             streamRetries.removeAll()
             context = nil
             attached = false
+            preloading = false
             resync?.cancel()
             output.yield(.status(status))
             await updateReconnecting(true)
@@ -467,7 +468,7 @@ public actor ThyraSession: TerminalSession {
             }
             guard let context, context.matches(push) else { return }
             switch push {
-            case .frameMessage(let message) where message.terminal.terminal_id == terminal && presentation != .parked:
+            case .frameMessage(let message) where message.terminal.terminal_id == terminal && (presentation != .parked || preloading):
                 let frame = message.terminal
                 let result = assembler.apply(frame)
                 await render(result, width: frame.width, height: frame.height, link: frame.linkFrame,
@@ -510,11 +511,14 @@ public actor ThyraSession: TerminalSession {
             }
             resync?.cancel()
             resync = nil
-            if reset {
-                awaitingRepaint = false
-                output.yield(.reset)
+            // No renderer shows a preload. The assembler keeps it for requestRepaint.
+            if !preloading {
+                if reset {
+                    awaitingRepaint = false
+                    output.yield(.reset)
+                }
+                if !data.isEmpty { output.yield(.output(data)) }
             }
-            if !data.isEmpty { output.yield(.output(data)) }
             // Position-only changes belong after the bytes they describe.
             let position = history.flatMap { h -> TerminalScrollPosition? in
                 guard h.rows == height, h.cols == width, h.rows > 0, h.total >= h.rows else { return nil }
@@ -890,6 +894,7 @@ public actor ThyraSession: TerminalSession {
         self.mode = mode
         if presentation != .active || !active { openingUntil = active ? .now + Self.openingLimit : nil }
         presentation = active ? .active : .parked
+        preloading = false
         if !active { controlledBeforeLoss = false }
         if !active || mode == .view { takeOnAttach = false }
         guard let context else { return }
@@ -946,6 +951,43 @@ public actor ThyraSession: TerminalSession {
         await controlHandler?(controls)
     }
 
+    private var preloading = false
+
+    /// Fetch the screen of a parked pane, so that opening it paints at once.
+    /// A passive viewer for one frame: it never sizes, focuses or claims the
+    /// pane, and opening it meanwhile simply takes over the attachment.
+    @discardableResult
+    public func preload() async -> Bool {
+        guard started, !closed, presentation == .parked, !attached, !preloading, let scope = context else { return false }
+        preloading = true
+        let caps = await connection.hello?.capabilities
+        guard preloading, context == scope else { return false }
+        assembler.continuous = caps?.terminal_stream_continuous == true
+        assembler.restart()
+        let target = terminal
+        do {
+            try await connection.attach(viewer: id, terminal: target, pane: pane, size: size, context: scope,
+                                        lowBandwidth: lowBandwidth, historyLines: 0)
+            let deadline = ContinuousClock.now + .seconds(4)
+            while preloading, context == scope, terminal == target, assembler.lastSeq == nil, .now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        } catch {
+            report(.init("session.preload", "failed", error: error))
+        }
+        // setActive cleared the flag when it adopted this attachment.
+        guard preloading else { return false }
+        let complete = assembler.lastSeq != nil
+        preloading = false
+        resync?.cancel()
+        await connection.detach(viewer: id, terminal: target, context: scope)
+        if complete {
+            report(.init("session.preload", "ready", size: frameSize))
+            output.yield(.status(nil))
+        }
+        return complete
+    }
+
     // Park the subscription, not the renderer or its resumable sequence.
     private func park(in context: ThyraConnection.Context) async {
         attached = false
@@ -959,7 +1001,7 @@ public actor ThyraSession: TerminalSession {
     /// this session's old grid can no longer establish its screen.
     public func requestRepaint() {
         // PaneBinding can install the new renderer before setActive arrives.
-        guard !closed, presentation == .active || previouslyAttached else { return }
+        guard !closed else { return }
         if let data = assembler.rendererReplay {
             awaitingRepaint = false
             output.yield(.reset)

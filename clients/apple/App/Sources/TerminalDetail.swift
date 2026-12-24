@@ -370,6 +370,9 @@ private struct TerminalPage: View {
     let keyboardVisible: Bool
     @State private var bannerHeight: CGFloat = 0
     @State private var linkGlance = false
+    /// Opening a pane usually takes control of it within a moment. Until then
+    /// its last screen shows as it was, with no offer to fit it.
+    @State private var settled: UUID?
 
     var body: some View {
         Group {
@@ -469,7 +472,8 @@ private struct TerminalPage: View {
                 // Fit to Screen when taking the grid would change its size.
                 if target.pane != nil && (tab.stage?.follows ?? !target.controlsPane) && !target.ended
                     && target.status == nil && target.recorder.phase == .idle
-                    && (tab.stage != nil || target.fitChangesGrid || target.takingControl) {
+                    && (tab.stage != nil || target.fitChangesGrid || target.takingControl)
+                    && (settled == tab.session.id || target.takingControl || tab.takingControl) {
                     HStack(spacing: 10) {
                         if target.takingControl || tab.takingControl {
                             ProgressView().controlSize(.small)
@@ -492,6 +496,11 @@ private struct TerminalPage: View {
         }
         .animation(SpringParameters.chrome, value: tab.ended)
         .animation(.easeOut(duration: 0.25), value: linkGlance)
+        .task(id: tab.session.id) {
+            let id = tab.session.id
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { settled = id }
+        }
         // The overlay stack always exists, so the glance timer runs even while the pill is hidden.
         .task(id: LinkQualityPill.Signature(tab: tab)) {
             linkGlance = true
