@@ -97,6 +97,8 @@ export interface BridgeCapabilities {
   compact_events?: boolean;
   remote_mic_channel?: boolean;
   remote_mic_start?: boolean;
+  /** `pane.move` accepts another workspace as the destination. */
+  pane_move_workspace?: boolean;
   terminal_stream_ansi?: boolean;
   /**
    * `terminal.bytes` is the terminal's continuous VT output, not viewport

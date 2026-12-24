@@ -16,6 +16,7 @@ export type BridgeCapability =
   | "compact_events"
   | "remote_mic_channel"
   | "remote_mic_start"
+  | "pane_move_workspace"
   | "terminal_stream_ansi"
   | "terminal_stream_continuous"
   | "terminal_local_history"
@@ -105,6 +106,8 @@ export type PaneZoomParams = RpcParams<"pane.zoom">;
 export type PaneZoomResult = RpcResult<"pane.zoom">;
 export type PaneSwapParams = RpcParams<"pane.swap">;
 export type PaneSwapResult = RpcResult<"pane.swap">;
+export type PaneMoveParams = RpcParams<"pane.move">;
+export type PaneMoveResult = RpcResult<"pane.move">;
 export type PaneFocusDirectionParams = RpcParams<"pane.focus_direction">;
 export type PaneFocusDirectionResult = RpcResult<"pane.focus_direction">;
 export type PaneSendTextParams = RpcParams<"pane.send_text">;

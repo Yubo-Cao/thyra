@@ -802,6 +802,13 @@ describe("authorize", () => {
     expect(
       (await request("admin", "pane.move", { pane_id: "w1:p1" })).allowed,
     ).toBe(false);
+    // Into another workspace: whoever may arrange workspaces.
+    const other = { type: "workspace", workspace_id: "w2" };
+    expect(await move("admin", other)).toBe(true);
+    expect(await move("owner", other)).toBe(false);
+    expect(await move("editor", other)).toBe(false);
+    expect(await move("guest-pane", other)).toBe(false);
+    expect(await move("admin", { type: "workspace" })).toBe(false);
     // Unknown panes fail closed, even for admins.
     expect(
       await move("admin", {

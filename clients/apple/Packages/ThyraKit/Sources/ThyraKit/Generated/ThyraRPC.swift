@@ -38,6 +38,7 @@ public enum ThyraRPC {
         public static let `paneResize` = Self(rawValue: "pane.resize")
         public static let `paneZoom` = Self(rawValue: "pane.zoom")
         public static let `paneSwap` = Self(rawValue: "pane.swap")
+        public static let `paneMove` = Self(rawValue: "pane.move")
         public static let `paneFocusDirection` = Self(rawValue: "pane.focus_direction")
         public static let `paneSendText` = Self(rawValue: "pane.send_text")
         public static let `paneSendInput` = Self(rawValue: "pane.send_input")
@@ -233,6 +234,7 @@ public enum ThyraRPC {
         public let `compact_events`: Bool?
         public let `remote_mic_channel`: Bool?
         public let `remote_mic_start`: Bool?
+        public let `pane_move_workspace`: Bool?
         public let `terminal_stream_ansi`: Bool?
         public let `terminal_stream_continuous`: Bool?
         public let `terminal_local_history`: Bool?
@@ -244,7 +246,7 @@ public enum ThyraRPC {
         public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `pane_move_workspace`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
@@ -257,6 +259,7 @@ public enum ThyraRPC {
             self.`compact_events` = `compact_events`
             self.`remote_mic_channel` = `remote_mic_channel`
             self.`remote_mic_start` = `remote_mic_start`
+            self.`pane_move_workspace` = `pane_move_workspace`
             self.`terminal_stream_ansi` = `terminal_stream_ansi`
             self.`terminal_stream_continuous` = `terminal_stream_continuous`
             self.`terminal_local_history` = `terminal_local_history`
@@ -3126,6 +3129,75 @@ public enum ThyraRPC {
         public init(`type`: String? = nil, `swap`: PaneSwapResultSwap) {
             self.`type` = `type`
             self.`swap` = `swap`
+        }
+    }
+
+    public struct PaneMoveParamsDestinationType: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `tab` = Self(rawValue: "tab")
+        public static let `workspace` = Self(rawValue: "workspace")
+    }
+
+    public struct PaneMoveParamsDestinationSplit: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `right` = Self(rawValue: "right")
+        public static let `down` = Self(rawValue: "down")
+    }
+
+    public struct PaneMoveParamsDestinationPosition: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `before` = Self(rawValue: "before")
+        public static let `after` = Self(rawValue: "after")
+    }
+
+    public struct PaneMoveParamsDestination: Codable, Sendable {
+        public let `type`: PaneMoveParamsDestinationType
+        public let `tab_id`: String?
+        public let `target_pane_id`: String?
+        public let `split`: PaneMoveParamsDestinationSplit?
+        public let `position`: PaneMoveParamsDestinationPosition?
+        public let `workspace_id`: String?
+        public init(`type`: PaneMoveParamsDestinationType, `tab_id`: String? = nil, `target_pane_id`: String? = nil, `split`: PaneMoveParamsDestinationSplit? = nil, `position`: PaneMoveParamsDestinationPosition? = nil, `workspace_id`: String? = nil) {
+            self.`type` = `type`
+            self.`tab_id` = `tab_id`
+            self.`target_pane_id` = `target_pane_id`
+            self.`split` = `split`
+            self.`position` = `position`
+            self.`workspace_id` = `workspace_id`
+        }
+    }
+
+    public struct PaneMoveParams: Codable, Sendable {
+        public let `focus`: Bool?
+        public let `destination`: PaneMoveParamsDestination
+        public let `pane_id`: String
+        public init(`focus`: Bool? = nil, `destination`: PaneMoveParamsDestination, `pane_id`: String) {
+            self.`focus` = `focus`
+            self.`destination` = `destination`
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct PaneMoveResultMoveResult: Codable, Sendable {
+        public let `changed`: Bool
+        public let `pane`: Pane
+        public let `target_layout`: PaneLayout
+        public init(`changed`: Bool, `pane`: Pane, `target_layout`: PaneLayout) {
+            self.`changed` = `changed`
+            self.`pane` = `pane`
+            self.`target_layout` = `target_layout`
+        }
+    }
+
+    public struct PaneMoveResult: Codable, Sendable {
+        public let `type`: String?
+        public let `move_result`: PaneMoveResultMoveResult
+        public init(`type`: String? = nil, `move_result`: PaneMoveResultMoveResult) {
+            self.`type` = `type`
+            self.`move_result` = `move_result`
         }
     }
 

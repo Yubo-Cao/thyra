@@ -87,9 +87,13 @@ function checkPaneSwap(p: Record<string, unknown>): string | null {
     : "name the source and target panes";
 }
 
-/** Browsers move a pane only beside another pane of its own tab. */
-function checkPaneMoveInTab(p: Record<string, unknown>): string | null {
+/** Browsers move a pane beside another of its own tab, or into a workspace. */
+function checkPaneMove(p: Record<string, unknown>): string | null {
   const destination = record(p.destination);
+  if (destination.type === "workspace")
+    return id(p.pane_id) && id(destination.workspace_id)
+      ? null
+      : "name the pane and the workspace";
   if (destination.type !== "tab") return "panes move only within their own tab";
   return id(p.pane_id) &&
     id(destination.tab_id) &&
@@ -131,9 +135,18 @@ export const targetResolvers = {
     pane: id(p.source_pane_id),
     panes: [id(p.target_pane_id)].filter((pane) => pane !== undefined),
   }),
-  /** A pane moved beside another pane of its own tab. */
-  paneMoveInTab: (p: Record<string, unknown>): RpcTarget => {
+  /**
+   * A pane moved beside another pane of its own tab, or to a workspace, which
+   * changes who sees it: like `workspace.arrange`, for instance admins.
+   */
+  paneMove: (p: Record<string, unknown>): RpcTarget => {
     const destination = record(p.destination);
+    if (destination.type === "workspace")
+      return {
+        host: true,
+        pane: id(p.pane_id),
+        workspace: id(destination.workspace_id),
+      };
     return {
       pane: id(p.pane_id),
       panes: [id(destination.target_pane_id)].filter(
@@ -363,7 +376,7 @@ export const RPC_POLICY: Readonly<Record<string, RpcPolicyEntry>> = {
   "pane.zoom": herdr(write(r.pane)),
   // Rearranging a tab needs write on every pane it touches.
   "pane.swap": herdr(write(r.paneSwap, { check: checkPaneSwap })),
-  "pane.move": herdr(write(r.paneMoveInTab, { check: checkPaneMoveInTab })),
+  "pane.move": herdr(write(r.paneMove, { check: checkPaneMove })),
   "pane.focus_direction": herdr(write(r.pane)),
   "pane.send_input": herdr(write(r.pane, { writer: "input" })),
   "shell.submit": write(r.pane, { writer: "input" }),

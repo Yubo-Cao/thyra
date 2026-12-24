@@ -1586,6 +1586,74 @@
       "x-scope": "connection"
     },
     {
+      "name": "pane.move",
+      "description": "Move a pane beside another pane of its tab (`tab`), or with the capability `pane_move_workspace` to the end of a workspace (`workspace`): the only pane of its tab brings the tab, one of a split gets its own. Its program keeps running. A workspace left empty closes. Only instance admins may name a workspace.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "destination",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["tab", "workspace"]
+              },
+              "tab_id": {
+                "type": "string"
+              },
+              "target_pane_id": {
+                "type": "string"
+              },
+              "split": {
+                "type": "string",
+                "enum": ["right", "down"]
+              },
+              "position": {
+                "type": "string",
+                "enum": ["before", "after"]
+              },
+              "workspace_id": {
+                "type": "string"
+              }
+            },
+            "required": ["type"]
+          },
+          "required": true
+        },
+        {
+          "name": "pane_id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "focus",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PaneMoveResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/PaneMoveParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call. The pane, target pane or workspace no longer exists."
+      },
+      "x-scope": "connection"
+    },
+    {
       "name": "pane.focus_direction",
       "description": "Focus the neighboring pane, returning whether focus moved.",
       "paramStructure": "by-name",
@@ -3451,6 +3519,10 @@
           },
           "remote_mic_start": {
             "type": "boolean"
+          },
+          "pane_move_workspace": {
+            "type": "boolean",
+            "description": "`pane.move` accepts another workspace as the destination."
           },
           "terminal_stream_ansi": {
             "type": "boolean"
@@ -7529,6 +7601,70 @@
           }
         },
         "required": ["swap"]
+      },
+      "PaneMoveParams": {
+        "type": "object",
+        "properties": {
+          "focus": {
+            "type": "boolean"
+          },
+          "destination": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["tab", "workspace"]
+              },
+              "tab_id": {
+                "type": "string"
+              },
+              "target_pane_id": {
+                "type": "string"
+              },
+              "split": {
+                "type": "string",
+                "enum": ["right", "down"]
+              },
+              "position": {
+                "type": "string",
+                "enum": ["before", "after"]
+              },
+              "workspace_id": {
+                "type": "string"
+              }
+            },
+            "required": ["type"]
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        },
+        "required": ["destination", "pane_id"]
+      },
+      "PaneMoveResult": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "pane_move"
+          },
+          "move_result": {
+            "type": "object",
+            "properties": {
+              "changed": {
+                "type": "boolean"
+              },
+              "pane": {
+                "$ref": "#/components/schemas/Pane"
+              },
+              "target_layout": {
+                "$ref": "#/components/schemas/PaneLayout"
+              }
+            },
+            "required": ["changed", "pane", "target_layout"]
+          }
+        },
+        "required": ["move_result"]
       },
       "PaneFocusDirectionParams": {
         "type": "object",

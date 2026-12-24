@@ -161,6 +161,10 @@ describe.skipIf(!hcBin)("herdr-core results match the shared protocol", () => {
       source_pane_id: rootPane,
       target_pane_id: splitPane,
     });
+    await call("pane.move", {
+      pane_id: rootPane,
+      destination: { type: "tab", target_pane_id: splitPane, split: "right" },
+    });
     await call("pane.focus_direction", {
       pane_id: rootPane,
       direction: "left",

@@ -709,6 +709,27 @@ export class HerdrCoreAdapter extends EventEmitter {
     prev: ProjectedTopology,
     next: ProjectedTopology,
   ): void {
+    // First, so that nothing takes a moved pane for one that closed with the
+    // tab or workspace it left.
+    const before = new Map(prev.panes.map((p) => [p.pane_id, p]));
+    for (const pane of next.panes) {
+      const from = before.get(pane.pane_id);
+      if (
+        !from ||
+        (from.tab_id === pane.tab_id && from.workspace_id === pane.workspace_id)
+      )
+        continue;
+      this.publish({
+        event: "pane.moved",
+        data: {
+          type: "pane_moved",
+          previous_pane_id: from.pane_id,
+          previous_workspace_id: from.workspace_id,
+          previous_tab_id: from.tab_id,
+          pane,
+        },
+      });
+    }
     const prevWs = new Set(prev.workspaces.map((w) => w.workspace_id));
     const nextWs = new Set(next.workspaces.map((w) => w.workspace_id));
     for (const id of nextWs) {
@@ -2025,61 +2046,111 @@ export class HerdrCoreAdapter extends EventEmitter {
     };
   }
 
-  private async movePane(params: Record<string, unknown>): Promise<HerdrOk> {
+  /**
+   * Move a pane beside another one, or into a workspace: alone in its tab it
+   * takes the tab along, out of a split it gets a tab of its own. Only the
+   * layout changes; a workspace left without tabs goes, as when closing its
+   * last pane.
+   */
+  private async movePane(params: Record<string, unknown>): Promise<{
+    type: "pane_move";
+    move_result: { changed: boolean; pane: Pane; target_layout: PaneLayout };
+  }> {
     const paneId = asString(params.pane_id);
-    const targetTabId = asString(params.target_tab_id);
-    const targetWorkspaceId = asString(params.target_workspace_id);
+    const destination = (params.destination ?? {}) as Record<string, unknown>;
+    const targetPaneId = asString(destination.target_pane_id);
+    const workspaceId = asString(destination.workspace_id);
     if (!paneId) throw new Error("pane_id required");
-    const proj = await this.snapshot();
-    const pane = proj.panes.find((p) => p.pane_id === paneId);
+    const beside = destination.type === "tab";
+    if (beside ? !targetPaneId : !workspaceId)
+      throw new Error("target_pane_id or workspace_id required");
+    if (workspaceId === STANDALONE_SPACE_ID)
+      throw new Error("sessions cannot move into Terminals");
+    const prev = await this.snapshot(true);
+    const pane = prev.panes.find((p) => p.pane_id === paneId);
     if (!pane) throw new Error(`pane_not_found: pane not found: ${paneId}`);
-    const localTid = localAddress(pane.terminal_id, this.machine);
+    const terminalId = localAddress(pane.terminal_id, this.machine);
 
-    await this.mutateDoc((doc) => {
-      // Remove from current tab
-      for (let sIdx = 0; sIdx < doc.spaces.length; sIdx++) {
-        const space = doc.spaces[sIdx]!;
-        for (let tIdx = 0; tIdx < space.tabs.length; tIdx++) {
-          const tab = space.tabs[tIdx]!;
-          const res = removeNodeFromTree(tab.root, paneId);
-          if (!res.removed) continue;
-          if (res.root) tab.root = res.root;
-          else space.tabs.splice(tIdx, 1);
+    const changed = await this.mutateDoc((doc) => {
+      if (beside && targetPaneId === paneId)
+        return { doc, result: false, changed: false };
+      const from = doc.spaces.find((space) =>
+        space.tabs.some((tab) =>
+          collectTerminalBlocks(tab.root).some((b) => b.paneId === paneId),
+        ),
+      );
+      if (!from && pane.workspace_id !== STANDALONE_SPACE_ID)
+        throw new Error(`pane_not_found: pane not found: ${paneId}`);
+      const to = doc.spaces.find((space) => space.id === workspaceId);
+      if (!beside && !to)
+        throw new Error(`workspace not found: ${workspaceId}`);
+      const at = from?.tabs.findIndex((tab) =>
+        collectTerminalBlocks(tab.root).some((b) => b.paneId === paneId),
+      );
+      const tab = from && at !== undefined ? from.tabs[at] : undefined;
+      const rest = tab ? removeNodeFromTree(tab.root, paneId).root : null;
+      if (!beside && from === to && !rest)
+        return { doc, result: false, changed: false };
+      if (tab && rest) tab.root = rest;
+      else if (from && at !== undefined) from.tabs.splice(at, 1);
+
+      if (to && !beside) {
+        const label = `Tab ${to.tabs.length + 1}`;
+        to.tabs.push(
+          tab && !rest
+            ? { ...tab, name: /^(Tab )?\d*$/.test(tab.name) ? label : tab.name }
+            : {
+                id: shortId("tab"),
+                name: label,
+                root: createTerminalBlock(paneId, terminalId),
+              },
+        );
+      } else {
+        const down = destination.split === "down";
+        const before = destination.position === "before";
+        let inserted = false;
+        for (const target of doc.spaces.flatMap((space) => space.tabs)) {
+          const split = splitNodeInTree({
+            root: target.root,
+            targetPaneId: targetPaneId!,
+            direction: down
+              ? before
+                ? "up"
+                : "down"
+              : before
+                ? "left"
+                : "right",
+            newPaneId: paneId,
+            newTerminalId: terminalId,
+            containerId: shortId("c"),
+          });
+          if (!split.inserted) continue;
+          target.root = split.root;
+          inserted = true;
           break;
         }
+        if (!inserted)
+          throw new Error(`pane_not_found: pane not found: ${targetPaneId}`);
       }
-      // Insert into destination workspace / tab
-      const destSpace =
-        doc.spaces.find((s) => s.id === targetWorkspaceId) ??
-        doc.spaces.find((s) => s.tabs.some((t) => t.id === targetTabId)) ??
-        doc.spaces[0];
-      if (!destSpace) throw new Error("destination workspace not found");
-      const destTab = targetTabId
-        ? destSpace.tabs.find((t) => t.id === targetTabId)
-        : undefined;
-      if (destTab) {
-        destTab.root = {
-          id: shortId("c"),
-          type: "row",
-          children: [destTab.root, createTerminalBlock(paneId, localTid)],
-        };
-      } else {
-        destSpace.tabs.push({
-          id: shortId("tab"),
-          name: pane.label || "Tab",
-          root: createTerminalBlock(paneId, localTid),
-        });
-      }
-      // Clean out any empty spaces created by the move.
-      doc.spaces = doc.spaces.filter((s) => s.tabs.length > 0);
-      return { doc, result: undefined };
+      doc.spaces = doc.spaces.filter(
+        (space) => space !== from || space.tabs.length > 0,
+      );
+      return { doc, result: true };
     });
 
-    this.publish({
-      event: "layout.updated",
-      data: { type: "layout_updated" },
-    });
-    return herdrOk();
+    if (changed && this.focus.zoomedByTab.get(pane.tab_id) === paneId)
+      this.focus.zoomedByTab.delete(pane.tab_id);
+    const next = await this.snapshot(true);
+    if (changed) this.emitTopologyDiff(prev, next);
+    const { layout } = await this.getPaneLayout({ pane_id: paneId });
+    return {
+      type: "pane_move",
+      move_result: {
+        changed,
+        pane: next.panes.find((p) => p.pane_id === paneId) ?? pane,
+        target_layout: layout,
+      },
+    };
   }
 
   /**

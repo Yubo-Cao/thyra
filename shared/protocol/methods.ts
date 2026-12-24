@@ -334,6 +334,30 @@ export interface Methods {
       };
     };
   };
+  /** Move a pane beside another pane of its tab (`tab`), or with the capability
+   * `pane_move_workspace` to the end of a workspace (`workspace`): the only pane
+   * of its tab brings the tab, one of a split gets its own. Its program keeps
+   * running. A workspace left empty closes. Only instance admins may name a
+   * workspace.
+   * @throws The pane, target pane or workspace no longer exists.
+   */
+  "pane.move": {
+    params: PaneId & {
+      focus?: boolean;
+      destination: {
+        type: "tab" | "workspace";
+        tab_id?: string;
+        target_pane_id?: string;
+        split?: SplitDirection;
+        position?: "before" | "after";
+        workspace_id?: string;
+      };
+    };
+    result: {
+      type?: "pane_move";
+      move_result: { changed: boolean; pane: Pane; target_layout: PaneLayout };
+    };
+  };
   /** Focus the neighboring pane, returning whether focus moved.
    * @throws The pane or direction is invalid.
    */
