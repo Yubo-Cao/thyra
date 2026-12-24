@@ -181,7 +181,7 @@ struct InboxView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 let excerpt = item.card.excerpt
-                if !excerpt.isEmpty { Text(excerpt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+                if !excerpt.isEmpty && excerpt != item.card.title { Text(excerpt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                 HStack(spacing: 10) {
                     Text(item.card.author_label)
                     if !item.card.attachments.isEmpty { Label("\(item.card.attachments.count)", systemImage: "paperclip") }
@@ -373,7 +373,7 @@ struct CardView: View {
                 }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(card.title).font(.title2.bold()).foregroundStyle(.primary)
+                    Text(card.title).font(.title2.bold()).foregroundStyle(Color.primary)
                     Text(card.author_label + " · " + card.created.formatted(date: .abbreviated, time: .shortened)).font(.caption)
                 }.textCase(nil).padding(.bottom, 4)
             }
@@ -489,7 +489,7 @@ private struct CardQuestion: View {
                     get: { answers.written[question.id] ?? "" }, set: { answers.write($0, in: question) }), axis: .vertical)
             }
         } header: {
-            Text(question.prompt).font(.headline).foregroundStyle(.primary).textCase(nil)
+            Text(question.prompt).font(.headline).foregroundStyle(Color.primary).textCase(nil)
         } footer: {
             let note = [question.detail, question.type == .multiple ? "Choose any that apply." : nil,
                         question.optional == true ? "Optional." : nil].compactMap(\.self).joined(separator: " ")
