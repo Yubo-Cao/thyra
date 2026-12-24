@@ -74,20 +74,39 @@ export function createAccountServices(deps: {
   try {
     accountDatabase = openAccountDatabase(defaultDatabasePath());
     accountStore = createAccountStore(accountDatabase);
-    messageBoard = createMessageBoard(accountDatabase, (owner, id, event) => {
-      notifications.message(
-        owner,
-        messageBoard.get(owner, id),
-        event === "created",
-      );
-      for (const client of clients)
-        if (socketPrincipals.get(client)?.key === owner)
-          safeSend(
-            client,
-            JSON.stringify({ type: `message_board.${event}`, message_id: id }),
-            "message-board",
-          );
-    });
+    messageBoard = createMessageBoard(
+      accountDatabase,
+      (owner, id, event) => {
+        notifications.message(
+          owner,
+          messageBoard.get(owner, id),
+          event === "created",
+        );
+        for (const client of clients)
+          if (socketPrincipals.get(client)?.key === owner)
+            safeSend(
+              client,
+              JSON.stringify({
+                type: `message_board.${event}`,
+                message_id: id,
+              }),
+              "message-board",
+            );
+      },
+      (source) => {
+        if (!source.pane_id || source.workspace_id) return source;
+        const manager = deps.connectionManager();
+        const connection_id = source.connection_id ?? manager.defaultId();
+        const workspace_id = manager.has(connection_id)
+          ? manager
+              .readyRuntime(connection_id)
+              ?.topology.peek({ pane: source.pane_id })?.workspace
+          : undefined;
+        return workspace_id
+          ? { ...source, connection_id, workspace_id }
+          : source;
+      },
+    );
     accountStore.pruneExpired();
     shareLinks = createShareLinkStore(accountStore);
     shareLinks.pruneExpired();

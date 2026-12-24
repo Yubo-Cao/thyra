@@ -178,7 +178,8 @@ test("agent HTTP rejects browser credentials, enforces scopes and bounded body",
     ).status,
   ).toBe(401);
   expect(
-    (await handleAgentBoard(request("a".repeat(131073)), board)).status,
+    (await handleAgentBoard(request("a".repeat(2 * 1024 * 1024 + 1)), board))
+      .status,
   ).toBe(413);
 });
 test("only the owner can answer once and agents can fetch the reply", () => {

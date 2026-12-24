@@ -13,6 +13,7 @@ const message = (id: string, extra: Partial<BoardMessage> = {}) =>
     owner_id: "o",
     title: id,
     body: "",
+    format: "text",
     author_label: "agent",
     created_at: 0,
     updated_at: 0,

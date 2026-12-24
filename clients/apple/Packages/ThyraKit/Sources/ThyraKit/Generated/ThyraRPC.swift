@@ -18,6 +18,8 @@ public enum ThyraRPC {
         public static let `bridgeNotificationsView` = Self(rawValue: "bridge.notifications_view")
         public static let `bridgeMessageOpen` = Self(rawValue: "bridge.message_open")
         public static let `bridgeMessageReply` = Self(rawValue: "bridge.message_reply")
+        public static let `messageBoardList` = Self(rawValue: "message_board.list")
+        public static let `messageBoardUpdate` = Self(rawValue: "message_board.update")
         public static let `paneNotificationAction` = Self(rawValue: "pane.notification_action")
         public static let `bridgePing` = Self(rawValue: "bridge.ping")
         public static let `bridgeIdentity` = Self(rawValue: "bridge.identity")
@@ -1674,6 +1676,177 @@ public enum ThyraRPC {
         }
     }
 
+    public struct MessageAttachmentKind: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `url` = Self(rawValue: "url")
+        public static let `file` = Self(rawValue: "file")
+    }
+
+    public struct MessageAttachment: Codable, Sendable {
+        public let `label`: String
+        public let `kind`: MessageAttachmentKind
+        public let `url`: String?
+        public let `path`: String?
+        public let `preview_url`: String?
+        public let `download_url`: String?
+        public init(`label`: String, `kind`: MessageAttachmentKind, `url`: String? = nil, `path`: String? = nil, `preview_url`: String? = nil, `download_url`: String? = nil) {
+            self.`label` = `label`
+            self.`kind` = `kind`
+            self.`url` = `url`
+            self.`path` = `path`
+            self.`preview_url` = `preview_url`
+            self.`download_url` = `download_url`
+        }
+    }
+
+    public struct MessageSource: Codable, Sendable {
+        public let `connection_id`: String?
+        public let `workspace_id`: String?
+        public let `pane_id`: String?
+        public init(`connection_id`: String? = nil, `workspace_id`: String? = nil, `pane_id`: String? = nil) {
+            self.`connection_id` = `connection_id`
+            self.`workspace_id` = `workspace_id`
+            self.`pane_id` = `pane_id`
+        }
+    }
+
+    public struct MessageOption: Codable, Sendable {
+        public let `label`: String
+        public let `description`: String?
+        public init(`label`: String, `description`: String? = nil) {
+            self.`label` = `label`
+            self.`description` = `description`
+        }
+    }
+
+    public struct MessageQuestionType: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `single` = Self(rawValue: "single")
+        public static let `multiple` = Self(rawValue: "multiple")
+        public static let `text` = Self(rawValue: "text")
+    }
+
+    public struct MessageQuestion: Codable, Sendable {
+        public let `id`: String
+        public let `prompt`: String
+        public let `detail`: String?
+        public let `type`: MessageQuestionType
+        public let `options`: [MessageOption]?
+        public let `other`: Bool?
+        public let `optional`: Bool?
+        public init(`id`: String, `prompt`: String, `detail`: String? = nil, `type`: MessageQuestionType, `options`: [MessageOption]? = nil, `other`: Bool? = nil, `optional`: Bool? = nil) {
+            self.`id` = `id`
+            self.`prompt` = `prompt`
+            self.`detail` = `detail`
+            self.`type` = `type`
+            self.`options` = `options`
+            self.`other` = `other`
+            self.`optional` = `optional`
+        }
+    }
+
+    public struct BoardMessageFormat: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `text` = Self(rawValue: "text")
+        public static let `markdown` = Self(rawValue: "markdown")
+    }
+
+    public struct BoardMessagePriority: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        public static let `low` = Self(rawValue: "low")
+        public static let `normal` = Self(rawValue: "normal")
+        public static let `high` = Self(rawValue: "high")
+    }
+
+    public struct BoardMessage: Codable, Sendable {
+        public let `id`: String
+        public let `owner_id`: String
+        public let `title`: String
+        public let `body`: String
+        public let `format`: BoardMessageFormat
+        public let `priority`: BoardMessagePriority?
+        public let `reply_requested`: Bool?
+        public let `choices`: [String]?
+        public let `questions`: [MessageQuestion]?
+        public let `html`: String?
+        public let `has_html`: Bool?
+        public let `reply`: String?
+        public let `author_label`: String
+        public let `created_at`: Int
+        public let `updated_at`: Int
+        public let `pinned`: Bool
+        public let `read_at`: Int?
+        public let `archived_at`: Int?
+        public let `source`: MessageSource?
+        public let `attachments`: [MessageAttachment]
+        public init(`id`: String, `owner_id`: String, `title`: String, `body`: String, `format`: BoardMessageFormat, `priority`: BoardMessagePriority? = nil, `reply_requested`: Bool? = nil, `choices`: [String]? = nil, `questions`: [MessageQuestion]? = nil, `html`: String? = nil, `has_html`: Bool? = nil, `reply`: String? = nil, `author_label`: String, `created_at`: Int, `updated_at`: Int, `pinned`: Bool, `read_at`: Int?, `archived_at`: Int?, `source`: MessageSource? = nil, `attachments`: [MessageAttachment]) {
+            self.`id` = `id`
+            self.`owner_id` = `owner_id`
+            self.`title` = `title`
+            self.`body` = `body`
+            self.`format` = `format`
+            self.`priority` = `priority`
+            self.`reply_requested` = `reply_requested`
+            self.`choices` = `choices`
+            self.`questions` = `questions`
+            self.`html` = `html`
+            self.`has_html` = `has_html`
+            self.`reply` = `reply`
+            self.`author_label` = `author_label`
+            self.`created_at` = `created_at`
+            self.`updated_at` = `updated_at`
+            self.`pinned` = `pinned`
+            self.`read_at` = `read_at`
+            self.`archived_at` = `archived_at`
+            self.`source` = `source`
+            self.`attachments` = `attachments`
+        }
+        public func encode(to encoder: any Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(self.`id`, forKey: .`id`)
+            try values.encode(self.`owner_id`, forKey: .`owner_id`)
+            try values.encode(self.`title`, forKey: .`title`)
+            try values.encode(self.`body`, forKey: .`body`)
+            try values.encode(self.`format`, forKey: .`format`)
+            try values.encodeIfPresent(self.`priority`, forKey: .`priority`)
+            try values.encodeIfPresent(self.`reply_requested`, forKey: .`reply_requested`)
+            try values.encodeIfPresent(self.`choices`, forKey: .`choices`)
+            try values.encodeIfPresent(self.`questions`, forKey: .`questions`)
+            try values.encodeIfPresent(self.`html`, forKey: .`html`)
+            try values.encodeIfPresent(self.`has_html`, forKey: .`has_html`)
+            try values.encodeIfPresent(self.`reply`, forKey: .`reply`)
+            try values.encode(self.`author_label`, forKey: .`author_label`)
+            try values.encode(self.`created_at`, forKey: .`created_at`)
+            try values.encode(self.`updated_at`, forKey: .`updated_at`)
+            try values.encode(self.`pinned`, forKey: .`pinned`)
+            try values.encode(self.`read_at`, forKey: .`read_at`)
+            try values.encode(self.`archived_at`, forKey: .`archived_at`)
+            try values.encodeIfPresent(self.`source`, forKey: .`source`)
+            try values.encode(self.`attachments`, forKey: .`attachments`)
+        }
+    }
+
+    public struct MessageBoardList: Codable, Sendable {
+        public let `messages`: [BoardMessage]
+        public let `unread_count`: Int
+        public let `next_cursor`: String?
+        public init(`messages`: [BoardMessage], `unread_count`: Int, `next_cursor`: String?) {
+            self.`messages` = `messages`
+            self.`unread_count` = `unread_count`
+            self.`next_cursor` = `next_cursor`
+        }
+        public func encode(to encoder: any Encoder) throws {
+            var values = encoder.container(keyedBy: CodingKeys.self)
+            try values.encode(self.`messages`, forKey: .`messages`)
+            try values.encode(self.`unread_count`, forKey: .`unread_count`)
+            try values.encode(self.`next_cursor`, forKey: .`next_cursor`)
+        }
+    }
+
     public struct PushSubscriptionKeys: Codable, Sendable {
         public let `p256dh`: String
         public let `auth`: String
@@ -2610,19 +2783,6 @@ public enum ThyraRPC {
         }
     }
 
-    public struct BridgeMessageOpenResult: Codable, Sendable {
-        public let `title`: String
-        public let `body`: String
-        public let `choices`: [String]?
-        public let `reply`: String?
-        public init(`title`: String, `body`: String, `choices`: [String]? = nil, `reply`: String? = nil) {
-            self.`title` = `title`
-            self.`body` = `body`
-            self.`choices` = `choices`
-            self.`reply` = `reply`
-        }
-    }
-
     public struct BridgeMessageReplyParams: Codable, Sendable {
         public let `message_id`: String
         public let `reply`: String
@@ -2636,6 +2796,30 @@ public enum ThyraRPC {
         public let `ok`: Bool
         public init(`ok`: Bool) {
             self.`ok` = `ok`
+        }
+    }
+
+    public struct MessageBoardListParams: Codable, Sendable {
+        public let `archived`: Bool?
+        public let `limit`: Int?
+        public let `cursor`: String?
+        public init(`archived`: Bool? = nil, `limit`: Int? = nil, `cursor`: String? = nil) {
+            self.`archived` = `archived`
+            self.`limit` = `limit`
+            self.`cursor` = `cursor`
+        }
+    }
+
+    public struct MessageBoardUpdateParams: Codable, Sendable {
+        public let `id`: String
+        public let `pinned`: Bool?
+        public let `read`: Bool?
+        public let `archived`: Bool?
+        public init(`id`: String, `pinned`: Bool? = nil, `read`: Bool? = nil, `archived`: Bool? = nil) {
+            self.`id` = `id`
+            self.`pinned` = `pinned`
+            self.`read` = `read`
+            self.`archived` = `archived`
         }
     }
 

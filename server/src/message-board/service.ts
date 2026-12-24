@@ -1,9 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type {
-  BoardMessage,
-  MessageBoardList,
+import {
+  type BoardMessage,
+  MESSAGE_HTML_MAX_BYTES,
+  type MessageBoardList,
+  type MessageSource,
 } from "../../../shared/messageBoard";
+import { parseAnswers, parseQuestions } from "./questions";
 
 export class BoardError extends Error {
   constructor(
@@ -44,8 +47,18 @@ const hash = (secret: string) =>
   createHash("sha256").update(secret).digest("hex");
 type Row = Omit<
   BoardMessage,
-  "pinned" | "source" | "attachments" | "choices" | "reply_requested" | "reply"
+  | "pinned"
+  | "source"
+  | "attachments"
+  | "choices"
+  | "questions"
+  | "html"
+  | "has_html"
+  | "reply_requested"
+  | "reply"
 > & {
+  questions: string | null;
+  html: string | null;
   choices: string | null;
   reply_requested: number;
   reply: string | null;
@@ -53,12 +66,19 @@ type Row = Omit<
   source: string | null;
   attachments: string;
 };
+/** A page can be large, so lists only say that there is one. */
+function summary(r: Row): BoardMessage {
+  const message = decode(r);
+  delete message.html;
+  return message;
+}
 function decode(r: Row): BoardMessage {
   return {
     id: r.id,
     owner_id: r.owner_id,
     title: r.title,
     body: r.body,
+    format: r.format,
     author_label: r.author_label,
     created_at: r.created_at,
     updated_at: r.updated_at,
@@ -67,6 +87,9 @@ function decode(r: Row): BoardMessage {
     pinned: !!r.pinned,
     priority: r.priority,
     choices: r.choices ? JSON.parse(r.choices) : undefined,
+    questions: r.questions ? JSON.parse(r.questions) : undefined,
+    html: r.html ?? undefined,
+    has_html: r.html !== null || undefined,
     reply_requested: !!r.reply_requested,
     reply: r.reply ?? undefined,
     source: r.source ? JSON.parse(r.source) : undefined,
@@ -80,6 +103,8 @@ export function createMessageBoard(
     id: string,
     event: "created" | "updated",
   ) => void = () => {},
+  /** Where an agent's terminal is, when it names only the terminal. */
+  locate: (source: MessageSource) => MessageSource = (source) => source,
 ) {
   function get(owner: string, id: unknown) {
     string(id, "id", 200, true);
@@ -150,7 +175,7 @@ export function createMessageBoard(
       const page = rows.slice(0, Number(limit));
       const last = page.at(-1);
       return {
-        messages: page.map(decode),
+        messages: page.map(summary),
         unread_count: unread(owner),
         next_cursor:
           rows.length > Number(limit) && last
@@ -171,6 +196,9 @@ export function createMessageBoard(
         "reply_requested",
         "title",
         "body",
+        "format",
+        "questions",
+        "html",
         "author_label",
         "source",
         "attachments",
@@ -194,9 +222,21 @@ export function createMessageBoard(
         for (const item of p.choices) string(item, "choice", 80, true);
       }
       const title = string(p.title, "title", 200, true),
-        body = string(p.body, "body", 32768),
+        body = string(p.body ?? "", "body", 32768),
         author = string(p.author_label ?? "Agent", "author_label", 100, true);
       if (Buffer.byteLength(body) > 32768) fail("body exceeds 32 KiB");
+      const format = p.format ?? "text";
+      if (format !== "text" && format !== "markdown") fail("invalid format");
+      const questions =
+        p.questions === undefined ? null : parseQuestions(p.questions, fail);
+      const html =
+        p.html === undefined
+          ? null
+          : string(p.html, "html", MESSAGE_HTML_MAX_BYTES, true);
+      if (html && Buffer.byteLength(html) > MESSAGE_HTML_MAX_BYTES)
+        fail("html exceeds 1 MiB");
+      if ([p.choices, questions, html].filter(Boolean).length > 1)
+        fail("use one of choices, questions or html");
       const key =
         p.idempotency_key === undefined
           ? null
@@ -206,7 +246,7 @@ export function createMessageBoard(
         const s = object(p.source);
         fields(s, ["connection_id", "workspace_id", "pane_id"]);
         for (const [k, v] of Object.entries(s)) string(v, k, 200, true);
-        source = JSON.stringify(s);
+        source = JSON.stringify(locate(s as MessageSource));
       }
       const attachments = p.attachments ?? [];
       if (!Array.isArray(attachments) || attachments.length > 20)
@@ -263,7 +303,7 @@ export function createMessageBoard(
         const id = randomUUID(),
           now = Date.now();
         db.run(
-          "INSERT INTO board_messages (id,owner_id,credential_id,idempotency_key,title,body,author_label,created_at,updated_at,source,attachments,priority,choices,reply_requested) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO board_messages (id,owner_id,credential_id,idempotency_key,title,body,author_label,created_at,updated_at,source,attachments,priority,choices,reply_requested,format,questions,html) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
           [
             id,
             owner,
@@ -278,7 +318,10 @@ export function createMessageBoard(
             JSON.stringify(attachments),
             priority,
             p.choices ? JSON.stringify(p.choices) : null,
-            Number(!!p.reply_requested || !!p.choices),
+            Number(!!p.reply_requested || !!p.choices || !!questions),
+            format as string,
+            questions && JSON.stringify(questions),
+            html,
           ],
         );
         return { message: get(owner, id), created: true };
@@ -392,7 +435,12 @@ export function createMessageBoard(
   // Deliberately unavailable to agent credentials, including update scope.
   function reply(owner: string, id: unknown, text: unknown) {
     const message = get(owner, id);
-    const answer = string(text, "reply", 4096, true);
+    const raw = string(text, "reply", message.html ? 65536 : 32768, true);
+    if (!message.questions && !message.html && raw.length > 4096)
+      fail("invalid reply");
+    const answer = message.questions
+      ? JSON.stringify(parseAnswers(message.questions, raw, fail))
+      : raw;
     const now = Date.now();
     if (
       !db.run(

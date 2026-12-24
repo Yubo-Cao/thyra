@@ -726,6 +726,64 @@ export interface MessageBoardPush {
   type: "message_board.created" | "message_board.updated";
   message_id: string;
 }
+export interface MessageAttachment {
+  label: string;
+  kind: "url" | "file";
+  url?: string;
+  /** Host path. Opening it uses the reader's own file access. */
+  path?: string;
+  preview_url?: string;
+  download_url?: string;
+}
+export interface MessageSource {
+  connection_id?: string;
+  workspace_id?: string;
+  pane_id?: string;
+}
+export interface MessageOption {
+  label: string;
+  description?: string;
+}
+export interface MessageQuestion {
+  /** Key of this question's answer in the reply. */
+  id: string;
+  prompt: string;
+  detail?: string;
+  type: "single" | "multiple" | "text";
+  options?: MessageOption[];
+  /** Single and multiple choice: also accept an answer in the owner's words. */
+  other?: boolean;
+  optional?: boolean;
+}
+export interface BoardMessage {
+  id: string;
+  owner_id: string;
+  title: string;
+  body: string;
+  format: "text" | "markdown";
+  priority?: "low" | "normal" | "high";
+  reply_requested?: boolean;
+  choices?: string[];
+  questions?: MessageQuestion[];
+  /** A complete page drawn in a sandbox. Lists leave it out and set has_html. */
+  html?: string;
+  has_html?: boolean;
+  /** Plain text, or a JSON object when the message has questions or a page. */
+  reply?: string;
+  author_label: string;
+  created_at: Integer;
+  updated_at: Integer;
+  pinned: boolean;
+  read_at: Integer | null;
+  archived_at: Integer | null;
+  source?: MessageSource;
+  attachments: MessageAttachment[];
+}
+export interface MessageBoardList {
+  messages: BoardMessage[];
+  unread_count: Integer;
+  next_cursor: string | null;
+}
 export interface PushSubscriptionKeys {
   p256dh: string;
   auth: string;

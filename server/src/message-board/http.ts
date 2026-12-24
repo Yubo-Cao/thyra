@@ -1,5 +1,8 @@
+import { MESSAGE_HTML_MAX_BYTES } from "../../../shared/messageBoard";
 import { BoardError, type createMessageBoard } from "./service";
 
+/** Room for a page of MESSAGE_HTML_MAX_BYTES, escaped as JSON. */
+const MAX_REQUEST_BYTES = MESSAGE_HTML_MAX_BYTES * 2;
 export const AGENT_BOARD_PATH = "/api/agent/message-board";
 /** Dedicated bearer endpoint; call after Host/rate checks, before browser auth. */
 export async function handleAgentBoard(
@@ -19,7 +22,7 @@ export async function handleAgentBoard(
     const bearer = req.headers.get("authorization") ?? "";
     const secret = bearer.startsWith("Bearer ") ? bearer.slice(7) : "";
     const credential = board.authenticate(secret);
-    if (Number(req.headers.get("content-length") ?? 0) > 131072)
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_REQUEST_BYTES)
       throw new BoardError("too_large", "request too large", 413);
     const reader = req.body?.getReader();
     const chunks: Uint8Array[] = [];
@@ -30,7 +33,7 @@ export async function handleAgentBoard(
           const chunk = await reader.read();
           if (chunk.done) break;
           size += chunk.value.byteLength;
-          if (size > 131072) {
+          if (size > MAX_REQUEST_BYTES) {
             await reader.cancel();
             throw new BoardError("too_large", "request too large", 413);
           }

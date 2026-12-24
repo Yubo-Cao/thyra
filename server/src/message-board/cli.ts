@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import { defaultDatabasePath, openAccountDatabase } from "../accounts/database";
+import { agentCredential, runSendCommand } from "./send";
 import { createMessageBoard } from "./service";
 
 const schemas = [
@@ -13,7 +14,45 @@ const schemas = [
         title: { type: "string" },
         body: { type: "string" },
         priority: { enum: ["low", "normal", "high"] },
+        format: { enum: ["text", "markdown"] },
         reply_requested: { type: "boolean" },
+        questions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          description:
+            "A form. The reply is a JSON object of answers by question id: a string, or a list for multiple.",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              prompt: { type: "string" },
+              detail: { type: "string" },
+              type: { enum: ["single", "multiple", "text"] },
+              options: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    label: { type: "string" },
+                    description: { type: "string" },
+                  },
+                  required: ["label"],
+                  additionalProperties: false,
+                },
+              },
+              other: { type: "boolean" },
+              optional: { type: "boolean" },
+            },
+            required: ["prompt"],
+            additionalProperties: false,
+          },
+        },
+        html: {
+          type: "string",
+          description:
+            "One self-contained page, shown in a sandbox. It answers by calling thyra.reply(value).",
+        },
         choices: {
           type: "array",
           items: { type: "string", maxLength: 80 },
@@ -48,7 +87,7 @@ const schemas = [
           },
         },
       },
-      required: ["title", "body"],
+      required: ["title"],
       additionalProperties: false,
     },
   },
@@ -98,10 +137,7 @@ const methods: Record<string, string> = {
   update_message: "update",
 };
 async function remote(method: string, params: unknown) {
-  const base = process.env.THYRA_BOARD_URL,
-    token = process.env.THYRA_BOARD_TOKEN;
-  if (!base || !token)
-    throw new Error("set THYRA_BOARD_URL and THYRA_BOARD_TOKEN");
+  const { url: base, token } = agentCredential();
   const url = new URL("/api/agent/message-board", base);
   if (
     url.protocol !== "https:" &&
@@ -152,8 +188,11 @@ function toolError(error: unknown): { code: string; message: string } {
 export async function runMessageBoardCommand(
   args: string[],
 ): Promise<number | null> {
-  if (args[0] !== "message-board") return null;
+  if (!["message-board", "show", "ask", "card"].includes(args[0] ?? ""))
+    return null;
   try {
+    const sent = await runSendCommand(args, remote);
+    if (sent !== null) return sent;
     if (
       args[1] === "token-issue" ||
       args[1] === "token-revoke" ||

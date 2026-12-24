@@ -767,6 +767,101 @@
       "x-scope": "bridge"
     },
     {
+      "name": "message_board.list",
+      "description": "List the caller's inbox, pinned first and then newest first.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "archived",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "limit",
+          "schema": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "required": false
+        },
+        {
+          "name": "cursor",
+          "schema": {
+            "type": "string"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MessageBoardListResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/MessageBoardListParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
+      "name": "message_board.update",
+      "description": "Pin, archive or mark one inbox message.",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "id",
+          "schema": {
+            "type": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pinned",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "read",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        },
+        {
+          "name": "archived",
+          "schema": {
+            "type": "boolean"
+          },
+          "required": false
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MessageBoardUpdateResult"
+        }
+      },
+      "x-params": {
+        "$ref": "#/components/schemas/MessageBoardUpdateParams"
+      },
+      "x-error": {
+        "schema": {
+          "$ref": "#/components/schemas/RpcError"
+        },
+        "description": "An invalid envelope or denied operation returns an error. An unknown, unavailable or replaced connection fails the call."
+      },
+      "x-scope": "connection"
+    },
+    {
       "name": "pane.notification_action",
       "description": "Respond only while the referenced agent prompt remains unchanged.",
       "paramStructure": "by-name",
@@ -5545,6 +5640,215 @@
         },
         "required": ["type", "message_id"]
       },
+      "MessageAttachment": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["url", "file"]
+          },
+          "url": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "Host path. Opening it uses the reader's own file access."
+          },
+          "preview_url": {
+            "type": "string"
+          },
+          "download_url": {
+            "type": "string"
+          }
+        },
+        "required": ["label", "kind"]
+      },
+      "MessageSource": {
+        "type": "object",
+        "properties": {
+          "connection_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          }
+        }
+      },
+      "MessageOption": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "required": ["label"]
+      },
+      "MessageQuestion": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Key of this question's answer in the reply."
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["single", "multiple", "text"]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageOption"
+            }
+          },
+          "other": {
+            "type": "boolean",
+            "description": "Single and multiple choice: also accept an answer in the owner's words."
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        },
+        "required": ["id", "prompt", "type"]
+      },
+      "BoardMessage": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": ["text", "markdown"]
+          },
+          "priority": {
+            "type": "string",
+            "enum": ["low", "normal", "high"]
+          },
+          "reply_requested": {
+            "type": "boolean"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageQuestion"
+            }
+          },
+          "html": {
+            "type": "string",
+            "description": "A complete page drawn in a sandbox. Lists leave it out and set has_html."
+          },
+          "has_html": {
+            "type": "boolean"
+          },
+          "reply": {
+            "type": "string",
+            "description": "Plain text, or a JSON object when the message has questions or a page."
+          },
+          "author_label": {
+            "type": "string"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "read_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/MessageSource"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageAttachment"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "owner_id",
+          "title",
+          "body",
+          "format",
+          "author_label",
+          "created_at",
+          "updated_at",
+          "pinned",
+          "read_at",
+          "archived_at",
+          "attachments"
+        ]
+      },
+      "MessageBoardList": {
+        "type": "object",
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardMessage"
+            }
+          },
+          "unread_count": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "next_cursor": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["messages", "unread_count", "next_cursor"]
+      },
       "PushSubscriptionKeys": {
         "type": "object",
         "properties": {
@@ -6882,25 +7186,7 @@
         "required": ["message_id"]
       },
       "BridgeMessageOpenResult": {
-        "type": "object",
-        "properties": {
-          "title": {
-            "type": "string"
-          },
-          "body": {
-            "type": "string"
-          },
-          "choices": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "reply": {
-            "type": "string"
-          }
-        },
-        "required": ["title", "body"]
+        "$ref": "#/components/schemas/BoardMessage"
       },
       "BridgeMessageReplyParams": {
         "type": "object",
@@ -6922,6 +7208,44 @@
           }
         },
         "required": ["ok"]
+      },
+      "MessageBoardListParams": {
+        "type": "object",
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "limit": {
+            "$ref": "#/components/schemas/Integer"
+          },
+          "cursor": {
+            "type": "string"
+          }
+        }
+      },
+      "MessageBoardListResult": {
+        "$ref": "#/components/schemas/MessageBoardList"
+      },
+      "MessageBoardUpdateParams": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "read": {
+            "type": "boolean"
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": ["id"]
+      },
+      "MessageBoardUpdateResult": {
+        "$ref": "#/components/schemas/BoardMessage"
       },
       "PaneNotificationActionParams": {
         "type": "object",

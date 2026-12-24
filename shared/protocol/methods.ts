@@ -1,4 +1,6 @@
 import type {
+  BoardMessage,
+  MessageBoardList,
   ConversationInfo,
   ConversationItem,
   ConversationApproval,
@@ -151,12 +153,27 @@ export interface Methods {
   /** Open a notification in the owner inbox and mark the message read. */
   "bridge.message_open": {
     params: { message_id: string };
-    result: { title: string; body: string; choices?: string[]; reply?: string };
+    result: BoardMessage;
   };
   /** Answer an owner inbox message once and mark it read. */
   "bridge.message_reply": {
     params: { message_id: string; reply: string };
     result: Ok;
+  };
+  /** List the caller's inbox, pinned first and then newest first. */
+  "message_board.list": {
+    params: { archived?: boolean; limit?: Integer; cursor?: string };
+    result: MessageBoardList;
+  };
+  /** Pin, archive or mark one inbox message. */
+  "message_board.update": {
+    params: {
+      id: string;
+      pinned?: boolean;
+      read?: boolean;
+      archived?: boolean;
+    };
+    result: BoardMessage;
   };
   /** Respond only while the referenced agent prompt remains unchanged. */
   "pane.notification_action": {

@@ -1,45 +1,29 @@
-export type MessageAttachment = {
-  label: string;
-  kind: "url" | "file";
-  url?: string;
-  path?: string;
-  preview_url?: string;
-  download_url?: string;
-};
-export type MessageSource = {
-  connection_id?: string;
-  workspace_id?: string;
-  pane_id?: string;
-};
-export type BoardMessage = {
-  id: string;
-  owner_id: string;
-  title: string;
-  body: string;
-  priority?: "low" | "normal" | "high";
-  reply_requested?: boolean;
-  choices?: string[];
-  reply?: string;
-  author_label: string;
-  created_at: number;
-  updated_at: number;
-  pinned: boolean;
-  read_at: number | null;
-  archived_at: number | null;
-  source?: MessageSource;
-  attachments: MessageAttachment[];
-};
-export type MessageBoardList = {
-  messages: BoardMessage[];
-  unread_count: number;
-  next_cursor: string | null;
-};
+import type {
+  MessageAttachment,
+  MessageQuestion,
+  MessageSource,
+} from "./protocol/generated";
+
+export type {
+  BoardMessage,
+  MessageAttachment,
+  MessageBoardList,
+  MessageQuestion,
+  MessageSource,
+} from "./protocol/generated";
+
+/** Largest custom page an agent may send with a message. */
+export const MESSAGE_HTML_MAX_BYTES = 1024 * 1024;
+
 export type CreateBoardMessage = {
   title: string;
-  body: string;
+  body?: string;
+  format?: "text" | "markdown";
   priority?: "low" | "normal" | "high";
   reply_requested?: boolean;
   choices?: string[];
+  questions?: MessageQuestion[];
+  html?: string;
   author_label?: string;
   source?: MessageSource;
   attachments?: MessageAttachment[];

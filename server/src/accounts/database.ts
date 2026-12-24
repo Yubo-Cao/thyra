@@ -291,6 +291,11 @@ const MIGRATIONS: readonly Migration[] = [
     DELETE FROM draft_versions WHERE owner='user:' || OLD.id;
     DELETE FROM draft_uploads WHERE owner='user:' || OLD.id;
   END;`,
+  [
+    addColumn("board_messages", "format", "TEXT NOT NULL DEFAULT 'text'"),
+    addColumn("board_messages", "questions", "TEXT"),
+    addColumn("board_messages", "html", "TEXT"),
+  ],
 ];
 
 export function defaultDatabasePath(

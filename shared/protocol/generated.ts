@@ -64,6 +64,10 @@ export type BridgeMessageOpenParams = RpcParams<"bridge.message_open">;
 export type BridgeMessageOpenResult = RpcResult<"bridge.message_open">;
 export type BridgeMessageReplyParams = RpcParams<"bridge.message_reply">;
 export type BridgeMessageReplyResult = RpcResult<"bridge.message_reply">;
+export type MessageBoardListParams = RpcParams<"message_board.list">;
+export type MessageBoardListResult = RpcResult<"message_board.list">;
+export type MessageBoardUpdateParams = RpcParams<"message_board.update">;
+export type MessageBoardUpdateResult = RpcResult<"message_board.update">;
 export type PaneNotificationActionParams =
   RpcParams<"pane.notification_action">;
 export type PaneNotificationActionResult =

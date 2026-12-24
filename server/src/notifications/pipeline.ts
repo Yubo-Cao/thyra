@@ -68,6 +68,27 @@ function validate(p: Params): Registration {
   };
 }
 
+/** What a message says on a lock screen: its text without Markdown marks. */
+export function messagePreview(m: BoardMessage): string {
+  const text = m.body.trim() || (m.questions ?? [])[0]?.prompt || "";
+  const plain =
+    m.format === "markdown" || !m.body.trim()
+      ? text
+          .replace(/^\s*(`{3,}|~{3,}).*$/gm, "")
+          .replace(/^\s{0,3}(?:#{1,6}|>)\s+/gm, "")
+          .replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$/gm, "")
+          .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+          .replace(/(\*\*|__|`)(.+?)\1/g, "$2")
+          .replace(/\n{2,}/g, "\n")
+          .trim()
+      : text;
+  return (
+    plain ||
+    m.attachments.map((a) => a.label).join(", ") ||
+    m.author_label
+  ).slice(0, 1600);
+}
+
 export function createNotifications(deps: {
   db: Database;
   registry: Pick<ClientRegistry, "clients" | "socketPrincipals" | "safeSend">;
@@ -397,7 +418,7 @@ export function createNotifications(deps: {
       id: m.id,
       kind: "message",
       title: m.title,
-      body: m.body.slice(0, 1600),
+      body: messagePreview(m),
       priority: m.priority,
       choices: m.choices,
       reply_requested: m.reply_requested,
