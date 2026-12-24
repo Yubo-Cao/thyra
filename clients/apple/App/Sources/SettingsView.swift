@@ -7,6 +7,7 @@ struct SettingsView: View {
     var store: SettingsStore { model.settings }
     var body: some View {
         Form {
+            UpdateSection()
             Section("Terminal Preview") { AppearancePreview(appearance: store.value.appearance) }
             Section("Appearance") {
                 Picker("Theme", selection: appearance(\.theme)) {

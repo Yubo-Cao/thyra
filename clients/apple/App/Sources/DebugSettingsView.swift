@@ -23,7 +23,7 @@ struct DebugSettingsView: View {
                 LabeledContent("Build", value: Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-")
                 if !Distribution.testFlight { Toggle("Check for Updates", isOn: $enabled) }
             } footer: {
-                Text(Distribution.testFlight ? "TestFlight installs updates." : "Thyra checks on launch and when you return. Tap the banner to install a newer build.")
+                Text(Distribution.testFlight ? "TestFlight installs updates." : "Thyra checks on launch and when you return. Install a newer build from the banner or the top of Settings.")
             }
             Section {
                 Toggle("Send Remote Logs", isOn: Binding(

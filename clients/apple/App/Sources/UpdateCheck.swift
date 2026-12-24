@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import UIKit
 
 /// Release archives use decimal git build counts. Also accept dotted CFBundleVersion values.
 struct UpdateBuild: Comparable, Sendable {
@@ -63,18 +65,21 @@ enum DebugHTTP {
     }()
 }
 
-@MainActor
+@MainActor @Observable
 final class UpdateCheck {
     static let shared = UpdateCheck()
     static let preference = "debug.checkForUpdates"
     static let manifest = URL(string: "itms-services://?action=download-manifest&url=https://art.yubo.fun/a/thyra-ios/manifest.plist")!
     private static let info = URL(string: "https://art.yubo.fun/a/thyra-ios/build-info.json")!
     private static let historyKey = "debug.updateNotices"
-    private let defaults: UserDefaults
-    private let fetch: @Sendable () async throws -> Data
-    private var lastCheck: ContinuousClock.Instant?
-    private var inFlight = false
-    private var available: UpdateBuild?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let fetch: @Sendable () async throws -> Data
+    @ObservationIgnored private var lastCheck: ContinuousClock.Instant?
+    private(set) var inFlight = false
+    /// The newer build that is ready to install.
+    private(set) var available: UpdateBuild?
+    /// Why the last check gave no answer.
+    private(set) var failure: String?
 
     init(defaults: UserDefaults = .standard, fetch: @escaping @Sendable () async throws -> Data = UpdateCheck.download) {
         self.defaults = defaults
@@ -96,9 +101,10 @@ final class UpdateCheck {
     }
 
     /// Fetches once across windows. A cancelled scene leaves the daily notice available to the next one.
-    func refresh(running: String, bundleID: String, tick: ContinuousClock.Instant = .now) async {
-        guard defaults.object(forKey: Self.preference) as? Bool != false, !inFlight,
-            lastCheck.map({ $0.duration(to: tick) >= .seconds(15 * 60) }) ?? true,
+    /// Asked for by hand, it checks at any time.
+    func refresh(running: String, bundleID: String, asked: Bool = false, tick: ContinuousClock.Instant = .now) async {
+        guard !inFlight, asked || defaults.object(forKey: Self.preference) as? Bool != false
+                && lastCheck.map({ $0.duration(to: tick) >= .seconds(15 * 60) }) ?? true,
             let current = UpdateBuild(running)
         else { return }
         lastCheck = tick
@@ -108,12 +114,21 @@ final class UpdateCheck {
             let data = try await fetch()
             let info = try JSONDecoder().decode(UpdateInfo.self, from: data)
             available = info.bundleID == bundleID && current < info.build ? info.build : nil
+            failure = nil
         } catch {
             // A suspended or cancelled check should be eligible on the next activation.
-            if Task.isCancelled { lastCheck = nil }
-            available = nil
+            if Task.isCancelled { lastCheck = nil } else { failure = error.localizedDescription }
         }
     }
+
+    func refresh(asked: Bool) async {
+        guard let running = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
+              let bundleID = Bundle.main.bundleIdentifier else { return }
+        await refresh(running: running, bundleID: bundleID, asked: asked)
+    }
+
+    /// iOS asks once, then installs over the running app. No browser is involved.
+    func install() { UIApplication.shared.open(Self.manifest) }
 
     func takeNotice(now: Date = .now) -> String? {
         guard !Task.isCancelled, defaults.object(forKey: Self.preference) as? Bool != false,
