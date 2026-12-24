@@ -60,3 +60,11 @@ private let questions: [ThyraRPC.MessageQuestion] = [
     #expect(!page.allows(home.deletingLastPathComponent().appending(path: "../../etc/x.html")))
     #expect(!LivePage(source: .text("")).allows(home))
 }
+
+@MainActor @Test func linksOpenOnlyWellFormedCards() throws {
+    let id = "00000000-0000-4000-8000-000000000001"
+    #expect(CardLink.id(in: try #require(URL(string: "thyra://card/" + id))) == id)
+    for bad in ["thyra://card/", "thyra://card/x", "thyra://card/\(id)/more", "thyra://share/\(id)", "https://card/\(id)"] {
+        #expect(CardLink.id(in: try #require(URL(string: bad))) == nil)
+    }
+}

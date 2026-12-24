@@ -225,8 +225,10 @@ test.skipIf(process.platform === "win32")(
       await wsClosed.promise;
       // The bridge can notice the closed socket a moment after the page does.
       let clients = 0;
+      let asked = 0;
       for (let i = 0; i < 50 && clients !== 1; i++) {
         if (i) await Bun.sleep(20);
+        asked++;
         rpc({ id: `s${i}`, method: "bridge.status", params: {} });
         const status = await rtcJson((m) => m.id === `s${i}`);
         clients = (status.result as { clients: number }).clients;
@@ -243,7 +245,9 @@ test.skipIf(process.platform === "win32")(
       while (!/rtc socket closed/.test(log) && Date.now() < deadline2)
         await Bun.sleep(50);
       expect(log).toMatch(/rtc socket closed[^\n]*code=4001/);
-      expect(log).toMatch(/rtc socket closed[^\n]*messages_in=3/);
+      expect(log).toMatch(
+        new RegExp(`rtc socket closed[^\\n]*messages_in=${2 + asked}\\b`),
+      );
       expect(log).toMatch(/client connected[^\n]*transport=rtc/);
     } finally {
       await pc.close();

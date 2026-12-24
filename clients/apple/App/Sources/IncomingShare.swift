@@ -66,6 +66,10 @@ extension AppEnvironment {
             }
             return
         }
+        if let id = CardLink.id(in: url) {
+            panel = .cardLink(id)
+            return
+        }
         guard url.isFileURL else { return }
         receiveSharedFiles([url])
     }

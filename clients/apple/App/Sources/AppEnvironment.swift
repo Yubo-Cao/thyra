@@ -12,6 +12,8 @@ enum Panel: Identifiable, Equatable {
     case settings, picker, palette, inbox
     /// A message from an agent, by server and message id.
     case card(UUID, String)
+    /// The same from a link, which does not say which server has it.
+    case cardLink(String)
     case launch(LaunchKind?, WorkspaceDestination.ID?)
     case conversation(UUID, String)
     case inspector(InspectorRoute)
@@ -25,6 +27,7 @@ enum Panel: Identifiable, Equatable {
         case .settings: "settings"
         case .inbox: "inbox"
         case .card(let server, let id): "card-\(server)-\(id)"
+        case .cardLink(let id): "card-\(id)"
         case .launch: "launch"
         case .inspector: "inspector"
         case .share(let m): "share-\(m.id.uuidString)"

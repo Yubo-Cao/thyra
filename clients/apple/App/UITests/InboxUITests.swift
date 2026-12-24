@@ -55,4 +55,14 @@ import XCTest
         XCTAssertTrue(app.webViews.staticTexts["Atlas"].waitForExistence(timeout: 10))
         keep(app)
     }
+
+    /// Bark opens this link when its notification is tapped.
+    func testLinkOpensCard() throws {
+        let app = launch()
+        app.open(try XCTUnwrap(URL(string: "thyra://card/00000000-0000-4000-8000-000000000001")))
+        XCTAssertTrue(app.staticTexts["Delete the old checkpoints?"].waitForExistence(timeout: 15))
+        keep(app)
+        app.buttons["Keep"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Your Answer"].waitForExistence(timeout: 5))
+    }
 }

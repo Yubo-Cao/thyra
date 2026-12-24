@@ -716,6 +716,8 @@ Creation supports up to 20 attachments: a URL attachment uses `{"label":"Report"
 A file attachment uses `{"label":"Report","kind":"file","path":"report.html"}` with message-level `source: {"connection_id":"...","workspace_id":"..."}` and optional `pane_id`.
 Open the source connection in Thyra before opening its file attachment; missing files and revoked workspace access leave the message intact.
 
+The Apple app opens a card from `thyra://card/<message id>`, so another notifier can lead to it, for example as the `url` of a Bark push.
+
 Cloud Agents use the same configured client or call `POST /api/agent/message-board` over HTTPS with `Authorization: Bearer <token>` and JSON `{"method":"create","params":{"title":"Ready for review","body":"The report is ready.","idempotency_key":"report-42"}}`.
 Methods are `create`, `list`, `get`, and `update`, restricted by the credential's scopes.
 Responses contain `{result: ...}` or `{error: {code, message}}`; a successful create returns the persisted record.

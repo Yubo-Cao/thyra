@@ -263,6 +263,63 @@ extension AppEnvironment {
     }
 }
 
+/// `thyra://card/<message id>`: other notifiers, such as Bark, open a card with it.
+enum CardLink {
+    static func id(in url: URL) -> String? {
+        guard url.scheme?.lowercased() == "thyra", url.host?.lowercased() == "card", url.pathComponents.count == 2,
+              UUID(uuidString: url.lastPathComponent) != nil else { return nil }
+        return url.lastPathComponent.lowercased()
+    }
+}
+
+/// Finds the server that has the card. The link may have just launched the app, so wait for connections.
+struct CardFinder: View {
+    let model: AppEnvironment
+    let id: String
+    @State private var server: UUID?
+    @State private var missing = false
+    @State private var attempt = 0
+
+    var body: some View {
+        if let server { CardLoader(model: model, server: server, id: id) }
+        else {
+            Group {
+                if missing {
+                    ContentUnavailableView {
+                        Label("Message Unavailable", systemImage: "tray")
+                    } description: { Text("No connected server has this message.") } actions: {
+                        Button("Retry") { missing = false; attempt += 1 }
+                    }
+                } else { ProgressView("Opening") }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { model.panel = nil } }
+            }
+            .task(id: attempt) { await find() }
+        }
+    }
+
+    private func find() async {
+        var refused: Set<UUID> = []
+        for _ in 0..<40 {
+            let servers = model.settings.value.servers.map(\.id)
+            for candidate in servers where !refused.contains(candidate) {
+                guard model.fake || model.workspaces[candidate]?.state == .connected,
+                      let source = model.cards(on: candidate) else { continue }
+                do {
+                    _ = try await source.openMessage(id)
+                    server = candidate
+                    return
+                } catch is ThyraRPC.RpcError { refused.insert(candidate) }
+                catch { continue }
+            }
+            if !servers.isEmpty && refused.isSuperset(of: servers) { break }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+        }
+        missing = true
+    }
+}
+
 /// Opens a card by id, marks it read, and goes straight to the file when that is all it holds.
 struct CardLoader: View {
     let model: AppEnvironment
@@ -524,6 +581,8 @@ private struct CardQuestion: View {
                 <h1>Threshold</h1><p id="state">Ready</p>
                 <button onclick="state.textContent='Sent'; thyra.reply({threshold: 0.4})">Use 0.4</button>
                 """, age: 5),
+            card("00000000-0000-4000-8000-000000000001", "Disk almost full", body: "Delete the old checkpoints?",
+                 choices: ["Delete", "Keep"], age: 9),
             card("file", "report.html", files: [.init(label: "report.html", kind: .file, path: "/Studio/Atlas/index.html")], age: 20),
         ]
     }

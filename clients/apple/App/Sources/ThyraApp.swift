@@ -388,7 +388,7 @@ struct PanelContent: View {
     let panel: Panel
     private var hasOwnChrome: Bool {
         switch panel {
-        case .inspector, .share, .card: true
+        case .inspector, .share, .card, .cardLink: true
         default: false
         }
     }
@@ -402,6 +402,7 @@ struct PanelContent: View {
                 if let tree = model.workspaces[server] { ConversationView(tree: tree, pane: pane) }
             case .inbox: InboxView(model: model)
             case .card(let server, let id): CardLoader(model: model, server: server, id: id)
+            case .cardLink(let id): CardFinder(model: model, id: id)
             case .settings: SettingsView(model: model).toolbar { DebugSettingsLink() }
             case .picker, .palette: SessionPicker(model: model, palette: panel == .palette)
             case .server(let value): ServerEditor(model: model, server: value)
