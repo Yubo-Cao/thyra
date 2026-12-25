@@ -197,6 +197,16 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     session.echo.reset();
     if (destinationPaneId) {
       const request = terminalPasteRequest(destinationPaneId, text);
+      if (
+        request.params.require_bracketed_paste &&
+        client.supports?.("pane_send_input_paste_control") !== true
+      ) {
+        throw new Error(
+          t(
+            "Multiline paste requires a newer server with bracketed paste enforcement",
+          ),
+        );
+      }
       const terminalId = desiredTerminal.current;
       const send = async () => {
         if (

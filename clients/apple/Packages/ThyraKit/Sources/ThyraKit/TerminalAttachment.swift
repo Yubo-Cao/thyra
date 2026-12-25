@@ -5,11 +5,14 @@ extension ThyraConnection {
     final class SharedAttachment {
         var viewers: Set<UUID>
         let display: PaneDisplay
+        let passiveOnly: Bool
         var ended = false
+        var attachFailed = false
         var retiring: Task<Void, Never>?
         let attach: Task<Void, any Error>
-        init(viewer: UUID, display: PaneDisplay, attach: Task<Void, any Error>) {
+        init(viewer: UUID, display: PaneDisplay, passiveOnly: Bool = false, attach: Task<Void, any Error>) {
             self.display = display
+            self.passiveOnly = passiveOnly
             viewers = [viewer]
             self.attach = attach
         }
@@ -19,11 +22,21 @@ extension ThyraConnection {
         (try? context()) != scope || attachments[terminal]?.ended == true
     }
 
+    func hasActiveAttachment(terminal: String) -> Bool {
+        guard let shared = attachments[terminal] else { return false }
+        return !shared.ended && !shared.attachFailed && shared.retiring == nil
+    }
+
     @discardableResult
     func attach(viewer: UUID, terminal: String, pane: String?, size: TerminalSize, context: Context, display: ThyraRPC.TerminalAttachParamsDisplay? = nil,
                 surface: TerminalSize? = nil, refreshForNewViewer: Bool = true, resumeSeq: Int? = nil, lowBandwidth: Bool = false,
-                historyLines: Int? = nil, theme: ThyraRPC.HostTheme? = nil) async throws -> Bool {
+                historyLines: Int? = nil, theme: ThyraRPC.HostTheme? = nil, passiveOnly: Bool = false) async throws -> Bool {
         guard try self.context() == context else { throw Failure.disconnected }
+        // Atomic guard for background preloads: never join, resync, or attach
+        // when any live or retiring attachment owns this terminal.
+        if passiveOnly, let existing = attachments[terminal], !existing.attachFailed {
+            throw Failure.alreadyAttached
+        }
         let caps = hello?.capabilities
         let intent = hello?.participant_id == nil ? nil : display
         if let intent {
@@ -39,7 +52,8 @@ extension ThyraConnection {
             report(.init("display.attach", granted ? "controlled" : "follow", size: size), to: viewer)
             return true
         }
-        while let existing = attachments[terminal], existing.retiring != nil || existing.ended {
+        while let existing = attachments[terminal],
+              existing.retiring != nil || existing.ended || existing.attachFailed || (!passiveOnly && existing.passiveOnly) {
             if let retiring = existing.retiring {
                 await retiring.value
             } else {
@@ -53,12 +67,16 @@ extension ThyraConnection {
             try Task.checkCancellation()
             guard try self.context() == context else { throw Failure.disconnected }
         }
-        let bundled = caps?.terminal_attach_host_theme == true ? theme : nil
+        let bundled = !passiveOnly && caps?.terminal_attach_host_theme == true ? theme : nil
         let canResume = caps?.terminal_frame_resume == true || caps?.terminal_stream_delta_v2 == true
         let params = ThyraRPC.TerminalAttachParams(
             terminal_id: terminal, pane_id: pane, cols: size.columns, rows: size.rows,
-            surface_cols: surface?.columns, surface_rows: surface?.rows,
-            preserve_size: intent == nil, display: intent, host_theme: bundled, frame_delta: true,
+            surface_cols: passiveOnly ? nil : surface?.columns,
+            surface_rows: passiveOnly ? nil : surface?.rows,
+            preserve_size: passiveOnly || intent == nil,
+            display: passiveOnly ? nil : intent,
+            follow: passiveOnly ? true : nil,
+            host_theme: bundled, frame_delta: true,
             resume_seq: canResume && attachments[terminal] == nil ? resumeSeq : nil,
             encoding: caps?.terminal_stream_ansi == true ? .ansi : nil,
             delta_v2: caps?.terminal_stream_delta_v2 == true ? true : nil,
@@ -67,9 +85,17 @@ extension ThyraConnection {
             adaptive: caps?.terminal_stream_adaptive == true ? true : nil,
             // Seeds SwiftTerm's own scrollback in every full paint.
             history_lines: caps?.terminal_local_history == true ? historyLines ?? (lowBandwidth ? 300 : 1000) : nil)
-        if let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
+        if !passiveOnly, let theme, bundled == nil { reportTheme(theme, viewer: viewer, in: context) }
         if let existing = attachments[terminal] {
+            if passiveOnly { throw Failure.alreadyAttached }
             existing.viewers.insert(viewer)
+            var joined = false
+            defer {
+                if !joined {
+                    existing.viewers.remove(viewer)
+                    routeFrames(for: viewer, to: nil)
+                }
+            }
             try await existing.attach.value
             // Other scenes keep receiving their stream. Gate this scene's first
             // base until a fresh take has established the new geometry.
@@ -89,9 +115,16 @@ extension ThyraConnection {
             routeFrames(for: viewer, to: terminal)
             if refreshForNewViewer { try await acknowledge(.init(resyncTerminalID: terminal), in: context) }
             guard attachments[terminal] === existing, !existing.ended else { throw Failure.disconnected }
+            joined = true
             return negotiated
         }
         routeFrames(for: viewer, to: terminal)
+        var registered = false
+        defer {
+            if !registered {
+                routeFrames(for: viewer, to: nil)
+            }
+        }
         let reply = try begin(.terminalAttach, params, in: context)
         if let bundled { rememberTheme(bundled, in: context) }
         let state = PaneDisplay()
@@ -103,14 +136,33 @@ extension ThyraConnection {
             }
             _ = applyGrant(result, to: state)
         }
-        let shared = SharedAttachment(viewer: viewer, display: state, attach: ready)
+        let shared = SharedAttachment(viewer: viewer, display: state, passiveOnly: passiveOnly, attach: ready)
         attachments[terminal] = shared
-        try await ready.value
+        do {
+            try await ready.value
+        } catch {
+            shared.attachFailed = true
+            if passiveOnly, !shared.ended {
+                // The attach RPC was already dispatched onto the wire and may
+                // have opened a server-side observer before timing out or
+                // failing to decode. Keep `shared` registered under `retiring`
+                // until `terminal.detach` completes so neither the server
+                // stream leaks nor a subsequent foreground attach races it.
+                shared.viewers.remove(viewer)
+                routeFrames(for: viewer, to: nil)
+                if shared.viewers.isEmpty, attachments[terminal] === shared, shared.retiring == nil {
+                    let task = Task { await self.retire(shared, viewer: viewer, terminal: terminal, context: context) }
+                    shared.retiring = task
+                }
+            }
+            throw error
+        }
+        registered = true
         if intent != nil, let pane, attachments[terminal] === shared, !shared.ended {
             let presence = try? await updatePresence(pane, in: context)
             state.vacant = presence?.snapshot.display_owners?.contains { $0.pane_id == pane } == false
         }
-        guard attachments[terminal] === shared, !shared.ended else { throw Failure.disconnected }
+        guard attachments[terminal] === shared, !shared.ended, shared.retiring == nil else { throw Failure.disconnected }
         return shared.display.registered
     }
 
@@ -136,6 +188,10 @@ extension ThyraConnection {
     }
 
     private func retire(_ shared: SharedAttachment, viewer: UUID, terminal: String, context: Context) async {
+        // Wait for any in-flight attach RPC of this generation to settle before
+        // detaching so an outstanding passive attach can never complete out of
+        // order and replace a subsequent foreground writable stream.
+        _ = try? await shared.attach.value
         // Input may acquire a writer claim. Flush it before releasing the pane.
         if let lane = inputs[terminal] {
             await lane.tail?.value

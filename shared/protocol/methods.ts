@@ -401,11 +401,18 @@ export interface Methods {
    * @throws The pane is unavailable or another participant holds its input claim.
    */
   "pane.send_text": { params: PaneId & { text: string }; result: HerdrOk };
-  /** Send paste text and/or named keys in order using the pane's input modes.
+  /** Send paste or typed text and/or named keys in order using the pane's input modes.
    * @throws The pane is unavailable or another participant holds its input claim.
    */
   "pane.send_input": {
-    params: PaneId & { text?: string; keys?: string[] };
+    params: PaneId & {
+      text?: string;
+      keys?: string[];
+      /** When false, write `text` as plain typed bytes instead of bracketed paste. Default true. */
+      paste?: boolean;
+      /** Require live bracketed-paste mode (DECSET 2004) before writing any bytes. */
+      require_bracketed_paste?: boolean;
+    };
     result: HerdrOk;
   };
   /** List agents, with last_activity_at when a native session file could be identified. */

@@ -74,6 +74,7 @@ extension OpenTerminal {
         guard gridFocused != focused else { return }
         gridFocused = focused
         if focused {
+            keyboardDismissed = false
             requestComposerFocus = false
             composerEditing = false
             if composerOpen == true { composerOpen = nil }
@@ -82,6 +83,7 @@ extension OpenTerminal {
 
     func compose() {
         guard canCompose else { return }
+        keyboardDismissed = false
         dictatingToPane = false
         requestComposerFocus = true
         composerOpen = true
@@ -113,6 +115,7 @@ extension OpenTerminal {
     private func commitPrompt() {
         promptSettle?.cancel()
         promptSettle = nil
+        let wasHidden = promptDecision.placement == .hidden
         let box = screenSummary?.promptBox
         let next = PromptScan(seen: box != nil || (voiceAgent != nil && prompt.seen), box: box,
                               frame: screenSummary?.promptBoxFrame, surface: grid?.visibleSurface ?? .zero,
@@ -124,9 +127,13 @@ extension OpenTerminal {
         }
         if next != prompt { prompt = next }
         if dictatingToPane && next.occupied { dictatingToPane = false }
-        if lostBox || promptDecision.placement == .hidden {
+        let becameHidden = !wasHidden && promptDecision.placement == .hidden
+        if lostBox || becameHidden || (promptDecision.placement == .hidden && composerEditing) {
             requestComposerFocus = false
-            if composerEditing, let grid, !grid.inputSuspended { grid.focusKeyboard() }
+            if let grid, !grid.inputSuspended, !grid.isFinding,
+               composerEditing || (!keyboardDismissed && grid.activeTile.hasHardwareKeyboard && !grid.anotherTextInputIsFocused) {
+                grid.focusKeyboard()
+            }
         }
     }
 

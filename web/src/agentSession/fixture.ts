@@ -675,10 +675,10 @@ class FixtureSession {
           });
           if (delivery === "interrupt")
             this.call("agent_session.interrupt", {});
-          return {};
+          return { ok: true };
         }
         this.prompt(text, images);
-        return {};
+        return { ok: true };
       }
       case "agent_session.unqueue": {
         const queued = this.info.queued ?? [];

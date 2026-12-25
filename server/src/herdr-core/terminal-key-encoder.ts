@@ -714,16 +714,409 @@ export function encodeMouseWheel(
   }
 }
 
+const PASTE_MARKERS = ["\x1b[200~", "\x1b[201~"] as const;
+
 /**
- * Text as a terminal pastes it: line breaks become CR, and a program in
- * bracketed paste mode (DECSET 2004) gets one paste it will not submit.
- * Markers inside the text are dropped so it cannot end the paste early.
+ * Removes all bracketed-paste start/end delimiters (`\x1b[200~`, `\x1b[201~`)
+ * in linear O(n) time using a single stack pass so arbitrarily nested or
+ * overlapping sequences cannot reconstruct a delimiter.
  */
-export function encodePaste(text: string, bracketed: boolean): string {
-  const body = text.replace(/\r?\n/g, "\r");
-  return bracketed
-    ? `\x1b[200~${body.replace(/\x1b\[20[01]~/g, "")}\x1b[201~`
-    : body;
+export function stripBracketedPasteMarkers(text: string): string {
+  if (!text.includes("\x1b[20")) return text;
+  const output: string[] = [];
+  for (const char of text) {
+    output.push(char);
+    for (const marker of PASTE_MARKERS) {
+      if (output.length < marker.length) continue;
+      let match = true;
+      for (let i = 0; i < marker.length; i++) {
+        if (output[output.length - marker.length + i] !== marker[i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        output.length -= marker.length;
+        break;
+      }
+    }
+  }
+  return output.join("");
+}
+
+// Mode-sync trailer sequence emitted at the end of herdr-core repaints:
+// ESC [ ? 9 0 0 1 (h | l)
+const MODE_TRAILER_PREFIX = [0x1b, 0x5b, 0x3f, 0x39, 0x30, 0x30, 0x31] as const;
+
+export const STITCH_RESTORE_WINDOW_MS = 30_000;
+
+/**
+ * Coordinates invasive full-screen history-stitch `terminal.read` operations
+ * with live input writes so a timed-out or in-flight stitch cannot race
+ * against concurrent keystrokes, while a confirmed post-stitch recovery
+ * repaint clears the restore window immediately.
+ */
+export class TerminalStitchTracker {
+  private readonly entries = new Map<
+    string,
+    { active: number; until: number; waiters: Set<() => void> }
+  >();
+
+  private wake(entry: { waiters: Set<() => void> }): void {
+    for (const fn of entry.waiters) fn();
+    entry.waiters.clear();
+  }
+
+  begin(terminalId: string): void {
+    const existing = this.entries.get(terminalId);
+    if (existing) {
+      existing.active++;
+      return;
+    }
+    this.entries.set(terminalId, { active: 1, until: 0, waiters: new Set() });
+  }
+
+  end(
+    terminalId: string,
+    succeeded: boolean,
+    durationMs = STITCH_RESTORE_WINDOW_MS,
+  ): void {
+    const existing = this.entries.get(terminalId);
+    if (!existing) {
+      if (!succeeded) this.mark(terminalId, durationMs);
+      return;
+    }
+    existing.active = Math.max(0, existing.active - 1);
+    if (!succeeded) {
+      existing.until = Math.max(
+        existing.until,
+        Date.now() + Math.max(0, durationMs),
+      );
+      return;
+    }
+    if (existing.active === 0 && existing.until <= Date.now()) {
+      this.entries.delete(terminalId);
+      this.wake(existing);
+    }
+  }
+
+  mark(terminalId: string, durationMs = STITCH_RESTORE_WINDOW_MS): void {
+    const until = Date.now() + Math.max(0, durationMs);
+    const existing = this.entries.get(terminalId);
+    if (existing) {
+      existing.until = Math.max(existing.until, until);
+      return;
+    }
+    this.entries.set(terminalId, { active: 0, until, waiters: new Set() });
+  }
+
+  clear(terminalId: string, force = false): void {
+    const existing = this.entries.get(terminalId);
+    if (!existing) return;
+    // A confirmed recovery repaint always clears any prior timed-out restore
+    // deadline; keep the guard entry only while a newer read is still active.
+    existing.until = 0;
+    if (!force && existing.active > 0) return;
+    this.entries.delete(terminalId);
+    this.wake(existing);
+  }
+
+  clearAll(): void {
+    for (const terminalId of [...this.entries.keys()]) {
+      this.clear(terminalId, true);
+    }
+  }
+
+  async wait(terminalId: string, waitMs = 250): Promise<boolean> {
+    const existing = this.entries.get(terminalId);
+    if (!existing) return true;
+    const isExpired = (st: { active: number; until: number }) =>
+      st.active === 0 && Date.now() >= st.until;
+    if (isExpired(existing)) {
+      this.clear(terminalId);
+      return true;
+    }
+    const remainingWindow =
+      existing.active > 0 ? waitMs : existing.until - Date.now();
+    const wait = Math.min(waitMs, Math.max(0, remainingWindow));
+    if (wait > 0) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          existing.waiters.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(done, wait);
+        existing.waiters.add(done);
+      });
+    }
+    const after = this.entries.get(terminalId);
+    if (!after || isExpired(after)) {
+      if (after) this.clear(terminalId);
+      return true;
+    }
+    return false;
+  }
+}
+
+/**
+ * Tracks live keyboard/paste modes and initial/midstream repaint mode-sync
+ * completion across arbitrary DATA frame boundaries, including credit-split
+ * `\x18` (CAN) + `\x1b` (ESC) repaint prefixes.
+ */
+export class ModeSyncTracker {
+  readonly keyboardMode = new KeyboardModeTracker();
+  private synced = false;
+  private initialPaintCompleted = false;
+  // Byte state for CAN + ESC reset prefixes:
+  // 0 = idle, 1 = CAN (0x18), 2 = CAN ESC (0x1b),
+  // 3 = CAN ESC [, 4 = CAN ESC [ !
+  private resetState: 0 | 1 | 2 | 3 | 4 = 0;
+  private resetStartedAfterInitial = false;
+  private recoveryRepaintPending = false;
+  // Byte match offset into MODE_TRAILER_PREFIX (0..7).
+  private trailerMatch = 0;
+  private readyResolved = false;
+  private readyPromise!: Promise<void>;
+  private markReady!: () => void;
+
+  constructor() {
+    this.installFreshReadyPromise();
+  }
+
+  private installFreshReadyPromise(): void {
+    this.readyResolved = false;
+    let resolved = false;
+    this.readyPromise = new Promise<void>((resolve) => {
+      this.markReady = () => {
+        if (resolved) return;
+        resolved = true;
+        if (this.markReady === resolveCurrent) {
+          this.readyResolved = true;
+        }
+        resolve();
+      };
+      const resolveCurrent = this.markReady;
+    });
+  }
+
+  private rearmReady(): void {
+    if (!this.readyResolved) return;
+    this.installFreshReadyPromise();
+  }
+
+  /** True only when modes are confirmed synced and no split repaint prefix is pending. */
+  get isReady(): boolean {
+    return this.synced && this.resetState !== 1;
+  }
+
+  get ready(): Promise<void> {
+    return this.readyPromise;
+  }
+
+  reset(): void {
+    this.synced = false;
+    this.initialPaintCompleted = false;
+    this.resetState = 0;
+    this.resetStartedAfterInitial = false;
+    this.recoveryRepaintPending = false;
+    this.trailerMatch = 0;
+    const previous = this.markReady;
+    this.installFreshReadyPromise();
+    previous();
+  }
+
+  /** Wake waiters (e.g., on close/detach) without marking modes synced. */
+  wake(): void {
+    this.markReady();
+  }
+
+  /**
+   * Feed one incoming DATA chunk in a single streaming pass. Returns
+   * `{ repaint, recoveryCompleted }` where `repaint` is true when this chunk
+   * started an initial or mid-stream CAN+ESC repaint, and `recoveryCompleted`
+   * is true once a post-initial reset repaint (`CAN ESC [ ! p` DECSTR soft
+   * reset used by `herdr-core`, or `CAN ESC c` RIS full reset) finishes its
+   * `?9001[hl]` mode trailer.
+   */
+  feed(
+    bytes: Uint8Array,
+    isFirstPaint = false,
+  ): { repaint: boolean; recoveryCompleted: boolean } {
+    if (bytes.byteLength === 0) {
+      return { repaint: false, recoveryCompleted: false };
+    }
+
+    let repaint = isFirstPaint;
+    let recoveryCompleted = false;
+
+    this.keyboardMode.feed(bytes);
+
+    for (let i = 0; i < bytes.byteLength; i++) {
+      const b = bytes[i]!;
+
+      // 1. Track CAN + ESC repaint/reset prefixes in stream order.
+      if (b === 0x18) {
+        this.resetState = 1;
+      } else if (this.resetState === 1) {
+        if (b === 0x1b) {
+          this.resetState = 2;
+          repaint = true;
+          // Only a repaint starting strictly after the initial attachment
+          // paint completed qualifies as a mid-stream recovery repaint.
+          this.resetStartedAfterInitial = this.initialPaintCompleted;
+          this.recoveryRepaintPending = false;
+          this.synced = false;
+          this.trailerMatch = 0;
+          this.rearmReady();
+        } else {
+          this.resetState = 0;
+        }
+      } else if (this.resetState === 2) {
+        if (b === 0x63) {
+          // CAN ESC c (RIS full reset)
+          this.resetState = 0;
+          if (this.resetStartedAfterInitial) {
+            this.recoveryRepaintPending = true;
+          }
+        } else if (b === 0x5b) {
+          // CAN ESC [ (potential DECSTR soft reset: CAN ESC [ ! p)
+          this.resetState = 3;
+        } else {
+          this.resetState = 0;
+        }
+      } else if (this.resetState === 3) {
+        this.resetState = b === 0x21 ? 4 : 0;
+      } else if (this.resetState === 4) {
+        this.resetState = 0;
+        if (b === 0x70 && this.resetStartedAfterInitial) {
+          // CAN ESC [ ! p (herdr-core's actual post-stitch recovery paint prefix)
+          this.recoveryRepaintPending = true;
+        }
+      }
+
+      // 2. Track ESC [ ? 9 0 0 1 (h | l) trailer while unsynced.
+      if (!this.synced) {
+        if (this.trailerMatch === MODE_TRAILER_PREFIX.length) {
+          if (b === 0x68 || b === 0x6c) {
+            this.synced = true;
+            this.initialPaintCompleted = true;
+            this.trailerMatch = 0;
+            if (this.recoveryRepaintPending) {
+              this.recoveryRepaintPending = false;
+              recoveryCompleted = true;
+            }
+          } else {
+            this.trailerMatch = b === 0x1b ? 1 : 0;
+          }
+        } else if (b === MODE_TRAILER_PREFIX[this.trailerMatch]) {
+          this.trailerMatch++;
+        } else {
+          this.trailerMatch = b === 0x1b ? 1 : 0;
+        }
+      }
+    }
+
+    const pendingCan = this.resetState === 1;
+    if (pendingCan) {
+      // Hold readiness until the next byte confirms whether this CAN starts a repaint.
+      this.rearmReady();
+    } else if (this.synced) {
+      this.markReady();
+    }
+
+    return { repaint, recoveryCompleted };
+  }
+}
+
+/**
+ * Whether text contains any line break or control character that could execute
+ * commands or mutate terminal state if written outside bracketed paste mode.
+ */
+export function hasUnsafeInsertControlChars(text: string): boolean {
+  return /[\r\n\u2028\u2029\x00-\x1f\x7f-\x9f]/.test(text);
+}
+
+/**
+ * Whether non-empty paste text retains at least one character after removing
+ * bracketed-paste markers (`\x1b[200~` / `\x1b[201~`).
+ */
+export function hasNonMarkerPasteContent(
+  text: string,
+  literal = false,
+): boolean {
+  if (!text) return false;
+  const body = literal ? text : text.replace(/\r?\n|[\u2028\u2029]/g, "\r");
+  return stripBracketedPasteMarkers(body).length > 0;
+}
+
+/**
+ * Text as a terminal pastes it: line breaks become CR (unless `literal` is
+ * true, as for `pane.send_text`), and a program in bracketed paste mode
+ * (DECSET 2004) gets one paste it will not submit. Markers inside the text are
+ * dropped so it cannot end the paste early.
+ */
+export function encodePaste(
+  text: string,
+  bracketed: boolean,
+  literal = false,
+): string {
+  const body = literal ? text : text.replace(/\r?\n|[\u2028\u2029]/g, "\r");
+  if (!bracketed) return body;
+  return `\x1b[200~${stripBracketedPasteMarkers(body)}\x1b[201~`;
+}
+
+/**
+ * Validate and encode single-line typed text (`paste: false`). Rejects raw
+ * line breaks and control characters so typed submissions cannot inject
+ * unexpected newlines or terminal control sequences.
+ */
+export function encodeTypedText(text: string): string | null {
+  if (hasUnsafeInsertControlChars(text)) return null;
+  return text;
+}
+
+export interface ValidatedTerminalWriteInput {
+  paste: boolean;
+  literal: boolean;
+  requireBracketedPaste: boolean;
+}
+
+/**
+ * Shared validation for `pane.send_input` / `writeInput` across the bridge
+ * and Herdr Core RPC adapter: enforces paste/type invariants and forces live
+ * DECSET 2004 bracketed paste for insert-only payloads carrying line breaks
+ * or control characters.
+ */
+export function validateTerminalWriteInput(
+  text: string,
+  keyCount: number,
+  options?: {
+    paste?: boolean;
+    requireBracketedPaste?: boolean;
+    literal?: boolean;
+  },
+): ValidatedTerminalWriteInput {
+  const paste = options?.paste !== false;
+  const literal = options?.literal === true;
+  const explicitRequireBracketedPaste = options?.requireBracketedPaste === true;
+  if (explicitRequireBracketedPaste && !paste) {
+    throw new Error(
+      "require_bracketed_paste cannot be combined with paste: false",
+    );
+  }
+  if (text && !paste && encodeTypedText(text) === null) {
+    throw new Error(
+      "typed text cannot contain line breaks or control characters",
+    );
+  }
+  if (text && paste && !hasNonMarkerPasteContent(text, literal)) {
+    throw new Error("paste text contained only bracketed paste markers");
+  }
+  const requireBracketedPaste =
+    explicitRequireBracketedPaste ||
+    (paste && keyCount === 0 && !!text && hasUnsafeInsertControlChars(text));
+  return { paste, literal, requireBracketedPaste };
 }
 
 /**
@@ -768,7 +1161,7 @@ export function legacySingleKeyToTerminalKey(
   if (lower === "space") {
     return { key: "Char", char: " ", text: " ", mods, kind: "press" };
   }
-  const fnMatch = /^f([1-9]|1\d|2[0-4])$/.exec(lower);
+  const fnMatch = /^f([1-9]|1\d|20)$/.exec(lower);
   if (fnMatch) {
     return { key: "F", fn: Number(fnMatch[1]), mods, kind: "press" };
   }

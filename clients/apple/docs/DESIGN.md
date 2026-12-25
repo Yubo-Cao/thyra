@@ -90,12 +90,12 @@ Light is thinner than the Latin text. Bundling the web's font would add about 18
   in device pixels between whole-row repaints. The finger sets the position, then a flick decelerates
   at the native scroll rate to a whole row. A second flick can carry speed from the first. Trackpads
   supply their own momentum and Reduce Motion disables coasting. In a full-screen app such as Claude
-  Code, wheel requests look ahead by the measured redraw delay. The view compares successive screens
-  to find the scrolling band between pinned rows. It offsets that band by the difference between the
-  gesture and the rows already drawn, filling its edges with cached strips of the engine's pixels.
-  Late frames can leave one blank row while the view waits. At rest the app scrolls back any surplus
-  and the live grid takes over. Rows that left the band stay remembered on both sides of it, 2000
-  each, from one gesture to the next. The next gesture finds the screen among them again if output
+  Code, wheel requests look ahead by the measured redraw delay. The view compares successive screens to
+  find the scrolling band between pinned rows. It offsets that band by the difference between the
+  gesture and the rows already drawn, filling its edges with cached strips of the engine's pixels, and
+  clamps overscroll to cached coverage so late frames never expose a blank gap while the view waits. At
+  rest the app scrolls back any surplus and the live grid takes over. Rows that left the band stay
+  remembered on both sides of it, 2000 each, from one gesture to the next. The next gesture finds the screen among them again if output
   moved it. A screen is compared once two display ticks show it the same, so a half-written one is
   never taken for a scroll. The 100 nearest rows keep the engine's pixels, if the screen had settled
   when they left it, and the rest only styled text. Only the rows that show are laid out. A change of

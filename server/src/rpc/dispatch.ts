@@ -269,7 +269,7 @@ export function createRpcDispatcher(services: RpcServices) {
     const connectionId =
       route.scope === "connection" ? route.connectionId : null;
     const requestIsCurrent = () =>
-      route.scope === "bridge" || route.isCurrent();
+      clients.has(ws) && (route.scope === "bridge" || route.isCurrent());
     const encode = (message: Record<string, unknown>) =>
       route.scope === "connection"
         ? serializeConnectionEnvelope(
@@ -317,121 +317,154 @@ export function createRpcDispatcher(services: RpcServices) {
       const current = route.runtime.terminalBridge.currentTerminalId(ws);
       if (current) params = { ...(params ?? {}), terminal_id: current };
     }
-    const authorization = await authorize(
-      { principal, method, params: params ?? {}, connectionId, participantId },
-      authzDeps,
-    );
-    if (!authorization.allowed) {
-      sendError("rpc-denied", new Error(authorization.message));
-      return;
-    }
-    params = authorization.params;
-    if (authorization.stub) {
-      sendReply({ id, result: authorization.stub.result }, "rpc-stub");
-      return;
-    }
-    const request: RpcRequestContext = {
-      services,
-      ws,
-      id,
-      method,
-      params,
-      principal,
-      participantId,
-      authorization,
-      route,
-      connectionId,
-      requestIsCurrent,
-      encode,
-      sendReply,
-      sendError,
-    };
-    if (method.startsWith("message_board."))
-      return handleMessageBoardRpc(request);
-    const roles = connectionId ? viewerRoles(ws, connectionId) : null;
-    // A guest link narrowed to one pane filters results to that pane.
-    const scope =
-      connectionId && scopedPaneOf(ws)
-        ? await freshScope(ws, connectionId)
-        : null;
-    if (
-      authorization.autoClaim &&
-      authorization.paneId &&
-      participantId &&
-      route.scope === "connection"
-    ) {
-      // Input to an unclaimed pane claims it, and taking a pane's display
-      // moves this person's claim along: one controller at a time.
-      const takes =
-        method === "terminal.display" ||
-        !!route.runtime.claims.get(authorization.paneId);
-      const claimParams = {
-        participant_id: participantId,
-        pane_id: authorization.paneId,
-        protect_ms: TAKEOVER_PROTECTION_MS,
-        ...(takes ? { takeover: true } : {}),
-      };
-      try {
-        // Authorization refused other people's claims already.
-        if (takes)
-          await releaseProtectedClaim(
-            route.runtime,
-            authorization.paneId,
-            participantId,
-          );
-        const claimed = await route.runtime.collaboration.call(
-          "collaboration.claim",
-          claimParams,
-        );
-        route.runtime.claims.observeResult(
-          "collaboration.claim",
-          claimParams,
-          claimed,
-        );
-        if (claimed?.granted === false) {
-          sendError(
-            "rpc-denied",
-            new Error(
-              `${method}: another collaborator controls this pane; take control first`,
-            ),
-          );
-          return;
-        }
-      } catch {
-        // Presence is unavailable (no participant yet): nobody else holds it.
-      }
-    }
-    const call: RpcCallContext = { ...request, roles, scope };
-    // Authorization awaited: a socket that closed meanwhile was already cleaned
-    // up, so nothing below may register state for it again.
-    if (
-      !clients.has(ws) &&
-      (method === "bridge.rtc_offer" ||
-        method === "bridge.identity" ||
-        method === "bridge.identity_profile")
-    )
-      return;
-    const bridgeHandler =
-      exactRpcHandler(bridgeRpcHandlers, method) ??
-      prefixRpcHandler(bridgeRpcHandlers, method);
-    if (bridgeHandler) return bridgeHandler(call);
-
-    if (route.scope === "bridge") {
-      sendError(
-        "unknown-bridge-method",
-        new Error(`unknown bridge-global method: ${method}`),
+    // Allocate attach/detach arrival sequence BEFORE awaiting authorization so
+    // an earlier attach delayed in authorize() can never supersede a later
+    // detach or newer attach.
+    const terminalOpLease =
+      route.scope === "connection" &&
+      (method === "terminal.attach" || method === "terminal.detach")
+        ? route.runtime.terminalBridge.reserveTerminalOp?.(
+            ws,
+            method === "terminal.attach" ? "attach" : "detach",
+            typeof params?.terminal_id === "string"
+              ? params.terminal_id
+              : undefined,
+          )
+        : undefined;
+    try {
+      const authorization = await authorize(
+        {
+          principal,
+          method,
+          params: params ?? {},
+          connectionId,
+          participantId,
+        },
+        authzDeps,
       );
-      return null;
+      if (!authorization.allowed) {
+        sendError("rpc-denied", new Error(authorization.message));
+        return;
+      }
+      params = authorization.params;
+      if (authorization.stub) {
+        sendReply({ id, result: authorization.stub.result }, "rpc-stub");
+        return;
+      }
+      const request: RpcRequestContext = {
+        services,
+        ws,
+        id,
+        method,
+        params,
+        principal,
+        participantId,
+        authorization,
+        route,
+        connectionId,
+        ...(terminalOpLease
+          ? {
+              terminalOp: {
+                seq: terminalOpLease.seq,
+                wsGen: terminalOpLease.wsGen,
+              },
+            }
+          : {}),
+        requestIsCurrent,
+        encode,
+        sendReply,
+        sendError,
+      };
+      if (method.startsWith("message_board."))
+        return await handleMessageBoardRpc(request);
+      const roles = connectionId ? viewerRoles(ws, connectionId) : null;
+      // A guest link narrowed to one pane filters results to that pane.
+      const scope =
+        connectionId && scopedPaneOf(ws)
+          ? await freshScope(ws, connectionId)
+          : null;
+      if (
+        authorization.autoClaim &&
+        authorization.paneId &&
+        participantId &&
+        route.scope === "connection"
+      ) {
+        // Input to an unclaimed pane claims it, and taking a pane's display
+        // moves this person's claim along: one controller at a time.
+        const takes =
+          method === "terminal.display" ||
+          !!route.runtime.claims.get(authorization.paneId);
+        const claimParams = {
+          participant_id: participantId,
+          pane_id: authorization.paneId,
+          protect_ms: TAKEOVER_PROTECTION_MS,
+          ...(takes ? { takeover: true } : {}),
+        };
+        try {
+          // Authorization refused other people's claims already.
+          if (takes)
+            await releaseProtectedClaim(
+              route.runtime,
+              authorization.paneId,
+              participantId,
+            );
+          const claimed = await route.runtime.collaboration.call(
+            "collaboration.claim",
+            claimParams,
+          );
+          route.runtime.claims.observeResult(
+            "collaboration.claim",
+            claimParams,
+            claimed,
+          );
+          if (claimed?.granted === false) {
+            sendError(
+              "rpc-denied",
+              new Error(
+                `${method}: another collaborator controls this pane; take control first`,
+              ),
+            );
+            return;
+          }
+        } catch {
+          // Presence is unavailable (no participant yet): nobody else holds it.
+        }
+      }
+      const call: RpcCallContext = { ...request, roles, scope };
+      // Authorization awaited: a socket that closed meanwhile was already cleaned
+      // up, so nothing below may register state for it again.
+      if (
+        !clients.has(ws) &&
+        (method === "bridge.rtc_offer" ||
+          method === "bridge.identity" ||
+          method === "bridge.identity_profile" ||
+          method.startsWith("terminal."))
+      )
+        return;
+      const bridgeHandler =
+        exactRpcHandler(bridgeRpcHandlers, method) ??
+        prefixRpcHandler(bridgeRpcHandlers, method);
+      if (bridgeHandler) return await bridgeHandler(call);
+
+      if (route.scope === "bridge") {
+        sendError(
+          "unknown-bridge-method",
+          new Error(`unknown bridge-global method: ${method}`),
+        );
+        return null;
+      }
+      const connection = route.runtime;
+      // A connection's handlers: by name, then its file-manager table, then by
+      // family; every other allowed method goes to Herdr.
+      const handler =
+        exactRpcHandler(connectionRpcHandlers, method) ??
+        fileManagerRpcHandler(connection, method) ??
+        prefixRpcHandler(connectionRpcHandlers, method) ??
+        passThroughToHerdr;
+      return await handler({ ...call, connection });
+    } finally {
+      terminalOpLease?.release();
     }
-    const connection = route.runtime;
-    // A connection's handlers: by name, then its file-manager table, then by
-    // family; every other allowed method goes to Herdr.
-    const handler =
-      exactRpcHandler(connectionRpcHandlers, method) ??
-      fileManagerRpcHandler(connection, method) ??
-      prefixRpcHandler(connectionRpcHandlers, method) ??
-      passThroughToHerdr;
-    return handler({ ...call, connection });
   }
 
   return handleRpc;

@@ -7,9 +7,19 @@ import { t } from "./i18n";
  * server-side path. Callers decide when (or whether) that path reaches a
  * terminal; uploading here never writes to a PTY by itself.
  */
+export interface UploadTerminalImageOptions {
+  /**
+   * Keep a successful HTTP response even if the user switched away from this
+   * connection while the POST was in flight (for persistent cross-connection
+   * drafts bound to `client.connectionId`).
+   */
+  allowBackgroundCompletion?: boolean;
+}
+
 export async function uploadTerminalImage(
   client: ConnectionClient,
   file: File,
+  options?: UploadTerminalImageOptions,
 ): Promise<string> {
   if (!client.isCurrent())
     throw new Error(t("connection changed during upload"));
@@ -59,7 +69,7 @@ export async function uploadTerminalImage(
   }
 
   const data: unknown = await res.json();
-  if (!client.isCurrent())
+  if (!options?.allowBackgroundCompletion && !client.isCurrent())
     throw new Error(t("connection changed during upload"));
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     throw new Error(t("image upload response was not an object"));

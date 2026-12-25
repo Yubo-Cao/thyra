@@ -233,6 +233,7 @@ public enum ThyraRPC {
         public let `terminal_input_echo`: Bool?
         public let `terminal_frame_ack_notify`: Bool?
         public let `terminal_frame_resume`: Bool?
+        public let `pane_send_input_paste_control`: Bool?
         public let `compact_events`: Bool?
         public let `remote_mic_channel`: Bool?
         public let `remote_mic_start`: Bool?
@@ -249,7 +250,7 @@ public enum ThyraRPC {
         public let `compressed_envelope`: Bool?
         public let `terminal_stream_adaptive`: Bool?
         public let `terminal_attach_host_theme`: Bool?
-        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `pane_move_workspace`: Bool? = nil, `workspace_parent`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
+        public init(`connection_id`: Bool? = nil, `connection_scoped_http`: Bool? = nil, `connection_runtime_generation`: Bool? = nil, `agent_sessions`: Bool? = nil, `prompt_drafts`: Bool? = nil, `terminal_input_pipeline`: Bool? = nil, `terminal_input_echo`: Bool? = nil, `terminal_frame_ack_notify`: Bool? = nil, `terminal_frame_resume`: Bool? = nil, `pane_send_input_paste_control`: Bool? = nil, `compact_events`: Bool? = nil, `remote_mic_channel`: Bool? = nil, `remote_mic_start`: Bool? = nil, `pane_move_workspace`: Bool? = nil, `workspace_parent`: Bool? = nil, `terminal_stream_ansi`: Bool? = nil, `terminal_stream_continuous`: Bool? = nil, `terminal_local_history`: Bool? = nil, `terminal_stream_delta_v2`: Bool? = nil, `terminal_stream_chunked`: Bool? = nil, `terminal_binary_frames`: Bool? = nil, `terminal_binary_brotli`: Bool? = nil, `terminal_binary_zstd`: Bool? = nil, `compressed_envelope`: Bool? = nil, `terminal_stream_adaptive`: Bool? = nil, `terminal_attach_host_theme`: Bool? = nil) {
             self.`connection_id` = `connection_id`
             self.`connection_scoped_http` = `connection_scoped_http`
             self.`connection_runtime_generation` = `connection_runtime_generation`
@@ -259,6 +260,7 @@ public enum ThyraRPC {
             self.`terminal_input_echo` = `terminal_input_echo`
             self.`terminal_frame_ack_notify` = `terminal_frame_ack_notify`
             self.`terminal_frame_resume` = `terminal_frame_resume`
+            self.`pane_send_input_paste_control` = `pane_send_input_paste_control`
             self.`compact_events` = `compact_events`
             self.`remote_mic_channel` = `remote_mic_channel`
             self.`remote_mic_start` = `remote_mic_start`
@@ -3452,10 +3454,14 @@ public enum ThyraRPC {
     public struct PaneSendInputParams: Codable, Sendable {
         public let `text`: String?
         public let `keys`: [String]?
+        public let `paste`: Bool?
+        public let `require_bracketed_paste`: Bool?
         public let `pane_id`: String
-        public init(`text`: String? = nil, `keys`: [String]? = nil, `pane_id`: String) {
+        public init(`text`: String? = nil, `keys`: [String]? = nil, `paste`: Bool? = nil, `require_bracketed_paste`: Bool? = nil, `pane_id`: String) {
             self.`text` = `text`
             self.`keys` = `keys`
+            self.`paste` = `paste`
+            self.`require_bracketed_paste` = `require_bracketed_paste`
             self.`pane_id` = `pane_id`
         }
     }

@@ -84,7 +84,8 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     f.drag(2, now: 0.01)
     f.release(velocity: 0, now: 0.01)
     #expect(f.frame(now: 0.02) == 2)
-    #expect(f.inFlight && f.offset == 1)
+    // Strict zero-blank coverage: no remembered rows above -> offset stays 0 until redraw arrives.
+    #expect(f.inFlight && f.offset == 0)
     f.redraw(2, exited: [42, 43], height: 28, now: 0.10)
     #expect(f.frame(now: 0.50) == 0)
     #expect(f.rows().below == [42, 43] && f.rows().above.isEmpty)

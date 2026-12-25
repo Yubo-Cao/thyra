@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import {
   applyComposerDraft,
   readTerminalComposerDraft,
+  readUncertainComposerSubmission,
   subscribeTerminalComposerDraft,
   subscribeTerminalComposerSubmission,
   subscribeTerminalComposerUpload,
+  subscribeUncertainComposerSubmission,
   terminalComposerSubmissionPending,
   terminalComposerUploadCount,
 } from "./terminalComposer";
@@ -35,6 +37,9 @@ export function useTerminalComposerDraft(draftKey: string) {
   const [uploadCount, setUploadCount] = useState(() =>
     terminalComposerUploadCount(draftKey),
   );
+  const [uncertainSubmission, setUncertainSubmission] = useState(() =>
+    readUncertainComposerSubmission(draftKey),
+  );
   useEffect(() => {
     setText(readTerminalComposerDraft(draftKey));
     return subscribeTerminalComposerDraft(draftKey, setText);
@@ -47,5 +52,17 @@ export function useTerminalComposerDraft(draftKey: string) {
     setUploadCount(terminalComposerUploadCount(draftKey));
     return subscribeTerminalComposerUpload(draftKey, setUploadCount);
   }, [draftKey]);
-  return { text, setText, submissionPending, uploadCount };
+  useEffect(() => {
+    setUncertainSubmission(readUncertainComposerSubmission(draftKey));
+    return subscribeUncertainComposerSubmission(draftKey, () =>
+      setUncertainSubmission(readUncertainComposerSubmission(draftKey)),
+    );
+  }, [draftKey]);
+  return {
+    text,
+    setText,
+    submissionPending,
+    uploadCount,
+    uncertainSubmission,
+  };
 }

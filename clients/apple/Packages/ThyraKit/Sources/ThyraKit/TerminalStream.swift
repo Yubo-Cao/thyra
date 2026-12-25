@@ -18,6 +18,8 @@ struct TerminalStream {
     private var reporting = false
     private var historyTop: Int?
     private var resuming = false
+    private var sawModeSync = false
+    private var modeScanTail = Data()
     private(set) var chunkProgress: LinkQuality.ChunkProgress?
     /// The bridge streams the terminal's own VT output (`terminal_stream_continuous`),
     /// so a byte delta still applies after the grid size changed. Viewport
@@ -25,12 +27,61 @@ struct TerminalStream {
     var continuous = false
     var lastSeq: Int? { recovering || chunkProgress != nil ? nil : sequence }
 
+    /// True only once an entire initial paint has arrived: for continuous
+    /// herdr-core streams this requires the post-repaint `?9001[hl]` completion
+    /// trailer across all chunks/credit windows; for snapshot streams it requires
+    /// an unchunked replayable base.
+    var initialPaintComplete: Bool {
+        guard !recovering, chunkProgress == nil, sequence != nil, rawRendererReplay != nil else { return false }
+        return continuous ? sawModeSync : true
+    }
+
     /// A bridge can decline a resume and start a fresh sequence at one.
     mutating func restart(resuming: Bool = false) {
         self.resuming = resuming && lastSeq != nil
-        if !self.resuming { sequence = nil }
+        if !self.resuming {
+            sequence = nil
+            sawModeSync = false
+            modeScanTail.removeAll()
+        }
         chunkProgress = nil
         recovering = false
+    }
+
+    /// Scans raw continuous VT bytes across chunk boundaries for midstream
+    /// repaint prefixes (`CAN + ESC`) and initial-paint completion markers
+    /// (`CSI ? 9001 h/l`).
+    private mutating func scanContinuousControl(_ bytes: Data, reset: Bool) {
+        if reset {
+            sawModeSync = false
+            modeScanTail.removeAll()
+        }
+        guard continuous, !bytes.isEmpty else { return }
+        var combined = modeScanTail
+        combined.append(bytes)
+        let raw = Array(combined)
+        let count = raw.count
+        var i = 0
+        while i < count {
+            if raw[i] == 0x18 {
+                if i + 1 >= count || raw[i + 1] == 0x1b {
+                    sawModeSync = false
+                }
+            } else if raw[i] == 0x1b, i + 7 < count,
+                      raw[i + 1] == 0x5b, // '['
+                      raw[i + 2] == 0x3f, // '?'
+                      raw[i + 3] == 0x39, // '9'
+                      raw[i + 4] == 0x30, // '0'
+                      raw[i + 5] == 0x30, // '0'
+                      raw[i + 6] == 0x31, // '1'
+                      raw[i + 7] == 0x68 || raw[i + 7] == 0x6c { // 'h' | 'l'
+                sawModeSync = true
+                i += 8
+                continue
+            }
+            i += 1
+        }
+        modeScanTail = Data(raw.suffix(7))
     }
 
     mutating func apply(_ frame: DecodedBinaryFrame) -> Update {
@@ -68,6 +119,7 @@ struct TerminalStream {
         else if !bytes.isEmpty { fullBytes = nil }
         rows = nil
         historyTop = nil
+        scanContinuousControl(bytes, reset: independent && !reuse)
         return finish(reuse ? Data() : bytes, grid: grid, reset: independent && !reuse, mouse: mouse, next: next)
     }
 
@@ -145,11 +197,13 @@ struct TerminalStream {
             reporting = enabled
         }
         // A new renderer needs the entire VT chain, including the first
-        // priority band, before accepting a resumed delta. Keep it bounded.
+        // priority band and preloaded scrollback, before accepting a resumed
+        // delta. Keep it bounded at 512 KiB.
+        let maxReplayBytes = 512 * 1024
         if rows != nil { byteReplay = nil }
-        else if reset { byteReplay = result.count <= 256 * 1024 ? result : nil }
+        else if reset { byteReplay = result.count <= maxReplayBytes ? result : nil }
         else if !result.isEmpty, let count = byteReplay?.count {
-            if count + result.count <= 256 * 1024 { byteReplay?.append(result) }
+            if count + result.count <= maxReplayBytes { byteReplay?.append(result) }
             else { byteReplay = nil }
         }
         size = grid
@@ -169,7 +223,14 @@ struct TerminalStream {
         return data
     }
 
-    var rendererReplay: Data? { repaint ?? byteReplay }
+    private var rawRendererReplay: Data? { repaint ?? byteReplay }
+
+    /// Never expose a truncated continuous initial paint (before `?9001[hl]`)
+    /// or an in-progress chunked frame to `requestRepaint()`.
+    var rendererReplay: Data? {
+        guard !recovering, chunkProgress == nil, (!continuous || sawModeSync) else { return nil }
+        return rawRendererReplay
+    }
 
     private static func paint(_ rows: [String], tail: String) -> Data {
         var repaint = "\u{1b}[0m\u{1b}[H\u{1b}[2J\u{1b}[?7l"
@@ -212,6 +273,8 @@ struct TerminalStream {
         guard !recovering else { return .ignored }
         recovering = true
         resuming = false
+        sawModeSync = false
+        modeScanTail.removeAll()
         chunkProgress = nil
         sequence = nil
         fullBytes = nil

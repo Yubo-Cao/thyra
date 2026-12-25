@@ -248,6 +248,10 @@ describe("shell state", () => {
       text: "a\nb",
       keys: ["ctrl+j"],
     });
+    expect(encodeSubmit("a\rb", true, true, "ble")).toEqual({
+      text: "a\rb",
+      keys: ["ctrl+j"],
+    });
     expect(encodeSubmit("ls", true, true, "ble")).toEqual({
       text: "ls",
       keys: ["Enter"],
@@ -257,7 +261,15 @@ describe("shell state", () => {
       keys: ["Enter"],
     });
     expect(encodeSubmit("\x1b[201\x1b[201~~", false, true)).toEqual({
-      text: "",
+      ok: false,
+      reason: "invalid_text",
+    });
+    expect(encodeSubmit("\x1b[200~", true, true)).toEqual({
+      ok: false,
+      reason: "invalid_text",
+    });
+    expect(encodeSubmit("a\x1b[201\x1b[201~~b", false, true)).toEqual({
+      text: "ab",
       keys: [],
     });
     expect(encodeSubmit("a\nb", true, false)).toEqual({
@@ -623,5 +635,233 @@ describe("installer and protocol", () => {
     ).rejects.toThrow("no_integration");
     expect(called).toBe(false);
     await service.stop();
+  });
+
+  test("encodeSubmit rejects Unicode line separators for unbracketed insert-only and picks ctrl+j for ble.sh", () => {
+    expect(encodeSubmit("a\u2028b", false, false)).toEqual({
+      ok: false,
+      reason: "multiline",
+    });
+    expect(encodeSubmit("a\u2029b", false, false)).toEqual({
+      ok: false,
+      reason: "multiline",
+    });
+    expect(encodeSubmit("a\u2028b", true, true, "ble")).toEqual({
+      text: "a\nb",
+      keys: ["ctrl+j"],
+    });
+  });
+
+  test("Round 4 P1-B: concurrent raw input during bracketed_paste_required keeps pane blocked as dirty", async () => {
+    const { dir } = await fixture();
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>((r) => {
+      releaseSend = r;
+    });
+    const published: Array<{ available: boolean; reason?: string }> = [];
+    const tracker = new ShellStateTracker({
+      dir,
+      changed: (state) =>
+        published.push({ available: state.available, reason: state.reason }),
+      call: async (method) => {
+        if (method === "pane.send_input") {
+          await sendGate;
+          throw new Error(
+            "[bracketed_paste_required] terminal disabled bracketed paste",
+          );
+        }
+        return {
+          process_info: {
+            shell_pid: process.pid,
+            foreground_process_group_id: process.pid,
+          },
+        };
+      },
+    });
+    expect((await tracker.refresh("pane:1")).available).toBe(true);
+
+    // 1. No concurrent raw input: [bracketed_paste_required] unblocks cleanly.
+    const cleanSubmit = tracker.submit({
+      pane_id: "pane:1",
+      seq: 1,
+      text: "echo 1\necho 2",
+      execute: false,
+    });
+    releaseSend();
+    expect(await cleanSubmit).toEqual({ ok: false, reason: "multiline" });
+    expect((await tracker.refresh("pane:1")).available).toBe(true);
+
+    // 2. Concurrent raw input arrives while submit() is awaiting pane.send_input:
+    //    must keep pane blocked and downgrade reason from "submitted" to "dirty".
+    let releaseSecond!: () => void;
+    const secondGate = new Promise<void>((r) => {
+      releaseSecond = r;
+    });
+    let markSendEntered!: () => void;
+    const sendEntered = new Promise<void>((r) => {
+      markSendEntered = r;
+    });
+    const tracker2 = new ShellStateTracker({
+      dir,
+      changed: (state) =>
+        published.push({ available: state.available, reason: state.reason }),
+      call: async (method) => {
+        if (method === "pane.send_input") {
+          markSendEntered();
+          await secondGate;
+          throw new Error(
+            "[bracketed_paste_required] terminal disabled bracketed paste",
+          );
+        }
+        return {
+          process_info: {
+            shell_pid: process.pid,
+            foreground_process_group_id: process.pid,
+          },
+        };
+      },
+    });
+    expect((await tracker2.refresh("pane:1")).available).toBe(true);
+    const racedSubmit = tracker2.submit({
+      pane_id: "pane:1",
+      seq: 1,
+      text: "echo 1\necho 2",
+      execute: false,
+    });
+    await sendEntered;
+    // Simulate user typing raw input into the pane before pane.send_input rejects.
+    tracker2.dirty("pane:1", "dirty");
+    releaseSecond();
+    expect(await racedSubmit).toEqual({ ok: false, reason: "multiline" });
+    expect(await tracker2.refresh("pane:1")).toMatchObject({
+      available: false,
+      reason: "dirty",
+    });
+    expect(published.at(-1)).toEqual({ available: false, reason: "dirty" });
+  });
+
+  test("Round 5 F4: clean bracketed_paste_required republishes availability and stale pre-reservation refresh never creates dirty block", async () => {
+    const { dir } = await fixture();
+    let releaseFirstRefresh!: () => void;
+    const firstRefreshGate = new Promise<void>((r) => {
+      releaseFirstRefresh = r;
+    });
+    let markFirstRefreshEntered!: () => void;
+    const firstRefreshEntered = new Promise<void>((r) => {
+      markFirstRefreshEntered = r;
+    });
+    let paneGetCalls = 0;
+    const published: Array<{ available: boolean; reason?: string }> = [];
+    const tracker = new ShellStateTracker({
+      dir,
+      changed: (state) =>
+        published.push({ available: state.available, reason: state.reason }),
+      call: async (method) => {
+        if (method === "pane.send_input") {
+          throw new Error(
+            "[bracketed_paste_required] terminal disabled bracketed paste",
+          );
+        }
+        paneGetCalls += 1;
+        if (paneGetCalls === 2) {
+          // Deterministically pause the overlapping refresh inside process_info.
+          markFirstRefreshEntered();
+          await firstRefreshGate;
+        }
+        return {
+          process_info: {
+            shell_pid: process.pid,
+            foreground_process_group_id: process.pid,
+          },
+        };
+      },
+    });
+    expect((await tracker.refresh("pane:1")).available).toBe(true);
+
+    // Start an overlapping refresh before submit() reserves the pane.
+    const overlappingRefresh = tracker.refresh("pane:1");
+    await firstRefreshEntered;
+
+    // Submit rejects cleanly with [bracketed_paste_required].
+    expect(
+      await tracker.submit({
+        pane_id: "pane:1",
+        seq: 1,
+        text: "echo 1\necho 2",
+        execute: false,
+      }),
+    ).toEqual({ ok: false, reason: "multiline" });
+
+    // 1. current() must ALREADY report available: true BEFORE any external refresh!
+    expect(tracker.current("pane:1")).toMatchObject({ available: true });
+    expect(published.at(-1)).toEqual({ available: true, reason: undefined });
+
+    // 2. When the earlier pre-reservation refresh finishes, it must NOT
+    //    recreate a stale `dirty` block!
+    releaseFirstRefresh();
+    const staleResult = await overlappingRefresh;
+    expect(staleResult.available).toBe(true);
+    expect(tracker.current("pane:1")).toMatchObject({ available: true });
+    expect(published.at(-1)).toEqual({ available: true, reason: undefined });
+  });
+
+  test("Round 6 P2 #3: stale failed process_info never overwrites authoritative rollback availability", async () => {
+    const { dir } = await fixture();
+    let releaseStaleFailure!: () => void;
+    const staleFailureGate = new Promise<void>((r) => {
+      releaseStaleFailure = r;
+    });
+    let markStaleEntered!: () => void;
+    const staleEntered = new Promise<void>((r) => {
+      markStaleEntered = r;
+    });
+    let infoCalls = 0;
+    const published: Array<{ available: boolean; reason?: string }> = [];
+    const tracker = new ShellStateTracker({
+      dir,
+      changed: (state) =>
+        published.push({ available: state.available, reason: state.reason }),
+      call: async (method) => {
+        if (method === "pane.send_input") {
+          throw new Error(
+            "[bracketed_paste_required] terminal disabled bracketed paste",
+          );
+        }
+        infoCalls += 1;
+        if (infoCalls === 2) {
+          markStaleEntered();
+          await staleFailureGate;
+          throw new Error("transient process_info failure");
+        }
+        return {
+          process_info: {
+            shell_pid: process.pid,
+            foreground_process_group_id: process.pid,
+          },
+        };
+      },
+    });
+    expect((await tracker.refresh("pane:1")).available).toBe(true);
+
+    const staleRefresh = tracker.refresh("pane:1");
+    await staleEntered;
+
+    expect(
+      await tracker.submit({
+        pane_id: "pane:1",
+        seq: 1,
+        text: "echo 1\necho 2",
+        execute: false,
+      }),
+    ).toEqual({ ok: false, reason: "multiline" });
+    expect(tracker.current("pane:1")).toMatchObject({ available: true });
+
+    // Stale overlapping refresh now fails inside process_info -> must NOT
+    // clobber `records` or publish `no_integration`.
+    releaseStaleFailure();
+    const staleResult = await staleRefresh;
+    expect(staleResult.available).toBe(true);
+    expect(tracker.current("pane:1")).toMatchObject({ available: true });
+    expect(published.at(-1)).toEqual({ available: true, reason: undefined });
   });
 });

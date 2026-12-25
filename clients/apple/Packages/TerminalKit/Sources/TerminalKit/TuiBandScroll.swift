@@ -93,23 +93,27 @@ final class ScrollFollower {
     private var sign = 0, expected = 0
     private(set) var offset = 0.0, velocity = 0.0
     private(set) var rowsPerWheel = 1
-    private(set) var active = true, inFlight = false
+    private(set) var active = true, inFlight = false, acceptsRedraw = false
     private var failed = false
     /// The remembered rows that show, above the app's when the offset is
     /// positive, else below, with `skipped` more between them and the app's.
     private(set) var showing: [Int] = [], skipped = 0
     /// The way (1 older, -1 newer) the app has stopped answering, or 0.
     private(set) var end: Int
+    /// Original monotonic timestamp (in seconds) when `end` was recorded, if any.
+    private(set) var endAt: Double?
 
     init?(height: Int, rowHeight: Double, scale: Double, now: Double, roundTripMs: Int?, rowsPerWheel: Int,
-          end: Int = 0, keep: Int = 0, above: [Int] = [], below: [Int] = []) {
+          end: Int = 0, keep: Int = 0, above: [Int] = [], below: [Int] = [], endAt: Double? = nil) {
+        let endAtArg: Any = endAt.map { $0 * 1000 } ?? NSNull()
         guard let core = TerminalCore.bridge,
               let follower = core.make("follower", [height, rowHeight, scale, now * 1000, roundTripMs ?? 60, rowsPerWheel, end,
-                                                keep, above, below],
-                methods: ["touch", "drag", "release", "redraw", "cover", "lostOverlap", "frame", "rows"]) else { return nil }
+                                                keep, above, below, endAtArg],
+                methods: ["touch", "drag", "release", "redraw", "cover", "lostOverlap", "acceptsRedraw", "redrawWaitMs", "endAt", "frame", "rows"]) else { return nil }
         self.core = core
         self.follower = follower
         self.end = end
+        self.endAt = end != 0 ? endAt : nil
     }
 
     func touch(now: Double) { follower.call("touch", [now * 1000]) }
@@ -117,6 +121,7 @@ final class ScrollFollower {
     func release(velocity: Double, now: Double) { follower.call("release", [velocity, now * 1000]) }
     func redraw(_ rows: Int, exited: [Int], height: Int, now: Double) {
         follower.call("redraw", [rows, exited, height, now * 1000])
+        syncEndState()
     }
     /// The app covered its last rows with a label.
     func cover(_ rows: [Int]) { follower.call("cover", [rows]) }
@@ -126,6 +131,33 @@ final class ScrollFollower {
         return (a[0], a[1])
     }
     func lostOverlap(now: Double) { follower.call("lostOverlap", [now * 1000]) }
+    func acceptsRedraw(now: Double) -> Bool {
+        guard !failed else { return false }
+        if let flag = follower.call("acceptsRedraw", [now * 1000])?.toInt32() {
+            return flag == 1
+        }
+        return acceptsRedraw || inFlight
+    }
+    func redrawWaitMs(now: Double) -> Double {
+        guard !failed else { return 0 }
+        if let ms = (follower.call("redrawWaitMs", [now * 1000])?.toObject() as? NSNumber)?.doubleValue,
+           ms.isFinite {
+            return max(0, ms)
+        }
+        return acceptsRedraw(now: now) ? 5000 : 0
+    }
+
+    private func syncEndState() {
+        guard !failed else { return }
+        if let raw = (follower.call("endAt", [])?.toObject() as? NSNumber)?.doubleValue {
+            if raw >= 0 {
+                endAt = raw / 1000.0
+            } else {
+                end = 0
+                endAt = nil
+            }
+        }
+    }
 
     func change(_ previous: TuiScreenDigest, _ current: TuiScreenDigest, region: ClosedRange<Int>?) -> BandChange {
         let bounds = region.map { [$0.lowerBound, $0.upperBound] } ?? []
@@ -139,7 +171,7 @@ final class ScrollFollower {
     }
 
     func frame(now: Double) -> Int {
-        guard !failed, let a = follower.call("frame", [now * 1000])?.toArray(), a.count == 14,
+        guard !failed, let a = follower.call("frame", [now * 1000])?.toArray(), a.count >= 14,
               let wheels = a[0] as? Int, let offset = a[2] as? Double, let step = a[4] as? Int,
               let velocity = a[7] as? Double, let sign = a[8] as? Int, let expected = a[9] as? Int,
               let skipped = a[10] as? Int, let showing = a[11] as? [Int],
@@ -154,6 +186,12 @@ final class ScrollFollower {
         self.showing = showing
         self.end = end
         inFlight = a[12] as? Int == 1
+        acceptsRedraw = a.count > 14 ? (a[14] as? Int == 1) : inFlight
+        if a.count > 15, let rawEndAt = (a[15] as? NSNumber)?.doubleValue, rawEndAt >= 0 {
+            self.endAt = rawEndAt / 1000.0
+        } else {
+            self.endAt = nil
+        }
         return wheels
     }
 }
@@ -170,7 +208,25 @@ struct TuiSeenRow {
     init(_ row: TerminalContentRowSnapshot, hash: Int, nonBlank: Bool) {
         self.hash = hash
         self.nonBlank = nonBlank
-        runs = nonBlank ? TerminalEcho.Overlay.runs(copying: row.cells[...], row: 0) : []
+        // Preserve rows whose cells carry a visible background or inverse fill
+        // even when they hold no text, while keeping `nonBlank` purely textual
+        // so uniform colored spacer rows cannot false-match in band detection.
+        let hasVisiblePaint = nonBlank || row.cells.contains {
+            $0.attribute.bg != .defaultColor || $0.attribute.style.contains(.inverse)
+        }
+        runs = hasVisiblePaint ? TerminalEcho.Overlay.runs(copying: row.cells[...], row: 0) : []
+    }
+
+    private init(hash: Int, nonBlank: Bool, runs: [TerminalEcho.Overlay.Run]) {
+        self.hash = hash
+        self.nonBlank = nonBlank
+        self.runs = runs
+    }
+
+    /// Immutable cell/run copy with any UIKit snapshot stripped so cross-pane
+    /// caches never retain or share `UIView` instances across windows.
+    var detached: TuiSeenRow {
+        TuiSeenRow(hash: hash, nonBlank: nonBlank, runs: runs)
     }
 }
 
@@ -181,6 +237,19 @@ struct TuiTranscript {
     let columns: Int
     let band: ClosedRange<Int>
     let rows: [TuiSeenRow], above: [TuiSeenRow], below: [TuiSeenRow]
+
+    var rowCount: Int { rows.count + above.count + below.count }
+
+    /// Copy with all live UIKit views stripped for safe cross-pane/window caching.
+    var detached: TuiTranscript {
+        TuiTranscript(
+            columns: columns,
+            band: band,
+            rows: rows.map(\.detached),
+            above: above.map(\.detached),
+            below: below.map(\.detached)
+        )
+    }
 
     /// What lies around the band on `screen`, which new output or another
     /// viewer may have moved, or nil if it is not in what was seen.

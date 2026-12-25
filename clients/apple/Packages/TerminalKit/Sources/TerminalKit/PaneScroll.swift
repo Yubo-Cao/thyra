@@ -12,6 +12,11 @@ struct PaneScroll {
     private var momentum: CoreMomentum?
     private var sample = 0.0
     private(set) var offset = 0.0
+    /// Number of adjacent rows backed by actual materialized pixels on each side.
+    /// Defaults to 0 so uncovered remote-history streams never speculatively
+    /// translate into blank strips while waiting on the network.
+    var coveredAbove = 0
+    var coveredBelow = 0
 
     var moving: Bool { momentum != nil }
     func velocity(_ now: Double) -> Double { momentum?.frame(now)?.velocity ?? 0 }
@@ -35,8 +40,25 @@ struct PaneScroll {
 
     mutating func cancel() {
         let last = position
+        let above = coveredAbove
+        let below = coveredBelow
         self = PaneScroll()
         position = last
+        coveredAbove = above
+        coveredBelow = below
+    }
+
+    /// Drops outward fractional remainder and outward coast momentum once a
+    /// local scrollback hits its top or bottom boundary so immediate inward
+    /// reversal responds on the very first pixel.
+    mutating func clampBoundary(top: Bool, bottom: Bool, now: Double) {
+        if top && remainder > 0 { remainder = 0 }
+        if bottom && remainder < 0 { remainder = 0 }
+        if let momentum, let frame = momentum.frame(now) {
+            if (top && frame.velocity > 0) || (bottom && frame.velocity < 0) {
+                self.momentum = nil
+            }
+        }
     }
 
     /// The viewport consumes local travel first, then sends any excess here.
@@ -88,8 +110,13 @@ struct PaneScroll {
         offset = target
     }
 
-    // Never expose a large empty strip while the network catches up.
-    private func bounded(_ value: Double) -> Double { min(1, max(-1, value)) }
+    // Strict zero-blank coverage: never translate past actually materialized
+    // neighboring pixels (0 when uncovered on remote-only history streams).
+    private func bounded(_ value: Double) -> Double {
+        let upper = Double(min(1, max(0, coveredAbove)))
+        let lower = -Double(min(1, max(0, coveredBelow)))
+        return min(upper, max(lower, value))
+    }
 
     private var target: Double {
         guard predicting, let position else { return 0 }

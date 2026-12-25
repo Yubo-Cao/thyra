@@ -32,6 +32,7 @@ struct AppCommand: Identifiable, Hashable {
             .init(id: "larger", title: "Increase Font Size", chord: "cmd++"),
             .init(id: "smaller", title: "Decrease Font Size", chord: "cmd+-"),
             .init(id: "reset", title: "Reset Font Size", chord: "cmd+0"),
+            .init(id: "keyboard", title: "Terminal Keyboard", chord: "prefix+k"),
             .init(id: "local", title: "New Local Shell", chord: "prefix+l"),
         ] + (1...9).map { .init(id: "tab\($0)", title: "Session \($0)", chord: "cmd+\($0)") }
     static let bindings = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.chord) })

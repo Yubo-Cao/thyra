@@ -237,4 +237,221 @@ import UIKit
     recorder.discardUpload(item.id, tab: tab)
     #expect(recorder.pendingUploads.isEmpty && recorder.canRestorePrompt(tab))
 }
+
+@MainActor @Test func screenPreloaderSelectDuePreventsStarvationAcrossLargeWorkspaces() {
+    let server = UUID()
+    let keys = (0..<67).map { ScreenPreloader.Key(server: server, pane: "p\($0)") }
+    let candidates = keys.map { (key: $0, item: $0.pane) }
+    var reads: [ScreenPreloader.Key: Date] = [:]
+    var attempts: [ScreenPreloader.Key: Date] = [:]
+    var firstEligible: [ScreenPreloader.Key: Date] = [:]
+    var failures: [ScreenPreloader.Key: Int] = [:]
+    var refreshCounts: [String: Int] = [:]
+    let start = Date(timeIntervalSince1970: 1_000_000)
+    for key in keys { firstEligible[key] = start }
+
+    // Mark pane 0 as persistently failing to verify failure demotion too.
+    let failingKey = keys[0]
+    for pass in 0..<720 {
+        let now = start.addingTimeInterval(Double(pass) * 30.0)
+        let due = ScreenPreloader.selectDue(
+            candidates: candidates,
+            reads: reads,
+            attempts: attempts,
+            firstEligible: firstEligible,
+            failures: failures,
+            now: now,
+            limit: ScreenPreloader.ahead
+        )
+        #expect(due.count == ScreenPreloader.ahead)
+        for pane in due {
+            let key = ScreenPreloader.Key(server: server, pane: pane)
+            attempts[key] = now
+            if key == failingKey {
+                failures[key, default: 0] += 1
+            } else {
+                reads[key] = now
+                failures[key] = 0
+                refreshCounts[pane, default: 0] += 1
+            }
+        }
+    }
+    // Every healthy pane (including the farthest pane p66) must refresh repeatedly.
+    for index in 1..<67 {
+        #expect((refreshCounts["p\(index)"] ?? 0) >= 50)
+    }
+}
+
+@MainActor @Test func manualKeyboardCommandHooksUpTerminalEvenWhenNothingIsInputable() async throws {
+    let commands = AppCommand.all
+    let keyboardCmd = commands.first { $0.id == "keyboard" }
+    #expect(keyboardCmd?.title == "Terminal Keyboard")
+    #expect(keyboardCmd?.chord == "prefix+k")
+    let chords = commands.map(\.chord)
+    #expect(Set(chords).count == chords.count)
+
+    // Simulate Claude Code `/status` view: supported agent with no prompt box
+    // (`canCompose == false`, nothing inputable on screen).
+    let tab = OpenTerminal(FakeSession(.localShell))
+    tab.voiceAgent = "claude"
+    tab.prompt = PromptScan(seen: true, box: nil)
+    #expect(!tab.canCompose)
+    #expect(!tab.isComposerVisible)
+
+    let controller = TerminalViewController(session: tab.session)
+    controller.loadViewIfNeeded()
+    tab.controller = controller
+    let settingsFile = FileManager.default.temporaryDirectory.appendingPathComponent("keyboard-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: settingsFile) }
+    let env = AppEnvironment(settings: SettingsStore(file: settingsFile), fake: true)
+    env.tabs = [tab]
+    env.selected = tab.id
+    env.showTerminal = true
+    env.overview = false
+
+    // Finding 20: an unattached view controller cannot acquire first responder
+    // and must roll back `manualAccessory` instead of leaving stale state.
+    #expect(controller.focusKeyboard(showAccessory: true) == false)
+    #expect(!controller.hasManualAccessory)
+
+    // Attach to a real key UIWindow so `becomeFirstResponder()` and the
+    // accessory lifecycle run end-to-end.
+    let windowScene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: windowScene)
+    window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer {
+        controller.resignKeyboard()
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+
+    // Manual keyboard hookup works when !canCompose and preserves automatic
+    // composer mode (`composerOpen == nil`) for when the prompt box returns.
+    env.focusTerminalKeyboard(showAccessory: true)
+    #expect(controller.hasKeyboardFocus)
+    #expect(controller.hasManualAccessory)
+    #expect(tab.composerOpen == nil)
+
+    // Finding 13: invoking manual keyboard while a prompt box IS visible must
+    // NOT permanently set `composerOpen = false`!
+    await TerminalCore.warmUp()
+    let box = try #require(PromptBoxDetector.detect(rows: ["", "›", "", "  model"], cursorRow: 1, cursorCol: 2))
+    tab.prompt = PromptScan(seen: true, box: box)
+    env.focusTerminalKeyboard(showAccessory: true)
+    #expect(tab.composerOpen == nil)
+
+    // Finding 12: transferring focus across split panes via showStage preserves
+    // manual accessory on the newly focused pane.
+    let tab2 = OpenTerminal(FakeSession(.localShell))
+    let b1 = PaneBinding(session: tab.session, onEvent: { _ in }, requestRepaint: {})
+    let b2 = PaneBinding(session: tab2.session, onEvent: { _ in }, requestRepaint: {})
+    controller.showStage(
+        active: "p1",
+        frames: [
+            "p1": CGRect(x: 0, y: 0, width: 0.5, height: 1),
+            "p2": CGRect(x: 0.5, y: 0, width: 0.5, height: 1),
+        ],
+        bindings: ["p1": b1, "p2": b2],
+        scale: nil
+    ) { _, _ in }
+    controller.view.layoutIfNeeded()
+    #expect(controller.focusKeyboard(showAccessory: true))
+    #expect(controller.hasManualAccessory)
+    controller.showStage(
+        active: "p2",
+        frames: [
+            "p1": CGRect(x: 0, y: 0, width: 0.5, height: 1),
+            "p2": CGRect(x: 0.5, y: 0, width: 0.5, height: 1),
+        ],
+        bindings: ["p1": b1, "p2": b2],
+        scale: nil
+    ) { _, _ in }
+    #expect(controller.hasManualAccessory)
+
+    // Real dismissal clears manualAccessory and honors `keyboardDismissed`.
+    controller.resignKeyboard()
+    #expect(!controller.hasManualAccessory)
+    tab.keyboardDismissed = true
+    tab.gridFocusChanged(false)
+    #expect(tab.keyboardDismissed)
+
+    // Round 6 P2 #6: automatic PromptTextView.takeTyping() must honor
+    // `keyboardDismissed` and never reclaim focus after explicit dismissal.
+    tab.composerOpen = true
+    #expect(tab.isComposerVisible)
+    #expect(tab.composerTakesTyping)
+    let prompt = PromptTextView()
+    prompt.tab = tab
+    prompt.frame = CGRect(x: 0, y: 0, width: 320, height: 40)
+    window.addSubview(prompt)
+    prompt.configure(tab, lineHeight: 20)
+    prompt.layoutIfNeeded()
+    prompt.takeTyping()
+    try? await Task.sleep(for: .milliseconds(50))
+    #expect(!prompt.isFirstResponder)
+    prompt.removeFromSuperview()
+    tab.composerOpen = nil
+    tab.keyboardDismissed = false
+
+    // Round 6 P3: failed focus during a split-pane transfer never leaves the
+    // destination tile marked `manualAccessory == true`.
+    #expect(controller.focusKeyboard(showAccessory: true))
+    #expect(controller.hasManualAccessory)
+    window.rootViewController = nil
+    controller.showStage(
+        active: "p1",
+        frames: [
+            "p1": CGRect(x: 0, y: 0, width: 0.5, height: 1),
+            "p2": CGRect(x: 0.5, y: 0, width: 0.5, height: 1),
+        ],
+        bindings: ["p1": b1, "p2": b2],
+        scale: nil
+    ) { _, _ in }
+    #expect(!controller.hasManualAccessory)
+}
+
+@MainActor @Test func screenPreloaderTrimPreservesMetadataAndPrunesClosedPanes() {
+    let preloader = ScreenPreloader()
+    let server = UUID()
+    let keys = (0..<15).map { ScreenPreloader.Key(server: server, pane: "p\($0)") }
+    let t0 = Date(timeIntervalSince1970: 2_000_000)
+
+    // Fail p0 three times (exponential backoff = 15 * 2^2 = 60s), then fill
+    // the session cache beyond `ScreenPreloader.kept` (12) so p0 is evicted.
+    let failing = keys[0]
+    let failSession = WindowSession(FakeSession(.localShell), paneID: failing.pane)
+    preloader.recordOutcomeForTest(key: failing, session: failSession, succeeded: false, at: t0)
+    preloader.recordOutcomeForTest(key: failing, session: failSession, succeeded: false, at: t0.addingTimeInterval(1))
+    preloader.recordOutcomeForTest(key: failing, session: failSession, succeeded: false, at: t0.addingTimeInterval(2))
+
+    for index in 1..<15 {
+        let key = keys[index]
+        let session = WindowSession(FakeSession(.localShell), paneID: key.pane)
+        preloader.recordOutcomeForTest(key: key, session: session, succeeded: true, at: t0.addingTimeInterval(Double(index + 2)))
+    }
+
+    // Session cache stays bounded at `kept` and p0's session was evicted,
+    // YET p0 retains its failure count, attempt time, and backoff eligibility.
+    #expect(preloader.waiting.count == ScreenPreloader.kept)
+    #expect(!preloader.waiting.contains(where: { $0.key == failing }))
+    #expect(preloader.failures[failing] == 3)
+    #expect(preloader.attempts[failing] != nil)
+    #expect(!preloader.isKeyEligible(failing, lastActivity: nil, now: t0.addingTimeInterval(30)))
+    #expect(preloader.isKeyEligible(failing, lastActivity: nil, now: t0.addingTimeInterval(70)))
+
+    // Healthy evicted panes also retain their read timestamp cooldown.
+    let evictedHealthy = keys[1]
+    #expect(!preloader.waiting.contains(where: { $0.key == evictedHealthy }))
+    #expect(preloader.reads[evictedHealthy] != nil)
+    #expect(!preloader.isKeyEligible(evictedHealthy, lastActivity: nil, now: t0.addingTimeInterval(10)))
+
+    // Pruning against live workspace inventory drops metadata for closed panes only.
+    preloader.pruneMetadata(liveKeys: Set(keys.dropFirst()))
+    #expect(preloader.failures[failing] == nil)
+    #expect(preloader.attempts[failing] == nil)
+    #expect(preloader.reads[evictedHealthy] != nil)
+    preloader.close()
+}
 #endif

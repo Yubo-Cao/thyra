@@ -46,8 +46,12 @@ import { editorMayTakeFocus } from "../../localEditorPolicy";
 import {
   clipboardImageFiles,
   readTerminalComposerDraft,
-  submitTerminalComposerDraft,
 } from "../../terminalComposer";
+import {
+  dismissUncertainComposerSubmission,
+  restoreUncertainComposerSubmission,
+  submitTerminalComposerDraft,
+} from "../../terminalPaste";
 import { IconButton } from "../ui/IconButton";
 import { frameCoalescer } from "../../utils";
 import { PromptSurface, usePromptDraft } from "./promptDraft";
@@ -563,17 +567,21 @@ export function PromptEditor({
     frame && metrics ? frame.rows * metrics.rowHeight : 0,
     onSpanChange,
   );
+  const uncertain = draft.uncertainSubmission;
+
   const busy = uploadCount > 0 || submissionPending;
   const status =
-    uploadCount > 0
-      ? t("Uploading image…")
-      : submissionPending
-        ? t("Sending…")
-        : enterSends
-          ? `↵ ${t("Send")} · ⇧↵ ${t("New line")}`
-          : `${sendKeys()} ${t("Send")}`;
+    uncertain !== null
+      ? t("Submission status is uncertain; check the terminal before retrying")
+      : uploadCount > 0
+        ? t("Uploading image…")
+        : submissionPending
+          ? t("Sending…")
+          : enterSends
+            ? `↵ ${t("Send")} · ⇧↵ ${t("New line")}`
+            : `${sendKeys()} ${t("Send")}`;
   const hint =
-    suggestion && !text && !busy && !coarsePointer
+    suggestion && !text && !busy && !uncertain && !coarsePointer
       ? `⇥ ${t("Use suggestion")}`
       : status;
   const marker = PROMPT_MARKERS[agent] ?? ">";
@@ -642,6 +650,26 @@ export function PromptEditor({
         >
           {hint}
         </span>
+        {uncertain ? (
+          <>
+            <button
+              type="button"
+              className="prompt-editor-action prompt-editor-text-action"
+              onMouseDown={keepFocus}
+              onClick={() => restoreUncertainComposerSubmission(draftKey)}
+            >
+              {t("Restore draft")}
+            </button>
+            <button
+              type="button"
+              className="prompt-editor-action prompt-editor-text-action"
+              onMouseDown={keepFocus}
+              onClick={() => dismissUncertainComposerSubmission(draftKey)}
+            >
+              {t("Dismiss")}
+            </button>
+          </>
+        ) : null}
         {coarsePointer ? (
           // The on-screen keyboard has no send shortcut: its Return breaks
           // the line, so touch gets a button. The buttons keep focus in the
@@ -655,7 +683,7 @@ export function PromptEditor({
             )}
             tooltip={false}
             icon={<CornerDownLeft size={12} />}
-            disabled={busy || !text.trim()}
+            disabled={busy || !!uncertain || !text.trim()}
             onMouseDown={keepFocus}
             onClick={() => void send()}
           />

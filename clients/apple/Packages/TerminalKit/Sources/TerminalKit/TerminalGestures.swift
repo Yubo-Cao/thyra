@@ -37,11 +37,24 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private var carry: CoreFlick?
     private var interrupted = false
     private var historyLines = 0
-    private lazy var band = TuiBandScroller(grid: grid)
+    private lazy var band: TuiBandScroller = {
+        let scroller = TuiBandScroller(grid: grid)
+        scroller.onWakeClock = { [weak self] in
+            if let self, let viewport = self.grid.host?.viewport {
+                self.present(in: viewport)
+            }
+        }
+        return scroller
+    }()
+    private lazy var localOverscan = LocalScrollOverscan(grid: grid)
+    private var localModel: CoreLocalScroll?
+    private var localFrame: CoreLocalScroll.Frame?
+    private var localCommittedTop: Int?
     private var target = TerminalScrollTarget.history
     /// The engine's own scrollback moves: no round trip, no position events.
     private var local = false
-    /// Sub-row travel shown by translating the canvas, zero at either end.
+    /// Sub-row travel shown by translating the canvas, strictly backed by
+    /// materialized adjacent rows (0 whenever adjacent pixels are unavailable).
     private var localOffset = 0.0
     private var directTouch = false
     private var tracking = false
@@ -103,11 +116,17 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         if gestureRecognizer === scroll && tracking && scroll.numberOfTouches >= 2 { return false }
         if gestureRecognizer === scroll, !tracking, !interrupted, let viewport = grid.host?.viewport {
             let now = CACurrentMediaTime()
-            let speed = band.active ? band.velocity : motion.velocity(now)
+            let speed = band.active ? band.velocity : (localModel != nil ? (localFrame?.velocity ?? 0) : motion.velocity(now))
             carry = CoreFlick(speed: speed, now: now, rowHeight: viewport.rowHeight)
-            if motion.active || band.active {
+            if motion.active || band.active || localModel != nil {
                 interrupted = true
-                if band.active { band.touch(now: now) } else { motion.begin() }
+                if band.active {
+                    band.touch(now: now)
+                } else if let localModel {
+                    localModel.touch(now: now)
+                } else {
+                    motion.begin()
+                }
                 present(in: viewport)
             }
         }
@@ -407,13 +426,43 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         drawnCopy = nil
         agentDrag = false
         historyLines = 0
+        tracking = false
         interrupted = false
+        local = false
+        localOffset = 0
+        localModel = nil
+        localFrame = nil
+        localCommittedTop = nil
+        localOverscan.clear()
         motion = PaneScroll()
-        band.forget()
+        band.leavePane()
     }
 
     /// The grid's size, font or colors changed.
-    func appearanceChanged() { band.forget() }
+    func appearanceChanged() {
+        localOffset = 0
+        localOverscan.invalidate()
+        grid.host?.viewport?.presentScroll(0)
+        band.forget()
+    }
+
+    /// Underlying terminal reset or replacement: cancel every active or
+    /// coasting local/remote scroll so the replacement terminal starts cleanly.
+    func terminalReset() {
+        tracking = false
+        interrupted = false
+        historyLines = 0
+        local = false
+        localOffset = 0
+        localModel = nil
+        localFrame = nil
+        localCommittedTop = nil
+        localOverscan.invalidate()
+        motion.cancel()
+        grid.host?.viewport?.scrolling = false
+        grid.host?.viewport?.presentScroll(0)
+        band.terminalReset()
+    }
 
     func cancelScroll() {
         tracking = false
@@ -421,6 +470,10 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         historyLines = 0
         local = false
         localOffset = 0
+        localModel = nil
+        localFrame = nil
+        localCommittedTop = nil
+        localOverscan.hide()
         motion.cancel()
         grid.host?.viewport?.scrolling = false
         grid.host?.viewport?.presentScroll(0)
@@ -437,6 +490,9 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     private func end(velocity: Double, in viewport: PaneViewport, now: Double) {
         if band.active {
             band.release(velocity: velocity, now: now)
+        } else if let localModel {
+            localModel.release(velocity: velocity, now: now)
+            stepLocalModel(now: now, in: viewport)
         } else {
             if TerminalCore.bridge == nil { localOffset = 0 }
             motion.end(velocity: velocity, now: now, rowHeight: viewport.rowHeight, scale: grid.traitCollection.displayScale)
@@ -444,11 +500,85 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// The engine drew new content.
-    func frameChanged() { band.frameChanged() }
+    func frameChanged() {
+        localOverscan.markDirty()
+        if local, let viewport = grid.host?.viewport {
+            if localModel != nil {
+                stepLocalModel(now: CACurrentMediaTime(), in: viewport)
+                viewport.presentScroll(localOffset)
+            } else if abs(localOffset) > 1e-4 {
+                localOffset = 0
+                localOverscan.hide()
+                viewport.presentScroll(0)
+            }
+        }
+        band.frameChanged()
+    }
 
     func receive(_ position: TerminalScrollPosition?) {
         motion.receive(position)
         if let viewport = grid.host?.viewport { present(in: viewport) }
+    }
+
+    private func ensureLocalModel(now: Double, viewport: PaneViewport, dragging: Bool) -> (CoreLocalScroll, (rows: Int, total: Int, top: Int, linesTop: Int))? {
+        guard let metrics = grid.host?.localScrollMetrics() else { return nil }
+        if let existing = localModel {
+            existing.sync(rows: metrics.rows, total: metrics.total,
+                          availableStart: 0, availableEnd: metrics.total)
+            return (existing, metrics)
+        }
+        guard let created = CoreLocalScroll(
+            rows: metrics.rows,
+            total: metrics.total,
+            top: Double(metrics.top),
+            rowHeight: viewport.rowHeight,
+            scale: grid.traitCollection.displayScale,
+            now: now,
+            availableStart: 0,
+            availableEnd: metrics.total,
+            dragging: dragging
+        ) else { return nil }
+        localModel = created
+        localCommittedTop = metrics.top
+        return (created, metrics)
+    }
+
+    private func stepLocalModel(now: Double, in viewport: PaneViewport) {
+        guard let localModel, let metrics = grid.host?.localScrollMetrics() else {
+            localOffset = 0
+            localOverscan.hide()
+            return
+        }
+        localModel.sync(rows: metrics.rows, total: metrics.total,
+                        availableStart: 0, availableEnd: metrics.total)
+        guard let frame = localModel.frame(now: now) else {
+            localOffset = 0
+            localOverscan.hide()
+            self.localModel = nil
+            localFrame = nil
+            return
+        }
+        localFrame = frame
+        if localCommittedTop != frame.commitTop || metrics.top != frame.commitTop {
+            grid.host?.scrollLocally(toRow: frame.commitTop)
+            localCommittedTop = frame.commitTop
+        }
+        // Strictly materialize adjacent row pixels BEFORE translating canvas.
+        // If adjacent pixels cannot be materialized, localOffset clamps to 0.
+        localOffset = localOverscan.cover(
+            offsetRows: frame.offsetRows,
+            commitTop: frame.commitTop,
+            rows: metrics.rows,
+            linesTop: metrics.linesTop,
+            total: metrics.total,
+            in: viewport
+        )
+        if !frame.active && !tracking {
+            self.localModel = nil
+            localFrame = nil
+            localOffset = 0
+            localOverscan.hide()
+        }
     }
 
     @objc private func remoteScroll(_ gesture: UIPanGestureRecognizer) {
@@ -456,6 +586,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             interrupted = false
+            grid.host?.onScrollActivity()
             grid.cancelPredictions()
             tracking = true
             lastTranslation = 0
@@ -468,11 +599,26 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             if local != nextLocal || (target == .history) != (nextTarget == .history) {
                 band.reset()
                 motion.cancel()
+                localModel = nil
+                localFrame = nil
+                localCommittedTop = nil
                 localOffset = 0
+                localOverscan.hide()
             }
             target = nextTarget
             local = nextLocal
-            if band.active { band.touch(now: CACurrentMediaTime()) } else { motion.begin() }
+            let now = CACurrentMediaTime()
+            if band.active {
+                band.touch(now: now)
+            } else if local {
+                if let (model, _) = ensureLocalModel(now: now, viewport: viewport, dragging: true) {
+                    model.touch(now: now)
+                } else {
+                    motion.begin()
+                }
+            } else {
+                motion.begin()
+            }
             viewport.scrolling = true
             fallthrough
         case .changed, .ended:
@@ -481,7 +627,10 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             // Resetting UIPanGestureRecognizer's translation also resets its
             // velocity estimate, including on the final touch sample.
             let translation = gesture.translation(in: viewport).y
-            if translation != lastTranslation { carry?.move(now: now) }
+            if translation != lastTranslation {
+                grid.host?.onScrollActivity()
+                carry?.move(now: now)
+            }
             move(translation - lastTranslation, in: viewport, now: now)
             lastTranslation = translation
             if gesture.state == .ended {
@@ -501,11 +650,18 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
         let excess = target == .history ? points : viewport.panVertically(points)
         guard excess != 0 else { return }
         if local {
+            if let (model, _) = ensureLocalModel(now: now, viewport: viewport, dragging: tracking) {
+                model.drag(excess / viewport.rowHeight, now: now)
+                stepLocalModel(now: now, in: viewport)
+                return
+            }
+            // Fallback before termglide VM finishes warming up: strict whole-row scroll,
+            // zero speculative blank translation.
             let lines = motion.travel(excess / viewport.rowHeight, history: false, now: now)
             guard let ends = grid.host?.scrollLocally(lines) else { return }
-            // Never translate past the oldest row or below the live screen.
-            let fraction = motion.fraction
-            localOffset = TerminalCore.bridge == nil || (fraction > 0 && ends.top) || (fraction < 0 && ends.bottom) ? 0 : fraction
+            motion.clampBoundary(top: ends.top, bottom: ends.bottom, now: now)
+            localOffset = 0
+            localOverscan.hide()
             return
         }
         let state = grid.terminalInputStateSnapshot()
@@ -525,16 +681,23 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func present(in viewport: PaneViewport) {
-        viewport.scrolling = tracking || band.active || motion.active
+        let localActive = localModel != nil && (tracking || localFrame?.active == true)
+        viewport.scrolling = tracking || band.active || localActive || motion.active
         viewport.presentScroll(local ? localOffset : motion.offset)
-        if band.active || motion.needsFrame || historyLines != 0 { clock.schedule() }
+        if band.active || localActive || motion.needsFrame || historyLines != 0 { clock.schedule() }
     }
 
     private func animateScroll() {
         guard let viewport = grid.host?.viewport, viewport.window?.windowScene?.activationState == .foregroundActive
         else { grid.host?.cancelScroll(); return }
         let now = clock.time
-        if motion.moving {
+        if band.active || localModel != nil || motion.active {
+            // Keep foreground scroll busy lease alive across flings and settles.
+            grid.host?.onScrollActivity()
+        }
+        if localModel != nil {
+            stepLocalModel(now: now, in: viewport)
+        } else if motion.moving {
             let lines = motion.coast(now: now)
             move(lines * viewport.rowHeight, in: viewport, now: now)
         }

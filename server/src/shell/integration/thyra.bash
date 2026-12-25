@@ -52,6 +52,8 @@ __thyra_write() {
 __thyra_prompt() {
     local code=$? last=$_
     __thyra_armed=0
+    __thyra_paste=false
+    [[ $(bind -v 2>/dev/null) == *'enable-bracketed-paste on'* ]] && __thyra_paste=true
     __thyra_history_id=$((HISTCMD-1))
     ((__thyra_seq+=1))
     __thyra_write prompt "$code"

@@ -468,7 +468,10 @@ final class TerminalGridView: TerminalView {
     override func resignFirstResponder() -> Bool {
         let previous = isFirstResponder
         let resigned = super.resignFirstResponder()
-        if previous && resigned { host?.onFocusChange(false) }
+        if previous && resigned {
+            host?.gridResigned()
+            host?.onFocusChange(false)
+        }
         if resigned {
             cancelPredictions()
             cancelRepeat()

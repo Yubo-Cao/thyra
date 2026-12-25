@@ -2,12 +2,63 @@ import Foundation
 import SessionKit
 import Synchronization
 
+struct VerifiedPaneSendInputResult: Decodable, Sendable {
+    let type: String
+    let ok: Bool?
+
+    var isValid: Bool {
+        type == "ok" && ok != false
+    }
+}
+
 public actor ThyraSession: TerminalSession {
     public nonisolated let id = UUID()
     public nonisolated let descriptor: SessionDescriptor
     public nonisolated let events: AsyncStream<SessionEvent>
     public nonisolated let prefersSemanticKeys = true
     public nonisolated let keepsLocalHistory = true
+    private nonisolated let liveScrollCacheKey: Mutex<String>
+
+    /// Cache key scoped to server profile, runtime generation, terminal address,
+    /// creation timestamp, and stream incarnation so replacement runtimes or
+    /// recycled terminal IDs cleanly isolate scrollback transcripts.
+    public nonisolated var scrollCacheKey: String {
+        liveScrollCacheKey.withLock { $0 }
+    }
+
+    private var terminalCreatedMS: Int?
+    private var streamIncarnation: UInt64 = 0
+
+    private static func makeScrollCacheKey(
+        profile: UUID?,
+        context: ThyraConnection.Context?,
+        terminal: String,
+        createdMS: Int?,
+        incarnation: UInt64
+    ) -> String {
+        let profilePart = profile?.uuidString ?? "local"
+        let runtimePart: String
+        if let context {
+            let gen = context.generation.map(String.init) ?? context.epoch.uuidString
+            runtimePart = "\(context.id)#\(gen)"
+        } else {
+            runtimePart = "pending"
+        }
+        let createdPart = createdMS.map(String.init) ?? "u"
+        return "thyra:\(profilePart):\(runtimePart):\(terminal):\(createdPart):\(incarnation)"
+    }
+
+    private func refreshScrollCacheKey(bumpIncarnation: Bool = false) {
+        if bumpIncarnation { streamIncarnation &+= 1 }
+        let key = Self.makeScrollCacheKey(
+            profile: descriptor.profileID,
+            context: streamContext ?? context,
+            terminal: terminal,
+            createdMS: terminalCreatedMS,
+            incarnation: streamIncarnation
+        )
+        liveScrollCacheKey.withLock { $0 = key }
+    }
 
     /// Only a confirmed removal permits navigation. A stream ending leaves
     /// the pane's fate unknown. The associated reason is a diagnostic code.
@@ -171,6 +222,13 @@ public actor ThyraSession: TerminalSession {
         guard let target = descriptor.target, !target.isEmpty else { throw ThyraClient.Failure.invalidTerminal }
         self.descriptor = descriptor
         terminal = target
+        liveScrollCacheKey = Mutex(Self.makeScrollCacheKey(
+            profile: descriptor.profileID,
+            context: nil,
+            terminal: target,
+            createdMS: nil,
+            incarnation: 0
+        ))
         self.connection = connection
         (events, output) = AsyncStream.makeStream()
     }
@@ -285,18 +343,32 @@ public actor ThyraSession: TerminalSession {
     private func activate(_ next: ThyraConnection.Context, resolve: Bool = true) async -> Task<Void, Never> {
         if next == context, let attaching { return attaching }
         if presentation == .parked {
+            let runtimeChanged = (streamContext ?? context).map { $0.id != next.id || $0.generation != next.generation } ?? false
             context = next
             attaching = nil
+            if runtimeChanged {
+                assembler = TerminalStream()
+                streamContext = nil
+                terminalCreatedMS = nil
+                output.yield(.reset)
+            }
+            refreshScrollCacheKey(bumpIncarnation: runtimeChanged)
             await updateReconnecting(false)
             return Task {}
         }
         context = next
         attached = false
+        preloading = false
+        preloadGeneration &+= 1
         linkFrame = nil
-        if streamContext?.id != next.id || streamContext?.generation != next.generation {
+        let runtimeChanged = streamContext != nil && (streamContext?.id != next.id || streamContext?.generation != next.generation)
+        if runtimeChanged {
             assembler = TerminalStream()
+            terminalCreatedMS = nil
+            output.yield(.reset)
         }
         streamContext = next
+        refreshScrollCacheKey(bumpIncarnation: runtimeChanged)
         retryTask?.cancel()
         resync?.cancel()
         let task = Task {
@@ -313,8 +385,15 @@ public actor ThyraSession: TerminalSession {
                 if let record {
                     identityContext = next
                     resolvedPane = record.pane_id
-                    if terminal != record.terminal_id { assembler = TerminalStream() }
+                    let replaced = terminal != record.terminal_id
+                        || (record.terminal_created_ms != nil && terminalCreatedMS != nil && record.terminal_created_ms != terminalCreatedMS)
+                    if replaced {
+                        assembler = TerminalStream()
+                        output.yield(.reset)
+                    }
                     terminal = record.terminal_id
+                    if let created = record.terminal_created_ms { terminalCreatedMS = created }
+                    refreshScrollCacheKey(bumpIncarnation: replaced)
                     await emit(record)
                 } else if resolve, let pane {
                     // A saved terminal number may already belong to a different
@@ -453,6 +532,7 @@ public actor ThyraSession: TerminalSession {
             context = nil
             attached = false
             preloading = false
+            preloadGeneration &+= 1
             resync?.cancel()
             output.yield(.status(status))
             await updateReconnecting(true)
@@ -543,9 +623,12 @@ public actor ThyraSession: TerminalSession {
         retryTask = nil
         resync?.cancel()
         attached = false
+        preloading = false
+        preloadGeneration &+= 1
         // A remote close retires the decoder dictionary as well as the
         // attachment. Never resume a replacement from that sequence.
         assembler = TerminalStream()
+        refreshScrollCacheKey(bumpIncarnation: true)
         linkFrame = nil
         await updateControl(false)
         await connection.detach(viewer: id, terminal: terminal, context: scope)
@@ -571,6 +654,9 @@ public actor ThyraSession: TerminalSession {
         guard context == scope, !closed else { return }
         identityContext = scope
         terminal = replacement
+        terminalCreatedMS = nil
+        refreshScrollCacheKey(bumpIncarnation: true)
+        output.yield(.reset)
         resolvedPane = paneID
         retryReason = nil
         await updateReconnecting(true)
@@ -616,6 +702,11 @@ public actor ThyraSession: TerminalSession {
 
     private func emit(_ record: ThyraRPC.Pane) async {
         workspace = record.workspace_id
+        if let created = record.terminal_created_ms, terminalCreatedMS != created {
+            let changed = terminalCreatedMS != nil
+            terminalCreatedMS = created
+            refreshScrollCacheKey(bumpIncarnation: changed)
+        }
         await identityHandler?(record.pane_id, terminal, workspace)
         updateAgent(record.agent)
         output.yield(.title(record.label ?? record.terminal_title_stripped ?? record.title ?? descriptor.title))
@@ -681,8 +772,46 @@ public actor ThyraSession: TerminalSession {
     }
 
     static func pasteParams(_ text: String, pane: String) -> ThyraRPC.PaneSendInputParams {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        let normalized = text
+            .replacingOccurrences(of: "\r\n", with: "\r")
+            .replacingOccurrences(of: "\n", with: "\r")
+            .replacingOccurrences(of: "\u{2028}", with: "\r")
+            .replacingOccurrences(of: "\u{2029}", with: "\r")
         return .init(text: normalized, keys: [], pane_id: pane)
+    }
+
+    /// Linear-time stack-based stripping of nested bracketed-paste markers
+    /// (`ESC[200~` and `ESC[201~`) matching the server sanitizer.
+    public nonisolated static func stripBracketedPasteMarkers(_ text: String) -> String {
+        let open: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e]
+        let close: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x31, 0x7e]
+        var out: [UInt8] = []
+        out.reserveCapacity(text.utf8.count)
+        for byte in text.utf8 {
+            out.append(byte)
+            if byte == 0x7e, out.count >= 6 {
+                let tail = out[(out.count - 6)...]
+                if tail.elementsEqual(open) || tail.elementsEqual(close) {
+                    out.removeLast(6)
+                }
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    public nonisolated static func sanitizedTypedText(_ text: String) -> String {
+        var out = String()
+        out.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            if scalar == "\t" {
+                out.append(" ")
+            } else if scalar.value < 0x20 || (scalar.value >= 0x7f && scalar.value <= 0x9f) {
+                continue
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     public func paste(_ text: String) async {
@@ -696,55 +825,120 @@ public actor ThyraSession: TerminalSession {
         catch { output.yield(.status(error.localizedDescription)) }
     }
 
+    /// Shared validation and parameter construction for insert-only paste calls
+    /// (`ThyraSession.insertTranscript` and `ThyraSessionProvider.sendInput`).
+    public nonisolated static func validatedPasteInputParams(
+        _ text: String,
+        pane: String,
+        supportsPasteControl: Bool
+    ) throws -> ThyraRPC.PaneSendInputParams {
+        let normalized = Self.pasteParams(text, pane: pane).text ?? ""
+        guard !Self.stripBracketedPasteMarkers(normalized).isEmpty else {
+            throw ThyraRPC.RpcError(
+                code: "invalid_params",
+                current_etag: nil,
+                message: "Paste contained only bracketed-paste markers"
+            )
+        }
+        let needsBracketedPaste = normalized.unicodeScalars.contains {
+            $0.value < 0x20 || ($0.value >= 0x7f && $0.value <= 0x9f)
+        }
+        if needsBracketedPaste && !supportsPasteControl {
+            throw ThyraRPC.RpcError(
+                code: "unsupported",
+                current_etag: nil,
+                message: "Server does not support bracketed-paste safety enforcement"
+            )
+        }
+        return ThyraRPC.PaneSendInputParams(
+            text: normalized,
+            keys: [],
+            paste: true,
+            require_bracketed_paste: needsBracketedPaste ? true : nil,
+            pane_id: pane
+        )
+    }
+
+    private nonisolated static func isUncertainSubmissionRpcError(_ rpc: ThyraRPC.RpcError) -> Bool {
+        rpc.code == "connection_changed_during_request" || rpc.message.contains("[partial_submission]")
+    }
+
+    internal nonisolated static func awaitPaneSendInputReply(_ reply: ThyraConnection.Reply) async throws {
+        do {
+            let result = try await reply.value(VerifiedPaneSendInputResult.self)
+            guard result.isValid else { throw PartialSubmission() }
+        } catch let rpc as ThyraRPC.RpcError {
+            if isUncertainSubmissionRpcError(rpc) { throw PartialSubmission() }
+            throw rpc
+        } catch {
+            // Request was already written onto the transport; treat ambiguous
+            // post-dispatch transport/cancellation failures as uncertain delivery.
+            throw PartialSubmission()
+        }
+    }
+
     /// Leave Enter to the user. A failed fast upload must retain its take
-    /// until the pane acknowledges the insertion.
+    /// until the pane acknowledges the insertion. Multiline/control inserts
+    /// require live bracketed paste mode so newlines never execute commands.
     public func insertTranscript(_ text: String, to expectedPane: String? = nil) async throws {
         guard !text.isEmpty else { return }
         guard attached, let context else { throw ThyraClient.Failure.disconnected }
         guard let pane else { throw ThyraClient.Failure.invalidTerminal }
         if let expectedPane, pane != expectedPane { throw ThyraClient.Failure.invalidTerminal }
-        let params = Self.pasteParams(text, pane: pane)
+        let caps = await connection.hello?.capabilities
+        let params = try Self.validatedPasteInputParams(
+            text,
+            pane: pane,
+            supportsPasteControl: caps?.pane_send_input_paste_control == true
+        )
         try await connection.orderedInput(terminal, in: context) { client in
             let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
-            _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
+            try await Self.awaitPaneSendInputReply(reply)
         }
     }
 
-    /// Keep the entire submission on one ordered input lane. Codex inline
-    /// interprets raw slash commands as picker keystrokes. Cursor consumes
-    /// Enter as part of a bracketed paste when both share a PTY write.
+    /// Keep the entire submission on one ordered input lane and execute BOTH
+    /// pasted and single-line typed submissions as a single atomic server-side
+    /// `pane.send_input` transaction (holding the bridge's per-terminal lock
+    /// across text write, quiet gap, mode recheck, and semantic Enter).
+    /// Ambiguous failures after wire dispatch always become `PartialSubmission`
+    /// so the outbox never automatically replays an already-executed command.
     public func submitPrompt(_ text: String, asPaste: Bool) async throws {
         guard !text.isEmpty else { return }
+        guard let paneID = pane else { throw ThyraClient.Failure.invalidTerminal }
+        let cursor = voiceAgent == "cursor" || voiceAgent == "cursor-agent"
+        let hasLineBreak = text.contains { $0.isNewline || $0 == "\u{2028}" || $0 == "\u{2029}" }
+        let paste = cursor || voiceAgent == "codex" || asPaste || hasLineBreak
+        let body: String
+        if paste {
+            let normalized = Self.pasteParams(text, pane: paneID).text ?? ""
+            guard !Self.stripBracketedPasteMarkers(normalized).isEmpty else {
+                throw ThyraRPC.RpcError(
+                    code: "invalid_params",
+                    current_etag: nil,
+                    message: "Prompt contained only bracketed-paste markers"
+                )
+            }
+            body = normalized
+        } else {
+            let typed = Self.sanitizedTypedText(text)
+            guard !typed.isEmpty else {
+                throw ThyraRPC.RpcError(code: "invalid_params", current_etag: nil, message: "Prompt contained no printable characters")
+            }
+            body = typed
+        }
         await focusForTyping()
         guard let context, attached, !closed else { throw ThyraClient.Failure.disconnected }
         let target = terminal
-        let cursor = voiceAgent == "cursor" || voiceAgent == "cursor-agent"
-        let paste = cursor || voiceAgent == "codex" || asPaste || text.contains(where: \.isNewline)
-        let paneID = pane
-        let seq = paste ? nil : nextInputSequence()
+        let request = ThyraRPC.PaneSendInputParams(
+            text: body,
+            keys: ["Enter"],
+            paste: paste,
+            pane_id: paneID
+        )
         try await connection.orderedInput(target, in: context) { client in
-            if paste {
-                guard let paneID else { throw ThyraClient.Failure.invalidTerminal }
-                let normalized = Self.pasteParams(text, pane: paneID)
-                let params = ThyraRPC.PaneSendInputParams(text: normalized.text, keys: cursor ? [] : ["Enter"], pane_id: paneID)
-                let reply = try client.begin(.paneSendInput, params, in: context, timeout: client.inputTimeout)
-                _ = try await reply.value(ThyraRPC.PaneSendInputResult.self)
-                if cursor {
-                    do {
-                        try await Task.sleep(for: .milliseconds(100))
-                        let enter = ThyraRPC.PaneSendInputParams(text: "", keys: ["Enter"], pane_id: paneID)
-                        let sent = try client.begin(.paneSendInput, enter, in: context, timeout: client.inputTimeout)
-                        _ = try await sent.value(ThyraRPC.PaneSendInputResult.self)
-                    } catch {
-                        // Never replay acknowledged text after a partial delivery.
-                        throw PartialSubmission()
-                    }
-                }
-            } else {
-                let input = ThyraConnection.Input.text(Data((text + "\r").utf8))
-                let reply = try input.start(on: client, terminal: target, context: context, seq: seq)
-                try await input.check(reply)
-            }
+            let reply = try client.begin(.paneSendInput, request, in: context, timeout: client.inputTimeout)
+            try await Self.awaitPaneSendInputReply(reply)
         }
     }
 
@@ -895,6 +1089,7 @@ public actor ThyraSession: TerminalSession {
         if presentation != .active || !active { openingUntil = active ? .now + Self.openingLimit : nil }
         presentation = active ? .active : .parked
         preloading = false
+        preloadGeneration &+= 1
         if !active { controlledBeforeLoss = false }
         if !active || mode == .view { takeOnAttach = false }
         guard let context else { return }
@@ -952,35 +1147,87 @@ public actor ThyraSession: TerminalSession {
     }
 
     private var preloading = false
+    private var preloadGeneration: UInt64 = 0
+
+    /// Preload at least ~3x screen height of local scrollback (capped to stay
+    /// safely within the renderer replay budget) so opening a preloaded pane
+    /// supports immediate smooth scrolling without waiting for a round trip.
+    static func preloadHistoryLines(rows: Int, lowBandwidth: Bool) -> Int {
+        let safeRows = max(12, rows)
+        return min(250, max(safeRows * 3, lowBandwidth ? 120 : 200))
+    }
 
     /// Fetch the screen of a parked pane, so that opening it paints at once.
-    /// A passive viewer for one frame: it never sizes, focuses or claims the
-    /// pane, and opening it meanwhile simply takes over the attachment.
+    /// A passive viewer for one complete initial paint: it never sizes, focuses
+    /// or claims the pane, refuses to join an already-attached foreground
+    /// viewer atomically, discards incomplete/timed-out replays, and lets
+    /// foreground activation seamlessly take over if opened meanwhile.
     @discardableResult
-    public func preload() async -> Bool {
-        guard started, !closed, presentation == .parked, !attached, !preloading, let scope = context else { return false }
+    public func preload(historyLines: Int? = nil, timeout: Duration = .seconds(8)) async -> Bool {
+        guard started, !closed, presentation == .parked, !attached, !preloading, attaching == nil,
+              let scope = context else { return false }
+        let target = terminal
+        // Reserve preload ownership synchronously BEFORE the first suspension so
+        // concurrent foreground activation invalidates this generation atomically.
         preloading = true
+        preloadGeneration &+= 1
+        let generation = preloadGeneration
+
+        func stillValid() -> Bool {
+            preloading && preloadGeneration == generation && !closed
+                && presentation == .parked && !attached && context == scope && terminal == target
+        }
+
+        var didAttach = false
         let caps = await connection.hello?.capabilities
-        guard preloading, context == scope else { return false }
+        guard stillValid() else {
+            if preloadGeneration == generation { preloading = false }
+            return false
+        }
         assembler.continuous = caps?.terminal_stream_continuous == true
         assembler.restart()
-        let target = terminal
+        // Record the runtime generation that populated the preloaded base so a
+        // parked disconnect -> reconnect to a new runtime discards stale replay.
+        streamContext = scope
+        let requestedHistory = min(250, max(36, historyLines ?? Self.preloadHistoryLines(rows: size.rows, lowBandwidth: lowBandwidth)))
         do {
             try await connection.attach(viewer: id, terminal: target, pane: pane, size: size, context: scope,
-                                        lowBandwidth: lowBandwidth, historyLines: 0)
-            let deadline = ContinuousClock.now + .seconds(8)
-            while preloading, context == scope, terminal == target, assembler.lastSeq == nil, .now < deadline {
+                                        lowBandwidth: lowBandwidth,
+                                        historyLines: requestedHistory,
+                                        passiveOnly: true)
+            didAttach = true
+            let deadline = ContinuousClock.now + timeout
+            while stillValid(), .now < deadline {
+                if assembler.initialPaintComplete { break }
                 try await Task.sleep(for: .milliseconds(20))
             }
+        } catch let failure as ThyraClient.Failure where failure == .alreadyAttached {
+            // Another viewer is actively attached; never disrupt or detach it.
+            if preloadGeneration == generation {
+                preloading = false
+            }
+            return false
         } catch {
             report(.init("session.preload", "failed", error: error))
         }
-        // setActive cleared the flag when it adopted this attachment.
-        guard preloading else { return false }
-        let complete = assembler.lastSeq != nil
+        // setActive/retire/offline cleared the flag and bumped generation when
+        // foreground activation adopted or invalidated this attachment.
+        guard stillValid() else {
+            if preloadGeneration == generation {
+                preloading = false
+            }
+            return false
+        }
+        let complete = assembler.initialPaintComplete
         preloading = false
         resync?.cancel()
-        await connection.detach(viewer: id, terminal: target, context: scope)
+        if !complete {
+            // Never retain or present a truncated initial paint on open.
+            _ = assembler.loseBase()
+        }
+        if didAttach {
+            await connection.detach(viewer: id, terminal: target, context: scope)
+        }
         if complete {
             report(.init("session.preload", "ready", size: frameSize))
             output.yield(.status(nil))
@@ -1007,6 +1254,13 @@ public actor ThyraSession: TerminalSession {
             output.yield(.reset)
             output.yield(.output(data))
             output.yield(.scrollPosition(scrollPosition))
+            return
+        }
+        if preloading {
+            // Opening a pane mid-preload before its initial paint completed:
+            // drop the partial base so setActive(true) requests a full frame.
+            _ = assembler.loseBase()
+            scrollPosition = nil
             return
         }
         guard previouslyAttached else { return }
@@ -1075,6 +1329,7 @@ public actor ThyraSession: TerminalSession {
         closed = true
         attached = false
         assembler = TerminalStream()
+        refreshScrollCacheKey(bumpIncarnation: true)
         qualityHandler = nil
         closure = classification
         await updateReconnecting(false)
@@ -1166,6 +1421,7 @@ extension ThyraSession {
     }
 }
 
-struct PartialSubmission: LocalizedError {
-    var errorDescription: String? { "Text inserted. Check the terminal before submitting again." }
+public struct PartialSubmission: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "Text inserted. Check the terminal before submitting again." }
 }

@@ -5,21 +5,35 @@ import UIKit
 
 @MainActor
 final class SessionConnection {
+    /// Monotonic generation gate shared with queued batches without retaining `self`.
+    @MainActor final class ScrollGate {
+        var generation: UInt64 = 0
+    }
+
     /// Merge only unsent travel in the same direction. Reversals must
     /// reach the app in order, including at a scroll boundary.
     @MainActor final class ScrollBatch {
         var lines: Int
         let target: TerminalScrollTarget
+        private let gate: ScrollGate
+        private let generation: UInt64
         private(set) var taken = false
 
-        init(_ lines: Int, target: TerminalScrollTarget) {
+        init(_ lines: Int, target: TerminalScrollTarget, gate: ScrollGate) {
             self.lines = lines
             self.target = target
+            self.gate = gate
+            self.generation = gate.generation
         }
 
-        func take() -> Int { taken = true; return lines }
+        func take() -> Int {
+            taken = true
+            guard generation == gate.generation else { return 0 }
+            return lines
+        }
     }
 
+    private let scrollGate = ScrollGate()
     private var pendingScroll: ScrollBatch?
     enum Input: Sendable {
         case paste(@Sendable () async -> Void)
@@ -115,12 +129,13 @@ final class SessionConnection {
             batch.lines += lines
             return
         }
-        let batch = ScrollBatch(lines, target: target)
+        let batch = ScrollBatch(lines, target: target, gate: scrollGate)
         pendingScroll = batch
         input.yield(.scroll(batch))
     }
 
     func cancelScroll() {
+        scrollGate.generation &+= 1
         pendingScroll?.lines = 0
         pendingScroll = nil
     }

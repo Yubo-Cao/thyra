@@ -15,6 +15,7 @@ import type {
   ShellSubmitParams,
   ShellSubmitResult,
 } from "../../../shared/shell";
+import { stripBracketedPasteMarkers } from "../herdr-core/terminal-key-encoder";
 import { paneFilename } from "./paths";
 
 export interface ShellRecord {
@@ -130,33 +131,28 @@ export function encodeSubmit(
 ): { text: string; keys: string[] } | ShellSubmitResult {
   if (text.length > 256 * 1024 || text.includes("\0"))
     return { ok: false, reason: "invalid_text" };
+  // Normalize Unicode line separators BEFORE validation so insert-only
+  // unbracketed submissions can never turn them into CR later during paste,
+  // and ble.sh selects ctrl+j consistently for all multiline inputs.
+  const hadInput = text.length > 0;
+  text = text.replace(/[\u2028\u2029]/g, "\n");
   if (!bracketed && /[\r\n]/.test(text))
     return { ok: false, reason: "multiline" };
   // Unbracketed control bytes could invoke arbitrary line-editor bindings.
   if (!bracketed && /[\x01-\x1f\x7f]/.test(text))
     return { ok: false, reason: "invalid_text" };
-  if (bracketed && text.includes("\x1b[201~")) {
-    // A removal can join two fragments into another end marker. A stack
-    // removes those too without repeatedly rescanning adversarial input.
-    const marker = "\x1b[201~";
-    const output: string[] = [];
-    for (const char of text) {
-      output.push(char);
-      if (
-        output.length >= marker.length &&
-        [...marker].every(
-          (part, i) => output[output.length - marker.length + i] === part,
-        )
-      )
-        output.length -= marker.length;
-    }
-    text = output.join("");
+  if (bracketed) {
+    text = stripBracketedPasteMarkers(text);
+    // Reject non-empty marker-only input so we never send a bare Enter or
+    // silently succeed while inserting nothing.
+    if (hadInput && text.length === 0)
+      return { ok: false, reason: "invalid_text" };
   }
   // Herdr's pane.send_input wraps text in a bracketed paste itself whenever
   // the PTY has mode 2004 on, and encodes Enter for the live key mode.
   // ble.sh leaves a multi-line buffer in MULTILINE mode, where Enter inserts
-  // a newline and C-j runs it.
-  const run = lineEditor === "ble" && text.includes("\n") ? "ctrl+j" : "Enter";
+  // a newline and C-j runs it. Check both LF and CR line breaks.
+  const run = lineEditor === "ble" && /[\r\n]/.test(text) ? "ctrl+j" : "Enter";
   return { text, keys: execute ? [run] : [] };
 }
 
@@ -171,8 +167,13 @@ export class ShellStateTracker {
     { pid: number; seq: number; reason: "dirty" | "submitted" }
   >();
   private revisions = new Map<string, number>();
+  /** Tracks only real raw/dirty input so a cleanly rolled-back submit reservation never marks a stale refresh dirty. */
+  private rawRevisions = new Map<string, number>();
   /** Never reused, so a pruned pane cannot repeat a revision a refresh holds. */
   private revision = 0;
+  /** Per-pane monotonic refresh sequence so a slower stale refresh never clobbers a newer authoritative refresh. */
+  private refreshSeqs = new Map<string, number>();
+  private refreshSeq = 0;
   private alternate = new Set<string>();
   /** State files seen by the last scan, by name. */
   private files = new Map<string, { stamp: string; pane?: string }>();
@@ -217,11 +218,15 @@ export class ShellStateTracker {
     this.states.delete(pane);
     this.blocked.delete(pane);
     this.revisions.delete(pane);
+    this.rawRevisions.delete(pane);
+    this.refreshSeqs.delete(pane);
     this.alternate.delete(pane);
     this.unsettled.delete(pane);
   }
   dirty(pane: string, reason: "dirty" | "submitted" = "dirty") {
-    this.revisions.set(pane, ++this.revision);
+    const rev = ++this.revision;
+    this.revisions.set(pane, rev);
+    if (reason === "dirty") this.rawRevisions.set(pane, rev);
     // A prompt may have advanced since the watcher last ran. Bind input to
     // the file at the actual dispatch boundary, never that stale snapshot.
     const disk = readAtInput(join(this.args.dir, paneFilename(pane)));
@@ -259,10 +264,19 @@ export class ShellStateTracker {
       bracketed_paste: false,
     };
     const revision = this.revisions.get(pane) ?? 0;
+    const rawRevision = this.rawRevisions.get(pane) ?? 0;
+    const myRefreshSeq = ++this.refreshSeq;
+    this.refreshSeqs.set(pane, myRefreshSeq);
+    const superseded = () =>
+      this.refreshSeqs.get(pane) !== myRefreshSeq ||
+      (revision !== (this.revisions.get(pane) ?? 0) &&
+        rawRevision === (this.rawRevisions.get(pane) ?? 0) &&
+        !this.blocked.has(pane));
     this.unsettled.delete(pane);
     const record = await readShellRecord(
       join(this.args.dir, paneFilename(pane)),
     );
+    if (superseded()) return this.states.get(pane) ?? missing;
     let info: ProcessInfo | null = null;
     if (
       record &&
@@ -278,9 +292,10 @@ export class ShellStateTracker {
           ).process_info ?? null;
       } catch {
         /* Unavailable fails closed; the next scan asks again. */
-        this.unsettled.add(pane);
+        if (!superseded()) this.unsettled.add(pane);
       }
     }
+    if (superseded()) return this.states.get(pane) ?? missing;
     if (!record || !info || info.shell_pid !== record.pid) {
       this.records.delete(pane);
       this.publish(missing);
@@ -289,6 +304,7 @@ export class ShellStateTracker {
     const latest = await readShellRecord(
       join(this.args.dir, paneFilename(pane)),
     );
+    if (superseded()) return this.states.get(pane) ?? missing;
     if (
       !latest ||
       latest.pid !== record.pid ||
@@ -314,13 +330,18 @@ export class ShellStateTracker {
       this.blocked.delete(pane);
     if (blocked?.pid === 0)
       this.blocked.set(pane, { ...blocked, pid: record.pid, seq: record.seq });
-    // Raw input arriving during process_info must also invalidate this read.
-    if (revision !== (this.revisions.get(pane) ?? 0))
+    // Real raw input arriving during process_info invalidates this read.
+    if (rawRevision !== (this.rawRevisions.get(pane) ?? 0)) {
       this.blocked.set(pane, {
         pid: record.pid,
         seq: record.seq,
         reason: "dirty",
       });
+    } else if (superseded()) {
+      // A submit reservation was cleanly rolled back while this read was in
+      // flight; invalidate the stale read without recreating a dirty block.
+      return this.states.get(pane) ?? missing;
+    }
     const reason =
       this.blocked.get(pane)?.reason ??
       (this.alternate.has(pane)
@@ -362,13 +383,47 @@ export class ShellStateTracker {
       );
       if ("ok" in input) return input;
       if (!current()) return { ok: false, reason: "connection_changed" };
+      const needsBracketedPaste = /[\r\n\x01-\x1f\x7f]/.test(input.text);
       // No await between availability/reservation and dispatch. A failed write
-      // stays blocked: its dispatch state may be unknown, so never retry it.
+      // stays blocked unless it failed strictly before writing any bytes.
       this.dirty(params.pane_id, "submitted");
-      await this.args.call("pane.send_input", {
-        pane_id: params.pane_id,
-        ...input,
-      });
+      const submittedRevision = this.revisions.get(params.pane_id);
+      try {
+        await this.args.call("pane.send_input", {
+          pane_id: params.pane_id,
+          ...input,
+          ...(needsBracketedPaste ? { require_bracketed_paste: true } : {}),
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes("[bracketed_paste_required]")) {
+          if (this.revisions.get(params.pane_id) === submittedRevision) {
+            this.blocked.delete(params.pane_id);
+            // Bump revision (without bumping rawRevisions) so any older
+            // overlapping refresh invalidates cleanly without marking dirty.
+            this.revisions.set(params.pane_id, ++this.revision);
+            await this.refresh(params.pane_id);
+          } else {
+            const existing = this.blocked.get(params.pane_id);
+            if (existing && existing.reason === "submitted") {
+              this.blocked.set(params.pane_id, {
+                ...existing,
+                reason: "dirty",
+              });
+              const currentState = this.states.get(params.pane_id);
+              if (currentState) {
+                this.publish({
+                  ...currentState,
+                  available: false,
+                  reason: "dirty",
+                });
+              }
+            }
+          }
+          return { ok: false, reason: "multiline" };
+        }
+        throw error;
+      }
       return { ok: true };
     } finally {
       this.submitting.delete(params.pane_id);

@@ -11,8 +11,9 @@ const key = (
 test("terminal input is ordered per page, connection and terminal", () => {
   const first = key("c1", "terminal.input", { terminal_id: "t1" });
   expect(first).not.toBeNull();
-  // Bytes and semantic keys of one terminal share a queue.
+  // Bytes, semantic keys, and scroll wheels of one terminal share a queue.
   expect(key("c1", "terminal.key", { terminal_id: "t1" })).toBe(first);
+  expect(key("c1", "terminal.scroll", { terminal_id: "t1" })).toBe(first);
   expect(key("c2", "terminal.input", { terminal_id: "t1" })).not.toBe(first);
   expect(key("c1", "terminal.input", { terminal_id: "t2" })).not.toBe(first);
   expect(key("c1", "terminal.input", { terminal_id: "t1" }, "other")).not.toBe(

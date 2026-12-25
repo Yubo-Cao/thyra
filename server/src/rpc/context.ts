@@ -72,6 +72,8 @@ export interface RpcRequestContext {
   route: ResolvedRpcRoute<LegacyConnectionRuntime>;
   /** The routed connection; null for bridge-global methods. */
   connectionId: string | null;
+  /** Pre-authorization arrival sequence for terminal attach/detach ordering. */
+  terminalOp?: { seq: number; wsGen: number };
   requestIsCurrent(): boolean;
   encode(message: Record<string, unknown>): string;
   sendReply(message: Record<string, unknown>, context: string): boolean;

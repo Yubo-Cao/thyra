@@ -34,6 +34,18 @@ export default {
     "终端已停止接收画面帧。请重新加载应用以重新连接。",
   "No active pane": "没有活动窗格",
   "Terminal composer failed": "终端输入框出错",
+  "Prompt text was sent, but Enter failed": "提示词文本已发送，但发送回车失败",
+  "Submission status is uncertain; check the terminal before retrying":
+    "发送状态不确定；重试前请先检查终端内容",
+  "Connection was interrupted after sending. Check the conversation before restoring or dismissing the draft.":
+    "发送后连接中断；恢复或忽略草稿前请先检查对话内容。",
+  "Multiline paste requires a newer server with bracketed paste enforcement":
+    "多行粘贴需要支持括号粘贴保护的新版本服务端",
+  "Multiline insert requires a newer server with bracketed paste enforcement":
+    "多行插入需要支持括号粘贴保护的新版本服务端",
+  "Restore draft": "恢复草稿",
+  Dismiss: "忽略",
+  "Prompt contained no printable characters": "提示词不包含可发送的字符",
   "This terminal is view only": "此终端为只读",
   "The terminal is not connected": "终端未连接",
   Retry: "重试",

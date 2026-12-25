@@ -63,6 +63,11 @@ struct TerminalDetail: View {
                         }
                         ToolbarItem(placement: .principal) { status(current) }
                         ToolbarItemGroup(placement: .topBarTrailing) {
+                            if !current.ended {
+                                Button("Terminal Keyboard", systemImage: "keyboard") {
+                                    model.focusTerminalKeyboard(showAccessory: true)
+                                }.accessibilityIdentifier("terminal.toolbar.keyboard")
+                            }
                             Button("Workspace Overview", systemImage: "square.grid.2x2") { model.perform("overview") }
                                 .accessibilityIdentifier("workspace.overview")
                             if layout.chromeExtras {
@@ -170,6 +175,12 @@ struct TerminalDetail: View {
                         .frame(width: 42, height: 44).contentShape(Rectangle())
                 }.accessibilityIdentifier("workspace.overview").hoverEffect(.highlight).help("Workspace Overview ⇧⌘O")
                 if layout.chromeExtras {
+                    if !current.ended {
+                        Button { model.focusTerminalKeyboard(showAccessory: true) } label: {
+                            Label("Terminal Keyboard", systemImage: "keyboard")
+                                .frame(width: 42, height: 44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("terminal.bar.keyboard").hoverEffect(.highlight).help("Terminal Keyboard")
+                    }
                     Button { model.panel = .palette } label: {
                         Label("Command Palette", systemImage: "magnifyingglass")
                             .frame(width: 42, height: 44).contentShape(Rectangle())
@@ -201,6 +212,24 @@ struct TerminalDetail: View {
                 }
             }
             let composerTarget = current.voiceTarget
+            if !composerTarget.ended {
+                let gridController = (composerTarget.controller as? TerminalViewController)
+                    ?? (current.controller as? TerminalViewController)
+                    ?? model.paneController
+                let keyboardActive = gridController?.hasKeyboardFocus == true
+                    && (keyboardVisible || gridController?.hasManualAccessory == true)
+                Button(
+                    keyboardActive ? "Hide Keyboard" : "Terminal Keyboard",
+                    systemImage: keyboardActive ? "keyboard.chevron.compact.down" : "keyboard"
+                ) {
+                    if keyboardActive {
+                        composerTarget.keyboardDismissed = true
+                        gridController?.resignKeyboard()
+                    } else {
+                        model.focusTerminalKeyboard(showAccessory: true)
+                    }
+                }
+            }
             if composerTarget.composerMode != .off && !composerTarget.ended {
                 Button(composerTarget.isComposerVisible ? "Close Composer" : "Open Composer", systemImage: "square.and.pencil") {
                     if composerTarget.isComposerVisible { composerTarget.composerOpen = false }
@@ -431,8 +460,21 @@ private struct TerminalPage: View {
                 .disabled(model.inputSuspended)
         }
         .overlay(alignment: .bottomTrailing) {
-            if let stage = tab.stage, !keyboardVisible, !model.inputSuspended, !model.switching {
-                StageControls(stage: stage, tab: tab).transition(.opacity)
+            if !keyboardVisible, !tab.ended, !model.inputSuspended, !model.switching {
+                if let stage = tab.stage {
+                    StageControls(stage: stage, tab: tab).transition(.opacity)
+                } else if !tab.voiceTarget.isComposerVisible {
+                    let target = tab.voiceTarget
+                    let clearCompose = target.canCompose && !target.dictatingToPane
+                        && (target.prompt.box != nil || target.composerMode == .manual || !target.composerDraft.isEmpty)
+                    TerminalKeyboardButton(
+                        action: { model.focusTerminalKeyboard(showAccessory: true) },
+                        identifier: "terminal.keyboard"
+                    )
+                    .padding(16)
+                    .padding(.trailing, (model.layout.phone ? 0 : 16) + (clearCompose ? 116 : 0))
+                    .transition(.opacity)
+                }
             }
         }
         .overlay(alignment: .bottom) {
@@ -643,7 +685,16 @@ private struct PersistentSurface: UIViewControllerRepresentable {
             host.view.bottomAnchor.constraint(equalTo: parent.view.bottomAnchor),
         ])
         host.didMove(toParent: parent)
-        if focused { (host as? TerminalViewController)?.focusKeyboard() }
+        if focused || (
+            !tab.voiceTarget.isComposerVisible
+            && !tab.voiceTarget.keyboardDismissed
+            && !model.inputSuspended
+            && (host as? TerminalViewController)?.activeTile.hasHardwareKeyboard == true
+            && (host as? TerminalViewController)?.isFinding != true
+            && (host as? TerminalViewController)?.anotherTextInputIsFocused != true
+        ) {
+            (host as? TerminalViewController)?.focusKeyboard()
+        }
         old?.willMove(toParent: nil)
         old?.view.removeFromSuperview()
         old?.removeFromParent()
@@ -672,6 +723,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         surface.isFollowingPane = !target.controlsPane
         surface.onFontSizeChange = { [weak model] size in
             model?.settings.edit { $0.appearance.fontSize = size }
+        }
+        surface.onScrollActivity = { [weak model] in
+            model?.preloader.pauseForForegroundActivity()
         }
         let controller: TerminalViewController
         if let binding = tab.binding {
@@ -702,6 +756,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                     }
                     tile.onEvent = { [weak member] event in member?.receive(event) }
                     tile.onFontSizeChange = surface.onFontSizeChange
+                    tile.onScrollActivity = surface.onScrollActivity
                     tile.onOpenURL = { [weak member, weak model] url in
                         if let member { model?.openTerminalLink(url, in: member) }
                     }
@@ -730,6 +785,9 @@ private struct PersistentSurface: UIViewControllerRepresentable {
         controller.onFocusChange = { [weak target, id = target.session.id] focused in
             target?.gridFocusChanged(focused)
             Logger.log(focused ? "responder.become" : "responder.resign", session: id)
+        }
+        controller.onDismissKeyboard = { [weak target] in
+            target?.keyboardDismissed = true
         }
         target.gridFocusChanged(controller.hasKeyboardFocus)
         controller.onScreenSummaryChange = { [weak target, weak controller] summary in
@@ -801,9 +859,11 @@ private final class ShortcutHost: UIViewController {
     private var visible = false
 
     func configure(_ openTab: OpenTerminal?, eligible: Bool) {
+        let previouslyEligible = self.eligible
+        let switchedTab = self.openTab !== openTab
         let stage = openTab?.stage
         if openStage !== stage { openStage?.present(false, from: presenter) }
-        if self.openTab !== openTab {
+        if switchedTab {
             if departing === openTab {
                 withdrawal?.cancel()
                 departing = nil
@@ -824,7 +884,21 @@ private final class ShortcutHost: UIViewController {
         openStage = stage
         self.openTab = openTab
         self.eligible = eligible
+        if switchedTab { openTab?.voiceTarget.keyboardDismissed = false }
         updatePresentation()
+        if eligible, (!previouslyEligible || switchedTab),
+           let openTab, !openTab.voiceTarget.isComposerVisible,
+           !openTab.voiceTarget.keyboardDismissed,
+           windowModel?.inputSuspended != true,
+           let controller = (openTab.voiceTarget.controller as? TerminalViewController)
+               ?? (openTab.controller as? TerminalViewController)
+               ?? (children.first as? TerminalViewController),
+           controller.activeTile.hasHardwareKeyboard,
+           !controller.hasKeyboardFocus,
+           !controller.isFinding,
+           !controller.anotherTextInputIsFocused {
+            controller.focusKeyboard()
+        }
     }
 
     private func withdraw() {

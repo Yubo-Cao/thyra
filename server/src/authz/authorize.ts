@@ -73,6 +73,8 @@ export type RpcAuthorization =
       autoClaim?: boolean;
       /** Recheck a view attachment's right to size the pane at handoff. */
       canSizeTerminal?: () => boolean;
+      /** Recheck whether this participant may deliver application scroll input when dequeued. */
+      canControlScroll?: () => boolean;
       /**
        * Workspace owners and admins, and the holder's other pages, may take
        * control during protection.
@@ -370,11 +372,29 @@ export async function authorize(
   if (method === "terminal.scroll") {
     // Only a writer may scroll into the application (page keys, wheel
     // reporting); other editors scroll Herdr's history. Viewers never reach
-    // here: the shared history position is not theirs to move.
-    const writer =
-      workspaceRoleAtLeast(roleFloor(), "editor") && !heldByOther();
+    // here: the shared history position is not theirs to move. Re-read live
+    // workspace roles and claims at execution time, and preserve an initial
+    // denial so a queued denied gesture cannot later promote into app input.
+    const liveCanControlScroll = () =>
+      !!connectionId &&
+      (admin ||
+        resolved.workspaces.every((workspace) =>
+          workspaceRoleAtLeast(
+            deps.roleOn(principal, connectionId, workspace),
+            "editor",
+          ),
+        )) &&
+      !heldByOther();
+    const writer = liveCanControlScroll();
     if (!writer) params = { ...params, source: "history" };
-    return { allowed: true, entry, params, ...(paneId ? { paneId } : {}) };
+    const canControlScroll = writer ? liveCanControlScroll : () => false;
+    return {
+      allowed: true,
+      entry,
+      params,
+      ...(paneId ? { paneId } : {}),
+      canControlScroll,
+    };
   }
 
   if (method === "collaboration.claim") {

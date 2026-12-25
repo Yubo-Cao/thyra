@@ -344,6 +344,14 @@ export function createLegacyConnectionRuntime(args: {
   });
 
   herdr.setDirectInput(terminalBridge.writeInput);
+  herdr.setTerminalInputSerializer(terminalBridge.serializeTerminalInput);
+  herdr.setStitchGuard({
+    begin: terminalBridge.beginStitch,
+    end: terminalBridge.endStitch,
+    mark: terminalBridge.markStitchUnresolved,
+    clear: terminalBridge.clearStitchUnresolved,
+    wait: terminalBridge.waitForStitchClear,
+  });
 
   const pendingTaskEvents = new Map<string, TaskEvent>();
   const taskEvents = createTaskEventTracker(

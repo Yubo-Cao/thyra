@@ -22,10 +22,14 @@ import {
 } from "./client";
 import {
   encodePaste,
+  encodeTerminalKey,
   encodeTerminalKeys,
-  KeyboardModeTracker,
+  validateTerminalWriteInput,
+  ModeSyncTracker,
   namedKeyToTerminalKey,
+  TerminalStitchTracker,
 } from "./terminal-key-encoder";
+import { StreamCredit } from "./viewer-credit";
 import {
   collectTerminalBlocks,
   computePaneLayout,
@@ -61,7 +65,20 @@ export type DirectInput = (
   terminalId: string,
   text: string,
   keys: readonly string[],
-) => boolean;
+  options?: {
+    alreadySerialized?: boolean;
+    paste?: boolean;
+    requireBracketedPaste?: boolean;
+    literal?: boolean;
+  },
+) => boolean | Promise<boolean>;
+
+export type TerminalInputSerializer = <T>(
+  terminalId: string,
+  fn: () => Promise<T>,
+) => Promise<T>;
+
+const PASTE_ENTER_DELAY_MS = 200;
 
 const MAX_DOC_CAS_RETRIES = 6;
 const DOC_CACHE_TTL_MS = 1_500;
@@ -158,8 +175,21 @@ export class HerdrCoreAdapter extends EventEmitter {
     ReturnType<typeof setTimeout>
   >();
   private readonly prunePaneDelayMs: number;
+  private readonly pasteEnterDelayMs: number;
   /** Types pane input through an attached viewer's stream (the bridge). */
   private directInput: DirectInput | null = null;
+  /** Serializes terminal writes across `pane.send_input` and `terminal.*`. */
+  private terminalInputSerializer: TerminalInputSerializer | null = null;
+  private readonly fallbackInputQueues = new Map<string, Promise<void>>();
+  /** Shared stitch guard with the terminal bridge (falls back to local tracker). */
+  private stitchGuard: {
+    begin?: (terminalId: string) => void;
+    end?: (terminalId: string, succeeded: boolean) => void;
+    mark: (terminalId: string) => void;
+    clear: (terminalId: string) => void;
+    wait: (terminalId: string, waitMs?: number) => Promise<boolean>;
+  } | null = null;
+  private readonly fallbackStitchTracker = new TerminalStitchTracker();
 
   constructor(options: {
     target?: HerdrCoreTarget;
@@ -167,10 +197,16 @@ export class HerdrCoreAdapter extends EventEmitter {
     machine?: string | null;
     /** Override {@link EXITED_PANE_PRUNE_DELAY_MS} (tests). */
     prunePaneDelayMs?: number;
+    /** Override {@link PASTE_ENTER_DELAY_MS} (tests). */
+    pasteEnterDelayMs?: number;
   }) {
     super();
     this.prunePaneDelayMs =
       options.prunePaneDelayMs ?? EXITED_PANE_PRUNE_DELAY_MS;
+    this.pasteEnterDelayMs = Math.max(
+      0,
+      options.pasteEnterDelayMs ?? PASTE_ENTER_DELAY_MS,
+    );
     if (options.client) {
       this.client = options.client;
     } else if (options.target) {
@@ -184,6 +220,76 @@ export class HerdrCoreAdapter extends EventEmitter {
   /** Route pane input through viewers the terminal bridge has attached. */
   setDirectInput(writer: DirectInput | null): void {
     this.directInput = writer;
+  }
+
+  /** Share the bridge's per-terminal serial input lock for brief-viewer writes. */
+  setTerminalInputSerializer(serializer: TerminalInputSerializer | null): void {
+    this.terminalInputSerializer = serializer;
+  }
+
+  /** Share the bridge's post-timeout stitch guard across `pane.read` and `pane.send_input`. */
+  setStitchGuard(
+    guard: {
+      begin?: (terminalId: string) => void;
+      end?: (terminalId: string, succeeded: boolean) => void;
+      mark: (terminalId: string) => void;
+      clear: (terminalId: string) => void;
+      wait: (terminalId: string, waitMs?: number) => Promise<boolean>;
+    } | null,
+  ): void {
+    this.stitchGuard = guard;
+  }
+
+  private beginStitch(terminalId: string): void {
+    if (this.stitchGuard?.begin) {
+      this.stitchGuard.begin(terminalId);
+      return;
+    }
+    this.fallbackStitchTracker.begin(terminalId);
+  }
+
+  private endStitch(terminalId: string, succeeded: boolean): void {
+    if (this.stitchGuard?.end) {
+      this.stitchGuard.end(terminalId, succeeded);
+      return;
+    }
+    if (this.stitchGuard) {
+      if (succeeded) this.stitchGuard.clear(terminalId);
+      else this.stitchGuard.mark(terminalId);
+      return;
+    }
+    this.fallbackStitchTracker.end(terminalId, succeeded);
+  }
+
+  private waitForStitchClear(
+    terminalId: string,
+    waitMs = 250,
+  ): Promise<boolean> {
+    if (this.stitchGuard) {
+      return this.stitchGuard.wait(terminalId, waitMs);
+    }
+    return this.fallbackStitchTracker.wait(terminalId, waitMs);
+  }
+
+  private runSerializedTerminalInput<T>(
+    terminalId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    if (this.terminalInputSerializer) {
+      return this.terminalInputSerializer(terminalId, fn);
+    }
+    const prev = this.fallbackInputQueues.get(terminalId) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.fallbackInputQueues.set(terminalId, tail);
+    return run.finally(() => {
+      if (this.fallbackInputQueues.get(terminalId) === tail) {
+        this.fallbackInputQueues.delete(terminalId);
+      }
+    });
   }
 
   /** What agents wait for, by terminal; panes whose state it changes are told. */
@@ -281,6 +387,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     this.disposed = true;
     for (const timer of this.pendingPrunes.values()) clearTimeout(timer);
     this.pendingPrunes.clear();
+    this.fallbackStitchTracker.clearAll();
     this.eventSub?.close();
     this.eventSub = null;
     this.client.close();
@@ -1241,6 +1348,16 @@ export class HerdrCoreAdapter extends EventEmitter {
         return await this.sendPaneInput(params, timeoutMs);
 
       case "pane.send_text":
+        return await this.sendPaneInput(
+          {
+            pane_id: params.pane_id,
+            text: params.text,
+            keys: [],
+            literal: true,
+          },
+          timeoutMs,
+        );
+
       case "pane.paste":
         return await this.sendPaneInput(
           {
@@ -1257,11 +1374,13 @@ export class HerdrCoreAdapter extends EventEmitter {
         const key = asString(params.key);
         if (!paneId || !key) throw new Error("pane_id and key required");
         const terminalId = await this.resolveTerminalId(paneId);
-        await this.client.call(
-          "terminal.keys",
-          { terminal: terminalId, keys: [normalizeHcKey(key)] },
-          timeoutMs,
-        );
+        await this.runSerializedTerminalInput(terminalId, async () => {
+          await this.client.call(
+            "terminal.keys",
+            { terminal: terminalId, keys: [normalizeHcKey(key)] },
+            timeoutMs,
+          );
+        });
         return herdrOk();
       }
 
@@ -1274,11 +1393,13 @@ export class HerdrCoreAdapter extends EventEmitter {
           throw new Error("pane_id and keys required");
         }
         const terminalId = await this.resolveTerminalId(paneId);
-        await this.client.call(
-          "terminal.keys",
-          { terminal: terminalId, keys: keys.map(normalizeHcKey) },
-          timeoutMs,
-        );
+        await this.runSerializedTerminalInput(terminalId, async () => {
+          await this.client.call(
+            "terminal.keys",
+            { terminal: terminalId, keys: keys.map(normalizeHcKey) },
+            timeoutMs,
+          );
+        });
         return herdrOk();
       }
 
@@ -1286,12 +1407,29 @@ export class HerdrCoreAdapter extends EventEmitter {
         const paneId = asString(params.pane_id);
         if (!paneId) throw new Error("pane_id required");
         const terminalId = await this.resolveTerminalId(paneId);
-        const lines = asNumber(params.lines) ?? 0;
-        const read = (await this.client.call(
-          "terminal.read",
-          { terminal: terminalId, lines: Math.max(0, Math.floor(lines)) },
-          timeoutMs,
-        )) as HcReadResult;
+        const lines = Math.max(0, Math.floor(asNumber(params.lines) ?? 0));
+        // Full-screen history stitching holds the core input gate; serialize
+        // invasive reads with input transactions and arm the stitch guard if
+        // the local RPC times out while core restoration may still be running.
+        const readTimeout = lines > 0 ? Math.max(timeoutMs, 30_000) : timeoutMs;
+        const read = await this.runSerializedTerminalInput(
+          terminalId,
+          async () => {
+            if (lines > 0) this.beginStitch(terminalId);
+            let ok = false;
+            try {
+              const res = (await this.client.call(
+                "terminal.read",
+                { terminal: terminalId, lines },
+                readTimeout,
+              )) as HcReadResult;
+              ok = true;
+              return res;
+            } finally {
+              if (lines > 0) this.endStitch(terminalId, ok);
+            }
+          },
+        );
         return {
           type: "pane_read",
           read: {
@@ -1351,11 +1489,13 @@ export class HerdrCoreAdapter extends EventEmitter {
         const key = asString(params.key);
         if (!paneId || !key) throw new Error("pane_id and key required");
         const terminalId = await this.resolveTerminalId(paneId);
-        await this.client.call(
-          "terminal.keys",
-          { terminal: terminalId, keys: [normalizeHcKey(key)] },
-          timeoutMs,
-        );
+        await this.runSerializedTerminalInput(terminalId, async () => {
+          await this.client.call(
+            "terminal.keys",
+            { terminal: terminalId, keys: [normalizeHcKey(key)] },
+            timeoutMs,
+          );
+        });
         return herdrOk();
       }
 
@@ -2221,21 +2361,93 @@ export class HerdrCoreAdapter extends EventEmitter {
       ? params.keys.filter((k): k is string => typeof k === "string")
       : [];
     if (!text && keys.length === 0) return herdrOk();
-    if (this.directInput?.(terminalId, text, keys)) return herdrOk();
-    if (await this.typeThroughBriefViewer(terminalId, text, keys)) {
-      return herdrOk();
+    const { paste, literal, requireBracketedPaste } =
+      validateTerminalWriteInput(text, keys.length, {
+        paste: params.paste !== false,
+        literal: params.literal === true,
+        requireBracketedPaste: params.require_bracketed_paste === true,
+      });
+    for (const spec of keys) {
+      if (/(?:^|\+)f2[1-4]$/i.test(spec.trim())) {
+        throw new Error(`unsupported key: ${spec}`);
+      }
     }
-    if (text) {
-      // A key without a stream encoding: paste first, then let hc press it.
-      await this.typeThroughBriefViewer(terminalId, text, []);
-    }
-    if (keys.length > 0) {
-      await this.client.call(
-        "terminal.keys",
-        { terminal: terminalId, keys: keys.map(normalizeHcKey) },
-        timeoutMs,
-      );
-    }
+    await this.runSerializedTerminalInput(terminalId, async () => {
+      if (
+        this.directInput &&
+        (await this.directInput(terminalId, text, keys, {
+          alreadySerialized: true,
+          paste,
+          requireBracketedPaste,
+          literal,
+        }))
+      ) {
+        return;
+      }
+      if (
+        await this.typeThroughBriefViewer(terminalId, text, keys, {
+          paste,
+          requireBracketedPaste,
+          literal,
+        })
+      ) {
+        return;
+      }
+      let textSent = false;
+      if (text) {
+        // A key without a stream encoding: write text first, fence to core,
+        // then pause before hc presses it.
+        await this.typeThroughBriefViewer(terminalId, text, [], {
+          paste,
+          requireBracketedPaste,
+          literal,
+        });
+        textSent = true;
+        if (keys.length > 0) {
+          try {
+            await this.client.call("terminal.get", { terminal: terminalId });
+            if (this.pasteEnterDelayMs > 0) {
+              await Bun.sleep(this.pasteEnterDelayMs);
+            }
+            if (requireBracketedPaste) {
+              await this.typeThroughBriefViewer(terminalId, "", [], {
+                paste: true,
+                requireBracketedPaste: true,
+              });
+            }
+          } catch (error) {
+            throw new Error(
+              `[partial_submission] terminal closed before submit key: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+        }
+      } else if (requireBracketedPaste) {
+        // Keys-only request with `require_bracketed_paste`: verify live mode
+        // 2004 before sending any fallback keys.
+        await this.typeThroughBriefViewer(terminalId, "", [], {
+          paste: true,
+          requireBracketedPaste: true,
+        });
+      }
+      if (keys.length > 0) {
+        try {
+          await this.client.call(
+            "terminal.keys",
+            { terminal: terminalId, keys: keys.map(normalizeHcKey) },
+            timeoutMs,
+          );
+        } catch (error) {
+          if (textSent) {
+            throw new Error(
+              `[partial_submission] submit key failed: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+      }
+    });
     return herdrOk();
   }
 
@@ -2248,7 +2460,19 @@ export class HerdrCoreAdapter extends EventEmitter {
     terminalId: string,
     text: string,
     keys: readonly string[],
+    options?: {
+      paste?: boolean;
+      requireBracketedPaste?: boolean;
+      literal?: boolean;
+    },
   ): Promise<boolean> {
+    const { paste, literal, requireBracketedPaste } =
+      validateTerminalWriteInput(text, keys.length, options);
+    if (!(await this.waitForStitchClear(terminalId))) {
+      throw new Error(
+        "[terminal_busy] terminal history read is still restoring",
+      );
+    }
     const parsed: TerminalKey[] = [];
     for (const spec of keys) {
       const key = namedKeyToTerminalKey(spec);
@@ -2258,32 +2482,134 @@ export class HerdrCoreAdapter extends EventEmitter {
     const term = (await this.client.call("terminal.get", {
       terminal: terminalId,
     })) as HcTerminal;
-    const modes = new KeyboardModeTracker();
-    let seen = "";
-    let painted!: () => void;
-    const paint = new Promise<void>((resolve) => {
-      painted = resolve;
-    });
+    const modeSync = new ModeSyncTracker();
+    const credit = new StreamCredit();
+    let firstPaint = true;
+    const waitForReady = async (timeoutMs: number): Promise<boolean> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!modeSync.isReady) {
+        if (stream.closed) return false;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return false;
+        const readyPromise = modeSync.ready;
+        await Promise.race([readyPromise, Bun.sleep(remaining)]);
+        if (!modeSync.isReady && modeSync.ready === readyPromise) {
+          await Bun.sleep(0);
+        }
+      }
+      return !stream.closed && modeSync.isReady;
+    };
     const stream = await this.client.attachTerminal(terminalId, {
       cols: term.cols || 80,
       rows: term.rows || 24,
       resumed: true,
       handlers: {
         onData: (bytes) => {
-          modes.feed(bytes);
-          // The attach paint ends by stating win32-input-mode (9001).
-          seen = (seen + Buffer.from(bytes).toString("latin1")).slice(-64);
-          if (/\x1b\[\?9001[hl]/.test(seen)) painted();
+          if (bytes.byteLength === 0) return;
+          // Return credit for every consumed byte (buffered until bound below)
+          // so styled initial paints larger than 256 KiB never stall before ?9001.
+          credit.grant(bytes.byteLength);
+          const wasFirst = firstPaint;
+          firstPaint = false;
+          modeSync.feed(bytes, wasFirst);
         },
-        onClose: () => painted(),
+        onClose: () => modeSync.wake(),
       },
     });
+    credit.bind(stream);
     try {
-      await Promise.race([paint, Bun.sleep(1500)]);
-      if (stream.closed) throw new Error("terminal closed");
-      const mode = modes.snapshot();
-      if (text) stream.sendData(encodePaste(text, mode.bracketedPaste));
-      if (parsed.length > 0) stream.sendData(encodeTerminalKeys(parsed, mode));
+      // Fail closed before writing any bytes if the attach paint never stated
+      // the terminal's keyboard/paste modes.
+      if (!(await waitForReady(1500))) {
+        if (stream.closed) throw new Error("terminal closed");
+        throw new Error("terminal mode sync timed out");
+      }
+      const initialMode = modeSync.keyboardMode.snapshot();
+      if (requireBracketedPaste && !initialMode.bracketedPaste) {
+        throw new Error(
+          "[bracketed_paste_required] bracketed paste mode is not active",
+        );
+      }
+      for (const key of parsed) {
+        if (!encodeTerminalKey(key, initialMode)) {
+          return false;
+        }
+      }
+      let textSent = false;
+      if (text) {
+        if (stream.closed || !modeSync.isReady) {
+          throw new Error("terminal mode sync interrupted");
+        }
+        const liveMode = modeSync.keyboardMode.snapshot();
+        if (requireBracketedPaste && !liveMode.bracketedPaste) {
+          throw new Error(
+            "[bracketed_paste_required] bracketed paste mode is not active",
+          );
+        }
+        const payload = paste
+          ? encodePaste(text, liveMode.bracketedPaste, literal)
+          : text;
+        stream.sendData(payload);
+        textSent = true;
+      }
+      if (textSent && parsed.length > 0) {
+        try {
+          await this.client.call("terminal.get", { terminal: terminalId });
+          if (this.pasteEnterDelayMs > 0) {
+            await Bun.sleep(this.pasteEnterDelayMs);
+          }
+          if (stream.closed) {
+            throw new Error("terminal closed");
+          }
+          if (!modeSync.isReady && !(await waitForReady(350))) {
+            throw new Error("terminal modes unsynced");
+          }
+        } catch (error) {
+          throw new Error(
+            `[partial_submission] terminal closed before submit key: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+      }
+      if (parsed.length > 0) {
+        const keyMode = modeSync.keyboardMode.snapshot();
+        if (requireBracketedPaste && !keyMode.bracketedPaste) {
+          if (textSent) {
+            throw new Error(
+              "[partial_submission] bracketed paste mode ended before submit key",
+            );
+          }
+          throw new Error(
+            "[bracketed_paste_required] bracketed paste mode is not active",
+          );
+        }
+        const encoded = encodeTerminalKeys(parsed, keyMode);
+        if (encoded.byteLength === 0) {
+          if (textSent) {
+            throw new Error("[partial_submission] submit key has no encoding");
+          }
+          return false;
+        }
+        if (stream.closed) {
+          if (textSent) {
+            throw new Error(
+              "[partial_submission] terminal closed before submit key",
+            );
+          }
+          throw new Error("terminal closed");
+        }
+        try {
+          stream.sendData(encoded);
+        } catch (error) {
+          if (textSent) {
+            throw new Error(
+              `[partial_submission] submit key write failed: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+      }
     } finally {
       stream.close();
     }

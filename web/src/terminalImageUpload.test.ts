@@ -123,4 +123,33 @@ describe("terminal image upload responses", () => {
       "image upload response did not include a path",
     );
   });
+
+  test("Round 6 P2 #2: allowBackgroundCompletion preserves successful HTTP upload across connection switch", async () => {
+    let current = true;
+    const switchingClient = {
+      ...client,
+      isCurrent: () => current,
+    } satisfies ConnectionClient;
+    let resolveResponse!: (res: Response) => void;
+    globalThis.fetch = (() =>
+      new Promise<Response>((r) => {
+        resolveResponse = r;
+      })) as unknown as typeof fetch;
+
+    const persistentUpload = uploadTerminalImage(switchingClient, image, {
+      allowBackgroundCompletion: true,
+    });
+    current = false;
+    resolveResponse(Response.json({ path: "/tmp/persisted.png" }));
+    await expect(persistentUpload).resolves.toBe("/tmp/persisted.png");
+
+    // Without allowBackgroundCompletion, switching mid-flight still rejects.
+    current = true;
+    const ephemeralUpload = uploadTerminalImage(switchingClient, image);
+    current = false;
+    resolveResponse(Response.json({ path: "/tmp/ephemeral.png" }));
+    await expect(ephemeralUpload).rejects.toThrow(
+      "connection changed during upload",
+    );
+  });
 });

@@ -45,16 +45,28 @@ import { paneCanClose } from "../paneJump";
 import { HerdrSetupCard } from "./HerdrSetupCard";
 import { store, terminalNavigationLoading, useStoreSelector } from "../store";
 import {
+  appendToRetainedComposerDraft,
   clearTerminalComposerDrafts,
   insertIntoTerminalComposerDraft,
   readTerminalComposerDraft,
-  submitTerminalComposerDraft,
-  terminalComposerCloseWarning,
+  readUncertainComposerSubmission,
   replaceTerminalComposerDraftRange,
+  terminalComposerCloseWarning,
   terminalComposerDraftKey,
+  terminalComposerDraftKeyCanPersist,
+  terminalComposerDraftKeyIsActive,
   terminalComposerDraftPaneIds,
-  terminalComposerSend,
 } from "../terminalComposer";
+import {
+  isPartialSubmissionError,
+  isUncertainSubmissionError,
+  PartialSubmissionError,
+  preserveUncertainComposerSubmission,
+  recordActiveUncertainComposerSubmission,
+  submitTerminalComposerDraft,
+  terminalComposerSend,
+  UncertainSubmissionError,
+} from "../terminalPaste";
 import { agentKind } from "../agentKind";
 import { useLayoutPreferences } from "../layoutPreferences";
 import { useKeyboardKind } from "../hardwareKeyboard";
@@ -123,7 +135,6 @@ import {
   useTerminalRefs,
 } from "./terminal/terminalSession";
 import { sendPromptKey } from "./terminal/terminalKeyboard";
-import { bytesToB64 } from "../utils";
 import { queueTerminalCall, queueTerminalInput } from "../terminalInputBatcher";
 import {
   useTerminalAppearance,
@@ -150,8 +161,6 @@ const CreateWorkspaceDialog = createWorkspaceDialog.Component;
 const ConfirmDialog = terminalConfirmDialog.Component;
 const Dialog = terminalMessageDialog.Component;
 
-// Between a typed single-line draft and its Enter; see submitTerminalComposer.
-const TYPED_ENTER_DELAY_MS = 200;
 /** Keys that type nothing alone, so pressing them takes no control. */
 const MODIFIER_KEYS = new Set([
   "Shift",
@@ -418,20 +427,37 @@ export function TerminalView({
         );
       return;
     }
-    try {
-      assertInputAllowed();
-      await submitTerminalComposer(text, submit);
-    } catch (error) {
-      const paneId = refs.paneId.current;
-      if (!paneId) throw error;
-      insertIntoTerminalComposerDraft(
-        terminalComposerDraftKey(
+    const targetPaneId = refs.paneId.current;
+    const directKey = targetPaneId
+      ? terminalComposerDraftKey(
           s.activeConnectionId,
           s.connectionGeneration,
-          paneId,
-        ),
-        text,
-      );
+          targetPaneId,
+        )
+      : null;
+    try {
+      assertInputAllowed();
+      await submitTerminalComposer(text, submit, true);
+    } catch (error) {
+      if (isPartialSubmissionError(error)) {
+        throw error instanceof PartialSubmissionError
+          ? error
+          : new PartialSubmissionError();
+      }
+      if (isUncertainSubmissionError(error)) {
+        throw error instanceof UncertainSubmissionError
+          ? error
+          : new UncertainSubmissionError();
+      }
+      if (!directKey) throw error;
+      let kept: boolean;
+      if (terminalComposerDraftKeyIsActive(directKey)) {
+        insertIntoTerminalComposerDraft(directKey, text);
+        kept = true;
+      } else {
+        kept = appendToRetainedComposerDraft(directKey, text);
+      }
+      if (!kept) throw error;
       throw new Error(
         t("{error}. The dictation was kept in the composer draft.", {
           error: error instanceof Error ? error.message : String(error),
@@ -880,8 +906,19 @@ export function TerminalView({
     fontFamily,
   });
 
-  const submitTerminalComposer = async (text: string, submit: boolean) => {
+  const submitTerminalComposer = async (
+    text: string,
+    submit: boolean,
+    preserveDirect = false,
+  ) => {
     const targetPaneId = refs.paneId.current;
+    const draftKey = targetPaneId
+      ? terminalComposerDraftKey(
+          s.activeConnectionId,
+          s.connectionGeneration,
+          targetPaneId,
+        )
+      : null;
     const checkTarget = () => {
       const live = store.get();
       if (
@@ -901,45 +938,90 @@ export function TerminalView({
       )
         throw new Error(t("No active pane"));
       assertInputAllowed();
+      if (draftKey && readUncertainComposerSubmission(draftKey)) {
+        throw new Error(
+          t(
+            "Submission status is uncertain; check the terminal before retrying",
+          ),
+        );
+      }
     };
     if (!targetPaneId) throw new Error(t("No active pane"));
     checkTarget();
     const send = terminalComposerSend(targetPaneId, text, submit);
+    if (text !== "" && send.kind === "type" && !send.text && !send.enter) {
+      throw new Error(t("Prompt contained no printable characters"));
+    }
+    if (
+      "require_bracketed_paste" in send.request.params &&
+      send.request.params.require_bracketed_paste &&
+      connectionClient.supports?.("pane_send_input_paste_control") !== true
+    ) {
+      throw new Error(
+        t(
+          "Multiline insert requires a newer server with bracketed paste enforcement",
+        ),
+      );
+    }
     const terminalId =
       refs.desiredTerminal.current ?? refs.paneTerminalId.current;
-    // Composer sends take their turn behind keys already typed into the pane.
-    const ordered = <T,>(call: () => Promise<T>) =>
+    // Hold one serial slot on this terminal for the whole submission so live
+    // keystrokes cannot interleave with the atomic server transaction.
+    const runOrdered = <T,>(call: () => Promise<T>) =>
       terminalId
         ? queueTerminalCall(connectionClient, terminalId, () => {
             checkTarget();
             return call();
           })
         : call();
-    if (send.kind === "paste") {
-      await ordered(() =>
-        connectionClient.call(send.request.method, send.request.params),
-      );
-    } else {
-      if (!terminalId) throw new Error(t("No active pane"));
-      const type = (data: string) =>
-        ordered(() =>
-          connectionClient.call("terminal.input", {
-            terminal_id: terminalId,
-            data: bytesToB64(new TextEncoder().encode(data)),
-          }),
-        );
-      if (send.text) await type(send.text);
-      if (send.enter) {
-        // Codex reads an Enter that arrives with a burst of characters as a
-        // line break in a paste; a pause makes it the submit key.
-        if (send.text)
-          await new Promise((resolve) =>
-            window.setTimeout(resolve, TYPED_ENTER_DELAY_MS),
-          );
-        await type("\r");
+    let mayHaveMutated = false;
+    try {
+      await runOrdered(async () => {
+        if (send.kind === "type" && !send.text && !send.enter) return;
+        // Send BOTH paste and single-line typed submissions in ONE atomic
+        // server-side `pane.send_input` transaction so the bridge holds one
+        // per-terminal lock across text, core fence, quiet gap, mode recheck,
+        // and Enter across all clients.
+        mayHaveMutated = true;
+        try {
+          const reply = (await connectionClient.call(
+            send.request.method,
+            send.request.params,
+          )) as { type?: unknown; ok?: unknown } | null | undefined;
+          if (
+            !reply ||
+            typeof reply !== "object" ||
+            Array.isArray(reply) ||
+            reply.ok === false ||
+            reply.type !== "ok"
+          ) {
+            throw new UncertainSubmissionError();
+          }
+        } catch (error) {
+          if (isPartialSubmissionError(error)) {
+            throw new PartialSubmissionError();
+          }
+          if (isUncertainSubmissionError(error)) {
+            // Record uncertainty synchronously BEFORE releasing the ordered
+            // terminal queue slot so any queued follow-up send immediately
+            // aborts pre-dispatch without overwriting held recovery data.
+            if (draftKey) {
+              if (preserveDirect) {
+                preserveUncertainComposerSubmission(draftKey, text);
+              } else {
+                recordActiveUncertainComposerSubmission(draftKey);
+              }
+            }
+            throw new UncertainSubmissionError();
+          }
+          throw error;
+        }
+      });
+    } finally {
+      if (framesPaused && mayHaveMutated) {
+        setInputEpoch((value) => value + 1);
       }
     }
-    if (framesPaused) setInputEpoch((value) => value + 1);
   };
   // Ctrl+M: speak through the host's mic into the agent's own voice input,
   // or, for agents without one, into Claude Code's transcript pasted here.
@@ -1273,7 +1355,10 @@ export function TerminalView({
                 onPage={(direction) => sessionBindings.scrollPage(direction)}
                 onUploadImage={async (file) => {
                   assertInputAllowed();
-                  return uploadTerminalImage(connectionClient, file);
+                  return uploadTerminalImage(connectionClient, file, {
+                    allowBackgroundCompletion:
+                      terminalComposerDraftKeyCanPersist(composerDraftKey),
+                  });
                 }}
                 onError={(message) =>
                   store.notify({
@@ -1439,7 +1524,10 @@ export function TerminalView({
                 onSubmit={submitTerminalComposer}
                 onUploadImage={async (file) => {
                   assertInputAllowed();
-                  return uploadTerminalImage(connectionClient, file);
+                  return uploadTerminalImage(connectionClient, file, {
+                    allowBackgroundCompletion:
+                      terminalComposerDraftKeyCanPersist(composerDraftKey),
+                  });
                 }}
                 onError={(message) =>
                   store.notify({

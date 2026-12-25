@@ -1,5 +1,4 @@
 #if canImport(UIKit)
-import GameController
 import SessionKit
 import UIKit
 
@@ -83,10 +82,11 @@ open class TerminalViewController: UIViewController {
             let survivor = tiles.values.first { $0.session === binding.session }
             if let survivor, activeTile !== survivor {
                 let focused = activeTile.hasKeyboardFocus
+                let keepManual = activeTile.manualAccessory
                 activeTile.active = false
                 activeTile.transferAccessory(to: survivor)
                 activeTile = survivor
-                if focused { survivor.focusKeyboard() }
+                if focused { survivor.focusKeyboard(showAccessory: keepManual) }
             }
             for tile in tiles.values where tile !== activeTile { remove(tile, collapse: survivor != nil) }
             reflow = survivor != nil
@@ -112,6 +112,7 @@ open class TerminalViewController: UIViewController {
         loadViewIfNeeded()
         let previous = activeTile
         let focused = previous.hasKeyboardFocus
+        let keepManual = previous.manualAccessory
         if tiles.isEmpty { tiles[active] = previous }
         if tiles[active] == nil { tiles[active] = PaneTile(session: binding.session, appearance: previous.appearance) }
         guard let next = tiles[active] else { return }
@@ -135,7 +136,7 @@ open class TerminalViewController: UIViewController {
         }
         if activeTile !== previous {
             previous.transferAccessory(to: activeTile)
-            if focused || hardwareKeyboard { activeTile.focusKeyboard() }
+            if focused || hardwareKeyboard { activeTile.focusKeyboard(showAccessory: keepManual) }
         }
         for id in lost {
             if let tile = tiles.removeValue(forKey: id) { remove(tile, collapse: reflow) }
@@ -143,12 +144,7 @@ open class TerminalViewController: UIViewController {
         view.setNeedsLayout()
     }
 
-    private var hardwareKeyboard: Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        if ProcessInfo.processInfo.arguments.contains("--software-keyboard") { return false }
-        #endif
-        return GCKeyboard.coalesced != nil
-    }
+    private var hardwareKeyboard: Bool { activeTile.hasHardwareKeyboard }
 
     open override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -240,7 +236,13 @@ open class TerminalViewController: UIViewController {
     public func resignKeyboard() { activeTile.resignKeyboard() }
     public func stopPaneInput(_ collect: @escaping (String) -> Void) { activeTile.stopPaneInput(collect) }
     public var hasKeyboardFocus: Bool { activeTile.hasKeyboardFocus }
-    public func focusKeyboard() { activeTile.focusKeyboard() }
+    public var hasManualAccessory: Bool { activeTile.manualAccessory }
+    public var isFinding: Bool { activeTile.isFinding }
+    public var anotherTextInputIsFocused: Bool { activeTile.anotherTextInputIsFocused }
+    @discardableResult
+    public func focusKeyboard(showAccessory: Bool = false) -> Bool {
+        activeTile.focusKeyboard(showAccessory: showAccessory)
+    }
     public func showFind() { activeTile.showFind() }
     public func clearTerminal() { activeTile.clearTerminal() }
     public func currentScreenSummary() -> TerminalScreenSummary { activeTile.currentScreenSummary() }
@@ -281,6 +283,10 @@ open class TerminalViewController: UIViewController {
         get { activeTile.onFocusChange }
         set { activeTile.onFocusChange = newValue }
     }
+    public var onDismissKeyboard: () -> Void {
+        get { activeTile.onDismissKeyboard }
+        set { activeTile.onDismissKeyboard = newValue }
+    }
     public var onPasteImage: (() -> Void)? {
         get { activeTile.onPasteImage }
         set { activeTile.onPasteImage = newValue }
@@ -297,6 +303,10 @@ open class TerminalViewController: UIViewController {
     public var onFontSizeChange: (Double) -> Void {
         get { activeTile.onFontSizeChange }
         set { activeTile.onFontSizeChange = newValue }
+    }
+    public var onScrollActivity: () -> Void {
+        get { activeTile.onScrollActivity }
+        set { activeTile.onScrollActivity = newValue }
     }
     public var predictiveEchoMode: PredictiveEchoMode {
         get { activeTile.predictiveEchoMode }

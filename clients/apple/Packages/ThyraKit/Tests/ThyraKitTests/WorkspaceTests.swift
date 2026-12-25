@@ -397,7 +397,9 @@ extension WorkspaceTests {
                 let peer = try await server.accept()
                 defer { peer.close() }
                 try await peer.send(ThyraRPC.BridgeHello(hello: true, bridge_protocol_version: 2,
-                    default_connection_id: "local", capabilities: .init()))
+                    default_connection_id: "local",
+                    capabilities: .init(pane_send_input_paste_control: true)))
+                var sendCount = 0
                 while !Task.isCancelled {
                     let rpc = try await peer.receive(ThyraRPC.RpcRequest.self)
                     switch ThyraRPC.Method(rawValue: rpc.method) {
@@ -418,9 +420,21 @@ extension WorkspaceTests {
                         ]))
                     case .agentList: try await peer.reply(rpc, result: ThyraRPC.AgentListResult(agents: []))
                     case .paneSendInput:
-                        #expect(rpc.params?["pane_id"] == .string("p"))
-                        #expect(rpc.params?["text"] == .string("line1\rline2"))
-                        try await peer.reply(rpc, result: ThyraRPC.PaneSendInputResult(type: "pane_input_sent"))
+                        sendCount += 1
+                        if sendCount == 1 {
+                            #expect(rpc.params?["pane_id"] == .string("p"))
+                            #expect(rpc.params?["text"] == .string("line1\rline2"))
+                            #expect(rpc.params?["require_bracketed_paste"] == .bool(true))
+                            try await peer.reply(rpc, result: ThyraRPC.PaneSendInputResult(type: "ok"))
+                        } else {
+                            // Round 6 P2 #7: uncertain connection-change error maps to PartialSubmission.
+                            try await peer.send(ThyraRPC.RpcFailure(
+                                connection_id: rpc.connection_id,
+                                connection_generation: rpc.connection_generation,
+                                id: rpc.id,
+                                error: .init(code: "connection_changed_during_request", message: "Connection changed during request")
+                            ))
+                        }
                     case .paneAttachImage:
                         #expect(rpc.params?["pane_id"] == .string("p"))
                         #expect(rpc.params?["image_base64"] == .string(Data("png".utf8).base64EncodedString()))
@@ -434,6 +448,9 @@ extension WorkspaceTests {
                 try await model.sendInput("line1\nline2", to: "p")
                 let remotePath = try await model.attachImage(Data("png".utf8), to: "p")
                 #expect(remotePath == "/tmp/img.png")
+                await #expect(throws: PartialSubmission.self) {
+                    try await model.sendInput("uncertain", to: "p")
+                }
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(5))

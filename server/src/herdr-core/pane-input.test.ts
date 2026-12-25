@@ -56,6 +56,7 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
       markRpcError: () => undefined,
     });
     adapter.setDirectInput(bridge.writeInput);
+    adapter.setTerminalInputSerializer(bridge.serializeTerminalInput);
     const screen = async () =>
       (
         (await adapter.client.call("terminal.read", {
@@ -201,6 +202,88 @@ describe.skipIf(!hcBin)("herdr-core pane input", () => {
       await adapter.call("pane.paste", { pane_id: paneId, text: "plain" });
       const text = await until("text", (t) => t.includes("plain"));
       expect(text).not.toContain("200~");
+    } finally {
+      close();
+    }
+  }, 20_000);
+
+  test("serializes concurrent paste+Enter submissions without interleaving", async () => {
+    const { adapter, paneId, until, close } = await open(true, true);
+    try {
+      await Promise.all([
+        adapter.call("pane.send_input", {
+          pane_id: paneId,
+          text: "FIRST_CMD",
+          keys: ["Enter"],
+        }),
+        adapter.call("pane.send_input", {
+          pane_id: paneId,
+          text: "SECOND_CMD",
+          keys: ["Enter"],
+        }),
+      ]);
+      const text = await until(
+        "both submissions",
+        (t) =>
+          t.includes("^[[200~FIRST_CMD^[[201~^M") &&
+          t.includes("^[[200~SECOND_CMD^[[201~^M"),
+      );
+      const firstThenSecond =
+        "^[[200~FIRST_CMD^[[201~^M^[[200~SECOND_CMD^[[201~^M";
+      const secondThenFirst =
+        "^[[200~SECOND_CMD^[[201~^M^[[200~FIRST_CMD^[[201~^M";
+      expect(
+        text.includes(firstThenSecond) || text.includes(secondThenFirst),
+      ).toBe(true);
+    } finally {
+      close();
+    }
+  }, 20_000);
+
+  test("require_bracketed_paste rejects insert-only multiline when mode 2004 is off without writing bytes", async () => {
+    const { adapter, paneId, until, close } = await open(false, true);
+    try {
+      await expect(
+        adapter.call("pane.send_input", {
+          pane_id: paneId,
+          text: "echo one\u2028echo two",
+          keys: [],
+          require_bracketed_paste: true,
+        }),
+      ).rejects.toThrow(/bracketed_paste_required/);
+      // Send a sentinel after the rejected insert to confirm zero bytes leaked.
+      await adapter.call("pane.send_input", {
+        pane_id: paneId,
+        text: "AFTER_REJECT",
+        keys: ["Enter"],
+        paste: false,
+      });
+      const text = await until("sentinel", (t) => t.includes("AFTER_REJECT^M"));
+      expect(text).not.toContain("echo one");
+      expect(text).not.toContain("200~");
+    } finally {
+      close();
+    }
+  }, 20_000);
+
+  test("rejects unsupported function key F21 before writing text", async () => {
+    const { adapter, paneId, until, close } = await open(true, true);
+    try {
+      await expect(
+        adapter.call("pane.send_input", {
+          pane_id: paneId,
+          text: "SHOULD_NOT_WRITE",
+          keys: ["F21"],
+        }),
+      ).rejects.toThrow(/unsupported key/i);
+      await adapter.call("pane.send_input", {
+        pane_id: paneId,
+        text: "OK_AFTER_F21",
+        keys: ["Enter"],
+        paste: false,
+      });
+      const text = await until("sentinel", (t) => t.includes("OK_AFTER_F21^M"));
+      expect(text).not.toContain("SHOULD_NOT_WRITE");
     } finally {
       close();
     }

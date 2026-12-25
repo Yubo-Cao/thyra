@@ -80,6 +80,7 @@ export default {
   "response connection_id mismatch": "响应中的连接 ID 不匹配",
   "response connection_generation mismatch": "响应中的连接代次不匹配",
   "invalid error response": "错误响应无效",
+  "invalid response": "响应无效",
   "not connected to bridge": "未连接到桥接服务",
   "bridge send buffer is full": "桥接服务发送缓冲区已满",
   "timeout: {method}": "请求超时：{method}",

@@ -55,6 +55,7 @@ public final class CommandOutbox {
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var backoff: Task<Void, Never>?
     @ObservationIgnored private var recoverable: UUID?
+    @ObservationIgnored private var cancelling: UUID?
 
     public init(deliver: @escaping @Sendable (OutboxEntry) async throws -> Void) {
         self.deliver = deliver
@@ -83,7 +84,13 @@ public final class CommandOutbox {
     public func cancel(_ id: UUID) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         if recoverable == id { stopWaiting() }
-        if case .sending = entries[i].state { worker?.cancel() }
+        if case .sending = entries[i].state {
+            // Keep the entry blocking subsequent queued commands until the
+            // active worker finishes and reports whether text already landed.
+            cancelling = id
+            worker?.cancel()
+            return
+        }
         entries.remove(at: i)
         drain()
     }
@@ -136,6 +143,8 @@ public final class CommandOutbox {
     }
 
     private func finished(_ id: UUID, error: (any Error)?) {
+        let wasCancelled = cancelling == id
+        if wasCancelled { cancelling = nil }
         worker = nil
         defer { drain() }
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
@@ -145,7 +154,13 @@ public final class CommandOutbox {
             return
         }
         if error is PartialSubmission {
+            // Text may already be in the terminal; keep blocking queued prompts
+            // even if cancel() was pressed mid-flight.
             entries[i].state = .partial
+            return
+        }
+        if wasCancelled {
+            entries.remove(at: i)
             return
         }
         let attempt = entries[i].attempt

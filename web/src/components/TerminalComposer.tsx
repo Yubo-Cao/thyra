@@ -27,18 +27,24 @@ import {
   mobileTerminalShortcutOption,
 } from "../mobileTerminalShortcuts";
 import {
+  appendToRetainedComposerDraft,
   clipboardImageFiles,
   commitTextComposition,
+  composerImageInDraft,
   insertIntoTerminalComposerDraft,
   readTerminalComposerDraft,
   readTerminalComposerSelection,
   replaceTerminalComposerDraftRange,
-  submitTerminalComposerDraft,
+  terminalComposerDraftKeyIsActive,
   uploadTerminalComposerImages,
-  composerImageInDraft,
   writeTerminalComposerDraft,
   writeTerminalComposerSelection,
 } from "../terminalComposer";
+import {
+  dismissUncertainComposerSubmission,
+  restoreUncertainComposerSubmission,
+  submitTerminalComposerDraft,
+} from "../terminalPaste";
 import { useTerminalComposerDraft } from "../useTerminalComposerDraft";
 import { msg, t } from "../i18n";
 import { PASSWORD_MANAGER_IGNORE } from "../passwordManagerIgnore";
@@ -103,8 +109,13 @@ export function TerminalComposer({
   onError: (message: string) => void;
 }) {
   useShortcutPreferences();
-  const { text, setText, submissionPending, uploadCount } =
-    useTerminalComposerDraft(draftKey);
+  const {
+    text,
+    setText,
+    submissionPending,
+    uploadCount,
+    uncertainSubmission: uncertain,
+  } = useTerminalComposerDraft(draftKey);
   const images = useComposerImages(draftKey);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(
@@ -167,6 +178,10 @@ export function TerminalComposer({
   };
 
   const insertAtCaret = (targetDraftKey: string, insertion: string) => {
+    if (!terminalComposerDraftKeyIsActive(targetDraftKey)) {
+      appendToRetainedComposerDraft(targetDraftKey, insertion);
+      return;
+    }
     const textarea =
       activeDraftKeyRef.current === targetDraftKey ? textareaRef.current : null;
     focusSelectionAfterInsertRef.current = textarea !== null;
@@ -313,7 +328,7 @@ export function TerminalComposer({
   };
 
   const busy = submissionPending || uploadCount > 0;
-  const submitDisabled = !text || busy;
+  const submitDisabled = !text || busy || !!uncertain;
   const hasShortcuts = shortcutRows.some((row) =>
     row.some((shortcut) => shortcut !== null),
   );
@@ -326,6 +341,29 @@ export function TerminalComposer({
         role="dialog"
         aria-label={t("Terminal composer")}
       >
+        {uncertain ? (
+          <div className="terminal-composer-uncertain" role="status">
+            <span>
+              {t(
+                "Submission status is uncertain; check the terminal before retrying",
+              )}
+            </span>
+            <Button
+              variant="secondary"
+              onMouseDown={keepTextareaFocus}
+              onClick={() => restoreUncertainComposerSubmission(draftKey)}
+            >
+              {t("Restore draft")}
+            </Button>
+            <Button
+              variant="secondary"
+              onMouseDown={keepTextareaFocus}
+              onClick={() => dismissUncertainComposerSubmission(draftKey)}
+            >
+              {t("Dismiss")}
+            </Button>
+          </div>
+        ) : null}
         {hasShortcuts && shortcutsOpen ? (
           <div
             className="terminal-composer-shortcuts"

@@ -5,7 +5,19 @@ import Testing
 
 @MainActor @Test func fractionalTravelSurvivesRepaintsAndReversal() async {
     await TerminalCore.warmUp()
+    // Uncovered remote-history streams strictly clamp visual translation to 0
+    // so they never expose blank strips while awaiting the network.
+    var uncovered = PaneScroll()
+    uncovered.receive(.init(top: 50, maximum: 100))
+    uncovered.begin()
+    #expect(uncovered.travel(0.375, history: true, now: 1) == 0)
+    #expect(uncovered.offset == 0)
+
+    // When adjacent rows are backed by materialized pixels, fractional travel
+    // survives repaints and reversal within covered bounds.
     var scroll = PaneScroll()
+    scroll.coveredAbove = 1
+    scroll.coveredBelow = 1
     scroll.receive(.init(top: 50, maximum: 100))
     scroll.begin()
     #expect(scroll.travel(0.375, history: true, now: 1) == 0)
@@ -30,6 +42,8 @@ import Testing
 @MainActor @Test func lateAndUnrelatedRepaintsCannotMoveAnIdlePane() async {
     await TerminalCore.warmUp()
     var scroll = PaneScroll()
+    scroll.coveredAbove = 1
+    scroll.coveredBelow = 1
     scroll.receive(.init(top: 5, maximum: 5))
     scroll.begin()
     #expect(scroll.travel(-1.25, history: true, now: 0) == -1)
@@ -74,4 +88,71 @@ import Testing
     }
     #expect(fling(60) == 27)
     #expect(fling(120) == 27)
+}
+
+@MainActor @Test func clampBoundaryDropsOutwardRemainderAndCoastingForImmediateReversal() async {
+    await TerminalCore.warmUp()
+    var scroll = PaneScroll()
+    scroll.begin()
+    // Push upward into top boundary: fractional remainder is cleared immediately.
+    #expect(scroll.travel(0.75, history: false, now: 1.0) == 0)
+    #expect(scroll.fraction == 0.75)
+    scroll.clampBoundary(top: true, bottom: false, now: 1.0)
+    #expect(scroll.fraction == 0)
+    // Immediate inward reversal moves cleanly without burning stale upward remainder.
+    #expect(scroll.travel(-1.0, history: false, now: 1.01) == -1)
+    #expect(scroll.fraction == 0)
+    // Outward fling at the top boundary is cancelled on clamp.
+    scroll.end(velocity: 40, now: 1.02, rowHeight: 20, scale: 2)
+    #expect(scroll.moving)
+    scroll.clampBoundary(top: true, bottom: false, now: 1.03)
+    #expect(!scroll.moving)
+}
+
+@MainActor @Test func sharedCoreLocalScrollEnforcesCoverageBoundaryAndPrefetch() async throws {
+    await TerminalCore.warmUp()
+    // P1 #10 & P2 #13: Fresh dragging model stays active on whole-row travel
+    // and enforces strict coverage within [availableStart, availableEnd).
+    let model = try #require(CoreLocalScroll(
+        rows: 24, total: 200, top: 176, rowHeight: 20, scale: 3, now: 0,
+        availableStart: 150, availableEnd: 200, dragging: true
+    ))
+    model.drag(2, now: 0.016)
+    let afterWholeDrag = try #require(model.frame(now: 0.016))
+    #expect(afterWholeDrag.active)
+    #expect(afterWholeDrag.commitTop == 174)
+
+    // Trying to drag above availableStart=150 clamps shownTop strictly to 150.
+    model.drag(40, now: 0.032)
+    let clamped = try #require(model.frame(now: 0.032))
+    #expect(clamped.shownTop >= 150)
+
+    // Prefetch watermark requests >= 2x screen height when coverage drops below low watermark.
+    let window = try #require(model.prefetch(latencyMs: 80, minScreens: 2))
+    #expect(window.needed)
+    #expect(window.lowWatermark >= 48)
+    #expect(window.start < 150)
+
+    // Shared budget and refresh concurrency helpers match termglide policies.
+    #expect(TerminalCore.historyBudget(viewportRows: 24, lowBandwidth: false, rttMs: 60) >= 72)
+    #expect(TerminalCore.maxRefreshConcurrency(lowBandwidth: false, rttMs: 50) == 2)
+    #expect(TerminalCore.maxRefreshConcurrency(lowBandwidth: true, rttMs: 50) == 1)
+    #expect(TerminalCore.maxRefreshConcurrency(lowBandwidth: false, rttMs: 250) == 1)
+}
+
+@MainActor @Test func localScrollReleaseAndSyncWithNilAnchorPreservesRow() async throws {
+    await TerminalCore.warmUp()
+    // Finding #5: Swift passes NSNull() for omitted optional anchorTop; JS must
+    // treat null as undefined rather than coercing it to 0 and jumping to top.
+    let model = try #require(CoreLocalScroll(
+        rows: 24, total: 200, top: 176, rowHeight: 20, scale: 3, now: 0,
+        availableStart: 0, availableEnd: 200, dragging: true
+    ))
+    model.drag(2, now: 0.016)
+    let dragged = try #require(model.frame(now: 0.016))
+    #expect(dragged.commitTop == 174)
+    model.release(velocity: 0, now: 0.032)
+    model.sync(rows: 24, total: 200, availableStart: 0, availableEnd: 200, anchorTop: nil)
+    let settled = try #require(model.frame(now: 0.032))
+    #expect(settled.commitTop == 174)
 }

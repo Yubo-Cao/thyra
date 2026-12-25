@@ -13,6 +13,7 @@ export type BridgeCapability =
   | "terminal_input_echo"
   | "terminal_frame_ack_notify"
   | "terminal_frame_resume"
+  | "pane_send_input_paste_control"
   | "compact_events"
   | "remote_mic_channel"
   | "remote_mic_start"

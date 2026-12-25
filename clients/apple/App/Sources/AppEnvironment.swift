@@ -150,6 +150,10 @@ final class OpenTerminal: Identifiable {
     var composerHasTools = false
     var requestComposerFocus = false
     var gridFocused = false
+    /// Set when the user explicitly dismisses the keyboard (Hide Keyboard menu
+    /// or accessory dismiss button) so automatic hardware-keyboard recovery
+    /// never fights manual dismissal until an explicit focus or tab switch.
+    var keyboardDismissed = false
     var dictatingToPane = false
     var voiceAgent: String? {
         didSet {
@@ -270,7 +274,13 @@ final class OpenTerminal: Identifiable {
     func submitDraft() {
         let text = expandedDraft
         guard !ended, !composing, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let hasNewlines = text.contains(where: \.isNewline)
+        // Guard BOTH paste and single-line paths (Codex/Cursor route single-line
+        // prompts through bracketed paste, so marker-only payloads must never pass).
+        if ThyraSession.stripBracketedPasteMarkers(text).isEmpty { return }
+        let hasNewlines = text.contains { $0.isNewline || $0 == "\u{2028}" || $0 == "\u{2029}" }
+        if !hasNewlines && ThyraSession.sanitizedTypedText(text).isEmpty {
+            return
+        }
         Logger.log("composer.send", session: session.id)
         draftSelection = nil
         outbox.enqueue(text, kind: hasNewlines ? .paste : .textLine)
@@ -323,9 +333,9 @@ final class OpenTerminal: Identifiable {
     }
 
     /// Fetch this pane's screen ahead of its opening.
-    func preload(size: TerminalSize) async -> Bool {
+    func preload(size: TerminalSize, historyLines: Int? = nil) async -> Bool {
         guard !ended, !presented else { return false }
-        return await session.preload(size: size)
+        return await session.preload(size: size, historyLines: historyLines)
     }
 
 
@@ -378,9 +388,14 @@ actor WindowSession: TerminalSession {
     nonisolated var events: AsyncStream<SessionEvent> { backend.events }
     nonisolated var prefersSemanticKeys: Bool { backend.prefersSemanticKeys }
     nonisolated var keepsLocalHistory: Bool { backend.keepsLocalHistory }
+    nonisolated var scrollCacheKey: String { backend.scrollCacheKey }
     nonisolated func nextInputSequence() -> Int? { backend.nextInputSequence() }
     private var size: TerminalSize?
     private var startup: Task<Void, any Error>?
+    /// Single ordered queue serializing interactive keyboard, paste, and outbox
+    /// body+Return delivery for non-Thyra sessions (SSH / LocalShell) so actor
+    /// reentrancy during the 200 ms pause can never interleave typed keys.
+    private var inputTail: Task<Void, Never>?
     private var closed = false
     private var ready = false
     private var preloaded = false
@@ -388,6 +403,26 @@ actor WindowSession: TerminalSession {
     private var presentationRevision = 0
     private let restored: Bool
     private let initialPaneID: String?
+    private static let maxPasteBytes = 256 * 1024
+
+    private func isClosed() -> Bool { closed }
+
+    private func enqueueOrdered<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        let previous = inputTail
+        let task = Task<T, any Error> {
+            await previous?.value
+            try Task.checkCancellation()
+            return try await operation()
+        }
+        inputTail = Task { _ = await task.result }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
     init(_ backend: any TerminalSession, restored: Bool = false, paneID: String? = nil) {
         initialPaneID = paneID
         self.backend = backend
@@ -400,7 +435,7 @@ actor WindowSession: TerminalSession {
     }
 
     /// Connect without a window and read the pane's screen once.
-    func preload(size: TerminalSize) async -> Bool {
+    func preload(size: TerminalSize, historyLines: Int? = nil) async -> Bool {
         guard !closed, !presented, let pane = backend as? ThyraSession else { return false }
         if startup == nil {
             preloaded = true
@@ -410,7 +445,7 @@ actor WindowSession: TerminalSession {
             }
         }
         guard (try? await startup?.value) != nil, !closed, !presented else { return false }
-        return await pane.preload()
+        return await pane.preload(historyLines: historyLines)
     }
 
     func start(size: TerminalSize) async throws {
@@ -444,15 +479,39 @@ actor WindowSession: TerminalSession {
     }
     func send(_ data: Data) async {
         guard !closed else { return }
-        await backend.send(data)
+        if backend is ThyraSession {
+            await backend.send(data)
+            return
+        }
+        let backend = self.backend
+        _ = try? await enqueueOrdered { [weak self] in
+            guard let self, !(await self.isClosed()) else { return }
+            await backend.send(data)
+        }
     }
     func send(_ data: Data, seq: Int?) async {
         guard !closed else { return }
-        await backend.send(data, seq: seq)
+        if backend is ThyraSession {
+            await backend.send(data, seq: seq)
+            return
+        }
+        let backend = self.backend
+        _ = try? await enqueueOrdered { [weak self] in
+            guard let self, !(await self.isClosed()) else { return }
+            await backend.send(data, seq: seq)
+        }
     }
     func send(key: TerminalKey, seq: Int?) async {
         guard !closed else { return }
-        await backend.send(key: key, seq: seq)
+        if backend is ThyraSession {
+            await backend.send(key: key, seq: seq)
+            return
+        }
+        let backend = self.backend
+        _ = try? await enqueueOrdered { [weak self] in
+            guard let self, !(await self.isClosed()) else { return }
+            await backend.send(key: key, seq: seq)
+        }
     }
     func deliver(_ entry: OutboxEntry) async throws {
         guard !closed else { throw CancellationError() }
@@ -463,22 +522,68 @@ actor WindowSession: TerminalSession {
         #if DEBUG
         if let fake = backend as? FakeSession { try await fake.checkSubmission() }
         #endif
-        // SSH and LocalShell accept terminal bytes. Keep a multiline paste
-        // together, and submit it with one Return after the closing bracket.
+        // SSH and LocalShell accept terminal bytes. Validate, strip markers in
+        // linear time, sanitize typed control characters, and serialize body +
+        // 200 ms quiet gap + Return inside the same ordered queue as keyboard
+        // input so interactive typing can never interleave mid-submission.
         if let startup { try await startup.value }
         else if descriptor.kind == .ssh { throw ThyraClient.Failure.disconnected }
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
-        let input: String = switch entry.kind {
-        case .textLine: entry.text + "\r"
-        case .paste: "\u{1b}[200~" + entry.text + "\u{1b}[201~\r"
-        case .rawData: entry.text
+        let backend = self.backend
+        if entry.kind == .rawData {
+            try await enqueueOrdered { [weak self] in
+                guard let self, !(await self.isClosed()) else { throw CancellationError() }
+                await backend.send(Data(entry.text.utf8))
+            }
+            return
         }
-        await send(Data(input.utf8))
+        let body: String
+        if entry.kind == .paste {
+            guard entry.text.utf8.count <= Self.maxPasteBytes else {
+                throw ThyraRPC.RpcError(code: "invalid_params", current_etag: nil, message: "Paste exceeds maximum size")
+            }
+            let normalized = entry.text
+                .replacingOccurrences(of: "\r\n", with: "\r")
+                .replacingOccurrences(of: "\n", with: "\r")
+                .replacingOccurrences(of: "\u{2028}", with: "\r")
+                .replacingOccurrences(of: "\u{2029}", with: "\r")
+            let sanitized = ThyraSession.stripBracketedPasteMarkers(normalized)
+            guard !sanitized.isEmpty else {
+                throw ThyraRPC.RpcError(code: "invalid_params", current_etag: nil, message: "Prompt contained no printable characters")
+            }
+            body = "\u{1b}[200~" + sanitized + "\u{1b}[201~"
+        } else {
+            let sanitized = ThyraSession.sanitizedTypedText(entry.text)
+            guard !sanitized.isEmpty else {
+                throw ThyraRPC.RpcError(code: "invalid_params", current_etag: nil, message: "Prompt contained no printable characters")
+            }
+            body = sanitized
+        }
+        let payload = Data(body.utf8)
+        try await enqueueOrdered { [weak self] in
+            guard let self, !(await self.isClosed()) else { throw CancellationError() }
+            await backend.send(payload)
+            do {
+                try await Task.sleep(for: .milliseconds(200))
+                guard !(await self.isClosed()) else { throw CancellationError() }
+                await backend.send(Data("\r".utf8))
+            } catch {
+                throw PartialSubmission()
+            }
+        }
     }
     func send(key: TerminalKey) async {
         guard !closed else { return }
-        await backend.send(key: key)
+        if backend is ThyraSession {
+            await backend.send(key: key)
+            return
+        }
+        let backend = self.backend
+        _ = try? await enqueueOrdered { [weak self] in
+            guard let self, !(await self.isClosed()) else { return }
+            await backend.send(key: key)
+        }
     }
     func resize(_ size: TerminalSize) async {
         guard !closed else { return }
@@ -713,6 +818,7 @@ final class AppEnvironment {
     func workspace(_ server: ThyraServerProfile) -> ThyraWorkspaceModel {
         if let model = workspaces[server.id], connectedProfiles[server.id] == server { return model }
         workspaces[server.id]?.invalidateConnection()
+        TerminalScrollCache.purge(forPrefix: "thyra:\(server.id.uuidString):")
         let model = ThyraWorkspaceModel(serverID: server.id, source: credentials)
         workspaces[server.id] = model
         connectedProfiles[server.id] = server
@@ -755,6 +861,7 @@ final class AppEnvironment {
         for (id, old) in connectedProfiles where !settings.value.servers.contains(old) {
             workspaces.removeValue(forKey: id)?.invalidateConnection()
             connectedProfiles.removeValue(forKey: id)
+            TerminalScrollCache.purge(forPrefix: "thyra:\(id.uuidString):")
             WorkspaceCache(server: old).remove()
             if !fake { ShareBridgeStore.shared.removeCredentials(for: old) }
         }
@@ -816,6 +923,10 @@ final class AppEnvironment {
         old.draftSync?.flush()
         old.stage?.finish(with: old, controlled: false)
         previews.forget(id)
+        let cacheKey = old.session.scrollCacheKey
+        if !tabs.contains(where: { $0.session.scrollCacheKey == cacheKey }) {
+            TerminalScrollCache.purge(forKey: cacheKey)
+        }
         if selected == id {
             let next = selectNext && !tabs.isEmpty ? tabs[min(i, tabs.count - 1)] : nil
             if showTerminal { navigation.present(tab: next, replacing: old) }
@@ -853,6 +964,24 @@ final class AppEnvironment {
         if let selected = archive.selected { select(selected) }
         else { selected = nil; showTerminal = false }
     }
+    /// Manually focuses the active terminal grid so keys and shortcuts (Esc,
+    /// Ctrl+C, arrows, etc.) can be sent even when no input box is present on
+    /// screen (e.g. Claude Code `/status` or modal screens). Never writes
+    /// `composerOpen = false` so temporary keyboard handoff does not
+    /// permanently suppress the automatic composer after resigning.
+    func focusTerminalKeyboard(showAccessory: Bool = false) {
+        guard showTerminal, !overview, !inputSuspended, let tab = current else { return }
+        let target = tab.voiceTarget
+        guard !target.ended else { return }
+        target.keyboardDismissed = false
+        target.requestComposerFocus = false
+        target.composerEditing = false
+        let controller = (target.controller as? TerminalViewController)
+            ?? (tab.controller as? TerminalViewController)
+            ?? paneController
+        _ = controller?.focusKeyboard(showAccessory: showAccessory)
+    }
+
     func perform(_ command: String) {
         if closing { navigation.finishImmediately() }
         if command == "overview" { navigation.toggleOverview(); return }
@@ -894,6 +1023,7 @@ final class AppEnvironment {
         case "close": if let selected { close(selected) }
         case "terminate": if let current { requestTerminate(current) }
         case "local": open(.localShell)
+        case "keyboard": focusTerminalKeyboard(showAccessory: true)
         case "larger", "smaller", "reset":
             settings.edit { s in
                 s.appearance.fontSize =

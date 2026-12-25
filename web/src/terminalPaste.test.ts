@@ -310,7 +310,27 @@ describe("terminal paste", () => {
         pane_id: "p7",
         text: "if true\r  echo ok",
         keys: [],
+        require_bracketed_paste: true,
       },
+    });
+    // Plain single-line text without control characters does not need bracketed paste.
+    expect(terminalPasteRequest("p7", "echo ok")).toEqual({
+      method: "pane.send_input",
+      params: {
+        pane_id: "p7",
+        text: "echo ok",
+        keys: [],
+      },
+    });
+    // Unicode line separators and C0/C1 control characters require bracketed paste.
+    expect(terminalPasteRequest("p7", "a\u2028b").params).toMatchObject({
+      require_bracketed_paste: true,
+    });
+    expect(terminalPasteRequest("p7", "a\u2029b").params).toMatchObject({
+      require_bracketed_paste: true,
+    });
+    expect(terminalPasteRequest("p7", "a\x03b").params).toMatchObject({
+      require_bracketed_paste: true,
     });
   });
 });

@@ -28,10 +28,14 @@ import { normalizeHcKey } from "./rpc-adapter";
 import {
   encodeMouseWheel,
   encodePaste,
+  encodeTerminalKey,
   encodeTerminalKeys,
+  validateTerminalWriteInput,
   KeyboardModeTracker,
   legacySingleKeyToTerminalKey,
+  ModeSyncTracker,
   namedKeyToTerminalKey,
+  TerminalStitchTracker,
 } from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
 import { ClipboardScanner } from "./clipboard-scanner";
@@ -181,12 +185,16 @@ interface ViewerAttachment {
   leadAskedAt?: number;
   /** Attach order: without a display owner the latest eligible viewer sizes. */
   order: number;
+  /** Arrival sequence of this attachment on its socket (for detach ordering). */
+  attachSeq: number;
   /** Main-screen history lines each full paint seeds the viewer's scrollback with. */
   historyLines: number;
   /** Host display facts, kept to open a replacement stream. */
   displayFacts?: HcDisplayFacts;
-  /** Bumped per opened stream; bytes of a replaced stream are dropped. */
+  /** Active stream generation; bytes of replaced streams are dropped. */
   streamGeneration: number;
+  /** Monotonic allocator for candidate replacement streams. */
+  nextStreamGeneration: number;
   restreaming?: Promise<void>;
   /** Consecutive failed restreams, to retry a missed repaint with backoff. */
   restreamFailures?: number;
@@ -196,6 +204,7 @@ interface ViewerAttachment {
   paused: boolean;
   mouseReporting: boolean;
   alternateScreen: boolean;
+  modeSync: ModeSyncTracker;
   keyboardMode: KeyboardModeTracker;
   clipboard: ClipboardScanner;
   frameSeq: number;
@@ -308,14 +317,250 @@ export function createHerdrCoreTerminalBridge(args: {
   socketIdentity?: (ws: ServerWebSocket<unknown>) => SocketIdentity | null;
   /** How long sent frames may go unacknowledged before a repaint (tests). */
   ackTimeoutMs?: number;
+  /**
+   * Quiet gap between pasted text and trailing submit keys in `writeInput`
+   * so TUIs (Cursor, Codex, Claude Code) close their paste state before Enter.
+   */
+  pasteEnterDelayMs?: number;
 }) {
   // Each WebSocket may attach multiple terminals simultaneously (e.g. splits).
   const bySocket = new Map<
     ServerWebSocket<unknown>,
     Map<string, ViewerAttachment>
   >();
+  // Per-socket monotonic RPC arrival sequence so a detach or newer attach
+  // arriving while an earlier attach is awaiting authorize / resolveTerminalId /
+  // lookupPaneId / openStream always wins over the stale attach.
+  const MAX_DETACH_TOMBSTONES_PER_SOCKET = 256;
+  const socketCleanupGen = new WeakMap<ServerWebSocket<unknown>, number>();
+  const socketOpSeq = new Map<ServerWebSocket<unknown>, number>();
+  // Insertion-ordered by ascending arrival sequence so minInFlight is O(1).
+  const inFlightAttaches = new Map<
+    ServerWebSocket<unknown>,
+    Map<number, { requestedId?: string; resolvedId?: string }>
+  >();
+  const nextSocketOpSeq = (ws: ServerWebSocket<unknown>): number => {
+    const seq = (socketOpSeq.get(ws) ?? 0) + 1;
+    socketOpSeq.set(ws, seq);
+    return seq;
+  };
+  const socketDetachAllSeq = new Map<ServerWebSocket<unknown>, number>();
+  const socketAttachEpoch = new Map<
+    ServerWebSocket<unknown>,
+    Map<string, number>
+  >();
+  // Insertion-ordered by ascending detachSeq and hard-capped per socket so
+  // pruning is O(1) amortized and slow attaches cannot grow memory unboundedly.
+  const socketDetachTombstones = new Map<
+    ServerWebSocket<unknown>,
+    Map<string, number>
+  >();
+  const hasOlderInFlightAttach = (
+    ws: ServerWebSocket<unknown>,
+    seq: number,
+  ): boolean => {
+    const active = inFlightAttaches.get(ws);
+    if (!active || active.size === 0) return false;
+    const oldest = active.keys().next().value;
+    return oldest !== undefined && oldest < seq;
+  };
+  const olderInFlightAttachMayTarget = (
+    ws: ServerWebSocket<unknown>,
+    tid: string,
+    seq: number,
+  ): boolean => {
+    const active = inFlightAttaches.get(ws);
+    if (!active || active.size === 0) return false;
+    for (const [activeSeq, target] of active) {
+      if (activeSeq >= seq) break;
+      if (
+        target.resolvedId === undefined ||
+        target.requestedId === tid ||
+        target.resolvedId === tid
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const currentSocketDetachSeq = (
+    ws: ServerWebSocket<unknown>,
+    tid: string,
+  ): number =>
+    Math.max(
+      socketDetachAllSeq.get(ws) ?? 0,
+      socketDetachTombstones.get(ws)?.get(tid) ?? 0,
+    );
+  const recordSocketDetachTombstone = (
+    ws: ServerWebSocket<unknown>,
+    tid: string,
+    detachSeq: number,
+  ) => {
+    if (!olderInFlightAttachMayTarget(ws, tid, detachSeq)) return;
+    let map = socketDetachTombstones.get(ws);
+    if (!map) {
+      map = new Map();
+      socketDetachTombstones.set(ws, map);
+    }
+    const existing = map.get(tid) ?? 0;
+    if (detachSeq <= existing) return;
+    // Re-insert so map order stays strictly ascending by detachSeq.
+    map.delete(tid);
+    map.set(tid, detachSeq);
+    while (map.size > MAX_DETACH_TOMBSTONES_PER_SOCKET) {
+      const oldest = map.entries().next().value;
+      if (!oldest) break;
+      const [oldTid, oldSeq] = oldest;
+      map.delete(oldTid);
+      // Fail closed on overflow: no older attach can resurrect an evicted detach.
+      socketDetachAllSeq.set(
+        ws,
+        Math.max(socketDetachAllSeq.get(ws) ?? 0, oldSeq),
+      );
+    }
+  };
+  const pruneSocketAttachEpochs = (
+    ws: ServerWebSocket<unknown>,
+    releasedTarget?: { seq: number; resolvedId?: string },
+  ) => {
+    const active = inFlightAttaches.get(ws);
+    const minInFlight =
+      active && active.size > 0
+        ? (active.keys().next().value ?? Infinity)
+        : Infinity;
+    if (minInFlight === Infinity) {
+      inFlightAttaches.delete(ws);
+      socketDetachAllSeq.delete(ws);
+      socketDetachTombstones.delete(ws);
+    } else {
+      const tombstones = socketDetachTombstones.get(ws);
+      if (tombstones) {
+        // Ascending by detachSeq: stop at the first entry still needed.
+        for (const [tid, epoch] of tombstones) {
+          if (epoch >= minInFlight) break;
+          tombstones.delete(tid);
+        }
+        if (tombstones.size === 0) socketDetachTombstones.delete(ws);
+      }
+    }
+    const epochs = socketAttachEpoch.get(ws);
+    if (!epochs) return;
+    const attached = bySocket.get(ws);
+    if (releasedTarget?.resolvedId) {
+      const tid = releasedTarget.resolvedId;
+      if (!attached?.has(tid) && epochs.get(tid) === releasedTarget.seq) {
+        epochs.delete(tid);
+      }
+    } else if (minInFlight === Infinity) {
+      for (const tid of epochs.keys()) {
+        if (!attached?.has(tid)) epochs.delete(tid);
+      }
+    }
+    if (epochs.size === 0) socketAttachEpoch.delete(ws);
+  };
+  const reserveTerminalOp = (
+    ws: ServerWebSocket<unknown>,
+    kind: "attach" | "detach",
+    requestedId?: string,
+  ): { seq: number; wsGen: number; release(): void } => {
+    const seq = nextSocketOpSeq(ws);
+    const wsGen = socketCleanupGen.get(ws) ?? 0;
+    const target: { requestedId?: string; resolvedId?: string } | undefined =
+      kind === "attach" ? { requestedId } : undefined;
+    if (target) {
+      let map = inFlightAttaches.get(ws);
+      if (!map) {
+        map = new Map();
+        inFlightAttaches.set(ws, map);
+      }
+      map.set(seq, target);
+    }
+    let released = false;
+    return {
+      seq,
+      wsGen,
+      release() {
+        if (released) return;
+        released = true;
+        if (target) {
+          inFlightAttaches.get(ws)?.delete(seq);
+          pruneSocketAttachEpochs(ws, { seq, resolvedId: target.resolvedId });
+        }
+      },
+    };
+  };
+  const currentSocketAttachEpoch = (
+    ws: ServerWebSocket<unknown>,
+    terminalId: string,
+  ): number | undefined => socketAttachEpoch.get(ws)?.get(terminalId);
+  const advanceSocketAttachEpoch = (
+    ws: ServerWebSocket<unknown>,
+    terminalId: string,
+    seq: number,
+  ): boolean => {
+    if (seq < currentSocketDetachSeq(ws, terminalId)) return false;
+    let map = socketAttachEpoch.get(ws);
+    if (!map) {
+      map = new Map();
+      socketAttachEpoch.set(ws, map);
+    }
+    const current = map.get(terminalId) ?? 0;
+    if (seq < current) return false;
+    map.set(terminalId, seq);
+    return true;
+  };
+  const attachSeqStillCurrent = (
+    ws: ServerWebSocket<unknown>,
+    terminalId: string,
+    requestedId: string,
+    attachSeq: number,
+  ): boolean =>
+    attachSeq >= currentSocketDetachSeq(ws, terminalId) &&
+    currentSocketAttachEpoch(ws, terminalId) === attachSeq &&
+    (requestedId === terminalId ||
+      attachSeq >= currentSocketDetachSeq(ws, requestedId));
   const lastTerminalBySocket = new Map<ServerWebSocket<unknown>, string>();
   const allAttachments = new Set<ViewerAttachment>();
+  /** Per-terminal serial input queue shared by direct writes, keystrokes and scroll. */
+  const inputQueues = new Map<string, Promise<void>>();
+  /**
+   * Coordinates invasive full-screen history-stitch `terminal.read` operations
+   * with live input writes; cleared immediately by core's post-stitch recovery
+   * repaint (`CAN ESC ... ?9001[hl]`) or after the restore window ends.
+   */
+  const stitchTracker = new TerminalStitchTracker();
+  const beginStitch = (terminalId: string) => stitchTracker.begin(terminalId);
+  const endStitch = (
+    terminalId: string,
+    succeeded: boolean,
+    durationMs?: number,
+  ) => stitchTracker.end(terminalId, succeeded, durationMs);
+  const markStitchUnresolved = (terminalId: string, durationMs?: number) =>
+    stitchTracker.mark(terminalId, durationMs);
+  const clearStitchUnresolved = (terminalId: string, force = false) =>
+    stitchTracker.clear(terminalId, force);
+  const waitForStitchClear = (terminalId: string, waitMs = 250) =>
+    stitchTracker.wait(terminalId, waitMs);
+  const pasteEnterDelayMs = Math.max(0, args.pasteEnterDelayMs ?? 200);
+  const serializeTerminalInput = async <T>(
+    terminalId: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const prev = inputQueues.get(terminalId) ?? Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    inputQueues.set(terminalId, tail);
+    try {
+      return await run;
+    } finally {
+      if (inputQueues.get(terminalId) === tail) {
+        inputQueues.delete(terminalId);
+      }
+    }
+  };
   /** The credit lane of each opened stream. */
   const streamLanes = new WeakMap<HcTerminalStream, StreamCredit>();
   /** The viewer whose viewport sizes each terminal. */
@@ -365,14 +610,22 @@ export function createHerdrCoreTerminalBridge(args: {
    * its pane; without one, the current sizer keeps the grid until it leaves
    * and only a viewer that never negotiated display can inherit it.
    */
-  function mayLead(entry: ViewerAttachment): boolean {
+  function mayLead(
+    entry: ViewerAttachment,
+    replacing?: ViewerAttachment,
+  ): boolean {
     if (!entry.canSize || entry.observe) return false;
     const display = args.displayOwnership;
     if (entry.paneId && display?.owner(entry.paneId))
       return display.permits(entry.paneId, identityOf(entry.ws), entry.ws);
     if (entry.passive) return false;
     const sizer = sizers.get(entry.terminalId);
-    return !sizer || sizer === entry || !allAttachments.has(sizer);
+    return (
+      !sizer ||
+      sizer === entry ||
+      sizer === replacing ||
+      !allAttachments.has(sizer)
+    );
   }
 
   function controller(
@@ -561,7 +814,7 @@ export function createHerdrCoreTerminalBridge(args: {
     }
     const entries = attachmentsOf(terminalId);
     sizer ??= entries
-      .filter(mayLead)
+      .filter((entry) => mayLead(entry))
       .sort((a, b) => b.order - a.order)
       .at(0);
     if (sizer) {
@@ -638,6 +891,7 @@ export function createHerdrCoreTerminalBridge(args: {
     handOff = true,
   ) => {
     entry.detached = true;
+    entry.modeSync.wake();
     entry.outbox = undefined;
     clearTimeout(entry.flushTimer);
     clearTimeout(entry.ackWatchdog);
@@ -647,6 +901,7 @@ export function createHerdrCoreTerminalBridge(args: {
       map.delete(entry.terminalId);
       if (map.size === 0) bySocket.delete(entry.ws);
     }
+    pruneSocketAttachEpochs(entry.ws);
     if (lastTerminalBySocket.get(entry.ws) === entry.terminalId) {
       const remaining = map ? [...map.keys()].at(-1) : undefined;
       if (remaining) lastTerminalBySocket.set(entry.ws, remaining);
@@ -942,13 +1197,106 @@ export function createHerdrCoreTerminalBridge(args: {
    * first paint (CAN + reset) is a full frame; bytes and closes of a stream
    * that was since replaced are ignored.
    */
-  async function openStream(entry: ViewerAttachment, resumed: boolean) {
-    const generation = ++entry.streamGeneration;
+  async function waitForModesReady(
+    entry: ViewerAttachment,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (!entry.modeSync.isReady) {
+      if (
+        !allAttachments.has(entry) ||
+        entry.detached ||
+        !entry.stream ||
+        entry.stream.closed
+      ) {
+        return false;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      const sync = entry.modeSync;
+      const readyPromise = sync.ready;
+      await Promise.race([readyPromise, Bun.sleep(remaining)]);
+      if (
+        !entry.modeSync.isReady &&
+        entry.modeSync === sync &&
+        sync.ready === readyPromise
+      ) {
+        // Defensive macrotask yield so an already-resolved promise can never
+        // spin and starve incoming I/O callbacks.
+        await Bun.sleep(0);
+      }
+    }
+    return (
+      allAttachments.has(entry) &&
+      !entry.detached &&
+      !!entry.stream &&
+      !entry.stream.closed &&
+      entry.modeSync.isReady
+    );
+  }
+
+  /**
+   * Open a `herdr-core` stream for this viewer at its stream size. Replacement
+   * streams keep an isolated `ModeSyncTracker` and buffer early bytes until
+   * committed so a failed restream never corrupts or desyncs the surviving stream.
+   */
+  async function openStream(
+    entry: ViewerAttachment,
+    resumed: boolean,
+  ): Promise<{
+    stream: HcTerminalStream;
+    commit: () => void;
+    assertOpen: () => void;
+  }> {
+    const generation = ++entry.nextStreamGeneration;
+    const modeSync = new ModeSyncTracker();
     let firstPaint = true;
-    // Markers before the attach reply describe the new stream's start.
     let bound = false;
+    let committed = false;
+    let earlyCloseReason: string | undefined;
     const lane = new StreamCredit();
-    const current = () => entry.streamGeneration === generation;
+    const earlyBytes: Uint8Array[] = [];
+    const earlySizeControls: Array<{
+      size: { cols: number; rows: number; leads: boolean };
+      early: boolean;
+    }> = [];
+    let earlyResize: { cols: number; rows: number } | undefined;
+    const clearEarlyBuffers = () => {
+      earlyBytes.length = 0;
+      earlySizeControls.length = 0;
+      earlyResize = undefined;
+    };
+    const current = () => committed && entry.streamGeneration === generation;
+    const processData = (bytes: Uint8Array) => {
+      if (bytes.byteLength === 0 || !current()) return;
+      const wasFirstPaint = firstPaint;
+      firstPaint = false;
+      entry.hasSentFirstPaint = true;
+      // Feed repaint/mode tracker first so split `\x18`+`\x1b` prefixes and
+      // `?9001[hl]` completions are always detected accurately.
+      const { repaint, recoveryCompleted } = modeSync.feed(
+        bytes,
+        wasFirstPaint,
+      );
+      if (recoveryCompleted) {
+        // Only a post-initial reset repaint (`\x18\x1b[!p` or `\x18\x1bc` ->
+        // `?9001[hl]`) after no local stitch read remains active may clear the
+        // post-timeout stitch guard.
+        clearStitchUnresolved(entry.terminalId);
+      }
+      // Early bytes can arrive before the attach reply resolves; their
+      // credit waits in the lane until the stream is bound below.
+      queueOutput(entry, lane, bytes, repaint);
+      // Every byte, paused or not, so a copy is never lost or cut.
+      if (repaint) entry.clipboard.reset();
+      for (const data of entry.clipboard.feed(bytes)) {
+        sendJson(
+          entry.ws,
+          { terminal_clipboard: { terminal_id: entry.terminalId, data } },
+          "terminal-clipboard",
+        );
+      }
+    };
     const own = await args.client.attachTerminal(entry.terminalId, {
       cols: entry.hcCols,
       rows: entry.hcRows,
@@ -962,9 +1310,17 @@ export function createHerdrCoreTerminalBridge(args: {
         // The bridge arbitrates sizing between its viewers itself, and
         // follows the grid when a viewer elsewhere takes the terminal.
         onSizeControl: (size) => {
+          if (!committed) {
+            earlySizeControls.push({ size, early: !bound });
+            return;
+          }
           if (current()) noteSizeControl(entry, size, !bound);
         },
         onResize: (size) => {
+          if (!committed) {
+            earlyResize = size;
+            return;
+          }
           // Only observers receive RESIZE; it reports the terminal's size.
           if (!current()) return;
           entry.cols = size.cols || entry.cols;
@@ -972,30 +1328,19 @@ export function createHerdrCoreTerminalBridge(args: {
           announce(entry);
         },
         onData: (bytes) => {
-          if (bytes.byteLength === 0 || !current()) return;
-          // `herdr-core` begins every initial paint and 4 MiB stall repaint
-          // with CAN (`0x18`) + reset (`\x1bc` / `\x1b[!p`).
-          const isRepaint =
-            firstPaint ||
-            (bytes[0] === 0x18 && bytes.byteLength > 2 && bytes[1] === 0x1b);
-          firstPaint = false;
-          entry.hasSentFirstPaint = true;
-          // Early bytes can arrive before the attach reply resolves; their
-          // credit waits in the lane until the stream is bound below.
-          queueOutput(entry, lane, bytes, isRepaint);
-          // After a flush of the earlier batch, so its frame keeps its modes.
-          entry.keyboardMode.feed(bytes);
-          // Every byte, paused or not, so a copy is never lost or cut.
-          if (isRepaint) entry.clipboard.reset();
-          for (const data of entry.clipboard.feed(bytes)) {
-            sendJson(
-              entry.ws,
-              { terminal_clipboard: { terminal_id: entry.terminalId, data } },
-              "terminal-clipboard",
-            );
+          if (bytes.byteLength === 0) return;
+          if (!committed) {
+            earlyBytes.push(bytes);
+            return;
           }
+          processData(bytes);
         },
         onClose: (reason) => {
+          if (!committed) {
+            earlyCloseReason = reason || "stream closed";
+            clearEarlyBuffers();
+            return;
+          }
           if (!current() || !allAttachments.has(entry)) return;
           const mappedReason =
             reason.includes("exited") ||
@@ -1010,7 +1355,40 @@ export function createHerdrCoreTerminalBridge(args: {
     bound = true;
     lane.bind(own);
     streamLanes.set(own, lane);
-    return own;
+    const assertOpen = () => {
+      if (own.closed || earlyCloseReason !== undefined) {
+        throw new Error(
+          earlyCloseReason ?? "replacement stream closed before commit",
+        );
+      }
+    };
+    const commit = () => {
+      if (committed) return;
+      assertOpen();
+      committed = true;
+      const previousModeSync = entry.modeSync;
+      entry.streamGeneration = generation;
+      entry.modeSync = modeSync;
+      entry.keyboardMode = modeSync.keyboardMode;
+      entry.stream = own;
+      previousModeSync.wake();
+      const pendingSizeControls = earlySizeControls.splice(0);
+      const pendingResize = earlyResize;
+      earlyResize = undefined;
+      const pendingBytes = earlyBytes.splice(0);
+      for (const sc of pendingSizeControls) {
+        noteSizeControl(entry, sc.size, sc.early);
+      }
+      if (pendingResize) {
+        entry.cols = pendingResize.cols || entry.cols;
+        entry.rows = pendingResize.rows || entry.rows;
+        announce(entry);
+      }
+      for (const bytes of pendingBytes) {
+        processData(bytes);
+      }
+    };
+    return { stream: own, commit, assertOpen };
   }
 
   /**
@@ -1022,12 +1400,12 @@ export function createHerdrCoreTerminalBridge(args: {
     if (entry.restreaming) return entry.restreaming;
     const previous = entry.stream;
     const task = openStream(entry, true)
-      .then((next) => {
+      .then(({ stream: next, commit }) => {
         if (disposed || !allAttachments.has(entry)) {
           next.close();
           return;
         }
-        entry.stream = next;
+        commit();
         entry.restreamFailures = 0;
         const stale = streamLanes.get(previous);
         if (stale) entry.credit.forget(stale);
@@ -1044,9 +1422,7 @@ export function createHerdrCoreTerminalBridge(args: {
           detail: error instanceof Error ? error.message : String(error),
         });
         if (!allAttachments.has(entry)) return;
-        // Keep the previous stream when the replacement could not open, but
-        // it still lacks the repaint it needed: try again, a few times.
-        entry.streamGeneration -= 1;
+        // Surviving stream retains its untouched modeSync and generation.
         const failures = (entry.restreamFailures ?? 0) + 1;
         entry.restreamFailures = failures;
         if (failures > RESTREAM_RETRIES.length) return;
@@ -1073,206 +1449,273 @@ export function createHerdrCoreTerminalBridge(args: {
     requestIsCurrent: () => boolean,
     canSizeTerminal: boolean,
     retainMic?: () => () => void,
+    terminalOp?: { seq: number; wsGen: number },
   ) {
     const requestedId = optionalString(params, "terminal_id");
     if (!requestedId) {
       throw new Error("terminal_id is required");
     }
-    const terminalId = await args.resolveTerminalId(requestedId);
-    const intent = params.display;
-    if (intent !== undefined && intent !== "take" && intent !== "join") {
-      throw new Error("display must be take or join");
-    }
-    const displayOwnership = args.displayOwnership;
-    // A claim resolves the pane server-side: the supplied pane_id is only a
-    // hint, never authority to take the display of another pane.
-    const resolvePane = !!intent || !!displayOwnership?.active();
-    const hint = optionalString(params, "pane_id");
-    const lookup = () =>
-      args.lookupPaneId?.(terminalId).catch(() => null) ?? null;
-    const paneId = resolvePane
-      ? ((await lookup()) ?? hint ?? null)
-      : (hint ?? (await lookup()) ?? null);
+    const localLease = terminalOp
+      ? null
+      : reserveTerminalOp(ws, "attach", requestedId);
+    const attachSeq = terminalOp?.seq ?? localLease!.seq;
+    const wsGen = terminalOp?.wsGen ?? localLease!.wsGen;
+    const isSocketAlive = () =>
+      !disposed &&
+      (socketCleanupGen.get(ws) ?? 0) === wsGen &&
+      requestIsCurrent();
+    try {
+      const terminalId = await args.resolveTerminalId(requestedId);
+      const inFlightTarget = inFlightAttaches.get(ws)?.get(attachSeq);
+      if (inFlightTarget) {
+        inFlightTarget.requestedId = requestedId;
+        inFlightTarget.resolvedId = terminalId;
+      }
+      const intent = params.display;
+      if (intent !== undefined && intent !== "take" && intent !== "join") {
+        throw new Error("display must be take or join");
+      }
+      const displayOwnership = args.displayOwnership;
+      // A claim resolves the pane server-side: the supplied pane_id is only a
+      // hint, never authority to take the display of another pane.
+      const resolvePane = !!intent || !!displayOwnership?.active();
+      const hint = optionalString(params, "pane_id");
+      const lookup = () =>
+        args.lookupPaneId?.(terminalId).catch(() => null) ?? null;
+      const paneId = resolvePane
+        ? ((await lookup()) ?? hint ?? null)
+        : (hint ?? (await lookup()) ?? null);
 
-    const cols = clampDim(
-      optionalNumber(params, "cols"),
-      DEFAULT_COLS,
-      MAX_TERMINAL_COLS,
-    );
-    const rows = clampDim(
-      optionalNumber(params, "rows"),
-      DEFAULT_ROWS,
-      MAX_TERMINAL_ROWS,
-    );
-
-    const observe = !canSizeTerminal || params.follow === true;
-    const preserveSize = params.preserve_size === true;
-    const parsedTheme =
-      params.host_theme && typeof params.host_theme === "object"
-        ? parseHostTheme(params.host_theme as Record<string, unknown>)
-        : null;
-    if (params.host_theme !== undefined && !parsedTheme) {
-      throw new Error("invalid host_theme");
-    }
-    const display = parsedTheme ? toHcDisplayFacts(parsedTheme) : undefined;
-
-    const binaryRequested = params.binary === true;
-    const historyLines = Math.max(
-      0,
-      Math.min(
-        MAX_ATTACH_HISTORY_LINES,
-        Math.floor(optionalNumber(params, "history_lines") ?? 0) || 0,
-      ),
-    );
-    if (!requestIsCurrent()) return;
-
-    // `take` is a person opening the pane: this page controls it unless
-    // another is in use. `join` (a reconnect, or any open on the web) only
-    // resumes this device's own claim.
-    const who = identityOf(ws);
-    const leftGrid =
-      paneId && who ? displayOwnership?.leftGrid(paneId, who) : undefined;
-    if (
-      intent &&
-      !observe &&
-      !preserveSize &&
-      displayOwnership &&
-      who &&
-      paneId
-    ) {
-      displayOwnership.claim(
-        paneId,
-        controller(ws, who, paneId),
-        intent === "take" ? "open" : "join",
+      const cols = clampDim(
+        optionalNumber(params, "cols"),
+        DEFAULT_COLS,
+        MAX_TERMINAL_COLS,
       );
-    }
-    const managed = !!intent || !!(paneId && displayOwnership?.owner(paneId));
+      const rows = clampDim(
+        optionalNumber(params, "rows"),
+        DEFAULT_ROWS,
+        MAX_TERMINAL_ROWS,
+      );
 
-    // Close any prior attachment of the same socket to the same terminal.
-    // Its replacement inherits the grid, so do not hand it to a follower.
-    const existing = bySocket.get(ws)?.get(terminalId);
-    if (existing) detachEntry(existing, undefined, false);
-
-    const entry: ViewerAttachment = {
-      ws,
-      terminalId,
-      paneId,
-      // Assigned immediately after attach resolves.
-      stream: null as unknown as HcTerminalStream,
-      cols,
-      rows,
-      wantCols: cols,
-      wantRows: rows,
-      hcCols: cols,
-      hcRows: rows,
-      follow: true,
-      observe,
-      passive: managed || preserveSize,
-      coreLeads: false,
-      order: ++attachOrder,
-      historyLines,
-      ...(display ? { displayFacts: display } : {}),
-      streamGeneration: 0,
-      canSize: canSizeTerminal,
-      binary: binaryRequested,
-      paused: false,
-      mouseReporting: false,
-      alternateScreen: false,
-      keyboardMode: new KeyboardModeTracker(),
-      clipboard: new ClipboardScanner(),
-      frameSeq: 0,
-      hasSentFirstPaint: false,
-      credit: new ViewerCredit(),
-      missedWhilePaused: false,
-      adaptive: params.adaptive === true,
-    };
-    let leads = mayLead(entry);
-    // A page returning to a pane it sized (a tab switch, a reconnect) resumes
-    // while the grid is the one it left, and refits it if its own viewport
-    // changed meanwhile (a phone's keyboard). Another page of the same device
-    // needs that exact grid. If something else moved the grid, the pane is no
-    // longer sized here until the page takes control again.
-    if (
-      leads &&
-      intent !== "take" &&
-      paneId &&
-      displayOwnership?.owner(paneId)
-    ) {
-      const grid = grids.get(terminalId) ?? (await terminalGrid(terminalId));
-      if (disposed || !requestIsCurrent()) return;
-      const at = (size?: { cols: number; rows: number }) =>
-        size?.cols === grid?.cols && size?.rows === grid?.rows;
-      if (grid && !at({ cols, rows }) && !at(leftGrid)) {
-        displayOwnership.forgetPane(paneId);
-        entry.passive = true;
-        leads = false;
+      const observe = !canSizeTerminal || params.follow === true;
+      const preserveSize = params.preserve_size === true;
+      const parsedTheme =
+        params.host_theme && typeof params.host_theme === "object"
+          ? parseHostTheme(params.host_theme as Record<string, unknown>)
+          : null;
+      if (params.host_theme !== undefined && !parsedTheme) {
+        throw new Error("invalid host_theme");
       }
-    }
-    entry.follow = !leads;
-    // The sizer's first paint already has its grid. A follower attaches as
-    // `resumed` at the shared grid, so attaching or typing never moves it.
-    // A cold follower asks for its own viewport: `herdr-core` applies it
-    // only to a terminal nobody has sized yet, and its SIZE_CONTROL marker
-    // reports the grid before the first paint either way.
-    const grid = grids.get(terminalId);
-    if (!leads && grid) {
-      entry.cols = entry.hcCols = grid.cols;
-      entry.rows = entry.hcRows = grid.rows;
-    }
+      const display = parsedTheme ? toHcDisplayFacts(parsedTheme) : undefined;
 
-    const stream = await openStream(entry, !leads);
-    if (disposed || !requestIsCurrent()) {
-      stream.close();
-      return;
-    }
-
-    entry.stream = stream;
-    if (!leads) {
+      const binaryRequested = params.binary === true;
+      const historyLines = Math.max(
+        0,
+        Math.min(
+          MAX_ATTACH_HISTORY_LINES,
+          Math.floor(optionalNumber(params, "history_lines") ?? 0) || 0,
+        ),
+      );
+      if (!isSocketAlive()) return;
       if (
-        !grids.has(terminalId) &&
-        stream.terminal.cols &&
-        stream.terminal.rows
-      )
-        grids.set(terminalId, {
-          cols: stream.terminal.cols,
-          rows: stream.terminal.rows,
-        });
-      const current = grids.get(terminalId);
-      if (current) {
-        entry.cols = current.cols;
-        entry.rows = current.rows;
-        // Typing here must not hand this stream's own viewport to the grid.
-        holdSize(entry, current.cols, current.rows);
+        (requestedId !== terminalId &&
+          currentSocketDetachSeq(ws, requestedId) > attachSeq) ||
+        !advanceSocketAttachEpoch(ws, terminalId, attachSeq)
+      ) {
+        throw new Error("terminal attach superseded");
       }
-    }
-    if (retainMic) {
-      entry.releaseMic = retainMic();
-    }
 
-    let socketMap = bySocket.get(ws);
-    if (!socketMap) {
-      socketMap = new Map();
-      bySocket.set(ws, socketMap);
+      // `take` is a person opening the pane: this page controls it unless
+      // another is in use. `join` (a reconnect, or any open on the web) only
+      // resumes this device's own claim.
+      const who = identityOf(ws);
+      const leftGrid =
+        paneId && who ? displayOwnership?.leftGrid(paneId, who) : undefined;
+      if (
+        intent &&
+        !observe &&
+        !preserveSize &&
+        displayOwnership &&
+        who &&
+        paneId
+      ) {
+        displayOwnership.claim(
+          paneId,
+          controller(ws, who, paneId),
+          intent === "take" ? "open" : "join",
+        );
+      }
+      const managed = !!intent || !!(paneId && displayOwnership?.owner(paneId));
+
+      // Retain any prior attachment of the same socket until the replacement
+      // stream is confirmed open so a failed or early-closing repeated attach
+      // never destroys a working stream.
+      const existing = bySocket.get(ws)?.get(terminalId);
+
+      const initialModeSync = new ModeSyncTracker();
+      const entry: ViewerAttachment = {
+        ws,
+        terminalId,
+        paneId,
+        // Assigned immediately after attach resolves.
+        stream: null as unknown as HcTerminalStream,
+        cols,
+        rows,
+        wantCols: cols,
+        wantRows: rows,
+        hcCols: cols,
+        hcRows: rows,
+        follow: true,
+        observe,
+        passive: managed || preserveSize,
+        coreLeads: false,
+        order: ++attachOrder,
+        attachSeq,
+        historyLines,
+        ...(display ? { displayFacts: display } : {}),
+        streamGeneration: 0,
+        nextStreamGeneration: 0,
+        canSize: canSizeTerminal,
+        binary: binaryRequested,
+        paused: false,
+        mouseReporting: false,
+        alternateScreen: false,
+        modeSync: initialModeSync,
+        keyboardMode: initialModeSync.keyboardMode,
+        clipboard: new ClipboardScanner(),
+        frameSeq: 0,
+        hasSentFirstPaint: false,
+        credit: new ViewerCredit(),
+        missedWhilePaused: false,
+        adaptive: params.adaptive === true,
+      };
+      let leads = mayLead(entry, existing);
+      // A page returning to a pane it sized (a tab switch, a reconnect) resumes
+      // while the grid is the one it left, and refits it if its own viewport
+      // changed meanwhile (a phone's keyboard). Another page of the same device
+      // needs that exact grid. If something else moved the grid, the pane is no
+      // longer sized here until the page takes control again.
+      if (
+        leads &&
+        intent !== "take" &&
+        paneId &&
+        displayOwnership?.owner(paneId)
+      ) {
+        const grid = grids.get(terminalId) ?? (await terminalGrid(terminalId));
+        if (!isSocketAlive()) return;
+        if (!attachSeqStillCurrent(ws, terminalId, requestedId, attachSeq)) {
+          throw new Error("terminal attach superseded");
+        }
+        const at = (size?: { cols: number; rows: number }) =>
+          size?.cols === grid?.cols && size?.rows === grid?.rows;
+        if (grid && !at({ cols, rows }) && !at(leftGrid)) {
+          displayOwnership.forgetPane(paneId);
+          entry.passive = true;
+          leads = false;
+        }
+      }
+      entry.follow = !leads;
+      // The sizer's first paint already has its grid. A follower attaches as
+      // `resumed` at the shared grid, so attaching or typing never moves it.
+      // A cold follower asks for its own viewport: `herdr-core` applies it
+      // only to a terminal nobody has sized yet, and its SIZE_CONTROL marker
+      // reports the grid before the first paint either way.
+      const grid = grids.get(terminalId);
+      if (!leads && grid) {
+        entry.cols = entry.hcCols = grid.cols;
+        entry.rows = entry.hcRows = grid.rows;
+      }
+
+      const { stream, commit, assertOpen } = await openStream(entry, !leads);
+      if (!isSocketAlive()) {
+        stream.close();
+        return;
+      }
+      if (!attachSeqStillCurrent(ws, terminalId, requestedId, attachSeq)) {
+        stream.close();
+        throw new Error("terminal attach superseded");
+      }
+      // Fail cleanly before touching any prior working stream if the replacement
+      // stream closed immediately upon attach.
+      assertOpen();
+
+      const prior = bySocket.get(ws)?.get(terminalId);
+      if (prior) detachEntry(prior, undefined, false);
+
+      entry.stream = stream;
+      if (!leads) {
+        if (
+          !grids.has(terminalId) &&
+          stream.terminal.cols &&
+          stream.terminal.rows
+        )
+          grids.set(terminalId, {
+            cols: stream.terminal.cols,
+            rows: stream.terminal.rows,
+          });
+        const current = grids.get(terminalId);
+        if (current) {
+          entry.cols = current.cols;
+          entry.rows = current.rows;
+          // Typing here must not hand this stream's own viewport to the grid.
+          holdSize(entry, current.cols, current.rows);
+        }
+      }
+      if (retainMic) {
+        entry.releaseMic = retainMic();
+      }
+
+      let socketMap = bySocket.get(ws);
+      if (!socketMap) {
+        socketMap = new Map();
+        bySocket.set(ws, socketMap);
+      }
+      socketMap.set(terminalId, entry);
+      lastTerminalBySocket.set(ws, terminalId);
+      allAttachments.add(entry);
+      leads = mayLead(entry);
+      entry.follow = !leads;
+      if (leads) sizers.set(terminalId, entry);
+      commit();
+      reconcile(terminalId);
+      const controls = sizers.get(terminalId) === entry;
+
+      if (intent === "take" && controls) {
+        await serializeTerminalInput(terminalId, async () => {
+          if (
+            allAttachments.has(entry) &&
+            !entry.detached &&
+            entry.stream === stream &&
+            !stream.closed &&
+            mayLead(entry)
+          ) {
+            stream.sendFocus(true);
+          }
+        });
+      }
+
+      if (!isSocketAlive()) return;
+      if (
+        !allAttachments.has(entry) ||
+        entry.detached ||
+        bySocket.get(ws)?.get(terminalId) !== entry
+      ) {
+        throw new Error("terminal attach superseded");
+      }
+
+      reply(
+        ws,
+        id,
+        {
+          ok: true,
+          endpoint: endpointWelcome(stream.sizeControl ? ["size_control"] : []),
+          controls_display: controls,
+        },
+        "terminal-attach",
+      );
+    } finally {
+      localLease?.release();
     }
-    socketMap.set(terminalId, entry);
-    lastTerminalBySocket.set(ws, terminalId);
-    allAttachments.add(entry);
-    if (leads) sizers.set(terminalId, entry);
-    reconcile(terminalId);
-    const controls = sizers.get(terminalId) === entry;
-
-    if (intent === "take" && controls) stream.sendFocus(true);
-
-    reply(
-      ws,
-      id,
-      {
-        ok: true,
-        endpoint: endpointWelcome(stream.sizeControl ? ["size_control"] : []),
-        controls_display: controls,
-      },
-      "terminal-attach",
-    );
   }
 
   async function handleTerminalRpc(
@@ -1284,6 +1727,8 @@ export function createHerdrCoreTerminalBridge(args: {
     filterDisplay?: (result: unknown) => unknown,
     canSizeTerminal: boolean | (() => boolean) = true,
     retainMic?: () => () => void,
+    canControlScroll?: () => boolean,
+    terminalOp?: { seq: number; wsGen: number },
   ): Promise<void> {
     const canSize =
       typeof canSizeTerminal === "function"
@@ -1299,15 +1744,56 @@ export function createHerdrCoreTerminalBridge(args: {
             requestIsCurrent,
             canSize,
             retainMic,
+            terminalOp,
           );
           return;
 
         case "terminal.detach": {
-          const target = optionalString(params, "terminal_id");
-          const entry = getAttachment(ws, target);
-          if (entry) detachEntry(entry);
-          reply(ws, id, { ok: true }, "terminal-detach");
-          return;
+          const localLease = terminalOp
+            ? null
+            : reserveTerminalOp(ws, "detach");
+          try {
+            const detachSeq = terminalOp?.seq ?? localLease!.seq;
+            const wsGen = terminalOp?.wsGen ?? localLease!.wsGen;
+            if (
+              disposed ||
+              (socketCleanupGen.get(ws) ?? 0) !== wsGen ||
+              !requestIsCurrent()
+            ) {
+              return;
+            }
+            const target = optionalString(params, "terminal_id");
+            const entry = getAttachment(ws, target);
+            const needTombstone = hasOlderInFlightAttach(ws, detachSeq);
+            if (!target && needTombstone) {
+              socketDetachAllSeq.set(
+                ws,
+                Math.max(socketDetachAllSeq.get(ws) ?? 0, detachSeq),
+              );
+            }
+            if (needTombstone) {
+              const detachIds = new Set<string>();
+              if (entry?.terminalId) detachIds.add(entry.terminalId);
+              if (target) detachIds.add(target);
+              const lastTerminal = lastTerminalBySocket.get(ws);
+              if (!target && lastTerminal) detachIds.add(lastTerminal);
+              for (const tid of detachIds) {
+                recordSocketDetachTombstone(ws, tid, detachSeq);
+              }
+            }
+            if (entry && entry.attachSeq <= detachSeq) {
+              detachEntry(entry);
+              const epochs = socketAttachEpoch.get(ws);
+              if (epochs?.get(entry.terminalId) === entry.attachSeq) {
+                epochs.delete(entry.terminalId);
+                if (epochs.size === 0) socketAttachEpoch.delete(ws);
+              }
+            }
+            reply(ws, id, { ok: true }, "terminal-detach");
+            return;
+          } finally {
+            localLease?.release();
+          }
         }
 
         case "terminal.input": {
@@ -1320,10 +1806,20 @@ export function createHerdrCoreTerminalBridge(args: {
           if (decoded.byteLength === 0) {
             throw new Error("invalid base64 input");
           }
-          entry.stream.sendData(decoded);
-          // A terminal answers queries and reports focus here by itself.
-          noteInput(entry, params, decoded[0] !== 0x1b);
-          if (entry.paneId) args.onPaneInput?.(entry.paneId);
+          await serializeTerminalInput(entry.terminalId, async () => {
+            if (
+              !allAttachments.has(entry) ||
+              entry.detached ||
+              !entry.stream ||
+              entry.stream.closed
+            ) {
+              throw new Error("terminal closed");
+            }
+            entry.stream.sendData(decoded);
+            // A terminal answers queries and reports focus here by itself.
+            noteInput(entry, params, decoded[0] !== 0x1b);
+            if (entry.paneId) args.onPaneInput?.(entry.paneId);
+          });
           reply(ws, id, { ok: true }, "terminal-input");
           return;
         }
@@ -1335,15 +1831,45 @@ export function createHerdrCoreTerminalBridge(args: {
             if (!entry) throw new Error("terminal is not attached");
             const keys = parseTerminalKeys(params.keys);
             if (!keys) throw new Error("invalid keys");
-            const encoded = encodeTerminalKeys(
-              keys,
-              entry.keyboardMode.snapshot(),
-            );
-            if (encoded.byteLength > 0) {
-              entry.stream.sendData(encoded);
-            }
-            noteInput(entry, params);
-            if (entry.paneId) args.onPaneInput?.(entry.paneId);
+            await serializeTerminalInput(entry.terminalId, async () => {
+              if (
+                !allAttachments.has(entry) ||
+                entry.detached ||
+                !entry.stream ||
+                entry.stream.closed
+              ) {
+                throw new Error("terminal closed");
+              }
+              const startGen = entry.streamGeneration;
+              if (!(await waitForModesReady(entry, 350))) {
+                throw new Error("terminal mode sync timed out");
+              }
+              if (
+                !allAttachments.has(entry) ||
+                entry.detached ||
+                !entry.stream ||
+                entry.stream.closed ||
+                entry.streamGeneration !== startGen ||
+                !entry.modeSync.isReady
+              ) {
+                throw new Error("terminal mode sync interrupted");
+              }
+              const mode = entry.keyboardMode.snapshot();
+              for (const k of keys) {
+                if (
+                  k.key === "F" &&
+                  (k.fn === undefined || k.fn < 1 || k.fn > 20)
+                ) {
+                  throw new Error(`unsupported function key: F${k.fn ?? "?"}`);
+                }
+              }
+              const encoded = encodeTerminalKeys(keys, mode);
+              if (encoded.byteLength > 0) {
+                entry.stream.sendData(encoded);
+              }
+              noteInput(entry, params);
+              if (entry.paneId) args.onPaneInput?.(entry.paneId);
+            });
             reply(ws, id, { ok: true }, "terminal-key");
             return;
           }
@@ -1354,15 +1880,39 @@ export function createHerdrCoreTerminalBridge(args: {
           if (entry) {
             const parsed = legacySingleKeyToTerminalKey(params);
             if (parsed) {
-              const encoded = encodeTerminalKeys(
-                [parsed],
-                entry.keyboardMode.snapshot(),
-              );
-              if (encoded.byteLength > 0) {
-                entry.stream.sendData(encoded);
-              }
-              noteInput(entry);
-              if (entry.paneId) args.onPaneInput?.(entry.paneId);
+              await serializeTerminalInput(entry.terminalId, async () => {
+                if (
+                  !allAttachments.has(entry) ||
+                  entry.detached ||
+                  !entry.stream ||
+                  entry.stream.closed
+                ) {
+                  throw new Error("terminal closed");
+                }
+                const startGen = entry.streamGeneration;
+                if (!(await waitForModesReady(entry, 350))) {
+                  throw new Error("terminal mode sync timed out");
+                }
+                if (
+                  !allAttachments.has(entry) ||
+                  entry.detached ||
+                  !entry.stream ||
+                  entry.stream.closed ||
+                  entry.streamGeneration !== startGen ||
+                  !entry.modeSync.isReady
+                ) {
+                  throw new Error("terminal mode sync interrupted");
+                }
+                const encoded = encodeTerminalKeys(
+                  [parsed],
+                  entry.keyboardMode.snapshot(),
+                );
+                if (encoded.byteLength > 0) {
+                  entry.stream.sendData(encoded);
+                }
+                noteInput(entry);
+                if (entry.paneId) args.onPaneInput?.(entry.paneId);
+              });
               reply(ws, id, { ok: true }, "terminal-key");
               return;
             }
@@ -1376,9 +1926,11 @@ export function createHerdrCoreTerminalBridge(args: {
             mods.length > 0
               ? `${mods.join("+")}+${normalizeHcKey(key)}`
               : normalizeHcKey(key);
-          await args.client.call("terminal.keys", {
-            terminal: terminalId,
-            keys: [spec],
+          await serializeTerminalInput(terminalId, async () => {
+            await args.client.call("terminal.keys", {
+              terminal: terminalId,
+              keys: [spec],
+            });
           });
           if (entry?.paneId) args.onPaneInput?.(entry.paneId);
           reply(ws, id, { ok: true }, "terminal-key");
@@ -1433,19 +1985,37 @@ export function createHerdrCoreTerminalBridge(args: {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
           if (!entry) throw new Error("terminal is not attached");
-          // Focusing makes a `herdr-core` viewer the active one; only the
-          // viewer that sizes the terminal may do so.
-          if (!mayLead(entry)) {
-            reply(ws, id, { ok: true, skipped: true }, "terminal-focus");
-            return;
-          }
-          if (sizers.get(entry.terminalId) !== entry) {
-            sizers.set(entry.terminalId, entry);
-            reconcile(entry.terminalId);
-          }
           const focused = params.focused !== false;
-          entry.stream.sendFocus(focused);
-          reply(ws, id, { ok: true }, "terminal-focus");
+          const skipped = await serializeTerminalInput(
+            entry.terminalId,
+            async () => {
+              if (
+                !allAttachments.has(entry) ||
+                entry.detached ||
+                !entry.stream ||
+                entry.stream.closed
+              ) {
+                throw new Error("terminal closed");
+              }
+              // Focusing makes a `herdr-core` viewer the active one; only the
+              // viewer that sizes the terminal may do so. Revalidate ownership
+              // when dequeued so focus-report bytes cannot interleave with
+              // another controller's atomic submission.
+              if (!mayLead(entry)) return true;
+              if (sizers.get(entry.terminalId) !== entry) {
+                sizers.set(entry.terminalId, entry);
+                reconcile(entry.terminalId);
+              }
+              entry.stream.sendFocus(focused);
+              return false;
+            },
+          );
+          reply(
+            ws,
+            id,
+            skipped ? { ok: true, skipped: true } : { ok: true },
+            "terminal-focus",
+          );
           return;
         }
 
@@ -1548,8 +2118,39 @@ export function createHerdrCoreTerminalBridge(args: {
           const target = optionalString(params, "terminal_id");
           const entry = getAttachment(ws, target);
           if (!entry) throw new Error("terminal is not attached");
-          scrollTerminal(entry, params);
-          reply(ws, id, { ok: true }, "terminal-scroll");
+          const ok = await serializeTerminalInput(
+            entry.terminalId,
+            async () => {
+              if (
+                !allAttachments.has(entry) ||
+                entry.detached ||
+                !entry.stream ||
+                entry.stream.closed
+              ) {
+                throw new Error("terminal closed");
+              }
+              // Wait for live repaint mode synchronization before encoding
+              // mouse wheel reports or application cursor keys.
+              if (!(await waitForModesReady(entry, 350))) {
+                return false;
+              }
+              if (
+                !allAttachments.has(entry) ||
+                entry.detached ||
+                !entry.stream ||
+                entry.stream.closed ||
+                !entry.modeSync.isReady
+              ) {
+                return false;
+              }
+              // Revalidate application-input authorization at execution time so
+              // a former controller whose attachment has observe === false can
+              // never deliver mouse reports or cursor keys after losing control.
+              if (canControlScroll && !canControlScroll()) return false;
+              return scrollTerminal(entry, params);
+            },
+          );
+          reply(ws, id, { ok }, "terminal-scroll");
           return;
         }
 
@@ -1570,10 +2171,27 @@ export function createHerdrCoreTerminalBridge(args: {
             MAX_HISTORY_LINES,
           );
           const terminalId = await args.resolveTerminalId(paneId);
-          const read = (await args.client.call("terminal.read", {
-            terminal: terminalId,
-            lines,
-          })) as HcReadResult;
+          // Invasive full-screen history stitching holds the core input gate;
+          // serialize it with input transactions and guard subsequent writes if
+          // the local RPC times out while core restoration is still running.
+          const read = await serializeTerminalInput(terminalId, async () => {
+            beginStitch(terminalId);
+            let ok = false;
+            try {
+              const res = (await args.client.call(
+                "terminal.read",
+                {
+                  terminal: terminalId,
+                  lines,
+                },
+                30_000,
+              )) as HcReadResult;
+              ok = true;
+              return res;
+            } finally {
+              endStitch(terminalId, ok);
+            }
+          });
           const result: TerminalHistoryData = {
             text: read?.text ?? "",
             truncated: read?.complete === false,
@@ -1737,11 +2355,17 @@ export function createHerdrCoreTerminalBridge(args: {
   }
 
   function cleanupWs(ws: ServerWebSocket<unknown>) {
+    socketCleanupGen.set(ws, (socketCleanupGen.get(ws) ?? 0) + 1);
     const map = bySocket.get(ws);
     for (const entry of [...(map?.values() ?? [])]) {
       detachEntry(entry);
     }
     bySocket.delete(ws);
+    inFlightAttaches.delete(ws);
+    socketOpSeq.delete(ws);
+    socketDetachAllSeq.delete(ws);
+    socketAttachEpoch.delete(ws);
+    socketDetachTombstones.delete(ws);
     lastTerminalBySocket.delete(ws);
     // The owner keeps its claim through the grace period: a reconnect on
     // the same device resumes the grid, another device can take it.
@@ -1753,13 +2377,26 @@ export function createHerdrCoreTerminalBridge(args: {
    * herdr-app pastes: hc's `terminal.send` always presses Enter, after a
    * quiet period. Prefer the viewer that sizes the grid so control stays.
    * False when no viewer here is attached or a key has no encoding.
+   *
+   * When both text and trailing keys (e.g. Enter) are supplied in one call,
+   * hold the per-terminal serial input lock and wait `pasteEnterDelayMs`
+   * between the paste and the keys so TUIs finish closing bracketed-paste /
+   * burst-paste detection before receiving Enter.
    */
-  function writeInput(
+  async function writeInput(
     terminalId: string,
     text: string,
     keys: readonly string[],
-  ): boolean {
+    options?: {
+      alreadySerialized?: boolean;
+      paste?: boolean;
+      requireBracketedPaste?: boolean;
+      literal?: boolean;
+    },
+  ): Promise<boolean> {
     const parsed: TerminalKey[] = [];
+    const { paste, literal, requireBracketedPaste } =
+      validateTerminalWriteInput(text, keys.length, options);
     for (const spec of keys) {
       const key = namedKeyToTerminalKey(spec);
       if (!key) return false;
@@ -1772,22 +2409,129 @@ export function createHerdrCoreTerminalBridge(args: {
       !entry.detached &&
       !!entry.stream &&
       !entry.stream.closed;
-    const sizer = sizers.get(terminalId);
-    const entry = typable(sizer)
-      ? sizer!
-      : attachmentsOf(terminalId)
-          .filter(typable)
-          .sort((a, b) => b.order - a.order)[0];
-    if (!entry) return false;
-    const mode = entry.keyboardMode.snapshot();
-    if (text) entry.stream.sendData(encodePaste(text, mode.bracketedPaste));
-    if (parsed.length > 0) {
-      const bytes = encodeTerminalKeys(parsed, mode);
-      if (bytes.byteLength > 0) entry.stream.sendData(bytes);
-    }
-    noteInput(entry);
-    if (entry.paneId) args.onPaneInput?.(entry.paneId);
-    return true;
+    const execute = async (): Promise<boolean> => {
+      if (!(await waitForStitchClear(terminalId))) {
+        throw new Error(
+          "[terminal_busy] terminal history read is still restoring",
+        );
+      }
+      const sizer = sizers.get(terminalId);
+      const entry = typable(sizer)
+        ? sizer!
+        : attachmentsOf(terminalId)
+            .filter(typable)
+            .sort((a, b) => b.order - a.order)[0];
+      if (!entry) return false;
+      // Fail closed before sending any bytes if this stream has not yet
+      // finished its initial/repaint mode sync: returning false lets the
+      // adapter fall back to a synchronized brief viewer (which fails closed).
+      if (!(await waitForModesReady(entry, 500))) {
+        return false;
+      }
+      const startGen = entry.streamGeneration;
+      const initialMode = entry.keyboardMode.snapshot();
+      if (requireBracketedPaste && !initialMode.bracketedPaste) {
+        throw new Error(
+          "[bracketed_paste_required] bracketed paste mode is not active",
+        );
+      }
+      // Validate every named key can actually be encoded before writing text.
+      for (const key of parsed) {
+        if (!encodeTerminalKey(key, initialMode)) {
+          return false;
+        }
+      }
+      let textSent = false;
+      if (text) {
+        if (
+          !typable(entry) ||
+          entry.streamGeneration !== startGen ||
+          !entry.modeSync.isReady
+        ) {
+          return false;
+        }
+        const liveMode = entry.keyboardMode.snapshot();
+        if (requireBracketedPaste && !liveMode.bracketedPaste) {
+          throw new Error(
+            "[bracketed_paste_required] bracketed paste mode is not active",
+          );
+        }
+        const payload = paste
+          ? encodePaste(text, liveMode.bracketedPaste, literal)
+          : text;
+        entry.stream.sendData(payload);
+        textSent = true;
+      }
+      if (textSent && parsed.length > 0) {
+        try {
+          // Transport fence: ensure herdr-core has received the preceding
+          // DATA frame on this ordered connection before starting the quiet
+          // gap so buffered socket writes cannot collapse text + Enter together.
+          await args.client.call("terminal.get", { terminal: terminalId });
+          if (pasteEnterDelayMs > 0) {
+            await Bun.sleep(pasteEnterDelayMs);
+          }
+          if (!typable(entry)) {
+            throw new Error("terminal closed");
+          }
+          if (entry.streamGeneration !== startGen || !entry.modeSync.isReady) {
+            if (!(await waitForModesReady(entry, 350))) {
+              throw new Error("terminal modes unsynced");
+            }
+          }
+        } catch (error) {
+          throw new Error(
+            `[partial_submission] terminal closed before submit key: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+      }
+      if (parsed.length > 0) {
+        const keyMode = entry.keyboardMode.snapshot();
+        if (requireBracketedPaste && !keyMode.bracketedPaste) {
+          if (textSent) {
+            throw new Error(
+              "[partial_submission] bracketed paste mode ended before submit key",
+            );
+          }
+          throw new Error(
+            "[bracketed_paste_required] bracketed paste mode is not active",
+          );
+        }
+        const bytes = encodeTerminalKeys(parsed, keyMode);
+        if (bytes.byteLength === 0) {
+          if (textSent) {
+            throw new Error("[partial_submission] submit key has no encoding");
+          }
+          return false;
+        }
+        if (!typable(entry)) {
+          if (textSent) {
+            throw new Error(
+              "[partial_submission] terminal closed before submit key",
+            );
+          }
+          return false;
+        }
+        try {
+          entry.stream.sendData(bytes);
+        } catch (error) {
+          if (textSent) {
+            throw new Error(
+              `[partial_submission] submit key write failed: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+      }
+      noteInput(entry);
+      if (entry.paneId) args.onPaneInput?.(entry.paneId);
+      return true;
+    };
+    return options?.alreadySerialized
+      ? execute()
+      : serializeTerminalInput(terminalId, execute);
   }
 
   function notePaneInput(_ws: ServerWebSocket<unknown>, paneId: string) {
@@ -1838,7 +2582,19 @@ export function createHerdrCoreTerminalBridge(args: {
     for (const entry of [...allAttachments]) {
       detachEntry(entry);
     }
+    for (const ws of new Set([
+      ...bySocket.keys(),
+      ...inFlightAttaches.keys(),
+      ...socketOpSeq.keys(),
+    ])) {
+      socketCleanupGen.set(ws, (socketCleanupGen.get(ws) ?? 0) + 1);
+    }
     bySocket.clear();
+    inFlightAttaches.clear();
+    socketOpSeq.clear();
+    socketDetachAllSeq.clear();
+    socketAttachEpoch.clear();
+    socketDetachTombstones.clear();
     lastTerminalBySocket.clear();
     allAttachments.clear();
     sizers.clear();
@@ -1846,6 +2602,7 @@ export function createHerdrCoreTerminalBridge(args: {
     coreSizes.clear();
     for (const timer of controlChecks.values()) clearTimeout(timer);
     controlChecks.clear();
+    stitchTracker.clearAll();
   }
 
   return {
@@ -1865,12 +2622,19 @@ export function createHerdrCoreTerminalBridge(args: {
           endpointWelcome(),
         ]),
       ),
+    reserveTerminalOp,
     handleTerminalRpc,
     acknowledgeFrame,
     handleBinaryAck,
     cleanupWs,
     notePaneInput,
     writeInput,
+    serializeTerminalInput,
+    beginStitch,
+    endStitch,
+    markStitchUnresolved,
+    clearStitchUnresolved,
+    waitForStitchClear,
     viewedTerminals,
     statusTerminals,
     refreshSurfaceCodecs: () => undefined,

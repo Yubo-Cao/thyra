@@ -92,7 +92,7 @@ export function usePromptDraft({
   /** An image upload failed. */
   onError: (message: string) => void;
 }) {
-  const { text, submissionPending, uploadCount } =
+  const { text, submissionPending, uploadCount, uncertainSubmission } =
     useTerminalComposerDraft(draftKey);
   const images = useComposerImages(draftKey);
   const surfaceRef = useRef<PromptEditorSurface | null>(null);
@@ -145,6 +145,7 @@ export function usePromptDraft({
     text,
     submissionPending,
     uploadCount,
+    uncertainSubmission,
     surfaceRef,
     /** An IME composition is open in the surface. */
     composingRef,

@@ -104,30 +104,41 @@ function snapshot([
   };
 }
 
+function optNum(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? value
+    : undefined;
+}
+
 export const bridge = {
   follower(
     height: number,
     rowHeight: number,
     scale: number,
     now: number,
-    rtt = 60,
+    rtt: number | null = 60,
     rowsPerWheel = 1,
     end = 0,
     keep = 0,
     above: number[] = [],
     below: number[] = [],
+    endAt?: number | null,
   ) {
     const f = new core.ScrollFollower<number>({
       height,
       rowHeight,
       scale,
       now,
-      roundTripMs: rtt,
-      rowsPerWheel,
-      end,
-      keep,
-      above,
-      below,
+      roundTripMs: optNum(rtt) ?? 60,
+      rowsPerWheel: optNum(rowsPerWheel) ?? 1,
+      end: optNum(end) ?? 0,
+      endAt:
+        typeof endAt === "number" && Number.isFinite(endAt) && endAt >= 0
+          ? endAt
+          : undefined,
+      keep: optNum(keep) ?? 0,
+      above: Array.isArray(above) ? above : [],
+      below: Array.isArray(below) ? below : [],
     });
     return {
       touch: (now: number) => f.touch(now),
@@ -138,13 +149,16 @@ export const bridge = {
         f.redraw(rows, exited, height, now),
       cover: (rows: number[]) => f.cover(rows),
       lostOverlap: (now: number) => f.lostOverlap(now),
+      acceptsRedraw: (now: number) => +f.acceptsRedraw(now),
+      redrawWaitMs: (now: number) => f.redrawWaitMs(now),
+      endAt: () => f.endAt ?? -1,
       // The nearest `count` rows on each side of the app's screen, or all.
-      rows: (count = Infinity) => [
-        f.above.slice(-count),
-        f.below.slice(0, count),
-      ],
+      rows: (count = Infinity) =>
+        count <= 0
+          ? [[], []]
+          : [f.above.slice(-count), f.below.slice(0, count)],
       // frame -> [wheels, shown, offset, drawn, rowsPerWheel, active, wanted,
-      // velocity, preferredSign, expectedShift, skipped, IDs, inFlight, end]
+      // velocity, preferredSign, expectedShift, skipped, IDs, inFlight, end, acceptsRedraw, endAt]
       // IDs are of the rows that show, above the app's screen when the offset
       // is positive, else below; `skipped` more lie between them and it.
       frame(now: number) {
@@ -172,6 +186,8 @@ export const bridge = {
             : below.slice(skipped, far),
           +f.inFlight,
           f.end,
+          +f.acceptsRedraw(now),
+          f.endAt ?? -1,
         ];
       },
     };
@@ -211,6 +227,174 @@ export const bridge = {
     };
   },
   wheelBatches: core.wheelBatches,
+  localScroll(
+    rows: number,
+    total: number,
+    top: number,
+    rowHeight: number,
+    scale: number,
+    now: number,
+    availableStart?: number | null,
+    availableEnd?: number | null,
+    dragging = 0,
+  ) {
+    const model = new core.LocalScrollModel({
+      rows,
+      total,
+      top,
+      rowHeight,
+      scale,
+      now,
+      availableStart: optNum(availableStart),
+      availableEnd: optNum(availableEnd),
+      dragging: !!dragging,
+    });
+    return {
+      sync: (
+        rows: number,
+        total: number,
+        availableStart?: number | null,
+        availableEnd?: number | null,
+        anchorTop?: number | null,
+      ) =>
+        model.sync({
+          rows,
+          total,
+          availableStart: optNum(availableStart),
+          availableEnd: optNum(availableEnd),
+          anchorTop: optNum(anchorTop),
+        }),
+      touch: (now: number) => model.touch(now),
+      drag: (deltaRows: number, now: number) => model.drag(deltaRows, now),
+      release: (velocity: number, now: number) => model.release(velocity, now),
+      nudge: (deltaRows: number, now: number) => model.nudge(deltaRows, now),
+      jumpTo: (top: number) => model.jumpTo(top),
+      // frame -> [shownTop, wantedTop, commitTop, offsetRows, active, velocity, atTop, atBottom]
+      frame(now: number) {
+        const s = model.frame(now);
+        return [
+          s.shownTop,
+          s.wantedTop,
+          s.commitTop,
+          s.offsetRows,
+          +s.active,
+          s.velocity,
+          +s.atTop,
+          +s.atBottom,
+        ];
+      },
+      // prefetch -> [needed, start, end, lowWatermark, highWatermark]
+      prefetch(latencyMs: number | null = 60, minScreens: number | null = 2) {
+        const p = model.prefetchRange(
+          optNum(latencyMs) ?? 60,
+          optNum(minScreens) ?? 2,
+        );
+        return [+p.needed, p.start, p.end, p.lowWatermark, p.highWatermark];
+      },
+    };
+  },
+  historyBudget: (
+    rows: number,
+    lowBandwidth: number,
+    rttMs: number | null = 60,
+  ) =>
+    core.BackgroundRefreshPlanner.historyBudget(
+      rows,
+      !!lowBandwidth,
+      optNum(rttMs) ?? 60,
+    ),
+  maxRefreshConcurrency: (lowBandwidth: number, rttMs: number | null = 60) =>
+    core.BackgroundRefreshPlanner.maxConcurrency(
+      !!lowBandwidth,
+      optNum(rttMs) ?? 60,
+    ),
+  paneCache(maxPanes = 24, maxTotalRows = 12000, maxRowsPerPane = 2000) {
+    const store = new core.CrossPaneScrollStore<number>({
+      maxPanes: optNum(maxPanes) ?? 24,
+      maxTotalRows: optNum(maxTotalRows) ?? 12000,
+      maxRowsPerPane: optNum(maxRowsPerPane) ?? 2000,
+    });
+    return {
+      // Returns evicted row IDs so the host frees native row/picture storage.
+      save(
+        key: string,
+        cols: number,
+        rows: number,
+        bandTop: number,
+        bandBottom: number,
+        rowsPerWheel: number,
+        end: number,
+        above: number[],
+        aboveHashes: number[],
+        aboveNonBlank: number[],
+        screen: number[],
+        screenHashes: number[],
+        screenNonBlank: number[],
+        below: number[],
+        belowHashes: number[],
+        belowNonBlank: number[],
+        now: number,
+        endAt?: number | null,
+      ) {
+        return store.save(key, {
+          cols,
+          rows,
+          band:
+            bandTop >= 0 && bandBottom >= bandTop
+              ? { regionTop: bandTop, regionBottom: bandBottom }
+              : null,
+          rowsPerWheel,
+          end,
+          endAt:
+            typeof endAt === "number" && Number.isFinite(endAt) && endAt >= 0
+              ? endAt
+              : null,
+          above,
+          aboveHashes,
+          aboveNonBlank: aboveNonBlank.map(Boolean),
+          screen,
+          screenHashes,
+          screenNonBlank: screenNonBlank.map(Boolean),
+          below,
+          belowHashes,
+          belowNonBlank: belowNonBlank.map(Boolean),
+          lastUsedAt: now,
+          lastRefreshedAt: now,
+        });
+      },
+      // Returns [] on miss or [bandTop, bandBottom, rowsPerWheel, end, aboveIds, belowIds, endAt].
+      restore(
+        key: string,
+        [hashes, nonBlank]: [number[], number[]],
+        cols: number,
+        rows: number,
+        now: number,
+        floating = -1,
+      ) {
+        const restored = store.restore(
+          key,
+          { hashes, nonBlank },
+          cols,
+          rows,
+          now,
+          optNum(floating) ?? -1,
+        );
+        if (!restored) return [];
+        return [
+          restored.band.regionTop,
+          restored.band.regionBottom,
+          restored.rowsPerWheel,
+          restored.end,
+          restored.above,
+          restored.below,
+          restored.endAt ?? -1,
+        ];
+      },
+      delete: (key: string) => store.delete(key),
+      clear: () => store.clear(),
+      stats: () => [store.paneCount, store.rowCount],
+    };
+  },
   // Each digest is [hashes, nonBlankFlags]. Returns [top, bottom, shiftLines]
   // or [] for no match, [1] for lost overlap. Region = [top, bottom] inclusive.
   band(

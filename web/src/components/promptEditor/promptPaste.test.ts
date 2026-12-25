@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import {
   createPromptPasteQueue,
   routePromptPaste,
@@ -8,11 +8,15 @@ import {
 import { pastePromptImages, draftPromptImages } from "./draftImages";
 import {
   readTerminalComposerDraft,
+  resetTerminalComposerForTest,
   writeTerminalComposerDraft,
   readComposerImages,
   terminalComposerDraftKey,
-  submitTerminalComposerDraft,
 } from "../../terminalComposer";
+import { submitTerminalComposerDraft } from "../../terminalPaste";
+
+beforeEach(resetTerminalComposerForTest);
+afterAll(resetTerminalComposerForTest);
 
 test("only a visible prompt editor takes the terminal paste", async () => {
   let visible = false;
@@ -142,4 +146,49 @@ test("a failed image restores the selection's text without disturbing a later pa
   next.insertText("keep");
   await expect(waiting).rejects.toThrow("failed");
   expect(next.text().trim()).toBe("keep");
+});
+
+test("Round 5 F7: failed pending upload renumbered by Restore removes its live ref without touching restored #1", async () => {
+  const {
+    preserveUncertainComposerSubmission,
+    restoreUncertainComposerSubmission,
+  } = await import("../../terminalPaste");
+  const key = terminalComposerDraftKey("r5-f7", 1, "p");
+  const surface = draft(key);
+
+  let rejectUpload!: (err: Error) => void;
+  const files = [new File(["abc"], "fail.png", { type: "image/png" })];
+  const pending = pastePromptImages(
+    key,
+    files,
+    () =>
+      new Promise<string>((_res, rej) => {
+        rejectUpload = rej;
+      }),
+    surface,
+  );
+  expect(surface.text()).toBe("[Image #1] ");
+
+  // Uncertain submission with its own [Image #1] arrives while upload is pending,
+  // and user clicks Restore: restored stays #1, pending upload is renumbered #1 -> #2.
+  preserveUncertainComposerSubmission(key, "[Image #1] restored", [
+    {
+      id: "restored-1",
+      ref: 1,
+      path: "/tmp/restored.png",
+      file: new File(["r"], "r.png", { type: "image/png" }),
+    },
+  ]);
+  expect(restoreUncertainComposerSubmission(key)).toBe(true);
+  expect(readTerminalComposerDraft(key)).toContain("[Image #1] restored");
+  expect(readTerminalComposerDraft(key)).toContain("[Image #2]");
+
+  // Now pending upload fails: must strip [Image #2] and preserve restored [Image #1]!
+  rejectUpload(new Error("upload boom"));
+  await expect(pending).rejects.toThrow("upload boom");
+  expect(readTerminalComposerDraft(key)).toContain("[Image #1] restored");
+  expect(readTerminalComposerDraft(key)).not.toContain("[Image #2]");
+  expect(readComposerImages(key).map((i) => [i.ref, i.path])).toEqual([
+    [1, "/tmp/restored.png"],
+  ]);
 });

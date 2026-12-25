@@ -20,6 +20,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public var resolvePaneLink: ((Int, Int) async -> PaneLink?)?
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFocusChange: (Bool) -> Void = { _ in }
+    public var onDismissKeyboard: () -> Void = {}
     public var onPasteImage: (() -> Void)?
     public var onTerminalTap: () -> Void = {}
     /// The grid this screen would size the pane to, reported as it settles.
@@ -28,6 +29,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     }
     private var reportedGrid: TerminalSize?
     public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var onScrollActivity: () -> Void = {}
     public var predictiveEchoMode: PredictiveEchoMode = .always {
         didSet { if oldValue != predictiveEchoMode { updateEchoPolicy() } }
     }
@@ -169,6 +171,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
                 }
             }
             if !active {
+                if manualAccessory {
+                    manualAccessory = false
+                    refreshKeyboard()
+                }
                 grid?.cancelRepeat()
                 grid?.cancelPredictions()
                 grid?.accessory?.resetModifiers()
@@ -421,12 +427,14 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     func transferAccessory(to next: PaneTile) {
         guard let grid else { return }
         let accessory = grid.accessory
+        manualAccessory = false
         grid.accessory = nil
         grid.inputAccessoryView = nil
         next.active = false
         next.accessoryKeys = accessoryKeys
         next.accessoryExtras = accessoryExtras
         next.accessoryLeadingButton = accessoryLeadingButton
+        next.manualAccessory = false
         next.active = true
         next.installAccessory(accessory)
     }
@@ -444,7 +452,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
                 send(key)
             }
         }
-        accessory?.dismiss = { [weak grid] in _ = grid?.resignFirstResponder() }
+        accessory?.dismiss = { [weak self] in
+            self?.onDismissKeyboard()
+            _ = self?.grid?.resignFirstResponder()
+        }
         grid.accessory = accessory
         grid.inputAssistantItem.leadingBarButtonGroups = []
         grid.inputAssistantItem.trailingBarButtonGroups = []
@@ -459,11 +470,20 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         return GCKeyboard.coalesced != nil
     }
 
+    public private(set) var manualAccessory = false
+
+    func gridResigned() {
+        if manualAccessory {
+            manualAccessory = false
+            refreshKeyboard()
+        }
+    }
+
     @objc private func refreshKeyboard() {
         guard let grid else { return }
         grid.cancelRepeat()
         let hardwarePad = traitCollection.userInterfaceIdiom == .pad && hasHardwareKeyboard
-        let next = hardwarePad ? nil : grid.accessory
+        let next = (hardwarePad && !manualAccessory) ? nil : grid.accessory
         guard grid.inputAccessoryView !== next else { return }
         grid.inputAccessoryView = next
         if grid.isFirstResponder { grid.reloadInputViews() }
@@ -572,6 +592,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         let log = OSSignposter(subsystem: "fun.yubo.thyra", category: .pointsOfInterest)
         let interval = log.beginInterval("Switch pane", id: log.makeSignpostID())
         defer { log.endInterval("Switch pane", interval) }
+        // Preserve manual accessory across same-responder pane rebinds so
+        // switching panes while the user has the shortcut bar open doesn't
+        // desynchronize `manualAccessory` from the installed inputAccessoryView.
+        let keepManual = manualAccessory && grid?.isFirstResponder == true
         binding.host?.leavePane()
         leavePane()
         paneBinding = binding
@@ -580,16 +604,28 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         undelivered = nil
         exited = false
         badge.isHidden = true
+        if keepManual {
+            manualAccessory = true
+            refreshKeyboard()
+        }
         viewIfLoaded?.setNeedsLayout()
     }
 
     func leavePane() {
         inRemoteHistory = false
+        if manualAccessory {
+            manualAccessory = false
+            refreshKeyboard()
+        }
         grid?.cancelPredictions()
         resetScreenSummary()
         guard let paneBinding else { return }
-        cancelScroll()
+        // Save the learned TUI band transcript & wheel gain BEFORE cancelling
+        // scroll state so leaving a pane never overwrites rowsPerWheel with 1.
         gestures?.leavePane()
+        connection?.cancelScroll()
+        viewport?.scrolling = false
+        viewport?.presentScroll(0)
         resizeTask?.cancel()
         pendingSize = nil
         lastSize = nil
@@ -635,7 +671,48 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     }
     public func forwardKey(_ key: TerminalKey) { send(key) }
     public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
-    public func focusKeyboard() { _ = grid?.becomeFirstResponder() }
+    public var isFinding: Bool { findBar != nil }
+    /// True when another text input in the same window (e.g. Find, search,
+    /// rename, modal sheet) currently holds first responder.
+    public var anotherTextInputIsFocused: Bool {
+        guard let window = grid?.window else { return false }
+        func findFirstResponder(in view: UIView) -> UIView? {
+            if view.isFirstResponder { return view }
+            for subview in view.subviews {
+                if let found = findFirstResponder(in: subview) { return found }
+            }
+            return nil
+        }
+        guard let responder = findFirstResponder(in: window), responder !== grid else { return false }
+        return responder is UITextInput
+    }
+    /// Focuses the terminal grid so keys and shortcuts go directly to the PTY,
+    /// even when no prompt input box is present on screen. When `showAccessory`
+    /// is true, the on-screen shortcut bar (Esc, Tab, Ctrl, arrows) is also
+    /// surfaced on iPad hardware-keyboard setups until the keyboard resigns.
+    @discardableResult
+    public func focusKeyboard(showAccessory: Bool = false) -> Bool {
+        guard let grid else { return false }
+        if !grid.isFirstResponder {
+            let hadManual = manualAccessory
+            if showAccessory && !manualAccessory {
+                manualAccessory = true
+                refreshKeyboard()
+            }
+            guard grid.becomeFirstResponder() else {
+                if manualAccessory || hadManual {
+                    manualAccessory = false
+                    refreshKeyboard()
+                }
+                return false
+            }
+        } else if showAccessory {
+            if !manualAccessory { manualAccessory = true }
+            refreshKeyboard()
+            grid.reloadInputViews()
+        }
+        return true
+    }
 
     private var echoEnabled = false
     private var inRemoteHistory = false
@@ -733,6 +810,27 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         guard session.keepsLocalHistory, let state = grid?.terminalInputStateSnapshot(),
               !state.isAlternateBuffer else { return false }
         return target == .history || state.mouseMode == Terminal.MouseMode.off
+    }
+
+    /// Exact main-screen local scrollback geometry derived from SwiftTerm's
+    /// scroll-invariant snapshot bounds: `top` is `yDisp` in `[0, maxTop]`,
+    /// `total` is `maxTop + rows`, and `linesTop` is the absolute row index of `yDisp == 0`.
+    func localScrollMetrics() -> (rows: Int, total: Int, top: Int, linesTop: Int)? {
+        guard let grid,
+              let viewportSnap = grid.terminalContentSnapshot(region: .viewport),
+              let originSnap = grid.terminalContentSnapshot(region: .rows(0..<0)) else { return nil }
+        let rows = max(1, viewportSnap.dimensions.rows)
+        let linesTop = originSnap.capturedRange.lowerBound
+        let maxTop = max(0, originSnap.liveTopRow - linesTop)
+        let top = max(0, min(maxTop, viewportSnap.capturedRange.lowerBound - linesTop))
+        return (rows: rows, total: maxTop + rows, top: top, linesTop: linesTop)
+    }
+
+    /// Commits SwiftTerm's local main-screen viewport to exact 0-based `row`.
+    func scrollLocally(toRow row: Int) {
+        guard let grid else { return }
+        grid.cancelPredictions()
+        grid.scrollTo(row: max(0, row))
     }
 
     /// Positive lines reveal older history. Returns which ends the view rests at.
@@ -965,7 +1063,9 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             reconnect.isHidden = false
             UIAccessibility.post(notification: .announcement, argument: status.text)
         case .reset:
+            cancelScroll()
             grid?.clearSelection()
+            gestures?.terminalReset()
             applyCursor()
         case .inputEcho(let seq): grid?.acknowledgeInput(seq)
         case .scrollPosition(let position):

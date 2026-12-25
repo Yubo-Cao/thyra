@@ -1556,6 +1556,49 @@ describe("bridge connection lifecycle", () => {
     await Bun.sleep(5);
     expect(bridge.status).toBe("connected");
   });
+
+  test("rejects malformed null or non-object RPC success replies as post-dispatch protocol errors", async () => {
+    class MalformedReplySocket extends HangingWebSocket {
+      static instance: MalformedReplySocket;
+      sent: string[] = [];
+      constructor() {
+        super();
+        MalformedReplySocket.instance = this;
+        queueMicrotask(() => {
+          this.readyState = MalformedReplySocket.OPEN;
+          this.onopen?.();
+        });
+      }
+      send(raw = "") {
+        this.sent.push(raw);
+      }
+    }
+    installBrowserGlobals(MalformedReplySocket as unknown as typeof WebSocket);
+    const bridge = createTestBridge(50);
+    bridge.connect();
+    await Bun.sleep(1);
+    sendHello(MalformedReplySocket.instance);
+
+    const callPromise = bridge.call("pane.send_input", {
+      pane_id: "p1",
+      text: "hello",
+      keys: ["enter"],
+    });
+    const sent = JSON.parse(MalformedReplySocket.instance.sent[0]);
+    MalformedReplySocket.instance.onmessage?.({
+      data: JSON.stringify({ id: sent.id, result: null }),
+    } as MessageEvent);
+
+    let caught: unknown;
+    try {
+      await callPromise;
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(BridgeError);
+    expect((caught as BridgeError).code).toBe("protocol");
+    expect((caught as BridgeError).uncertainDelivery).toBe(true);
+  });
 });
 
 describe("reconnect backoff", () => {
@@ -1811,5 +1854,33 @@ describe("one-way messages and protocol capabilities", () => {
     socket.readyState = HangingWebSocket.CLOSED;
     expect(fresh.notify?.("terminal.frame_ack", { seq: 1 })).toBe(false);
     expect(socket.sent).toEqual([]);
+  });
+
+  test("Round 5 F9: connection_changed_during_request RPC error maps to uncertain BridgeError(connection_changed, sent=true)", async () => {
+    const { socket, client } = connect({});
+    const callP = client.call("pane.send_input", {
+      pane_id: "p1",
+      text: "hello",
+    });
+    const req = socket.sent.at(-1) as { id: string };
+    socket.onmessage?.({
+      data: JSON.stringify({
+        connection_id: "alpha",
+        id: req.id,
+        error: {
+          code: "connection_changed_during_request",
+          message: "Connection changed during request",
+        },
+      }),
+    } as MessageEvent);
+    let caught: unknown;
+    try {
+      await callP;
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(BridgeError);
+    expect((caught as BridgeError).code).toBe("connection_changed");
+    expect((caught as BridgeError).uncertainDelivery).toBe(true);
   });
 });

@@ -38,6 +38,7 @@ import {
   readTerminalComposerDraft,
   writeTerminalComposerDraft,
 } from "../../terminalComposer";
+import { UncertainSubmissionError } from "../../terminalPaste";
 import { uploadTerminalImage } from "../../terminalImageUpload";
 import { useConnectionClient } from "../../useConnectionClient";
 import { promptDraftImageUrl, workspaceFileUrl } from "../../workspaceFileUrl";
@@ -255,12 +256,12 @@ export function AgentView({
       (params: Record<string, unknown> = {}) =>
         void call(method, params, failure).catch(() => {});
     return {
-      send: (
+      send: async (
         text: string,
         images: AgentPromptImage[],
         delivery?: AgentPromptDelivery,
-      ) =>
-        call(
+      ) => {
+        const reply = (await call(
           "agent_session.send",
           {
             text,
@@ -268,7 +269,23 @@ export function AgentView({
             ...(delivery ? { delivery } : {}),
           },
           t("Could not send the prompt"),
-        ),
+        )) as { ok?: unknown } | null | undefined;
+        if (
+          !reply ||
+          typeof reply !== "object" ||
+          Array.isArray(reply) ||
+          reply.ok !== true
+        ) {
+          const error = new UncertainSubmissionError();
+          store.notify({
+            kind: "error",
+            message: t("Could not send the prompt"),
+            detail: error.message,
+          });
+          throw error;
+        }
+        return reply;
+      },
       unqueue: (promptId: string) =>
         call(
           "agent_session.unqueue",
@@ -280,7 +297,9 @@ export function AgentView({
         const prepared = await preparePromptImage(file);
         return (
           transport.uploadImage?.(prepared) ??
-          uploadTerminalImage(client, prepared)
+          uploadTerminalImage(client, prepared, {
+            allowBackgroundCompletion: true,
+          })
         );
       },
       /** Where an image at `path` on the host loads from. */
@@ -562,7 +581,7 @@ export function AgentView({
                         )
                       : null
                   }
-                  onSend={(text, images) => {
+                  onSend={(text, images, delivery) => {
                     const live = store.get();
                     if (
                       !client.isCurrent() ||
@@ -578,7 +597,7 @@ export function AgentView({
                     )
                       throw new Error(t("No active pane"));
                     transcript.current?.showLatest();
-                    return actions.send(text, images);
+                    return actions.send(text, images, delivery);
                   }}
                   onUploadImage={actions.upload}
                   onInterrupt={actions.interrupt}

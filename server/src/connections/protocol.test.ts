@@ -363,7 +363,10 @@ describe("connection protocol routing", () => {
         connection_id: "a",
         connection_generation: 1,
         id: "delayed",
-        error: { message: "connection changed during request" },
+        error: {
+          code: "connection_changed_during_request",
+          message: "connection changed during request",
+        },
       },
     ]);
   });
@@ -463,5 +466,36 @@ describe("connection protocol routing", () => {
         }),
       ).toThrow(`reserved ${field}`);
     }
+  });
+
+  test("Round 5 F9: createConnectionReplyPublisher tags stale replies with connection_changed_during_request", async () => {
+    const { createConnectionReplyPublisher } = await import("./protocol");
+    const sent: Array<Record<string, unknown>> = [];
+    let current = true;
+    const publisher = createConnectionReplyPublisher({
+      connectionId: "local",
+      generation: 1,
+      requestId: "req-1",
+      isCurrent: () => current,
+      send: (payload) => {
+        sent.push(JSON.parse(payload));
+        return true;
+      },
+    });
+    current = false;
+    expect(publisher.send({ id: "req-1", result: { ok: true } }, "reply")).toBe(
+      true,
+    );
+    expect(sent).toEqual([
+      {
+        connection_id: "local",
+        connection_generation: 1,
+        id: "req-1",
+        error: {
+          code: "connection_changed_during_request",
+          message: "connection changed during request",
+        },
+      },
+    ]);
   });
 });

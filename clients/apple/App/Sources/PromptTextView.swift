@@ -92,7 +92,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     @objc func takeTyping() {
         Task { [weak self] in
             guard let self, laidOut, isUserInteractionEnabled, let window, let tab, tab.isComposerVisible,
-                  tab.composerTakesTyping, hasKeyboard, !window.isEditingText else { return }
+                  tab.composerTakesTyping, !tab.keyboardDismissed, hasKeyboard, !window.isEditingText else { return }
             _ = becomeFirstResponder()
         }
     }
@@ -135,8 +135,14 @@ final class PromptTextView: UITextView, UITextViewDelegate {
             }
         }
         tool("Preview Markdown", "doc.richtext", "togglePreview", preview)
-        tool("Use Terminal", "terminal", "grid") { [weak tab] in tab?.grid?.focusKeyboard() }
-        tool("Hide Keyboard", "keyboard.chevron.compact.down", "dismiss") { [weak self] in self?.resignFirstResponder() }
+        tool("Use Terminal", "terminal", "grid") { [weak tab] in
+            tab?.keyboardDismissed = false
+            tab?.grid?.focusKeyboard(showAccessory: true)
+        }
+        tool("Hide Keyboard", "keyboard.chevron.compact.down", "dismiss") { [weak self, weak tab] in
+            tab?.keyboardDismissed = true
+            self?.resignFirstResponder()
+        }
         sendButton = tool("Send Prompt", "arrow.up.circle.fill", "send") { [weak self] in self?.sendDraft() }
         inputAccessoryView = bar
     }
@@ -225,6 +231,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        tab?.keyboardDismissed = false
         tab?.composerHasTools = inputAccessoryView != nil
         tab?.composerEditing = true
         tab?.requestComposerFocus = false

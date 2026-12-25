@@ -93,6 +93,8 @@ export interface BridgeCapabilities {
   terminal_input_echo?: boolean;
   terminal_frame_ack_notify?: boolean;
   terminal_frame_resume?: boolean;
+  /** `pane.send_input` enforces `paste: false` and live `require_bracketed_paste`. */
+  pane_send_input_paste_control?: boolean;
   /** /ws?events=compact omits presence and coalesces busy/idle updates. */
   compact_events?: boolean;
   remote_mic_channel?: boolean;

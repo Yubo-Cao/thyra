@@ -1828,7 +1828,7 @@
     },
     {
       "name": "pane.send_input",
-      "description": "Send paste text and/or named keys in order using the pane's input modes.",
+      "description": "Send paste or typed text and/or named keys in order using the pane's input modes.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -1852,6 +1852,22 @@
             "items": {
               "type": "string"
             }
+          },
+          "required": false
+        },
+        {
+          "name": "paste",
+          "schema": {
+            "type": "boolean",
+            "description": "When false, write `text` as plain typed bytes instead of bracketed paste. Default true."
+          },
+          "required": false
+        },
+        {
+          "name": "require_bracketed_paste",
+          "schema": {
+            "type": "boolean",
+            "description": "Require live bracketed-paste mode (DECSET 2004) before writing any bytes."
           },
           "required": false
         }
@@ -3607,6 +3623,10 @@
           },
           "terminal_frame_resume": {
             "type": "boolean"
+          },
+          "pane_send_input_paste_control": {
+            "type": "boolean",
+            "description": "`pane.send_input` enforces `paste: false` and live `require_bracketed_paste`."
           },
           "compact_events": {
             "type": "boolean",
@@ -8081,6 +8101,14 @@
             "items": {
               "type": "string"
             }
+          },
+          "paste": {
+            "type": "boolean",
+            "description": "When false, write `text` as plain typed bytes instead of bracketed paste. Default true."
+          },
+          "require_bracketed_paste": {
+            "type": "boolean",
+            "description": "Require live bracketed-paste mode (DECSET 2004) before writing any bytes."
           },
           "pane_id": {
             "type": "string"

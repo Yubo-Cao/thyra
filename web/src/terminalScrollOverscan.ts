@@ -350,6 +350,10 @@ export class WebScrollbackCache {
     return this.absolute.size;
   }
 
+  get currentRevision(): number {
+    return this.revision;
+  }
+
   /** Records the drawn viewport at its absolute lines. */
   captureViewport(
     history: TerminalHistoryViewport,
@@ -362,11 +366,37 @@ export class WebScrollbackCache {
     let changed = false;
     if (this.hasAbsolute && this.cols !== cols) {
       this.absolute.clear();
+      this.topOverscan = [];
+      this.bottomOverscan = [];
       changed = true;
     } else if (this.hasAbsolute && this.revision !== history.revision) {
       if (history.total < this.total || !this.verifyAlignment(history, rows)) {
-        if (this.absolute.size) changed = true;
+        if (
+          this.absolute.size ||
+          this.topOverscan.length ||
+          this.bottomOverscan.length
+        )
+          changed = true;
         this.absolute.clear();
+        this.topOverscan = [];
+        this.bottomOverscan = [];
+      } else {
+        // Bounded scrollback rollover can evict older lines while keeping
+        // `history.total` constant and leaving repeated lines on screen. Drop
+        // off-viewport rows on any revision change so `readAhead` refreshes
+        // from live restty before a drag can reveal stale rows.
+        const viewEnd = history.top + history.rows;
+        for (const line of this.absolute.keys()) {
+          if (line < history.top || line >= viewEnd) {
+            this.absolute.delete(line);
+            changed = true;
+          }
+        }
+        if (this.topOverscan.length || this.bottomOverscan.length) {
+          this.topOverscan = [];
+          this.bottomOverscan = [];
+          changed = true;
+        }
       }
     }
     this.hasAbsolute = true;
@@ -459,20 +489,117 @@ export class WebScrollbackCache {
     );
   }
 
+  /** Whether the row at `relativeRow` is backed by an authoritative live capture. */
+  hasLiveLine(relativeRow: number, history: TerminalHistoryViewport): boolean {
+    return (
+      this.hasAbsolute &&
+      this.cols === history.cols &&
+      this.revision === history.revision &&
+      this.absolute.get(history.top + relativeRow)?.fromLive === true
+    );
+  }
+
+  /**
+   * Contiguous cached absolute-line interval `[start, end)` containing the
+   * current viewport `[history.top, history.top + history.rows)`.
+   */
+  coverageAround(history: TerminalHistoryViewport): {
+    start: number;
+    end: number;
+  } {
+    const viewStart = Math.max(0, history.top);
+    const viewEnd = Math.min(history.total, viewStart + history.rows);
+    if (
+      !this.hasAbsolute ||
+      this.cols !== history.cols ||
+      this.revision !== history.revision
+    ) {
+      return {
+        start: Math.max(0, viewStart - this.topOverscan.length),
+        end: Math.min(history.total, viewEnd + this.bottomOverscan.length),
+      };
+    }
+    let start = viewStart;
+    while (start > 0 && this.absolute.has(start - 1)) start--;
+    let end = viewEnd;
+    while (end < history.total && this.absolute.has(end)) end++;
+    return { start, end };
+  }
+
+  /**
+   * Contiguous live-captured absolute-line interval `[start, end)` containing
+   * the current viewport. Advisory passive preview rows do not satisfy this,
+   * so foreground `readAhead` promotes them to authoritative live rows.
+   */
+  liveCoverageAround(history: TerminalHistoryViewport): {
+    start: number;
+    end: number;
+  } {
+    const viewStart = Math.max(0, history.top);
+    const viewEnd = Math.min(history.total, viewStart + history.rows);
+    if (
+      !this.hasAbsolute ||
+      this.cols !== history.cols ||
+      this.revision !== history.revision
+    ) {
+      // Absent or revision-mismatched cache has zero verified live coverage:
+      // signal the caller to capture the current viewport before reading ahead.
+      return { start: viewStart, end: viewStart };
+    }
+    // Check the viewport itself first: if any visible line isn't live, start
+    // at viewStart so the caller captures the viewport before reading ahead.
+    for (let line = viewStart; line < viewEnd; line++) {
+      if (!this.absolute.get(line)?.fromLive) {
+        return { start: viewStart, end: viewStart };
+      }
+    }
+    let start = viewStart;
+    while (start > 0 && this.absolute.get(start - 1)?.fromLive) start--;
+    let end = viewEnd;
+    while (end < history.total && this.absolute.get(end)?.fromLive) end++;
+    return { start, end };
+  }
+
   /**
    * Adds prefetched history rows at the absolute lines they align to, found
    * by matching their text against the live viewport `liveRows`. Rows the
-   * live screen recorded win. Returns how many rows were added.
+   * live screen recorded win. When `requireAlignment` is true (e.g. passive
+   * plain-text previews), refuses to ingest unless multiple distinct live rows
+   * align confidently. Returns how many rows were added.
    */
   ingestHistoryRows(
     parsed: readonly CachedRow[],
     history: TerminalHistoryViewport,
     liveRows: readonly CachedRow[] = [],
+    options?: { requireAlignment?: boolean },
   ): number {
     const cols = parsed[0]?.cols ?? 0;
     if (!parsed.length || cols !== history.cols || history.total <= 0) return 0;
     if (this.hasAbsolute && (this.cols !== cols || this.total > history.total))
       return 0;
+    const alignment = resolveHistoryAlignment(
+      parsed,
+      history.top,
+      history.total,
+      liveRows,
+    );
+    if (options?.requireAlignment) {
+      const minNeeded = Math.min(2, alignment.liveNonBlank);
+      if (
+        alignment.liveNonBlank === 0 ||
+        alignment.matches < minNeeded ||
+        alignment.distinct < minNeeded
+      ) {
+        return 0;
+      }
+    } else if (
+      alignment.liveNonBlank >= 2 &&
+      alignment.matches === 0 &&
+      history.top + liveRows.length >= history.total
+    ) {
+      // At the live bottom, authoritative history must overlap the visible screen.
+      return 0;
+    }
     if (!this.hasAbsolute) {
       this.hasAbsolute = true;
       this.revision = history.revision;
@@ -480,12 +607,7 @@ export class WebScrollbackCache {
       this.total = history.total;
       this.anchorLine = Math.max(0, history.top);
     }
-    const base = resolveHistoryBaseLine(
-      parsed,
-      history.top,
-      history.total,
-      liveRows,
-    );
+    const base = alignment.base;
     const limit = Math.max(this.total, history.total);
     let added = 0;
     for (let i = 0; i < parsed.length; i++) {
@@ -499,6 +621,25 @@ export class WebScrollbackCache {
       this.evictFarthest();
     if (added) this.versionValue++;
     return added;
+  }
+
+  /**
+   * Demotes all cached rows from authoritative live status and discards
+   * shift-overscan strips (e.g. when detaching or mounting a new attachment
+   * onto a shared connection cache) so history above/below the viewport must
+   * be freshly verified before smooth translation exposes it.
+   */
+  demoteLiveRows(): void {
+    let changed = this.topOverscan.length > 0 || this.bottomOverscan.length > 0;
+    this.topOverscan = [];
+    this.bottomOverscan = [];
+    for (const [line, entry] of this.absolute) {
+      if (entry.fromLive) {
+        this.absolute.set(line, { row: entry.row, fromLive: false });
+        changed = true;
+      }
+    }
+    if (changed) this.versionValue++;
   }
 
   clear(): void {
@@ -529,8 +670,9 @@ export class WebScrollbackCache {
 
   /**
    * Whether cached rows still sit at the right lines after a revision bump
-   * (a spinner, new output): any non-blank viewport row matching its cached
-   * text keeps them.
+   * (a spinner, new output, or a remount): requires multiple distinct matching
+   * non-blank rows when comparable rows exist so a repeated prompt or status
+   * bar cannot preserve stale scrollback.
    */
   private verifyAlignment(
     history: TerminalHistoryViewport,
@@ -538,15 +680,27 @@ export class WebScrollbackCache {
   ): boolean {
     if (!this.absolute.size) return true;
     let checked = 0;
+    let matches = 0;
+    const distinct = new Set<string>();
     for (let r = 0; r < history.rows; r++) {
       const existing = this.absolute.get(history.top + r);
       const live = rows[r];
       if (!existing || !live || existing.row.blank || live.blank) continue;
       checked++;
-      if (existing.row.key === live.key) return true;
+      if (existing.row.key === live.key) {
+        matches++;
+        if (distinct.size < 2) distinct.add(live.key);
+      }
     }
-    // Scrolled into unseen lines, or a blank screen: no evidence to purge on.
-    return checked === 0 && history.total === this.total;
+    // Require at least two distinct non-blank matching lines to trust cached
+    // scrollback across a revision change (including remounts with an identical
+    // line count and a single generic prompt like "$").
+    return (
+      checked >= 2 &&
+      matches >= 2 &&
+      distinct.size >= 2 &&
+      matches * 2 >= checked
+    );
   }
 
   private evictFarthest() {
@@ -560,43 +714,53 @@ export class WebScrollbackCache {
   }
 }
 
-/**
- * The absolute line of the first parsed history row: by default the text
- * ends at the live bottom; the live viewport's text decides otherwise (the
- * history may trim trailing blank lines).
- */
-export function resolveHistoryBaseLine(
+function resolveHistoryAlignment(
   parsed: readonly CachedRow[],
   top: number,
   total: number,
   liveRows: readonly CachedRow[],
-): number {
+): { base: number; matches: number; distinct: number; liveNonBlank: number } {
   const count = parsed.length;
   const defaultBase = total >= count ? total - count : Math.max(0, top - count);
   const viewportRows = liveRows.length;
-  if (!viewportRows || total <= 0) return defaultBase;
+  let liveNonBlank = 0;
+  for (let r = 0; r < viewportRows; r++) {
+    if (!liveRows[r]!.blank) liveNonBlank++;
+  }
+  if (!viewportRows || total <= 0) {
+    return { base: defaultBase, matches: 0, distinct: 0, liveNonBlank };
+  }
   const minCandidate = Math.max(0, total - viewportRows - count - 4);
   const maxCandidate = Math.max(minCandidate, total - count + 4);
   let bestBase = defaultBase;
   let bestMatches = 0;
+  let bestDistinct = 0;
   let bestDistance = Number.POSITIVE_INFINITY;
   const test = (candidate: number) => {
     if (candidate < 0) return;
     let matches = 0;
+    const distinct = new Set<string>();
     for (let r = 0; r < viewportRows; r++) {
       const p = top + r - candidate;
       if (p < 0 || p >= count) continue;
       const row = parsed[p]!;
       if (row.blank || liveRows[r]!.blank) continue;
-      if (row.key === liveRows[r]!.key) matches++;
+      if (row.key === liveRows[r]!.key) {
+        matches++;
+        if (distinct.size < 2) distinct.add(row.key);
+      }
     }
     if (!matches) return;
     const distance = Math.abs(candidate - defaultBase);
     if (
       matches > bestMatches ||
-      (matches === bestMatches && distance < bestDistance)
+      (matches === bestMatches && distinct.size > bestDistinct) ||
+      (matches === bestMatches &&
+        distinct.size === bestDistinct &&
+        distance < bestDistance)
     ) {
       bestMatches = matches;
+      bestDistinct = distinct.size;
       bestBase = candidate;
       bestDistance = distance;
     }
@@ -608,7 +772,26 @@ export function resolveHistoryBaseLine(
     (top - count < minCandidate || top - count > maxCandidate)
   )
     test(top - count);
-  return bestMatches > 0 ? bestBase : defaultBase;
+  return {
+    base: bestMatches > 0 ? bestBase : defaultBase,
+    matches: bestMatches,
+    distinct: bestDistinct,
+    liveNonBlank,
+  };
+}
+
+/**
+ * The absolute line of the first parsed history row: by default the text
+ * ends at the live bottom; the live viewport's text decides otherwise (the
+ * history may trim trailing blank lines).
+ */
+export function resolveHistoryBaseLine(
+  parsed: readonly CachedRow[],
+  top: number,
+  total: number,
+  liveRows: readonly CachedRow[],
+): number {
+  return resolveHistoryAlignment(parsed, top, total, liveRows).base;
 }
 
 /** What the overscan layer draws from. */
@@ -716,20 +899,88 @@ export class WebScrollOverscanLayer {
     }
     const { dpr, cellW, cellH, rows, cols } = view;
     const below = rounded < 0;
-    // A fast fling can get a screen ahead of the network, especially
-    // before the initial prefetch. Never replace it with a blank strip.
-    // Allow one missing edge row so the gesture still gives feedback.
+    // Strict zero-blank coverage: never translate past rows actually present
+    // in the cache, eliminating blank-strip flashes under fast flings or high RTT.
     const cell = cellH / dpr;
     const wanted = Math.min(rows * 2, Math.ceil(Math.abs(rounded) / cell));
-    for (let i = 0; i < wanted - 1; i++) {
+    let covered = 0;
+    for (let i = 0; i < wanted; i++) {
       if (
-        view.cache.getRow(below ? rows + i : -1 - i, view.history, rows, cols)
-      )
-        continue;
-      rounded = Math.sign(rounded) * (i + 1) * cell;
-      break;
+        !view.cache.getRow(below ? rows + i : -1 - i, view.history, rows, cols)
+      ) {
+        break;
+      }
+      covered = i + 1;
     }
-    rounded = Math.sign(rounded) * Math.min(Math.abs(rounded), wanted * cell);
+    rounded = Math.sign(rounded) * Math.min(Math.abs(rounded), covered * cell);
+    if (rounded === 0) {
+      this.hide();
+      return;
+    }
+    // Prepare and paint the strip BEFORE shifting the screen so a failed 2D
+    // canvas context can never leave an exposed blank gap.
+    const needed = Math.min(
+      rows * 2 + 2,
+      Math.ceil((Math.abs(rounded) * dpr) / cellH),
+    );
+    const width = Math.max(1, Math.round(cols * cellW));
+    let repaint = below !== this.stripBelow || this.canvas.width !== width;
+    let nextStripRows = this.stripRows;
+    if (repaint || needed > this.stripRows) {
+      nextStripRows = Math.min(rows * 2 + 2, needed + 2);
+      repaint = true;
+    }
+    const desiredHeight = Math.max(1, Math.round(nextStripRows * cellH));
+    if (this.canvas.height !== desiredHeight) {
+      repaint = true;
+    }
+    this.updateStyle(view);
+    const key = `${this.styleKey}|${below}|${nextStripRows}|${view.cache.version}|${view.history?.top}|${view.history?.revision}|${rows}x${cols}`;
+    if (repaint || key !== this.paintKey) {
+      if (this.canvas.width !== width) this.canvas.width = width;
+      if (this.canvas.height !== desiredHeight)
+        this.canvas.height = desiredHeight;
+      const ctx = this.canvas.getContext("2d");
+      if (!ctx) {
+        this.hide();
+        return;
+      }
+      this.stripRows = nextStripRows;
+      this.stripBelow = below;
+      const height = this.canvas.height;
+      ctx.clearRect(0, 0, width, height);
+      const used = new Set<CachedRow>();
+      const visibleNeeded = Math.min(
+        this.stripRows,
+        Math.ceil(Math.abs(rounded) / cell),
+      );
+      for (let i = 0; i < this.stripRows; i++) {
+        const relative = below ? rows + i : -1 - i;
+        const y = below ? i * cellH : height - (i + 1) * cellH;
+        const row = view.cache.getRow(relative, view.history, rows, cols);
+        if (!row) {
+          if (i < visibleNeeded) {
+            this.paintKey = "";
+            this.hide();
+            return;
+          }
+          ctx.fillStyle = this.themeBg;
+          ctx.fillRect(0, y, width, cellH);
+          continue;
+        }
+        used.add(row);
+        const bitmap = this.rowBitmap(row, view);
+        if (bitmap) {
+          ctx.drawImage(bitmap, 0, y);
+        } else {
+          // Direct-paint fallback when offscreen 2D contexts are unavailable.
+          this.paintRow(ctx, row, view, width, cellH, y);
+        }
+      }
+      this.paintKey = key;
+      this.trimBitmaps(used);
+    }
+
     const left = this.screen.offsetLeft;
     const top = this.screen.offsetTop;
     const gridHeight = (rows * cellH) / dpr;
@@ -747,22 +998,6 @@ export class WebScrollOverscanLayer {
     }
     this.applied = true;
 
-    // A strip of whole rows that rides the same offset: its edge meets the
-    // screen's, so a glide within painted rows moves it and repaints none.
-    const needed = Math.min(
-      rows * 2 + 2,
-      Math.ceil((Math.abs(rounded) * dpr) / cellH),
-    );
-    const width = Math.max(1, Math.round(cols * cellW));
-    let repaint = below !== this.stripBelow || this.canvas.width !== width;
-    if (repaint || needed > this.stripRows) {
-      this.stripRows = Math.min(rows * 2 + 2, needed + 2);
-      this.stripBelow = below;
-      if (this.canvas.width !== width) this.canvas.width = width;
-      if (this.canvas.height !== this.stripRows * cellH)
-        this.canvas.height = this.stripRows * cellH;
-      repaint = true;
-    }
     const strip = (this.stripRows * cellH) / dpr;
     const shift = Math.abs(rounded);
     const style = this.canvas.style;
@@ -780,30 +1015,6 @@ export class WebScrollOverscanLayer {
       ? `inset(${far}px 0px ${near}px 0px)`
       : `inset(${near}px 0px ${far}px 0px)`;
     this.canvas.hidden = false;
-
-    this.updateStyle(view);
-    const key = `${this.styleKey}|${below}|${this.stripRows}|${view.cache.version}|${view.history?.top}|${view.history?.revision}|${rows}x${cols}`;
-    if (!repaint && key === this.paintKey) return;
-    this.paintKey = key;
-    const ctx = this.canvas.getContext("2d");
-    if (!ctx) return;
-    const height = this.canvas.height;
-    ctx.clearRect(0, 0, width, height);
-    const used = new Set<CachedRow>();
-    for (let i = 0; i < this.stripRows; i++) {
-      const relative = below ? rows + i : -1 - i;
-      const y = below ? i * cellH : height - (i + 1) * cellH;
-      const row = view.cache.getRow(relative, view.history, rows, cols);
-      if (!row) {
-        ctx.fillStyle = this.themeBg;
-        ctx.fillRect(0, y, width, cellH);
-        continue;
-      }
-      used.add(row);
-      const bitmap = this.rowBitmap(row, view);
-      if (bitmap) ctx.drawImage(bitmap, 0, y);
-    }
-    this.trimBitmaps(used);
   }
 
   /** A detached, opaque preview. Repaint only rows that changed since the
@@ -995,12 +1206,10 @@ export class WebScrollOverscanLayer {
    * engine drew; otherwise each row is painted from its cells. Painted once
    * per change of rows: a glide only moves it. An offset of 0 hides it.
    */
-  renderTuiRegion(view: TuiRegionView): void {
+  renderTuiRegion(view: TuiRegionView & { holdZero?: boolean }): void {
     const { dpr, cellW, cellH, cols, regionTop, regionBottom } = view;
-    const rounded = snapScrollOffsetToDevicePixel(view.offsetPx, dpr);
     const band = regionBottom - regionTop + 1;
     if (
-      rounded === 0 ||
       band <= 0 ||
       regionTop < 0 ||
       cols <= 0 ||
@@ -1011,19 +1220,29 @@ export class WebScrollOverscanLayer {
       return;
     }
     const cell = cellH / dpr;
-    const above = rounded > 0;
     const exiting = view.exitingRows;
-    // Enough rows past the band's edge that the glide never uncovers it.
-    const layout = `${regionTop}|${regionBottom}|${above}|${cols}`;
-    const needed = Math.max(
-      exiting.length,
-      Math.ceil(Math.abs(rounded) / cell),
+    // Independent renderer-level strict coverage clamp: never translate past
+    // actually available exiting rows, eliminating synthesized blank rows.
+    const rawRounded = snapScrollOffsetToDevicePixel(view.offsetPx, dpr);
+    const maxOffsetPx = snapScrollOffsetToDevicePixel(
+      exiting.length * cell,
+      dpr,
     );
+    const rounded =
+      Math.sign(rawRounded) * Math.min(Math.abs(rawRounded), maxOffsetPx);
+    const holdingZero = rounded === 0 && !!view.holdZero && this.tuiActive;
+    if (rounded === 0 && !holdingZero) {
+      this.hideTuiRegion();
+      return;
+    }
+    const above = rounded > 0;
+    const layout = `${regionTop}|${regionBottom}|${above}|${cols}`;
+    const needed = holdingZero ? 0 : exiting.length;
     const sameLayout =
       this.tuiActive &&
       layout === this.regionLayout &&
       needed <= this.regionExtra;
-    const extra = sameLayout ? this.regionExtra : needed;
+    const extra = holdingZero ? 0 : sameLayout ? this.regionExtra : needed;
     this.regionLayout = layout;
     this.regionExtra = extra;
     // The whole strip has the exited rows and the band. Of a long one only the
@@ -1058,6 +1277,66 @@ export class WebScrollOverscanLayer {
     const canvas = (this.regionCanvas ??= this.createRegionCanvas());
     const width = Math.max(1, Math.round(cols * cellW));
     const height = Math.max(1, Math.round(strip.length * cellH));
+    this.updateStyle(view);
+    const frame = this.frame;
+    const bandFrom = Math.round(regionTop * cellH);
+    const bandHeight = Math.round(band * cellH);
+    const fromFrame =
+      !!frame && frame.width >= width && frame.height >= bandFrom + bandHeight;
+    const frameKey = fromFrame ? this.frameVersion : 0;
+    const needsPaint = !(
+      canvas.width === width &&
+      canvas.height === height &&
+      this.regionStyleKey === this.styleKey &&
+      this.regionPaintedFrame === frameKey &&
+      strip.length === this.regionPainted.length &&
+      strip.every((row, i) => row === this.regionPainted[i])
+    );
+    if (needsPaint) {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        this.hideTuiRegion();
+        return;
+      }
+      ctx.fillStyle = this.themeBg;
+      ctx.fillRect(0, 0, width, height);
+      const used = new Set<CachedRow>();
+      for (let i = 0; i < strip.length; i++) {
+        const entry = strip[i];
+        if (!entry || (fromFrame && i >= bandAt && i < bandAt + band)) continue;
+        if ("pixels" in entry && entry.pixels) {
+          ctx.drawImage(entry.pixels, 0, i * cellH);
+          continue;
+        }
+        const row = "pixels" in entry ? entry.row : entry;
+        used.add(row);
+        const bitmap = this.rowBitmap(row, view);
+        if (bitmap) {
+          ctx.drawImage(bitmap, 0, i * cellH);
+        } else {
+          this.paintRow(ctx, row, view, width, cellH, i * cellH);
+        }
+      }
+      if (frame && fromFrame)
+        ctx.drawImage(
+          frame,
+          0,
+          bandFrom,
+          width,
+          bandHeight,
+          0,
+          Math.round(bandAt * cellH),
+          width,
+          bandHeight,
+        );
+      this.regionStyleKey = this.styleKey;
+      this.regionPaintedFrame = frameKey;
+      this.regionPainted = strip;
+      this.trimBitmaps(used);
+    }
+
     const style = canvas.style;
     style.left = `${this.screen.offsetLeft}px`;
     style.top = `${this.screen.offsetTop}px`;
@@ -1069,58 +1348,6 @@ export class WebScrollOverscanLayer {
     const clipBottom = Math.max(0, (strip.length - band) * cell - clipTop);
     style.clipPath = `inset(${clipTop}px 0px ${clipBottom}px 0px)`;
     canvas.hidden = false;
-
-    this.updateStyle(view);
-    const frame = this.frame;
-    const bandFrom = Math.round(regionTop * cellH);
-    const bandHeight = Math.round(band * cellH);
-    const fromFrame =
-      !!frame && frame.width >= width && frame.height >= bandFrom + bandHeight;
-    const frameKey = fromFrame ? this.frameVersion : 0;
-    if (
-      canvas.width === width &&
-      canvas.height === height &&
-      this.regionStyleKey === this.styleKey &&
-      this.regionPaintedFrame === frameKey &&
-      strip.length === this.regionPainted.length &&
-      strip.every((row, i) => row === this.regionPainted[i])
-    )
-      return;
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
-    this.regionStyleKey = this.styleKey;
-    this.regionPaintedFrame = frameKey;
-    this.regionPainted = strip;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.fillStyle = this.themeBg;
-    ctx.fillRect(0, 0, width, height);
-    const used = new Set<CachedRow>();
-    for (let i = 0; i < strip.length; i++) {
-      const entry = strip[i];
-      if (!entry || (fromFrame && i >= bandAt && i < bandAt + band)) continue;
-      if ("pixels" in entry && entry.pixels) {
-        ctx.drawImage(entry.pixels, 0, i * cellH);
-        continue;
-      }
-      const row = "pixels" in entry ? entry.row : entry;
-      used.add(row);
-      const bitmap = this.rowBitmap(row, view);
-      if (bitmap) ctx.drawImage(bitmap, 0, i * cellH);
-    }
-    if (frame && fromFrame)
-      ctx.drawImage(
-        frame,
-        0,
-        bandFrom,
-        width,
-        bandHeight,
-        0,
-        Math.round(bandAt * cellH),
-        width,
-        bandHeight,
-      );
-    this.trimBitmaps(used);
   }
 
   /** Shows the engine's own band again. */
@@ -1249,10 +1476,11 @@ export class WebScrollOverscanLayer {
     view: RowStyle,
     width: number,
     height: number,
+    offsetY = 0,
   ) {
     const { cellW, dpr } = view;
     ctx.fillStyle = this.themeBg;
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, offsetY, width, height);
     const defaultBg = cssToPacked(this.themeBg) || packRgba(0, 0, 0, 255);
     const defaultFg = cssToPacked(this.themeFg) || packRgba(221, 221, 221, 255);
     const fontPx = view.fontSize * dpr;
@@ -1274,7 +1502,7 @@ export class WebScrollOverscanLayer {
       }
       if (bg & 255) {
         ctx.fillStyle = this.css(bg);
-        ctx.fillRect(x, 0, span * cellW, height);
+        ctx.fillRect(x, offsetY, span * cellW, height);
       }
       const text = row.chars[col]!;
       if ((flags & STYLE_INVISIBLE) !== 0) continue;
@@ -1286,17 +1514,17 @@ export class WebScrollOverscanLayer {
           font = next;
           ctx.font = font;
         }
-        ctx.fillText(text, x, this.baseline);
+        ctx.fillText(text, x, offsetY + this.baseline);
       }
       if (flags & STYLE_UNDERLINE_MASK)
         ctx.fillRect(
           x,
-          Math.min(height - line, this.baseline + line),
+          offsetY + Math.min(height - line, this.baseline + line),
           span * cellW,
           line,
         );
       if (flags & STYLE_STRIKE)
-        ctx.fillRect(x, Math.round(height / 2), span * cellW, line);
+        ctx.fillRect(x, offsetY + Math.round(height / 2), span * cellW, line);
     }
   }
 }

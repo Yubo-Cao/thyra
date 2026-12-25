@@ -92,6 +92,9 @@ public protocol TerminalSession: AnyObject, Sendable {
     /// Whether the engine keeps this pane's main-screen scrollback and scrolls it itself.
     /// Thyra panes on herdr-core stream raw output, so their history is local as for SSH.
     var keepsLocalHistory: Bool { get }
+    /// Cache key scoped to this live terminal incarnation so independent SSH/local
+    /// sessions never collide and replacement Thyra terminals switch cleanly.
+    var scrollCacheKey: String { get }
 
     func start(size: TerminalSize) async throws
     /// Text typed or pasted, or bytes from the engine's own key encoder.
@@ -111,6 +114,7 @@ public protocol TerminalSession: AnyObject, Sendable {
 public extension TerminalSession {
     var prefersSemanticKeys: Bool { false }
     var keepsLocalHistory: Bool { false }
+    var scrollCacheKey: String { "\(descriptor.kind.rawValue):\(id.uuidString)" }
     func nextInputSequence() -> Int? { nil }
     func send(_ data: Data, seq: Int?) async { await send(data) }
     func send(key: TerminalKey, seq: Int?) async { await send(key: key) }

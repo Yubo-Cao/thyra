@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ConnectionClient } from "./api";
+import { terminalScrollCache } from "./terminalScrollCache";
 import {
   createTerminalSmoothScroll,
   type TerminalRefs,
@@ -225,6 +226,8 @@ function smoothPane(
     canvas?: { width: number; height: number };
     /** A herdr-core engine's own scrollback, screen included. */
     local?: string[];
+    /** Shared ConnectionClient to verify cross-remount scroll cache reuse. */
+    client?: ConnectionClient;
   } = {},
 ) {
   const cols = 8;
@@ -280,6 +283,7 @@ function smoothPane(
   };
   let previewDone = false;
   let renders = 0;
+  let gridCalls = 0;
   const term = {
     cols,
     rows,
@@ -296,7 +300,10 @@ function smoothPane(
       fontSize: 13,
     },
     cssFontFamily: "monospace",
-    deviceGrid: () => ({ cellW: 8, cellH: CELL, dpr: 1 }),
+    deviceGrid: () => {
+      gridCalls++;
+      return { cellW: 8, cellH: CELL, dpr: 1 };
+    },
     screenBounds: () => ({ left: 0, top: 0, width: 64, height: rows * CELL }),
     cellSize: () => ({ width: 8, height: CELL }),
     // A local screen reads as the engine's scrollback unless a draw gave
@@ -334,9 +341,9 @@ function smoothPane(
     paneId: { current: "pane" },
     desiredTerminal: { current: "terminal" },
   } as unknown as TerminalRefs;
-  const smooth = createTerminalSmoothScroll({
-    term: term as unknown as TerminalEngine,
-    client: {
+  const client =
+    options.client ??
+    ({
       isCurrent: () => true,
       call: (
         method: string,
@@ -356,7 +363,10 @@ function smoothPane(
         calls.push(method);
         return new Promise(() => {});
       },
-    } as unknown as ConnectionClient,
+    } as unknown as ConnectionClient);
+  const smooth = createTerminalSmoothScroll({
+    term: term as unknown as TerminalEngine,
+    client,
     refs,
     graphics: () => null,
     mouseReporting: () => options.mouseReporting ?? false,
@@ -379,6 +389,9 @@ function smoothPane(
     },
     get renders() {
       return renders;
+    },
+    get gridCalls() {
+      return gridCalls;
     },
     /** The engine can draw everything the preview shows. */
     finishPreview() {
@@ -563,7 +576,12 @@ describe("terminal scroll gestures", () => {
     sim.draw();
     await Promise.resolve();
     sim.frame();
-    expect(sim.sent).toEqual([8, 2]);
+    // Cold probe caps the first request before rowsPerWheel is measured so a
+    // multi-row-per-wheel TUI never overshoots past the band; once learned,
+    // remaining notches stream smoothly without waiting for every reply.
+    expect(sim.sent.length).toBe(1);
+    expect(sim.sent[0]).toBeGreaterThanOrEqual(1);
+    expect(sim.sent[0]).toBeLessThanOrEqual(4);
     for (let i = 0; i < 7; i++) {
       sim.frame();
       await Promise.resolve();
@@ -691,5 +709,353 @@ describe("terminal scroll gestures", () => {
     drive();
     expect(pane.top).toBe(48);
     expect(pane.calls).toEqual([]);
+  });
+
+  test("local scroll drops outward boundary remainder for immediate 1:1 reversal and prefetches >= 2x screen height", async () => {
+    const pane = localPane();
+    const { smooth } = pane;
+    // Idle prefetch runs on a non-blocking idle task (not pre-paint microtask).
+    await new Promise((r) => setTimeout(r, 35));
+    // Idle paint prefetches at least 2 screens above live bottom (rows=12 -> >= 24 lines).
+    expect(pane.reads.some((at) => at <= 48 - 24)).toBe(true);
+    // Scroll to the very top (top = 0) and keep pushing outward past top.
+    smooth.page(80);
+    for (let i = 0; i < 80; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBe(0);
+    smooth.touch(time);
+    smooth.drag(200, point, time); // outward push past top=0
+    tick();
+    pane.draw();
+    expect(pane.top).toBe(0);
+    expect(smooth.offsetPx).toBe(0);
+    // Immediate inward reversal responds on the very first pixel without dead zone.
+    smooth.drag(-40, point, time + 16); // 2 rows down
+    tick();
+    pane.draw();
+    expect(pane.top * CELL - smooth.offsetPx).toBeCloseTo(40, 4);
+    smooth.release(0, time + 32);
+    for (let i = 0; i < 60; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBe(2);
+    smooth.dispose();
+  });
+
+  test("P2 #13 & #14: fresh whole-row touch drag preserves fling velocity and guarantees contiguous 2-screen coverage without holes", () => {
+    const pane = localPane();
+    const { smooth } = pane;
+    // Fresh touch + exact whole-row drag (2 rows = 40px) without prior localModel.
+    smooth.touch(time);
+    smooth.drag(40, point, time + 16);
+    tick();
+    pane.draw();
+    expect(smooth.busy).toBe(true);
+    // Delayed release with fling speed must carry into momentum, not drop.
+    smooth.release(1.2, time + 32);
+    for (let i = 0; i < 60; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBeLessThan(40);
+    // Verify contiguous >= 2-screen coverage around current top after 1-row step.
+    const stepTop = pane.top;
+    smooth.wheel(-20, 0, point); // 1 row older
+    tick();
+    pane.draw();
+    const expectedStart = Math.max(0, stepTop - 1 - 24);
+    expect(pane.reads.some((at) => at <= expectedStart)).toBe(true);
+    smooth.dispose();
+  });
+
+  test("Finding #20 & #21: remount sharing one ConnectionClient evicts stale single-prompt rows and cold idle read-ahead fills 2 contiguous screens", async () => {
+    const sharedClient = {
+      connectionId: "shared-remount",
+      serverRuntimeGeneration: 1,
+      generation: 1,
+      isCurrent: () => true,
+      call: () => new Promise(() => {}),
+    } as unknown as ConnectionClient;
+    const oldLines = Array.from({ length: 60 }, (_, i) =>
+      i === 59 ? "$" : `OLD_${i}`,
+    );
+    const first = smoothPane({
+      rows: 12,
+      local: oldLines,
+      now: () => time,
+      client: sharedClient,
+    });
+    first.present();
+    first.finishPreview();
+    first.draw();
+    await new Promise((r) => setTimeout(r, 35));
+    // #21: cold pane fills full contiguous [48 - 24, 60) coverage in the shared cache
+    const cache = terminalScrollCache(sharedClient).scrollback(
+      terminalScrollCache(sharedClient).key("pane", "terminal"),
+    );
+    const cov = cache.coverageAround({
+      revision: cache.currentRevision,
+      top: 48,
+      total: 60,
+      rows: 12,
+      cols: 8,
+    });
+    expect(cov.start).toBeLessThanOrEqual(24);
+    expect(cov.end).toBeGreaterThanOrEqual(60);
+    first.smooth.dispose();
+
+    // #20: remount on the SAME ConnectionClient with completely new lines sharing only one "$" prompt
+    const newLines = Array.from({ length: 60 }, (_, i) =>
+      i === 59 ? "$" : `NEW_${i}`,
+    );
+    const second = smoothPane({
+      rows: 12,
+      local: newLines,
+      now: () => time,
+      client: sharedClient,
+    });
+    second.present();
+    second.finishPreview();
+    second.draw();
+    second.smooth.touch(time);
+    second.smooth.drag(20, point, time + 16);
+    tick();
+    second.draw();
+    // Stale OLD_* rows must be evicted, never served from the shared cache.
+    const rowAbove = cache.getRow(
+      -1,
+      {
+        revision: cache.currentRevision,
+        top: second.top,
+        total: 60,
+        rows: 12,
+        cols: 8,
+      },
+      12,
+      8,
+    );
+    expect(rowAbove?.key.startsWith("OLD_")).toBe(false);
+    expect(rowAbove?.key).toBe(`NEW_${second.top - 1}`);
+    second.smooth.dispose();
+  });
+
+  test("Finding #3: real TUI smooth scroll observes a late post-timeout redraw and clears end on a latency spike", () => {
+    const doc = Array.from({ length: 80 }, (_, i) => `TUI_${i}`);
+    let top = 40;
+    const queued: { at: number; lines: number }[] = [];
+    const pane = smoothPane({
+      rows: 12,
+      mouseReporting: true,
+      rtt: 40,
+      now: () => time,
+      send: (lines) => {
+        // First burst suffers a 600ms latency spike (past ~250ms timeout).
+        queued.push({ at: time + 600, lines });
+      },
+    });
+    const renderTop = () => {
+      pane.draw(linesState(doc.slice(top, top + 12), 8));
+    };
+    pane.present();
+    pane.finishPreview();
+    renderTop();
+
+    // Notch wheel up; wait past timeout so animation settles with end = +1.
+    pane.smooth.wheel(-120, 0, point);
+    for (let i = 0; i < 60 && frames.size > 0; i++) {
+      tick();
+    }
+    expect(frames.size).toBe(0);
+    expect(queued.length).toBeGreaterThan(0);
+
+    // Late redraw arrives at +600ms while follower is passively observing.
+    time += 200;
+    while (queued.length && queued[0]!.at <= time) {
+      const req = queued.shift()!;
+      top = Math.max(0, top - req.lines);
+    }
+    renderTop();
+    // Settle the late glide.
+    for (let i = 0; i < 60 && frames.size > 0; i++) tick();
+
+    // Immediate next wheel up must dispatch right away (end was cleared by late redraw!).
+    const sentBefore = queued.length;
+    pane.smooth.wheel(-120, 0, point);
+    tick();
+    expect(queued.length).toBeGreaterThan(sentBefore);
+    pane.smooth.dispose();
+  });
+
+  test("Final review #9: two identical generic rows on remount never serve stale scrollback without live reads", () => {
+    const sharedClient = {
+      connectionId: "shared-two-generic",
+      serverRuntimeGeneration: 1,
+      generation: 1,
+      isCurrent: () => true,
+      call: () => new Promise(() => {}),
+    } as unknown as ConnectionClient;
+    const oldLines = [
+      ...Array.from({ length: 30 }, (_, i) => `old${i}`),
+      "welcome",
+      "$",
+      "",
+      "",
+    ];
+    const first = smoothPane({
+      rows: 4,
+      local: oldLines,
+      now: () => time,
+      client: sharedClient,
+    });
+    first.present();
+    first.finishPreview();
+    first.draw();
+    first.smooth.touch(time);
+    first.smooth.drag(20, point, time + 16);
+    tick();
+    first.draw();
+    first.smooth.dispose();
+
+    const newLines = [
+      ...Array.from({ length: 30 }, (_, i) => `new${i}`),
+      "welcome",
+      "$",
+      "",
+      "",
+    ];
+    const second = smoothPane({
+      rows: 4,
+      local: newLines,
+      now: () => time,
+      client: sharedClient,
+    });
+    second.present();
+    second.finishPreview();
+    second.draw();
+    second.smooth.touch(time);
+    second.smooth.drag(5, point, time + 16);
+    tick();
+    second.draw();
+
+    const cache = terminalScrollCache(sharedClient).scrollback(
+      terminalScrollCache(sharedClient).key("pane", "terminal"),
+    );
+    expect(second.reads.length).toBeGreaterThan(0);
+    const exposed = cache.getRow(
+      -1,
+      {
+        revision: cache.currentRevision,
+        top: second.top,
+        total: 34,
+        rows: 4,
+        cols: 8,
+      },
+      4,
+      8,
+    );
+    expect(exposed?.key).toBe("new29");
+    second.smooth.dispose();
+  });
+
+  test("Final review #10: foreground mouse-reporting TUI render invalidates delayed passive refresh", async () => {
+    const resolvers: Array<(value: { text: string }) => void> = [];
+    const client = {
+      connectionId: "shared-tui-passive",
+      serverRuntimeGeneration: 1,
+      generation: 1,
+      isCurrent: () => true,
+      supports: (cap: string) => cap === "terminal_stream_continuous",
+      call: () =>
+        new Promise<{ text: string }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    } as unknown as ConnectionClient;
+    const scrollCache = terminalScrollCache(client);
+    const paneKey = scrollCache.key("pane", "terminal");
+    const theme = { background: "#000000", foreground: "#ffffff" };
+    // Start a passive background refresh for this pane before it becomes foreground TUI.
+    scrollCache.tickBackgroundRefresh({
+      panes: [
+        {
+          pane_id: "other",
+          workspace_id: "ws1",
+          tab_id: "tab1",
+          terminal_id: "term-other",
+          focused: true,
+          agent_status: "idle",
+          last_activity_at: 200,
+          revision: 1,
+        },
+        {
+          pane_id: "pane",
+          workspace_id: "ws1",
+          tab_id: "tab1",
+          terminal_id: "terminal",
+          focused: false,
+          agent_status: "idle",
+          last_activity_at: 100,
+          revision: 1,
+        },
+      ],
+      activePaneId: "other",
+      cols: 8,
+      rows: 4,
+      theme,
+      now: 10_000,
+    });
+    expect(resolvers).toHaveLength(1);
+
+    // Mount foreground mouse-reporting TUI and render its live screen.
+    const pane = smoothPane({
+      rows: 4,
+      mouseReporting: true,
+      now: () => time,
+      client,
+    });
+    pane.present();
+    pane.finishPreview();
+    pane.draw(linesState(["live0", "live1", "live2", "live3"], 8));
+
+    // Delayed passive response arrives AFTER foreground TUI rendered.
+    resolvers[0]!({ text: "stale0\nstale1\nstale2\nstale3\n" });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(scrollCache.passiveRows(paneKey, 8)).toBeNull();
+    pane.smooth.dispose();
+  });
+
+  test("Final review #19: expired late-redraw observer snaps without snapshotting or reading deviceGrid", () => {
+    const doc = Array.from({ length: 40 }, (_, i) => `ROW_${i}`);
+    const pane = smoothPane({
+      rows: 12,
+      mouseReporting: true,
+      rtt: 40,
+      now: () => time,
+      send: () => {
+        // Drop the reply completely so the follower times out and enters passive observation.
+      },
+    });
+    pane.present();
+    pane.finishPreview();
+    pane.draw(linesState(doc.slice(10, 22), 8));
+
+    pane.smooth.wheel(-120, 0, point);
+    for (let i = 0; i < 60 && frames.size > 0; i++) tick();
+    expect(frames.size).toBe(0);
+
+    // Advance past the 5s late-redraw window.
+    time += 6_000;
+    const gridCallsBefore = pane.gridCalls;
+    const imagesBefore = pane.painted.images.length;
+    // Subsequent idle TUI renders must snap the expired observer before deviceGrid/captureScreen.
+    pane.draw(linesState(doc.slice(11, 23), 8));
+    pane.draw(linesState(doc.slice(12, 24), 8));
+    pane.draw(linesState(doc.slice(13, 25), 8));
+    expect(pane.gridCalls).toBe(gridCallsBefore);
+    expect(pane.painted.images.length).toBe(imagesBefore);
+    pane.smooth.dispose();
   });
 });

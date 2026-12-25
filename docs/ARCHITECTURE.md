@@ -257,11 +257,44 @@ shown split without motion (the pane swipe animates its own), and
 A full-screen agent keeps its own transcript, so a scroll asks it for rows by
 wheel. `detectBandShift` compares successive screens to find which rows scroll
 and by how many; the rest (prompt, status, pinned header) is chrome. Rows that
-leave the band are remembered on both sides of it for the life of the pane, and
-`locateScreen` finds the screen in them again when a later gesture starts, after
-new output or another client's scroll. A scroll over remembered rows is drawn at
-once and the agent follows behind; into older text it is asked half a screen
-ahead.
+leave the band are remembered on both sides of it across panes in a bounded LRU
+store (web uses `CrossPaneScrollStore` in `termglide/scroll`; Apple uses its
+native `TuiTranscriptCache` retaining immutable cell runs only, never live
+UIKit views, keyed by profile, runtime generation, terminal address, creation
+timestamp, and stream incarnation), and `locateScreen`
+re-anchors the screen in them when a later gesture starts after new output or
+pane switches. A scroll over remembered rows is drawn at once with strict
+zero-blank coverage (clamped synchronously to available pixels), while uncached
+travel pipelines ahead within overlap-safe bounds, persists boundary expiration
+timestamps across gestures, observes late redraws after RTT spikes without
+bouncing back, and detaches expired late-redraw observers cleanly. Main-screen
+local scrollback shares `LocalScrollModel` across web and Apple: boundaries drop
+outward remainder for immediate 1:1 reversal, adjacent offscreen rows are
+materialized before translating the canvas, live read-ahead maintains >= 2x
+screen height contiguous coverage, any revision change drops off-viewport cached
+rows so bounded rollovers refresh from live restty before painting, and rows
+inherited across attachments on a shared web cache lose authoritative live
+status until verified. Background refresh uses platform-appropriate passive
+paths that yield to active scrolling, skip passive web previews (both periodic
+and hover prefetch) under Data Saver or 2G (`idlePrefetchAllowed()`), and apply
+failure backoff plus never-attempted priority and stalest-pane FIFO rotation
+across both single-slot and multi-slot scheduling: web schedules
+`terminal.preview_text` via `BackgroundRefreshPlanner` (capped at 200 lines per
+response, so tall terminals receive up to `200 - rows` prior lines from passive
+previews until live read-ahead runs), while Apple uses `ScreenPreloader`
+read-only passive attachments (`follow: true`, `preserve_size: true`) bounded by
+shared `termglide` history budgets, refresh concurrency, unbounded wait-age
+fairness, and a globally stalest-pane slot; it waits for any in-flight passive
+attach to settle before detaching while the server bridge sequences
+`terminal.attach`/`terminal.detach` per socket before async lookups so an
+out-of-order passive attach can never replace a foreground writable stream,
+records preload runtime context so parked runtime changes discard stale replays,
+waits for explicit initial-paint completion markers (`?9001[hl]` on continuous
+streams), never exposes truncated replays on `requestRepaint()`, and discards
+incomplete replays on timeout. On iOS/iPadOS, users can also manually hook up
+the terminal keyboard and shortcut accessory bar (`Esc`, `Tab`, `Ctrl`, arrows)
+from the floating button, toolbar/session menu, or `prefix+k` even when no
+prompt box is present on screen (such as Claude Code `/status` or modal views).
 
 Predictive echo uses `termglide/echo` and is on by default. Auto mode enables
 above a median round trip of 60 ms and disables below 40 ms. Text on its way
@@ -361,14 +394,30 @@ requests and invalidates clipboard ownership.
   On herdr-core a viewer scrolls its own local scrollback instead and never reads history.
 - Mouse cells are zero-based and pane-local. Only an in-pane press owns a drag;
   subsequent positions clamp to edges. Reporting changes/closure cancel ownership.
-- The browser uses `termglide/scroll` for local history and full-screen apps.
-  Touch and trackpad pixels follow the displayed cell size, including follow
-  scale. Touch releases use momentum and carry speed into quick repeat flicks.
-  Trackpads supply their own momentum. Stepped wheels ease by about three rows.
-- The gesture sets the visible position. During a gesture the browser matches
-  the scrolling band across app redraws and saves departing rows on both edges.
-  The overscan layer shifts the band's pixels while the prompt stays pinned.
-  Idle panes skip row hashing and canvas capture.
+- The browser and Apple clients share `termglide/scroll` (`LocalScrollModel`,
+  `ScrollFollower`, plus shared history-budget and concurrency policies; web
+  additionally uses `CrossPaneScrollStore` and `BackgroundRefreshPlanner` while
+  Apple pairs `TuiTranscriptCache` with `ScreenPreloader`) for local history
+  and full-screen apps. Touch and trackpad pixels follow the displayed cell
+  size, including follow scale. Touch releases use momentum and carry speed
+  into quick repeat flicks. Trackpads supply their own momentum. Stepped wheels
+  ease by about three rows.
+- The gesture sets the visible position, strictly clamped to materialized rows
+  so neither main-screen nor TUI scrolling ever exposes a blank strip. During a
+  gesture the client matches the scrolling band across app redraws (including
+  late replies observed passively after RTT spikes) and saves departing rows on
+  both edges; the overscan layer prepares its backing strip before translating
+  the band while keeping the prompt pinned, and holds one zero-offset settle
+  frame while the engine repaints. Idle panes skip row hashing and canvas
+  capture (expired late-redraw observers snap before reading the device grid or
+  capturing the canvas); main-screen live idle prefetch runs through cancellable
+  idle callbacks against contiguous 2x live coverage bounds, web passive
+  background refreshes use `terminal.preview_text` (up to 200 lines per
+  response) with target-pane geometry and unconditional foreground
+  mutation-generation guards across all terminal modes, and Apple passive
+  preloads attach read-only (`follow: true`, `preserve_size: true`) without
+  disrupting live viewers, clean up failed attach registrations, and require
+  complete initial paints before exposing a replay.
 - Each display tick can send one signed batch of wheel input at the pointer
   cell, split into ordered `terminal.scroll` requests of at most eight lines
   each without waiting for replies. Modified wheels can still use the
@@ -478,8 +527,52 @@ to the prompt file at dispatch, including binary terminal input, so a delayed
 watcher cannot accidentally clear dirty state.
 
 `shell.submit {pane_id, seq, text, execute}` revalidates the process and prompt,
-reserves the pane, and sends bracketed paste followed by CR when requested.
+reserves the pane, normalizes Unicode line separators (`\u2028`/`\u2029`) before
+multiline checks, and sends bracketed paste followed by CR when requested.
 Without bracketed paste, multiline input and control bytes are rejected.
+Prompt-editor paste submissions over `pane.send_input` execute as a single
+serialized server-side transaction per terminal (shared across `pane.send_input`,
+`pane.send_key(s)`, `pane.notification_action`, `terminal.key`, and
+`terminal.scroll`, with `pane_send_input_paste_control` advertised in `BridgeCapabilities` so clients
+fail closed on mixed-version servers for multiline/control inserts that require
+`require_bracketed_paste: true`): the bridge requires fail-closed
+stream-generation mode synchronization before mode-sensitive writes, enforces
+live bracketed paste server-side on any insert-only (`keys: []`) paste or
+`pane.send_text` containing line breaks or control characters (preserving
+literal characters for `pane.send_text`), strips nested/overlapping
+bracketed-paste markers in linear time (rejecting non-empty marker-only payloads
+before dispatching body or keys), enforces `require_bracketed_paste: true`
+before both body and trailing submit keys, writes the paste, waits on a
+`terminal.get` control-socket fence plus a 200 ms quiet period, rechecks stream
+generation and terminal modes, and then sends semantic Enter (tagging confirmed
+post-write failures—including errors on the final Enter write or mid-gap loss of
+required bracketed paste—with `[partial_submission]`). Because `herdr-core` does
+not expose a PTY gate-delivery acknowledgement RPC, the `terminal.get` fence
+plus an active/post-timeout `terminal.read` stitch guard (`[terminal_busy]`
+while a Thyra invasive history read is active, and for up to 30 s afterward
+until a post-initial soft-reset `\x18\x1b[!p` or full-reset `\x18\x1bc` ->
+`?9001[hl]` recovery repaint arrives — parsed in one streaming pass so coalesced
+initial+recovery chunks are caught without mistaking a split initial attachment
+paint for recovery, and using a shared `TerminalStitchTracker` across bridge and
+adapter so a recovery paint arriving during a subsequent active read clears the
+earlier timeout deadline while keeping the active read guarded) prevents
+coalescing with Thyra's own timed-out invasive history reads, but cannot observe
+a stitch gate held by an external client outside Thyra. On confirmed
+`[partial_submission]` errors clients leave the draft cleared so retries never
+double-paste; on ambiguous post-dispatch transport/protocol errors (including
+malformed RPC replies) both web Terminal and Agent composers preserve the draft
+and images separately for explicit Restore/Dismiss reconciliation before
+retrying (rechecking pending reconciliation inside the per-terminal serial queue
+before wire dispatch, merging concurrent uncertain failures, remapping colliding
+image references on Restore and in-flight upload completion, preserving
+persistent-key drafts/uncertain submissions across connection switches, and
+keeping rejected dictation in the composer draft), while Apple validates
+`pane.send_input` `type == "ok"` (and `ok != false`) and routes malformed or
+uncertain post-dispatch replies into `PartialSubmission` so its outbox never
+auto-replays or advances queued prompts until reconciled. On `shell.submit`, a
+pre-write `[bracketed_paste_required]` rejection unblocks the pane only if no
+concurrent raw input advanced the pane revision in the meantime (otherwise
+downgrading the block to `dirty`).
 An uncertain write remains unavailable until another prompt; it is never
 retried automatically. Validation and Herdr's PTY write are separate operations,
 so they cannot provide an atomic guarantee against input sent outside Thyra.

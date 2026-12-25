@@ -153,6 +153,43 @@ test("a confirmed checkpoint is scoped to both pane and terminal and cleared on 
   clear();
 });
 
+test("P2 #21: passive keepPreviewRows never overwrites a live capture or binary checkpoint", () => {
+  const { cache, mount, clear } = setup(true);
+  const view = mount();
+  view.show("pane", "term");
+  view.presented();
+  const checkpoint = {
+    seq: 42,
+    history: new Uint8Array([1, 2]),
+    repaint: "live",
+    pending: new Uint8Array(),
+  };
+  view.dispose(checkpoint);
+
+  // Mount another pane so keepPreviewRows has an active painter, then try to overwrite.
+  const other = mount();
+  other.show("other", "term-other");
+  cache.keepPreviewRows("pane", "term", [
+    {
+      cols: 10,
+      chars: Array(10).fill(" "),
+      wide: new Uint8Array(10),
+      flags: new Uint16Array(10),
+      fg: new Uint32Array(10),
+      bg: new Uint32Array(10),
+      key: "plain preview",
+      blank: false,
+      hash: 1,
+    },
+  ]);
+
+  const reopened = mount();
+  expect(reopened.show("pane", "term")).toEqual(checkpoint);
+  reopened.dispose(null);
+  other.dispose(null);
+  clear();
+});
+
 test("the least recent screens expire or give way to the pixel and count budgets", () => {
   const { cache, bitmap, clear } = setup();
   const item = { ...bitmap(), style: "a", expires: Infinity };

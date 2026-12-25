@@ -1,4 +1,5 @@
 import type { PointerEvent } from "react";
+import { idlePrefetchAllowed } from "./idlePrefetch";
 import { store } from "./store";
 import { captureConnectionLease, leaseIsCurrent } from "./store/core";
 
@@ -15,7 +16,12 @@ export function hoverTerminal(
   const element = event.currentTarget;
   const lease = captureConnectionLease();
   timer = setTimeout(async () => {
-    if (!element.matches(":hover") || !leaseIsCurrent(lease) || document.hidden)
+    if (
+      !element.matches(":hover") ||
+      !leaseIsCurrent(lease) ||
+      document.hidden ||
+      !idlePrefetchAllowed()
+    )
       return;
     const state = store.get();
     if (state.status !== "connected" || state.connectionPaused) return;

@@ -8,7 +8,6 @@ import {
 } from "./composerPersistence";
 import { thyraLocalStorage } from "./browserStorage";
 import { t } from "./i18n";
-import { prepareTerminalPasteText } from "./terminalPaste";
 
 /**
  * Draft storage shared by the terminal composers: the mobile bottom composer
@@ -27,12 +26,12 @@ type TerminalComposerDraftListener = (text: string) => void;
 type TerminalComposerSubmissionListener = (pending: boolean) => void;
 type TerminalComposerUploadListener = (count: number) => void;
 const draftListeners = new Map<string, Set<TerminalComposerDraftListener>>();
-const pendingSubmissions = new Set<string>();
+const pendingSubmissions = new Map<string, object>();
 const submissionListeners = new Map<
   string,
   Set<TerminalComposerSubmissionListener>
 >();
-const pendingUploads = new Map<string, number>();
+const pendingUploads = new Map<string, Set<object>>();
 const uploadListeners = new Map<string, Set<TerminalComposerUploadListener>>();
 /** A pasted image: `ref` numbers it in the draft, `path` once uploaded. */
 export type ComposerImage = {
@@ -47,22 +46,107 @@ const NO_IMAGES: readonly ComposerImage[] = [];
 export function readComposerImages(key: string): readonly ComposerImage[] {
   return imagesByDraft.get(key) ?? NO_IMAGES;
 }
-export function subscribeComposerImages(key: string, listener: () => void) {
-  const listeners = imageListeners.get(key) ?? new Set();
+function subscribeKey<T>(map: Map<string, Set<T>>, key: string, listener: T) {
+  const listeners = map.get(key) ?? new Set();
   listeners.add(listener);
-  imageListeners.set(key, listeners);
+  map.set(key, listeners);
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) imageListeners.delete(key);
+    if (!listeners.size) map.delete(key);
   };
 }
-function setComposerImages(key: string, images: readonly ComposerImage[]) {
-  for (const image of imagesByDraft.get(key) ?? [])
-    if (image.file && !images.some((kept) => kept.file === image.file))
+function hasLiveDraftImageFile(file: File): boolean {
+  for (const list of imagesByDraft.values()) {
+    if (list.some((item) => item.file === file)) return true;
+  }
+  for (const held of uncertainSubmissions.values()) {
+    if (held.images.some((item) => item.file === file)) return true;
+  }
+  return false;
+}
+function hasHistoryImageFile(file: File): boolean {
+  if (!pastedHistory) return false;
+  for (const list of pastedHistory.values()) {
+    if (list.some((item) => item.file === file)) return true;
+  }
+  return false;
+}
+function revokeUnusedImages(
+  previous: readonly { file?: File }[] | undefined,
+  keptA?: readonly { file?: File }[],
+  keptB?: readonly { file?: File }[],
+) {
+  for (const image of previous ?? []) {
+    if (
+      image.file &&
+      !keptA?.some((kept) => kept.file === image.file) &&
+      !keptB?.some((kept) => kept.file === image.file) &&
+      !hasLiveDraftImageFile(image.file)
+    ) {
       revokeComposerImageUrl(image.file);
+    }
+  }
+}
+function revokeHistoryImageUrls(key: string) {
+  if (!pastedHistory) return;
+  if (imagesByDraft.has(key) || uncertainSubmissions.has(key)) return;
+  const items = pastedHistory.get(historyKey(key));
+  if (!items?.length) return;
+  for (const item of items) {
+    if (item.file && !hasLiveDraftImageFile(item.file)) {
+      revokeComposerImageUrl(item.file);
+    }
+  }
+}
+export function subscribeComposerImages(key: string, listener: () => void) {
+  return subscribeKey(imageListeners, key, listener);
+}
+export function setComposerImages(
+  key: string,
+  images: readonly ComposerImage[],
+) {
+  const previous = imagesByDraft.get(key);
   if (images.length) imagesByDraft.set(key, [...images]);
   else imagesByDraft.delete(key);
+  revokeUnusedImages(previous, images, uncertainSubmissions.get(key)?.images);
+  if (!images.length) revokeHistoryImageUrls(key);
   for (const listener of imageListeners.get(key) ?? []) listener();
+}
+
+export type UncertainComposerSubmission = {
+  readonly draft: string;
+  readonly images: readonly ComposerImage[];
+};
+const uncertainSubmissions = new Map<string, UncertainComposerSubmission>();
+const uncertainListeners = new Map<string, Set<() => void>>();
+
+export function readUncertainComposerSubmission(
+  key: string,
+): UncertainComposerSubmission | null {
+  return uncertainSubmissions.get(key) ?? null;
+}
+
+export function subscribeUncertainComposerSubmission(
+  key: string,
+  listener: () => void,
+) {
+  return subscribeKey(uncertainListeners, key, listener);
+}
+
+export function setUncertainComposerSubmission(
+  key: string,
+  submission: UncertainComposerSubmission | null,
+) {
+  const previous = uncertainSubmissions.get(key);
+  if (submission) uncertainSubmissions.set(key, submission);
+  else uncertainSubmissions.delete(key);
+  revokeUnusedImages(
+    previous?.images,
+    submission?.images,
+    imagesByDraft.get(key),
+  );
+  if (!submission) revokeHistoryImageUrls(key);
+  for (const listener of uncertainListeners.get(key) ?? []) listener();
 }
 
 const imageUrls = new Map<File, string>();
@@ -94,11 +178,12 @@ export const COMPOSER_IMAGE_TOKEN = /\[image #?(\d+)[^\]\n]*\]/gi;
  * until it is sent or cleared, so undoing a deletion brings them back.
  */
 export function composerImageInDraft(image: ComposerImage, text: string) {
-  return (
-    image.path === null ||
-    text.includes(image.path) ||
-    text.includes(composerImageToken(image.ref))
-  );
+  if (image.path === null || text.includes(image.path)) return true;
+  COMPOSER_IMAGE_TOKEN.lastIndex = 0;
+  for (const match of text.matchAll(COMPOSER_IMAGE_TOKEN)) {
+    if (Number(match[1]) === image.ref) return true;
+  }
+  return false;
 }
 
 /** An image pasted into a pane, numbered as the pane's agent numbers it. */
@@ -146,14 +231,38 @@ function readHistory(): Map<string, PastedImage[]> {
 function rememberPastedImage(key: string, image: PastedImage) {
   const history = readHistory();
   const pane = historyKey(key);
-  const images = [
-    ...(history.get(pane) ?? []).filter((item) => item.ref !== image.ref),
+  const existing = history.get(pane) ?? [];
+  const evicted: PastedImage[] = [];
+  const combined = [
+    ...existing.filter((item) => {
+      if (item.ref === image.ref) {
+        evicted.push(item);
+        return false;
+      }
+      return true;
+    }),
     image,
-  ].slice(-HISTORY_PER_PANE);
+  ];
+  const overflow = Math.max(0, combined.length - HISTORY_PER_PANE);
+  if (overflow > 0) evicted.push(...combined.slice(0, overflow));
+  const images = combined.slice(-HISTORY_PER_PANE);
   history.delete(pane);
   history.set(pane, images);
-  while (history.size > HISTORY_PANES)
-    history.delete(history.keys().next().value!);
+  while (history.size > HISTORY_PANES) {
+    const oldestKey = history.keys().next().value!;
+    const oldestItems = history.get(oldestKey);
+    if (oldestItems) evicted.push(...oldestItems);
+    history.delete(oldestKey);
+  }
+  for (const item of evicted) {
+    if (
+      item.file &&
+      !hasLiveDraftImageFile(item.file) &&
+      !hasHistoryImageFile(item.file)
+    ) {
+      revokeComposerImageUrl(item.file);
+    }
+  }
   const saved: Record<string, { ref: number; path: string | null }[]> = {};
   for (const [name, items] of history)
     saved[name] = items.map(({ ref, path }) => ({ ref, path }));
@@ -167,7 +276,16 @@ export function pastedImageHistory(key: string): readonly PastedImage[] {
 
 /** Test hook: forgets the in-memory history so storage is read again. */
 export function resetPastedImageHistory() {
+  const previous = pastedHistory;
   pastedHistory = null;
+  if (!previous) return;
+  for (const items of previous.values()) {
+    for (const item of items) {
+      if (item.file && !hasLiveDraftImageFile(item.file)) {
+        revokeComposerImageUrl(item.file);
+      }
+    }
+  }
 }
 
 /**
@@ -243,7 +361,7 @@ function terminalComposerDraftScopePrefix(
   return `${JSON.stringify([connectionId, connectionGeneration]).slice(0, -1)},`;
 }
 
-function terminalComposerDraftKeyIsActive(key: string): boolean {
+export function terminalComposerDraftKeyIsActive(key: string): boolean {
   return (
     !retiredDraftKeys.has(key) &&
     (activeDraftScopePrefix === null ||
@@ -257,6 +375,57 @@ function persistentKey(key: string) {
   return (
     key.startsWith("draft:") || key.startsWith(AGENT_DRAFT_PREFIX + "draft:")
   );
+}
+
+/**
+ * Whether `key` may still receive retained draft state (e.g. a pre-dispatch
+ * failure, rejected dictation, or uncertain submission). Persistent keys
+ * survive connection switches until retired by pane close; ephemeral keys stay
+ * strictly within the active scope.
+ */
+export function terminalComposerDraftKeyCanPersist(key: string): boolean {
+  return (
+    !retiredDraftKeys.has(key) &&
+    (persistentKey(key) || terminalComposerDraftKeyIsActive(key))
+  );
+}
+
+/**
+ * Restores retained draft text and images onto `key`, including persistent
+ * keys temporarily outside the active connection scope.
+ */
+export function restoreRetainedComposerDraft(
+  key: string,
+  text: string,
+  images: readonly ComposerImage[],
+): boolean {
+  if (!terminalComposerDraftKeyCanPersist(key)) return false;
+  remoteEdits.delete(key);
+  setComposerImages(key, images);
+  if (text) {
+    drafts.set(key, text);
+    notifyTerminalComposerDraft(key, text);
+  } else {
+    clearDraftText(key);
+  }
+  saveComposerDraft(key);
+  return true;
+}
+
+/** Appends a token/path/dictation onto a retained persistent draft while inactive. */
+export function appendToRetainedComposerDraft(
+  key: string,
+  insertion: string,
+): boolean {
+  if (!terminalComposerDraftKeyCanPersist(key)) return false;
+  const current = readTerminalComposerDraft(key);
+  const next = terminalComposerInsertAtCaret(
+    current,
+    current.length,
+    current.length,
+    insertion,
+  );
+  return restoreRetainedComposerDraft(key, next.text, readComposerImages(key));
 }
 const remoteEdits = new Set<string>();
 
@@ -287,7 +456,7 @@ export function applyComposerDraft(
   } else clearDraftText(key);
 }
 
-function saveComposerDraft(key: string) {
+export function saveComposerDraft(key: string) {
   const sync = composerCopy(key);
   if (!sync) return;
   const text = readTerminalComposerDraft(key);
@@ -378,6 +547,7 @@ export function clearTerminalComposerDraft(key: string): void {
 
 function clearDraftText(key: string) {
   selections.delete(key);
+  revokeHistoryImageUrls(key);
   if (!drafts.delete(key)) return;
   notifyTerminalComposerDraft(key, "");
 }
@@ -387,13 +557,7 @@ export function subscribeTerminalComposerDraft(
   key: string,
   listener: TerminalComposerDraftListener,
 ): () => void {
-  const listeners = draftListeners.get(key) ?? new Set();
-  listeners.add(listener);
-  draftListeners.set(key, listeners);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) draftListeners.delete(key);
-  };
+  return subscribeKey(draftListeners, key, listener);
 }
 
 export function terminalComposerSubmissionPending(key: string): boolean {
@@ -401,15 +565,22 @@ export function terminalComposerSubmissionPending(key: string): boolean {
 }
 
 /** Starts at most one submission for a pane draft, even across remounts. */
-export function beginTerminalComposerSubmission(key: string): boolean {
+export function beginTerminalComposerSubmission(
+  key: string,
+  owner: object = {},
+): boolean {
   if (!terminalComposerDraftKeyIsActive(key)) return false;
   if (pendingSubmissions.has(key)) return false;
-  pendingSubmissions.add(key);
+  pendingSubmissions.set(key, owner);
   notifyTerminalComposerSubmission(key, true);
   return true;
 }
 
-export function finishTerminalComposerSubmission(key: string): void {
+export function finishTerminalComposerSubmission(
+  key: string,
+  owner?: object,
+): void {
+  if (owner !== undefined && pendingSubmissions.get(key) !== owner) return;
   if (!pendingSubmissions.delete(key)) return;
   notifyTerminalComposerSubmission(key, false);
 }
@@ -418,50 +589,53 @@ export function subscribeTerminalComposerSubmission(
   key: string,
   listener: TerminalComposerSubmissionListener,
 ): () => void {
-  const listeners = submissionListeners.get(key) ?? new Set();
-  listeners.add(listener);
-  submissionListeners.set(key, listeners);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) submissionListeners.delete(key);
-  };
+  return subscribeKey(submissionListeners, key, listener);
 }
 
 export function terminalComposerUploadCount(key: string): number {
-  return pendingUploads.get(key) ?? 0;
+  return pendingUploads.get(key)?.size ?? 0;
 }
 
 /** Tracks uploads across composer remounts for the same pane draft. */
-export function beginTerminalComposerUpload(key: string): boolean {
+export function beginTerminalComposerUpload(
+  key: string,
+  owner: object = {},
+): boolean {
   if (!terminalComposerDraftKeyIsActive(key)) return false;
-  const count = terminalComposerUploadCount(key) + 1;
-  pendingUploads.set(key, count);
-  notifyTerminalComposerUpload(key, count);
+  let owners = pendingUploads.get(key);
+  if (!owners) {
+    owners = new Set();
+    pendingUploads.set(key, owners);
+  }
+  owners.add(owner);
+  notifyTerminalComposerUpload(key, owners.size);
   return true;
 }
 
-export function finishTerminalComposerUpload(key: string): void {
-  const count = terminalComposerUploadCount(key);
-  if (count <= 0) return;
-  if (count === 1) {
+export function finishTerminalComposerUpload(
+  key: string,
+  owner?: object,
+): void {
+  const owners = pendingUploads.get(key);
+  if (!owners || owners.size === 0) return;
+  if (owner !== undefined) {
+    if (!owners.delete(owner)) return;
+  } else {
+    const first = owners.values().next().value;
+    if (first !== undefined) owners.delete(first);
+  }
+  if (owners.size === 0) {
     clearTerminalComposerUploads(key);
     return;
   }
-  pendingUploads.set(key, count - 1);
-  notifyTerminalComposerUpload(key, count - 1);
+  notifyTerminalComposerUpload(key, owners.size);
 }
 
 export function subscribeTerminalComposerUpload(
   key: string,
   listener: TerminalComposerUploadListener,
 ): () => void {
-  const listeners = uploadListeners.get(key) ?? new Set();
-  listeners.add(listener);
-  uploadListeners.set(key, listeners);
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0) uploadListeners.delete(key);
-  };
+  return subscribeKey(uploadListeners, key, listener);
 }
 
 /**
@@ -483,19 +657,23 @@ export function activateTerminalComposerDraftScope(
   for (const key of selections.keys()) {
     if (!terminalComposerDraftKeyIsActive(key)) selections.delete(key);
   }
-  for (const key of pendingSubmissions) {
-    if (!terminalComposerDraftKeyIsActive(key)) {
+  for (const key of [...pendingSubmissions.keys()]) {
+    if (!persistentKey(key) && !terminalComposerDraftKeyIsActive(key)) {
       finishTerminalComposerSubmission(key);
     }
   }
-  for (const key of pendingUploads.keys()) {
-    if (!terminalComposerDraftKeyIsActive(key)) {
+  for (const key of [...pendingUploads.keys()]) {
+    if (!persistentKey(key) && !terminalComposerDraftKeyIsActive(key)) {
       clearTerminalComposerUploads(key);
     }
   }
   for (const key of imagesByDraft.keys()) {
     if (!persistentKey(key) && !terminalComposerDraftKeyIsActive(key))
       setComposerImages(key, []);
+  }
+  for (const key of uncertainSubmissions.keys()) {
+    if (!persistentKey(key) && !terminalComposerDraftKeyIsActive(key))
+      setUncertainComposerSubmission(key, null);
   }
 }
 
@@ -566,79 +744,6 @@ export function replaceTerminalComposerDraftRange(
   return { text, caret };
 }
 
-/**
- * Sends a pane draft at most once. The submitted text leaves the draft before
- * the request, so a remount cannot show it for a second send, and it returns
- * ahead of anything typed meanwhile if the request fails. Resolves to false
- * when nothing was sent (empty, a send or upload in flight, a retired pane)
- * and rethrows the send error after restoring the draft.
- */
-export async function submitTerminalComposerDraft(
-  key: string,
-  draft: string,
-  send: (text: string) => Promise<void>,
-): Promise<boolean> {
-  const sent = expandComposerImageTokens(
-    draft,
-    resolveComposerImages(key, draft),
-  );
-  return submitComposerDraft(key, draft, () => send(sent));
-}
-
-/**
- * Take `draft` out of its box and send it, so the box is free for the next
- * prompt at once. A failed send puts the draft back, with its images, in
- * front of what was typed meanwhile. False when nothing was sent: an empty
- * draft, an upload still running, or an earlier send still under way.
- */
-export async function submitComposerDraft(
-  key: string,
-  draft: string,
-  send: () => Promise<unknown>,
-): Promise<boolean> {
-  if (
-    !draft ||
-    terminalComposerUploadCount(key) > 0 ||
-    !beginTerminalComposerSubmission(key)
-  )
-    return false;
-  const current = readTerminalComposerDraft(key);
-  const rest = current.startsWith(draft)
-    ? current.slice(draft.length)
-    : current;
-  const sentImages = readComposerImages(key);
-  writeTerminalComposerDraft(key, rest);
-  try {
-    await send();
-    void composerCopy(key)?.flush();
-    setComposerImages(
-      key,
-      readComposerImages(key).filter((image) =>
-        composerImageInDraft(image, readTerminalComposerDraft(key)),
-      ),
-    );
-    return true;
-  } catch (error) {
-    writeTerminalComposerDraft(
-      key,
-      `${draft}${readTerminalComposerDraft(key)}`,
-    );
-    if (terminalComposerDraftKeyIsActive(key)) {
-      const currentImages = readComposerImages(key);
-      setComposerImages(key, [
-        ...sentImages.filter(
-          (image) => !currentImages.some((current) => current.id === image.id),
-        ),
-        ...currentImages,
-      ]);
-      saveComposerDraft(key);
-    }
-    throw error;
-  } finally {
-    finishTerminalComposerSubmission(key);
-  }
-}
-
 /** Image files among clipboard or drop items (unnamed types count). */
 export function terminalComposerImageFiles(
   files: readonly (File | null)[],
@@ -669,16 +774,25 @@ export async function uploadTerminalComposerImages(
   key: string,
   files: readonly File[],
   upload: (file: File) => Promise<string>,
-  insertPath: (key: string, path: string, image: ComposerImage) => void,
+  insertPath: (
+    key: string,
+    path: string,
+    image: ComposerImage,
+    previousRef?: number,
+  ) => void,
   paneHistory = true,
   onPending?: (images: readonly ComposerImage[]) => void,
+  onAbandoned?: (images: readonly ComposerImage[]) => void,
 ): Promise<void> {
   const images = terminalComposerImageFiles(files);
-  if (images.length === 0 || !beginTerminalComposerUpload(key)) return;
+  const uploadOwner = {};
+  if (images.length === 0 || !beginTerminalComposerUpload(key, uploadOwner))
+    return;
   // Numbered on from the pane's earlier pastes, as its agent numbers them.
   let ref = Math.max(
     0,
     ...readComposerImages(key).map((image) => image.ref),
+    ...(uncertainSubmissions.get(key)?.images ?? []).map((image) => image.ref),
     ...(paneHistory ? pastedImageHistory(key) : []).map((image) => image.ref),
   );
   const pending = images.map((file) => ({
@@ -694,30 +808,57 @@ export async function uploadTerminalComposerImages(
       if (!readComposerImages(key).some((item) => item.id === image.id))
         continue;
       const path = await upload(image.file);
+      const currentImages = readComposerImages(key);
+      const live = currentImages.find((item) => item.id === image.id);
       if (
-        !terminalComposerDraftKeyIsActive(key) ||
-        !readComposerImages(key).some((item) => item.id === image.id)
+        !live ||
+        (!terminalComposerDraftKeyIsActive(key) &&
+          !terminalComposerDraftKeyCanPersist(key))
       )
         continue;
+      // Use the live entry's ref (Restore may have renumbered it while upload
+      // was in flight) and avoid colliding with any other current, uncertain,
+      // or historical image ref.
+      const usedRefs = new Set<number>([
+        ...currentImages
+          .filter((item) => item.id !== image.id)
+          .map((item) => item.ref),
+        ...(uncertainSubmissions.get(key)?.images ?? []).map(
+          (item) => item.ref,
+        ),
+        ...(paneHistory ? pastedImageHistory(key) : []).map((item) => item.ref),
+      ]);
+      const finalRef = usedRefs.has(live.ref)
+        ? Math.max(0, live.ref, ...usedRefs) + 1
+        : live.ref;
+      const completed: ComposerImage = { ...live, ref: finalRef, path };
       setComposerImages(
         key,
-        readComposerImages(key).map((item) =>
-          item.id === image.id ? { ...item, path } : item,
-        ),
+        currentImages.map((item) => (item.id === image.id ? completed : item)),
       );
       if (paneHistory)
-        rememberPastedImage(key, { ref: image.ref, path, file: image.file });
-      insertPath(key, path, { ...image, path });
+        rememberPastedImage(key, {
+          ref: completed.ref,
+          path,
+          file: image.file,
+        });
+      insertPath(key, path, completed, live.ref);
     }
   } finally {
-    setComposerImages(
-      key,
-      readComposerImages(key).filter(
-        (item) =>
-          item.path !== null || !pending.some((image) => image.id === item.id),
-      ),
+    const current = readComposerImages(key);
+    const stillPending = current.filter(
+      (item) =>
+        item.path === null && pending.some((image) => image.id === item.id),
     );
-    finishTerminalComposerUpload(key);
+    if (stillPending.length > 0) {
+      onAbandoned?.(stillPending);
+    }
+    const remaining = readComposerImages(key).filter(
+      (item) =>
+        item.path !== null || !pending.some((image) => image.id === item.id),
+    );
+    setComposerImages(key, remaining);
+    finishTerminalComposerUpload(key, uploadOwner);
   }
 }
 
@@ -735,12 +876,13 @@ export function terminalComposerDraftPaneIds(
   connectionGeneration: number,
   paneIds: readonly string[],
 ): string[] {
+  const hasDraft = (k: string) =>
+    !!readTerminalComposerDraft(k) || uncertainSubmissions.has(k);
   return paneIds.filter(
     (paneId) =>
-      readTerminalComposerDraft(
+      hasDraft(
         terminalComposerDraftKey(connectionId, connectionGeneration, paneId),
-      ) !== "" ||
-      !!readTerminalComposerDraft(agentComposerDraftKey(connectionId, paneId)),
+      ) || hasDraft(agentComposerDraftKey(connectionId, paneId)),
   );
 }
 
@@ -757,6 +899,7 @@ export function clearTerminalComposerDrafts(
     ]) {
       if (persistentKey(key)) discardComposerCopy(key);
       retiredDraftKeys.add(key);
+      setUncertainComposerSubmission(key, null);
       clearTerminalComposerDraft(key);
       finishTerminalComposerSubmission(key);
       clearTerminalComposerUploads(key);
@@ -773,67 +916,6 @@ export function terminalComposerCloseWarning(draftCount: number): string {
   return draftCount === 1
     ? ` ${t("The unsent composer draft will be discarded.")}`
     : ` ${t("{count} unsent composer drafts will be discarded.", { count: draftCount })}`;
-}
-
-/**
- * Builds the mode-aware pane input request for a composer submission. The
- * server wraps the text in bracketed-paste markers only when the PTY has
- * bracketed paste enabled, and encodes the Enter key for the active terminal
- * mode. `submit: false` inserts the draft without executing it.
- */
-export function terminalComposerRequest(
-  paneId: string,
-  text: string,
-  submit: boolean,
-) {
-  return {
-    method: "pane.send_input" as const,
-    params: {
-      pane_id: paneId,
-      text: prepareTerminalPasteText(text),
-      keys: submit ? ["enter"] : ([] as string[]),
-    },
-  };
-}
-
-/**
- * A single line as typed characters: control characters (Tab, Escape, and
- * the like) would act as keys, so Tab becomes a space and the rest are
- * dropped.
- */
-export function terminalComposerTypedText(text: string): string {
-  return Array.from(text, (char) => {
-    if (char === "\t") return " ";
-    const code = char.charCodeAt(0);
-    return code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "" : char;
-  }).join("");
-}
-
-export type TerminalComposerSend =
-  /** Multi-line: one paste, so the agent cannot submit at the first break. */
-  | {
-      kind: "paste";
-      request: ReturnType<typeof terminalComposerRequest>;
-    }
-  /** One line: typed like keystrokes, then Enter pressed on its own. */
-  | { kind: "type"; text: string; enter: boolean };
-
-/**
- * How a draft reaches the pane. Agents treat a bracketed paste as pasted
- * content (Claude Code quotes it back as "[Pasted text]"), so a single line
- * is sent as ordinary typing and only multi-line drafts use the paste path.
- */
-export function terminalComposerSend(
-  paneId: string,
-  text: string,
-  submit: boolean,
-): TerminalComposerSend {
-  if (/[\r\n\u2028\u2029]/.test(text))
-    return {
-      kind: "paste",
-      request: terminalComposerRequest(paneId, text, submit),
-    };
-  return { kind: "type", text: terminalComposerTypedText(text), enter: submit };
 }
 
 /**
@@ -902,4 +984,7 @@ export function resetTerminalComposerForTest(): void {
   pendingSubmissions.clear();
   pendingUploads.clear();
   imagesByDraft.clear();
+  uncertainSubmissions.clear();
+  for (const url of imageUrls.values()) URL.revokeObjectURL(url);
+  imageUrls.clear();
 }

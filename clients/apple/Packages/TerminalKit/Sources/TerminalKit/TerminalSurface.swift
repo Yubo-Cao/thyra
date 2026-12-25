@@ -10,6 +10,7 @@ public struct TerminalSurface: UIViewControllerRepresentable {
     public var onEvent: (SessionEvent) -> Void
     public var onOpenURL: (URL) -> Void = { UIApplication.shared.open($0) }
     public var onFontSizeChange: (Double) -> Void = { _ in }
+    public var onScrollActivity: () -> Void = {}
     public var isFollowingPane = true
     public var hapticBell = false
     public var predictiveEchoMode: PredictiveEchoMode = .always
@@ -42,6 +43,7 @@ public struct TerminalSurface: UIViewControllerRepresentable {
         controller.onEvent = onEvent
         controller.onOpenURL = onOpenURL
         controller.onFontSizeChange = onFontSizeChange
+        controller.onScrollActivity = onScrollActivity
         controller.hapticBell = hapticBell
         controller.predictiveEchoMode = predictiveEchoMode
         controller.measuredLinkRTTMs = measuredLinkRTTMs

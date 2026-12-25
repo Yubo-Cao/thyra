@@ -40,11 +40,18 @@ export type BridgeErrorCode =
 
 export class BridgeError extends Error {
   readonly code: BridgeErrorCode;
+  /** True when the request was already written to the transport before failing. */
+  readonly uncertainDelivery: boolean;
 
-  constructor(code: BridgeErrorCode, message: string) {
+  constructor(
+    code: BridgeErrorCode,
+    message: string,
+    uncertainDelivery = false,
+  ) {
     super(message);
     this.name = "BridgeError";
     this.code = code;
+    this.uncertainDelivery = uncertainDelivery;
   }
 }
 
@@ -54,8 +61,11 @@ export interface BridgeFailure {
   message: string;
 }
 
-export function bridgeErrorFrom(failure: BridgeFailure): BridgeError {
-  return new BridgeError(failure.code, t(failure.message));
+export function bridgeErrorFrom(
+  failure: BridgeFailure,
+  uncertainDelivery = false,
+): BridgeError {
+  return new BridgeError(failure.code, t(failure.message), uncertainDelivery);
 }
 
 export function bridgeErrorCode(error: unknown): BridgeErrorCode | undefined {

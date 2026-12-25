@@ -122,6 +122,8 @@ export function resolveReadyConnection<Runtime>(
 
 export const CONNECTION_CHANGED_DURING_REQUEST =
   "connection changed during request";
+export const CONNECTION_CHANGED_DURING_REQUEST_CODE =
+  "connection_changed_during_request";
 
 export function serializeConnectionEnvelope(
   connectionId: ConnectionId,
@@ -180,7 +182,10 @@ export function createConnectionReplyPublisher(args: {
           args.connectionId,
           {
             id: args.requestId,
-            error: { message: CONNECTION_CHANGED_DURING_REQUEST },
+            error: {
+              code: CONNECTION_CHANGED_DURING_REQUEST_CODE,
+              message: CONNECTION_CHANGED_DURING_REQUEST,
+            },
           },
           args.generation,
         ),

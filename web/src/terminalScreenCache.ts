@@ -1,4 +1,5 @@
 import type { ConnectionClient } from "./api";
+import { idlePrefetchAllowed } from "./idlePrefetch";
 import type { TerminalCheckpoint } from "./terminalBinaryCodec";
 import {
   registerTerminalConnectionDisposer,
@@ -16,6 +17,7 @@ type Screen = Bitmap & {
   style: string;
   expires: number;
   checkpoint?: TerminalCheckpoint | null;
+  fromLive?: boolean;
 };
 const MAX_PIXELS = 12 * 1024 * 1024;
 const MAX_SCREENS = 8;
@@ -97,6 +99,37 @@ export class TerminalScreenCache {
   }
 
   /**
+   * Store a passively refreshed row preview for an inactive pane. Never
+   * overwrites a live canvas capture or binary decoder checkpoint.
+   */
+  keepPreviewRows(
+    paneId: string,
+    terminalId: string,
+    rows: readonly import("./terminalScrollOverscan").CachedRow[],
+    ttlMs = 30_000,
+  ) {
+    if (this.disposed || !this.client.isCurrent() || !rows.length) return;
+    const key = this.key(paneId, terminalId);
+    const existing = this.get(key);
+    if (existing && (existing.checkpoint || existing.fromLive)) return;
+    if (this.pending.has(key)) return;
+    const source = this.active.keys().next().value;
+    if (!source) return;
+    const render = painter(source);
+    const layer = this.active.get(source);
+    if (!render || !layer) return;
+    const bitmap = layer.paintScreen(rows.slice(-render.rows), render.view);
+    if (bitmap) {
+      this.keep(key, {
+        ...bitmap,
+        style: render.style,
+        expires: performance.now() + ttlMs,
+        fromLive: false,
+      });
+    }
+  }
+
+  /**
    * One passive viewport read at a time, with no attach or ownership change.
    * herdr-core's history read scrolls a full-screen program, which every
    * viewer would watch: read its preview text instead, which never does.
@@ -108,6 +141,7 @@ export class TerminalScreenCache {
       this.pending.size ||
       this.get(key) ||
       !this.client.isCurrent() ||
+      !idlePrefetchAllowed() ||
       pane.scroll?.offset_from_bottom
     )
       return;
@@ -140,11 +174,13 @@ export class TerminalScreenCache {
           render.view.theme,
         );
         const bitmap = layer.paintScreen(rows.slice(-render.rows), render.view);
-        if (bitmap)
+        const existing = this.get(key);
+        if (bitmap && !(existing && (existing.checkpoint || existing.fromLive)))
           this.keep(key, {
             ...bitmap,
             style: render.style,
             expires: performance.now() + 5000,
+            fromLive: false,
           });
       })
       .catch(() => {})
@@ -223,6 +259,7 @@ export class TerminalScreenCache {
               ...bitmap,
               style: render.style,
               checkpoint,
+              fromLive: true,
               expires: performance.now() + 60_000,
             });
         } catch {

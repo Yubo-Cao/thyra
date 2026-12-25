@@ -822,9 +822,14 @@ public final class ThyraWorkspaceModel {
     public func sendInput(_ text: String, to paneID: String) async throws {
         guard !text.isEmpty else { return }
         guard let context else { throw ThyraClient.Failure.disconnected }
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
-        let params = ThyraRPC.PaneSendInputParams(text: normalized, keys: [], pane_id: paneID)
-        _ = try await connection.call(.paneSendInput, params, as: ThyraRPC.PaneSendInputResult.self, in: context)
+        let caps = await connection.hello?.capabilities
+        let params = try ThyraSession.validatedPasteInputParams(
+            text,
+            pane: paneID,
+            supportsPasteControl: caps?.pane_send_input_paste_control == true
+        )
+        let reply = try await connection.begin(.paneSendInput, params, in: context)
+        try await ThyraSession.awaitPaneSendInputReply(reply)
     }
 
     /// Upload an encoded image attachment for a live pane without attaching a full terminal stream.

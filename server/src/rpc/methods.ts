@@ -25,6 +25,7 @@ export const PANE_INPUT_METHODS = new Set([
 export const TERMINAL_INPUT_METHODS = new Set([
   "terminal.input",
   "terminal.key",
+  "terminal.scroll",
 ]);
 /** Actions on a pane's agent session, applied in the order they arrive. */
 export const AGENT_SESSION_ACTION_METHODS = new Set([
@@ -63,6 +64,8 @@ export const TERMINAL_RPC_CAPABILITIES = {
   /** `terminal.frame_ack` is accepted without an `id` and gets no reply. */
   terminal_frame_ack_notify: true,
   terminal_frame_resume: true,
+  /** `pane.send_input` enforces `paste: false` and live `require_bracketed_paste`. */
+  pane_send_input_paste_control: true,
 } as const satisfies Partial<Record<BridgeCapability, true>>;
 /** Bridge features announced in the hello's `capabilities`. */
 export const BRIDGE_RPC_CAPABILITIES = {

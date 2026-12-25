@@ -152,19 +152,30 @@ struct StageHeader: View {
     }
 }
 
+struct TerminalKeyboardButton: View {
+    let action: () -> Void
+    var identifier = "terminal.keyboard"
+    var body: some View {
+        Button(action: action) {
+            Label("Terminal Keyboard", systemImage: "keyboard").frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .labelStyle(.iconOnly)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
 struct StageControls: View {
     @Environment(\.windowLayout) private var layout
     let stage: TabStage
     let tab: OpenTerminal
     var body: some View {
         HStack(spacing: 12) {
-            Button {
-                stage.model?.paneController?.focusKeyboard()
-            } label: {
-                Label("Show Keyboard", systemImage: "keyboard").frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain).labelStyle(.iconOnly).glassEffect(.regular.interactive(), in: .circle)
-            .accessibilityIdentifier("stage.keyboard")
+            TerminalKeyboardButton(
+                action: { stage.model?.focusTerminalKeyboard(showAccessory: true) },
+                identifier: "stage.keyboard"
+            )
             VoiceButton(tab: tab.voiceTarget, floating: true)
                 .frame(width: 52, height: 52)
                 .glassEffect(.regular.interactive(), in: .circle)

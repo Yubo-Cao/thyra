@@ -154,6 +154,7 @@ type Pending = {
   connectionId: string | null;
   clientGeneration: number;
   serverRuntimeGeneration: number | null;
+  sent: boolean;
 };
 
 export interface CallOptions {
@@ -940,7 +941,7 @@ export class Bridge {
   ) {
     for (const [id, pending] of this.pending) {
       if (!predicate(pending, id)) continue;
-      pending.reject(bridgeErrorFrom(reason));
+      pending.reject(bridgeErrorFrom(reason, pending.sent));
       this.pending.delete(id);
     }
   }
@@ -1217,34 +1218,24 @@ export class Bridge {
       this.pending.delete(msg.id);
       const requiresRuntimeGeneration =
         this._hello?.capabilities?.connection_runtime_generation === true;
+      const rejectProtocol = (message: string) =>
+        pending.reject(new BridgeError("protocol", message, pending.sent));
       if (
         pending.connectionId === null &&
         (owns("connection_id") || owns("connection_generation"))
       ) {
-        pending.reject(
-          new BridgeError(
-            "protocol",
-            t("global response contains connection identity"),
-          ),
-        );
+        rejectProtocol(t("global response contains connection identity"));
       } else if (
         pending.connectionId !== null &&
         msg.connection_id !== pending.connectionId
       ) {
-        pending.reject(
-          new BridgeError("protocol", t("response connection_id mismatch")),
-        );
+        rejectProtocol(t("response connection_id mismatch"));
       } else if (
         pending.connectionId !== null &&
         requiresRuntimeGeneration &&
         msg.connection_generation !== pending.serverRuntimeGeneration
       ) {
-        pending.reject(
-          new BridgeError(
-            "protocol",
-            t("response connection_generation mismatch"),
-          ),
-        );
+        rejectProtocol(t("response connection_generation mismatch"));
       } else if (
         pending.connectionId !== null &&
         pending.clientGeneration !== this._clientGeneration
@@ -1253,6 +1244,7 @@ export class Bridge {
           new BridgeError(
             "connection_changed",
             t("connection changed during request"),
+            pending.sent,
           ),
         );
       } else if (
@@ -1261,11 +1253,29 @@ export class Bridge {
           typeof msg.error !== "object" ||
           typeof msg.error.message !== "string")
       ) {
-        pending.reject(
-          new BridgeError("protocol", t("invalid error response")),
-        );
+        rejectProtocol(t("invalid error response"));
       } else if (hasError) {
-        pending.reject(new BridgeError("rpc", msg.error.message));
+        const code =
+          typeof (msg.error as { code?: unknown }).code === "string"
+            ? (msg.error as { code: string }).code
+            : undefined;
+        if (code === "connection_changed_during_request") {
+          pending.reject(
+            new BridgeError(
+              "connection_changed",
+              msg.error.message,
+              pending.sent,
+            ),
+          );
+        } else {
+          pending.reject(new BridgeError("rpc", msg.error.message));
+        }
+      } else if (
+        !msg.result ||
+        typeof msg.result !== "object" ||
+        Array.isArray(msg.result)
+      ) {
+        rejectProtocol(t("invalid response"));
       } else {
         pending.resolve(msg.result);
       }
@@ -1427,31 +1437,37 @@ export class Bridge {
           finish(value);
         };
       const fail = settle(reject);
-      const expire = (error: () => BridgeError) => () => {
-        if (this.pending.delete(id)) fail(error());
-      };
-      const abort = expire(aborted);
-      const timer =
-        timeoutMs === null
-          ? null
-          : setTimeout(
-              expire(
-                () =>
-                  new BridgeError(
-                    "timeout",
-                    t("timeout: {method}", { method }),
-                  ),
-              ),
-              timeoutMs,
-            );
-      signal?.addEventListener("abort", abort, { once: true });
-      this.pending.set(id, {
+      const pendingEntry: Pending = {
         resolve: settle(resolve),
         reject: fail,
         connectionId,
         clientGeneration,
         serverRuntimeGeneration,
+        sent: false,
+      };
+      const expire = (error: (sent: boolean) => BridgeError) => () => {
+        if (this.pending.delete(id)) fail(error(pendingEntry.sent));
+      };
+      const abort = expire((sent) => {
+        const base = aborted();
+        return new BridgeError(base.code, base.message, sent);
       });
+      const timer =
+        timeoutMs === null
+          ? null
+          : setTimeout(
+              expire(
+                (sent) =>
+                  new BridgeError(
+                    "timeout",
+                    t("timeout: {method}", { method }),
+                    sent,
+                  ),
+              ),
+              timeoutMs,
+            );
+      signal?.addEventListener("abort", abort, { once: true });
+      this.pending.set(id, pendingEntry);
       try {
         const json = JSON.stringify({
           id,
@@ -1472,6 +1488,7 @@ export class Bridge {
             ? encodeCompressedEnvelopeSync(json)
             : null;
         ws.send(compressed ?? json);
+        pendingEntry.sent = true;
       } catch {
         this.pending.delete(id);
         const failure: BridgeFailure = {
@@ -1479,7 +1496,7 @@ export class Bridge {
           message: msg("bridge send failed"),
         };
         this.forceReconnect(failure);
-        fail(bridgeErrorFrom(failure));
+        fail(bridgeErrorFrom(failure, false));
       }
     });
   }

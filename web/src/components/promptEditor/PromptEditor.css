@@ -129,3 +129,11 @@
   min-height: var(--prompt-editor-row);
   padding: 0;
 }
+
+.prompt-editor .prompt-editor-text-action {
+  width: auto;
+  min-width: auto;
+  padding: 0 8px;
+  font-size: 0.85em;
+  white-space: nowrap;
+}

@@ -88,26 +88,16 @@ struct ResilienceTransportTests {
                     try await peer.reply(key, result: ThyraRPC.TerminalKeyResult(ok: true))
                     for text in ["ok", "multi\rline"] {
                         let prompt = try await peer.receive(ThyraRPC.RpcRequest.self)
-                        if agent == "shell", text == "ok" {
-                            #expect(prompt.method == "terminal.input" && prompt.params?["data"] == .string("b2sN"))
-                            try await peer.reply(prompt, result: ThyraRPC.TerminalInputResult(ok: true))
-                            continue
-                        }
                         #expect(prompt.method == "pane.send_input")
                         let line = try convert(prompt.params, to: ThyraRPC.PaneSendInputParams.self)
-                        #expect(line.text == text && line.keys == (agent == "cursor" ? [] : ["Enter"]))
+                        #expect(line.text == text && line.keys == ["Enter"])
+                        #expect(line.paste == !(agent == "shell" && text == "ok"))
                         try await peer.reply(prompt, result: ThyraRPC.PaneSendInputResult(type: "ok"))
-                        if agent == "cursor" {
-                            let submit = try await peer.receive(ThyraRPC.RpcRequest.self)
-                            let returnKey = try convert(submit.params, to: ThyraRPC.PaneSendInputParams.self)
-                            #expect(returnKey.text == "" && returnKey.keys == ["Enter"])
-                            try await peer.reply(submit, result: ThyraRPC.PaneSendInputResult(type: "ok"))
-                        }
                     }
                     let transcript = try await peer.receive(ThyraRPC.RpcRequest.self)
                     #expect(transcript.method == "pane.send_input")
                     let dictated = try convert(transcript.params, to: ThyraRPC.PaneSendInputParams.self)
-                    #expect(dictated.text == "voice" && dictated.keys == [])
+                    #expect(dictated.text == "voice" && dictated.keys == [] && dictated.paste == true)
                     try await peer.reply(transcript, result: ThyraRPC.PaneSendInputResult(type: "ok"))
                     let release = try await peer.receive(ThyraRPC.RpcRequest.self)
                     #expect(release.method == "collaboration.release")

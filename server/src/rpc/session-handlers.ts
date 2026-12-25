@@ -65,7 +65,9 @@ async function shell(ctx: ConnectionRpcContext) {
 
 /** `terminal.*`: the terminal bridge answers on the socket itself. */
 function terminal(ctx: ConnectionRpcContext) {
-  const { ws, id, method, params, requestIsCurrent, roles, scope } = ctx;
+  const { ws, id, method, params, requestIsCurrent, roles, scope, terminalOp } =
+    ctx;
+  if (!ctx.services.clients.has(ws)) return;
   const { terminalBridge } = ctx.connection;
   return terminalBridge.handleTerminalRpc(
     ws,
@@ -79,6 +81,8 @@ function terminal(ctx: ConnectionRpcContext) {
       ctx.services.localConnections.has(ctx.connectionId ?? "")
       ? () => ctx.services.remoteMic.retain()
       : undefined,
+    ctx.authorization.canControlScroll,
+    terminalOp,
   );
 }
 

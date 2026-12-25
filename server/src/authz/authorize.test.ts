@@ -897,3 +897,68 @@ describe("share-link guests", () => {
     expect(await pane("terminal.attach", { terminal_id: "nope" })).toBe(false);
   });
 });
+
+describe("terminal.scroll live reauthorization", () => {
+  test("final review #6: canControlScroll re-reads live roles and preserves initial denial", async () => {
+    let liveRole: "editor" | "viewer" = "editor";
+    let claimedByOther = false;
+    const base = testDeps();
+    const deps = {
+      ...base,
+      roleOn: (
+        principal: Parameters<typeof base.roleOn>[0],
+        conn: string,
+        ws: string,
+      ) =>
+        principal.key === PRINCIPALS.editor.key && ws === "w1"
+          ? liveRole
+          : base.roleOn(principal, conn, ws),
+      claimOf: (conn: string, paneId: string) =>
+        claimedByOther && paneId === "w1:p1"
+          ? { participantId: "other-participant", since: 1 }
+          : base.claimOf(conn, paneId),
+      principalOfParticipant: (id: string) =>
+        id === "other-participant"
+          ? "someone-else"
+          : base.principalOfParticipant(id),
+    };
+
+    const allowed = await authorize(
+      {
+        principal: PRINCIPALS.editor,
+        connectionId: "c1",
+        participantId: "p-editor",
+        method: "terminal.scroll",
+        params: { terminal_id: "t1", direction: "up", source: "wheel" },
+      },
+      deps,
+    );
+    expect(allowed.allowed).toBe(true);
+    if (allowed.allowed) {
+      expect(allowed.canControlScroll?.()).toBe(true);
+      // Role revoked to viewer while queued -> must deny at execution time.
+      liveRole = "viewer";
+      expect(allowed.canControlScroll?.()).toBe(false);
+    }
+
+    // Initially denied because another participant held a claim -> stays denied even if claim clears.
+    liveRole = "editor";
+    claimedByOther = true;
+    const denied = await authorize(
+      {
+        principal: PRINCIPALS.editor,
+        connectionId: "c1",
+        participantId: "p-editor",
+        method: "terminal.scroll",
+        params: { terminal_id: "t1", direction: "up", source: "wheel" },
+      },
+      deps,
+    );
+    expect(denied.allowed).toBe(true);
+    if (denied.allowed) {
+      expect(denied.params.source).toBe("history");
+      claimedByOther = false;
+      expect(denied.canControlScroll?.()).toBe(false);
+    }
+  });
+});

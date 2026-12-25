@@ -46,6 +46,52 @@ test("classic JavaScriptCore script exposes core and bridge only in the bundle",
   expect(far[10]).toBe(32);
   expect(far[11]).toEqual(ids.slice(140, 168));
   expect(seen.rows(3)).toEqual([[197, 198, 199], []]);
+  expect(seen.rows(0)).toEqual([[], []]);
+  // Shared local scroll model + >=2x prefetch watermarks across JSC bridge.
+  const local = b.localScroll(24, 200, 176, 20, 3, 0, 150, 200);
+  local.touch(0);
+  local.drag(30, 16);
+  const lf = local.frame(16);
+  expect(lf[0]).toBeGreaterThanOrEqual(150);
+  const lp = local.prefetch(120, 2);
+  expect(lp[0]).toBe(1);
+  expect(lp[3]).toBeGreaterThanOrEqual(48);
+  // Shared cross-pane LRU cache across JSC bridge.
+  const cache = b.paneCache(2, 500, 200);
+  expect(
+    cache.save(
+      "p1",
+      80,
+      24,
+      0,
+      11,
+      3,
+      0,
+      [1, 2, 3, 4],
+      [1, 2, 3, 4],
+      [1, 1, 1, 1],
+      [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      Array(12).fill(1),
+      [17, 18],
+      [17, 18],
+      [1, 1],
+      100,
+    ),
+  ).toEqual([]);
+  const restored = cache.restore(
+    "p1",
+    [[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], Array(12).fill(1)],
+    80,
+    24,
+    200,
+  );
+  expect(restored.slice(0, 4)).toEqual([0, 11, 3, 0]);
+  expect(restored[4]).toEqual([1, 2, 3, 4]);
+  expect(restored[5]).toEqual([17, 18]);
+  expect(b.historyBudget(40, 0, 60)).toBeGreaterThanOrEqual(120);
+  expect(b.maxRefreshConcurrency(1, 50)).toBe(1);
+  expect(b.maxRefreshConcurrency(0, 50)).toBe(2);
   const ones = (rows: number[]) =>
     [rows, rows.map(() => 1)] as [number[], number[]];
   expect(b.locate(ones(ids), ones(ids.slice(40, 60)))).toEqual([40]);
@@ -182,4 +228,19 @@ test("a missing prompt mark prevents shrinking a scrolled box", () => {
       );
   expect(erase("❯")[0]).toBe(1600);
   expect(erase(" ")).toEqual([-1, []]);
+});
+
+test("regression #5: bridge.localScroll.sync ignores null/NSNull anchorTop instead of jumping to row 0", () => {
+  const b = script().bridge;
+  const scroll = b.localScroll(24, 200, 176, 20, 2, 0, 0, 200, 0);
+  scroll.touch(0);
+  scroll.drag(2, 16);
+  scroll.release(0, 32);
+  let frame = scroll.frame(48);
+  expect(frame[2]).toBe(174);
+  // Swift passes NSNull() -> JavaScript null for an omitted optional anchorTop.
+  scroll.sync(24, 200, 0, 200, null);
+  frame = scroll.frame(64);
+  expect(frame[0]).toBe(174);
+  expect(frame[2]).toBe(174);
 });

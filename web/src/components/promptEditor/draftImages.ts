@@ -1,4 +1,5 @@
 import {
+  appendToRetainedComposerDraft,
   type ComposerImage,
   composerImageInDraft,
   composerImageToken,
@@ -7,6 +8,10 @@ import {
   readComposerImages,
   readTerminalComposerDraft,
   readTerminalComposerSelection,
+  restoreRetainedComposerDraft,
+  saveComposerDraft,
+  terminalComposerDraftKeyCanPersist,
+  terminalComposerDraftKeyIsActive,
   writeTerminalComposerDraft,
   writeTerminalComposerSelection,
   terminalComposerInsertAtCaret,
@@ -17,6 +22,36 @@ import type { PromptImages } from "./livePreview";
 import type { PromptEditorSelection, PromptEditorSurface } from "./surface";
 
 // The images of a composer-store draft, as the prompt editors use them.
+
+function writeDraftTextForKey(key: string, text: string): void {
+  if (terminalComposerDraftKeyIsActive(key)) {
+    writeTerminalComposerDraft(key, text);
+  } else if (terminalComposerDraftKeyCanPersist(key)) {
+    restoreRetainedComposerDraft(key, text, readComposerImages(key));
+  }
+}
+
+function replacePlaceholderInDraft(
+  key: string,
+  fromToken: string,
+  toToken: string,
+): void {
+  if (fromToken === toToken) return;
+  const text = readTerminalComposerDraft(key);
+  const at = text.indexOf(fromToken);
+  if (at < 0) return;
+  const end = at + fromToken.length;
+  const delta = toToken.length - fromToken.length;
+  const caret = terminalComposerDraftKeyIsActive(key)
+    ? readTerminalComposerSelection(key)
+    : null;
+  const adjust = (pos: number) =>
+    pos <= at ? pos : Math.max(at + toToken.length, pos + delta);
+  if (caret) {
+    writeTerminalComposerSelection(key, adjust(caret.start), adjust(caret.end));
+  }
+  writeDraftTextForKey(key, text.slice(0, at) + toToken + text.slice(end));
+}
 
 /**
  * Uploads images into a draft. Each one, once uploaded, becomes an
@@ -35,13 +70,13 @@ export function attachDraftImages(
     files,
     upload,
     (key, _path, image) => {
-      const range = key === draftKey ? selection() : null;
-      insertIntoTerminalComposerDraft(
-        key,
-        composerImageToken(image.ref),
-        range?.start,
-        range?.end,
-      );
+      const token = composerImageToken(image.ref);
+      if (terminalComposerDraftKeyIsActive(key)) {
+        const range = key === draftKey ? selection() : null;
+        insertIntoTerminalComposerDraft(key, token, range?.start, range?.end);
+      } else {
+        appendToRetainedComposerDraft(key, token);
+      }
     },
     paneHistory,
   );
@@ -100,60 +135,60 @@ export async function pastePromptImages(
   upload: (file: File) => Promise<string>,
   surface: PromptEditorSurface,
 ) {
-  const unfinished = new Set<string>();
+  const unfinishedIds = new Set<string>();
   const before = surface.text();
   let inserted: string | undefined;
-  try {
-    await uploadTerminalComposerImages(
-      key,
-      files,
-      upload,
-      (_key, _path, image) => {
-        unfinished.delete(composerImageToken(image.ref));
-      },
-      true,
-      (pending) => {
-        for (const image of pending)
-          unfinished.add(composerImageToken(image.ref));
-        const { start, end } = surface.selection() ?? {
-          start: before.length,
-          end: before.length,
-        };
-        const next = terminalComposerInsertAtCaret(
-          before,
-          start,
-          end,
-          [...unfinished].join(" "),
+  await uploadTerminalComposerImages(
+    key,
+    files,
+    upload,
+    (targetKey, _path, image, previousRef) => {
+      unfinishedIds.delete(image.id);
+      if (previousRef !== undefined && previousRef !== image.ref) {
+        replacePlaceholderInDraft(
+          targetKey,
+          composerImageToken(previousRef),
+          composerImageToken(image.ref),
         );
-        inserted = next.text;
-        surface.insertText(next.text.slice(start, next.caret));
-      },
-    );
-  } catch (error) {
-    if (
-      unfinished.size === files.length &&
-      readTerminalComposerDraft(key) === inserted
-    ) {
-      writeTerminalComposerDraft(key, before);
-      throw error;
-    }
-    // Remove only failed placeholders, keeping edits made during the upload.
-    for (const token of unfinished) {
-      const text = readTerminalComposerDraft(key);
-      const at = text.indexOf(token);
-      if (at < 0) continue;
-      const end = at + token.length;
-      const caret = readTerminalComposerSelection(key);
-      const adjust = (pos: number) =>
-        pos <= at ? pos : Math.max(at, pos - token.length);
-      if (caret)
-        writeTerminalComposerSelection(
-          key,
-          adjust(caret.start),
-          adjust(caret.end),
-        );
-      writeTerminalComposerDraft(key, text.slice(0, at) + text.slice(end));
-    }
-    throw error;
-  }
+      } else {
+        saveComposerDraft(targetKey);
+      }
+    },
+    true,
+    (pending) => {
+      const tokens: string[] = [];
+      for (const image of pending) {
+        unfinishedIds.add(image.id);
+        tokens.push(composerImageToken(image.ref));
+      }
+      const { start, end } = surface.selection() ?? {
+        start: before.length,
+        end: before.length,
+      };
+      const next = terminalComposerInsertAtCaret(
+        before,
+        start,
+        end,
+        tokens.join(" "),
+      );
+      inserted = next.text;
+      surface.insertText(next.text.slice(start, next.caret));
+    },
+    (abandoned) => {
+      if (
+        abandoned.length === files.length &&
+        unfinishedIds.size === files.length &&
+        readTerminalComposerDraft(key) === inserted
+      ) {
+        writeDraftTextForKey(key, before);
+        return;
+      }
+      // Remove only failed/abandoned placeholders using each image's LIVE ref
+      // (Restore may have renumbered it while upload was in flight), keeping
+      // both restored placeholders and user edits made during the upload.
+      for (const image of abandoned) {
+        replacePlaceholderInDraft(key, composerImageToken(image.ref), "");
+      }
+    },
+  );
 }

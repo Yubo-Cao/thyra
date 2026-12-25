@@ -243,6 +243,69 @@ describe("WebScrollbackCache", () => {
     expect(cache.cachedAbsoluteCount).toBe(0);
     expect(cache.getRow(4, history(0, 8), 4, 8)).toBeUndefined();
   });
+
+  test("P2 #16 & #17: verifyAlignment requires >= 2 distinct anchors and passive requireAlignment rejects unrelated previews", () => {
+    const cache = new WebScrollbackCache();
+    cache.captureViewport(
+      history(10, 40, 4, 1),
+      live(["$ ", "old-1", "old-2", "old-3"]).rows,
+    );
+    cache.captureViewport(
+      history(6, 40, 4, 1),
+      live(["prev-1", "prev-2", "prev-3", "prev-4"]).rows,
+    );
+    // Only 1 repeated prompt line matches across revision bump -> must invalidate stale history!
+    cache.captureViewport(
+      history(10, 40, 4, 2),
+      live(["$ ", "new-1", "new-2", "new-3"]).rows,
+    );
+    expect(cache.getRow(-1, history(10, 40, 4, 2), 4, 8)).toBeUndefined();
+
+    // Unrelated passive preview with requireAlignment=true is rejected completely.
+    const fresh = new WebScrollbackCache();
+    const view = history(26, 30, 4, 1);
+    const screen = live(["live-a", "live-b", "live-c", "live-d"]).rows;
+    fresh.captureViewport(view, screen);
+    const unrelated = parseHistoryRows(
+      "other-1\nother-2\nother-3\nother-4",
+      8,
+      { foreground: "#ffffff" },
+    );
+    expect(
+      fresh.ingestHistoryRows(unrelated, view, screen, {
+        requireAlignment: true,
+      }),
+    ).toBe(0);
+    expect(fresh.getRow(-1, view, 4, 8)).toBeUndefined();
+  });
+
+  test("Round 2 #9: same-attachment bounded scrollback rollover drops stale offscreen rows on revision change", () => {
+    const cache = new WebScrollbackCache();
+    // Bounded scrollback at max cap (total = 2004, viewport = [2000..2003]).
+    cache.captureViewport(
+      history(1996, 2004, 4, 1),
+      live(["old1996", "old1997", "old1998", "old1999"]).rows,
+    );
+    cache.captureViewport(
+      history(2000, 2004, 4, 1),
+      live(["welcome", "$", "", ""]).rows,
+    );
+    expect(cache.getRow(-1, history(2000, 2004, 4, 1), 4, 8)?.key).toBe(
+      "old1999",
+    );
+    expect(cache.liveCoverageAround(history(2000, 2004, 4, 1))).toEqual({
+      start: 1996,
+      end: 2004,
+    });
+    // Buffer rolls over (evicts 5 oldest, appends 5 newest, keeping total=2004 and same 2 anchors on screen).
+    const afterRollover = history(2000, 2004, 4, 2);
+    cache.captureViewport(afterRollover, live(["welcome", "$", "", ""]).rows);
+    expect(cache.getRow(-1, afterRollover, 4, 8)).toBeUndefined();
+    expect(cache.liveCoverageAround(afterRollover)).toEqual({
+      start: 2000,
+      end: 2004,
+    });
+  });
 });
 
 type FakeElement = {
@@ -342,9 +405,9 @@ test("a fast fling never replaces the screen with uncached history", () => {
     theme: { background: "#000000", foreground: "#ffffff" },
   };
   layer.apply(140, view);
-  expect(screen.style.transform).toBe("translate3d(0px, 20px, 0px)");
+  expect(screen.style.transform ?? "").toBe("");
   layer.apply(-140, view);
-  expect(screen.style.transform).toBe("translate3d(0px, -20px, 0px)");
+  expect(screen.style.transform ?? "").toBe("");
   cache.captureViewport(history(6, 40), live(["a", "b", "c", "d"]).rows);
   layer.apply(75, view);
   expect(screen.style.transform).toBe("translate3d(0px, 75px, 0px)");
@@ -417,13 +480,17 @@ describe("WebScrollOverscanLayer.renderTuiRegion", () => {
     expect(canvas.style.clipPath).toBe("inset(0px 0px 40px 0px)");
   });
 
-  test("covers the whole band even past the rows it kept", () => {
+  test("strictly clamps TUI offset to available exiting rows so missing blank rows are never exposed", () => {
     const { layer, region } = fakeLayer();
+    // Requesting -75px with only 1 exiting row (20px) must clamp cleanly to -20px.
     layer.renderTuiRegion(view(-75, exiting.slice(0, 1)));
     const canvas = region()!;
-    // Four rows past the band's edge, the missing ones in the background.
-    expect(canvas.height).toBe(13 * 20);
-    expect(canvas.style.clipPath).toBe("inset(75px 0px 5px 0px)");
+    expect(canvas.height).toBe(10 * 20);
+    expect(canvas.style.transform).toBe("translate3d(0px, -20px, 0px)");
+    expect(canvas.style.clipPath).toBe("inset(20px 0px 0px 0px)");
+    // Requesting any non-zero offset with 0 exiting rows hides the region.
+    layer.renderTuiRegion(view(-40, []));
+    expect(layer.tuiActive).toBe(false);
   });
 
   test("a captured screen blits the engine's own pixels, never text", () => {
@@ -503,6 +570,60 @@ describe("WebScrollOverscanLayer.renderTuiRegion", () => {
     expect(layer.capturedRows(9, 3, 20)).toHaveLength(3);
     layer.releaseScreen();
     expect(layer.capturedRows(9, 3, 20)).toEqual([]);
+  });
+
+  test("P3 #30: holdZero keeps TUI overlay visible for the settling frame and failed 2D context never shifts screen", () => {
+    const { layer, region } = fakeLayer();
+    layer.renderTuiRegion(view(-20));
+    expect(layer.tuiActive).toBe(true);
+    // Settling frame holds the overlay at offset 0 while engine paints final grid.
+    layer.renderTuiRegion({ ...view(0), holdZero: true });
+    expect(layer.tuiActive).toBe(true);
+    expect(region()!.style.transform).toBe("translate3d(0px, 0px, 0px)");
+    // Next frame without holdZero hides it cleanly.
+    layer.renderTuiRegion(view(0));
+    expect(layer.tuiActive).toBe(false);
+
+    // Failed 2D context in apply() must never leave screen transformed.
+    const host = {
+      ownerDocument: {
+        createElement: () => ({
+          className: "",
+          hidden: true,
+          width: 0,
+          height: 0,
+          style: {} as Record<string, string>,
+          setAttribute() {},
+          remove() {},
+          getContext: () => null,
+        }),
+      },
+      append() {},
+    };
+    const brokenScreen = {
+      style: {} as Record<string, string>,
+      offsetLeft: 0,
+      offsetTop: 0,
+    };
+    const broken = new WebScrollOverscanLayer(
+      host as unknown as HTMLElement,
+      brokenScreen as unknown as HTMLElement,
+    );
+    const cache = new WebScrollbackCache();
+    cache.captureViewport(history(6, 40), live(["a", "b", "c", "d"]).rows);
+    broken.apply(40, {
+      cache,
+      history: history(10, 40),
+      rows: 4,
+      cols: 8,
+      cellW: 10,
+      cellH: 20,
+      dpr: 1,
+      fontFamily: "monospace",
+      fontSize: 16,
+      theme: { background: "#000000", foreground: "#ffffff" },
+    });
+    expect(brokenScreen.style.transform ?? "").toBe("");
   });
 });
 
@@ -653,5 +774,101 @@ describe("cached terminal screen pixels", () => {
     screen.width = 84;
     layer.captureScreen(hashes, 20);
     expect(images[images.length - 1]?.args).toEqual([screen, 0, 0]);
+  });
+
+  test("Finding #21 & #28: liveCoverageAround is empty when cold, rowBitmap fallback paints directly, and incomplete render hides atomically", () => {
+    const cache = new WebScrollbackCache();
+    expect(cache.liveCoverageAround(history(40, 60, 12, 8))).toEqual({
+      start: 40,
+      end: 40,
+    });
+
+    // Simulate failed offscreen rowBitmap canvas (3rd canvas created returns null getContext)
+    const draws = { text: 0, rows: 0 };
+    const created: FakeElement[] = [];
+    const createElement = (): FakeElement => {
+      const idx = created.length;
+      const el: FakeElement = {
+        className: "",
+        hidden: true,
+        width: 0,
+        height: 0,
+        style: {},
+        setAttribute() {},
+        remove() {},
+        getContext:
+          idx >= 2
+            ? () => null
+            : () => ({
+                fillStyle: "",
+                font: "",
+                textBaseline: "",
+                globalCompositeOperation: "source-over",
+                fillRect() {},
+                fillText() {
+                  draws.text++;
+                },
+                clearRect() {},
+                setTransform() {},
+                resetTransform() {},
+                drawImage() {
+                  draws.rows++;
+                },
+                measureText: () => ({
+                  actualBoundingBoxAscent: 12,
+                  actualBoundingBoxDescent: 4,
+                }),
+              }),
+      };
+      created.push(el);
+      return el;
+    };
+    const host = { ownerDocument: { createElement }, append() {} };
+    const screen = {
+      style: {} as Record<string, string>,
+      offsetLeft: 0,
+      offsetTop: 0,
+      width: 80,
+      height: 80,
+    };
+    const layer = new WebScrollOverscanLayer(
+      host as unknown as HTMLElement,
+      screen as unknown as HTMLElement,
+    );
+    const shown = live(["rowA", "rowB"]).rows;
+    const exiting = live(["above0"]).rows;
+    layer.renderTuiRegion({
+      rows: shown,
+      cols: 8,
+      regionTop: 0,
+      regionBottom: 1,
+      offsetPx: -10,
+      exitingRows: exiting.map((row) => ({ row, pixels: null })),
+      cellW: 10,
+      cellH: 20,
+      dpr: 1,
+      fontFamily: "monospace",
+      fontSize: 16,
+      theme: { background: "#000000", foreground: "#ffffff" },
+    });
+    expect(layer.tuiActive).toBe(true);
+    expect(draws.text).toBeGreaterThan(0);
+
+    // Missing visible row in local apply() hides atomically without applying transform.
+    const incomplete = new WebScrollbackCache();
+    layer.apply(30, {
+      cache: incomplete,
+      history: history(10, 40, 4, 8),
+      rows: 4,
+      cols: 8,
+      cellW: 10,
+      cellH: 20,
+      dpr: 1,
+      fontFamily: "monospace",
+      fontSize: 16,
+      theme: { background: "#000000", foreground: "#ffffff" },
+    });
+    expect(created[0]?.hidden ?? true).toBe(true);
+    expect(screen.style.transform ?? "").toBe("");
   });
 });

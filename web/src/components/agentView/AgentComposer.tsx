@@ -31,10 +31,14 @@ import {
   readTerminalComposerDraft,
   readTerminalComposerSelection,
   replaceTerminalComposerDraftRange,
-  submitComposerDraft,
   terminalComposerImageFiles,
   writeTerminalComposerDraft,
 } from "../../terminalComposer";
+import {
+  dismissUncertainComposerSubmission,
+  restoreUncertainComposerSubmission,
+  submitComposerDraft,
+} from "../../terminalPaste";
 import { isEditableElement } from "../../utils";
 import { useVoiceDictation } from "../../voice/useVoiceDictation";
 import { ComposerImages } from "../ComposerImages";
@@ -215,7 +219,8 @@ export function AgentComposer({
     onUploadImage,
     onError: (detail) => notifyError(t("Could not attach the image"), detail),
   });
-  const { text, uploadCount, surfaceRef, composingRef } = draft;
+  const { text, uploadCount, uncertainSubmission, surfaceRef, composingRef } =
+    draft;
   const sending = draft.submissionPending;
   const root = useRef<HTMLDivElement | null>(null);
   const picker = useRef<HTMLInputElement | null>(null);
@@ -228,7 +233,12 @@ export function AgentComposer({
   // Hosts from before the queue give every prompt to the running turn.
   const queues = busy && info.can_queue === true;
   const uploading = uploadCount > 0;
-  const ready = !exited && info.status !== "starting" && !sending && !uploading;
+  const ready =
+    !exited &&
+    info.status !== "starting" &&
+    !sending &&
+    !uploading &&
+    !uncertainSubmission;
 
   // Selecting the pane, or resuming a conversation in it (the list that was
   // focused is gone), puts the caret here, unless that would raise an
@@ -407,6 +417,31 @@ export function AgentComposer({
         <PromptSurface rich={draft.rich} {...surfaceProps} />
       </div>
       <ComposerImages imageUrl={imageUrl} images={draft.strip} />
+      {uncertainSubmission ? (
+        <div className="prompt-editor-foot" role="status">
+          <span className="prompt-editor-hint">
+            {t(
+              "Connection was interrupted after sending. Check the conversation before restoring or dismissing the draft.",
+            )}
+          </span>
+          <button
+            type="button"
+            className="prompt-editor-action"
+            onMouseDown={keepFocus}
+            onClick={() => restoreUncertainComposerSubmission(draftKey)}
+          >
+            {t("Restore draft")}
+          </button>
+          <button
+            type="button"
+            className="prompt-editor-action"
+            onMouseDown={keepFocus}
+            onClick={() => dismissUncertainComposerSubmission(draftKey)}
+          >
+            {t("Dismiss")}
+          </button>
+        </div>
+      ) : null}
       <div className="agent-composer-foot">
         <AgentMeta info={info} actions={exited ? undefined : meta} />
         <input

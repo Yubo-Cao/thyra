@@ -227,3 +227,50 @@ private func drawApp(_ terminal: Terminal, line: Int, rows: Int) {
         #expect(from.clear(to.clear(band)) == 0...(label - 1))
     }
 }
+
+@MainActor @Test func backgroundOnlyStyledRowPreservesPaintRunsWhileStayingTextuallyBlank() {
+    let terminal = Terminal(delegate: Sink(), options: TerminalOptions(cols: 20, rows: 4, scrollback: 0))
+    terminal.feed(text: "\u{1b}[1;1H\u{1b}[48;2;40;60;90m     \u{1b}[0m\r\nplain text")
+    let snapshot = terminal.contentSnapshot(region: .viewport)
+    let digest = TuiScreenDigest(rows: snapshot.rows, columns: snapshot.dimensions.cols)
+    // Row 0 has colored background spaces only: textually blank for band matching,
+    // yet TuiSeenRow preserves its painted runs so overlays never flash default bg.
+    #expect(!digest.nonBlank[0])
+    #expect(digest.nonBlank[1])
+    let styledBlank = TuiSeenRow(snapshot.rows[0], hash: digest.hashes[0], nonBlank: digest.nonBlank[0])
+    #expect(!styledBlank.runs.isEmpty)
+    // Detached copy preserves immutable cell runs for safe cross-window caching.
+    let detached = styledBlank.detached
+    #expect(detached.hash == styledBlank.hash)
+    #expect(detached.nonBlank == styledBlank.nonBlank)
+    #expect(detached.runs == styledBlank.runs)
+}
+
+@MainActor @Test func scrollFollowerAcceptsLateRedrawAfterTimeout() async throws {
+    await TerminalCore.warmUp()
+    let follower = try #require(ScrollFollower(
+        height: 20, rowHeight: 20, scale: 2, now: 0, roundTripMs: 60, rowsPerWheel: 1
+    ))
+    follower.drag(3, now: 0.01)
+    let wheels = follower.frame(now: 0.01)
+    #expect(wheels > 0)
+    #expect(follower.inFlight)
+    #expect(follower.acceptsRedraw(now: 0.01))
+    // After timeout (> 600 ms) clears inFlight, acceptsRedraw remains true during late-reply window.
+    _ = follower.frame(now: 0.75)
+    #expect(!follower.inFlight)
+    #expect(follower.acceptsRedraw(now: 0.75))
+    #expect(follower.end == 1)
+    let recordedEndAt = try #require(follower.endAt)
+    // Persisting original endAt across recreated followers lets boundary expire after TTL.
+    let recreated = try #require(ScrollFollower(
+        height: 20, rowHeight: 20, scale: 2, now: recordedEndAt + 15.0,
+        roundTripMs: 60, rowsPerWheel: 1, end: follower.end, endAt: recordedEndAt
+    ))
+    recreated.drag(3, now: recordedEndAt + 15.0)
+    #expect(recreated.frame(now: recordedEndAt + 15.0) > 0)
+    // Late redraw on original follower clears end and endAt immediately.
+    follower.redraw(3, exited: [1, 2, 3], height: 20, now: 0.85)
+    #expect(follower.end == 0)
+    #expect(follower.endAt == nil)
+}

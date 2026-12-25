@@ -7,8 +7,6 @@ import {
   uploadTerminalComposerImages,
   insertIntoTerminalComposerDraft,
   clearTerminalComposerDraft,
-  submitTerminalComposerDraft,
-  submitComposerDraft,
   agentComposerDraftKey,
   composerImageToken,
   expandComposerImageTokens,
@@ -17,6 +15,10 @@ import {
   resetPastedImageHistory,
   resetTerminalComposerForTest,
 } from "./terminalComposer";
+import {
+  submitComposerDraft,
+  submitTerminalComposerDraft,
+} from "./terminalPaste";
 
 // The draft store is module state shared with other test files in a run.
 beforeAll(resetTerminalComposerForTest);

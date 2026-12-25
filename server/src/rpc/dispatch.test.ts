@@ -534,3 +534,73 @@ test("viewers, guests and writers blocked by another claim cannot read or write 
     }
   }
 });
+
+test("Round 5 F1 & F3: dispatcher reserves terminalOp before authorize and skips terminal RPC if socket closes during authorize", async () => {
+  const h = harness(PRINCIPALS.owner, "owner");
+  const reserved: Array<{ kind: string; seq: number; released: boolean }> = [];
+  let seq = 0;
+  let releaseLocate!: () => void;
+  let blockNextLocate = false;
+  (
+    h.services.authzDeps as unknown as { locate: () => Promise<unknown> }
+  ).locate = async () => {
+    if (blockNextLocate) {
+      blockNextLocate = false;
+      await new Promise<void>((r) => {
+        releaseLocate = r;
+      });
+    }
+    return { workspace: "w1", pane: "w1:p1" };
+  };
+  Object.assign(h.runtime.terminalBridge, {
+    reserveTerminalOp: (_ws: Ws, kind: "attach" | "detach") => {
+      const entry = { kind, seq: ++seq, released: false };
+      reserved.push(entry);
+      return {
+        seq: entry.seq,
+        release: () => {
+          entry.released = true;
+        },
+      };
+    },
+  });
+
+  // 1. Delayed attach authorizes after fast detach, but gets the earlier seq!
+  blockNextLocate = true;
+  const attachP = h.send({
+    id: "att",
+    method: "terminal.attach",
+    connection_id: "local",
+    params: { terminal_id: "t1", cols: 80, rows: 24 },
+  });
+  await Promise.resolve();
+  await h.send({
+    id: "det",
+    method: "terminal.detach",
+    connection_id: "local",
+    params: { terminal_id: "t1" },
+  });
+  releaseLocate();
+  await attachP;
+
+  expect(reserved.map((r) => [r.kind, r.seq, r.released])).toEqual([
+    ["attach", 1, true],
+    ["detach", 2, true],
+  ]);
+
+  // 2. Socket closes while authorize is awaiting -> handleTerminalRpc is NOT called.
+  const callsBefore = h.terminalRpcs.length;
+  blockNextLocate = true;
+  const closedAttachP = h.send({
+    id: "att-closed",
+    method: "terminal.attach",
+    connection_id: "local",
+    params: { terminal_id: "t2", cols: 80, rows: 24 },
+  });
+  await Promise.resolve();
+  h.clients.delete(h.ws);
+  releaseLocate();
+  await closedAttachP;
+  expect(h.terminalRpcs.length).toBe(callsBefore);
+  expect(reserved.at(-1)?.released).toBe(true);
+});
