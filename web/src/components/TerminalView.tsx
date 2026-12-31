@@ -795,6 +795,17 @@ export function TerminalView({
   useLayoutEffect(() => {
     refs.onOpenWorkspaceFile.current = onOpenWorkspaceFile;
     refs.isActivePane.current = isActivePane;
+    if (
+      !isActivePane ||
+      refs.paneId.current !== pane?.pane_id ||
+      refs.paneTerminalId.current !== pane?.terminal_id ||
+      composerOpen ||
+      control.access.viewOnly ||
+      s.connectionPaused ||
+      s.status !== "connected" ||
+      terminalAttachError
+    )
+      refs.echo.current?.hide();
     refs.workspaceId.current = pane?.workspace_id;
     refs.paneTerminalId.current = pane?.terminal_id;
     refs.paneId.current = pane?.pane_id;
@@ -813,6 +824,11 @@ export function TerminalView({
     refs,
     onOpenWorkspaceFile,
     isActivePane,
+    composerOpen,
+    control.access.viewOnly,
+    s.connectionPaused,
+    s.status,
+    terminalAttachError,
     promptAgent,
     pane?.agent_status,
     pane?.workspace_id,
@@ -1393,7 +1409,7 @@ export function TerminalView({
               variant="secondary"
               className="terminal-live-button"
               onClick={() => {
-                refs.smoothScroll.current?.follow();
+                refs.smoothScroll.current?.follow(true);
                 focusTerminalSoon();
               }}
             >

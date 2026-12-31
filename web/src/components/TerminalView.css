@@ -125,19 +125,6 @@
   touch-action: none !important;
 }
 
-/*
- * Rows a smooth scroll uncovers beyond the screen, laid over the gap the
- * shifted (and grid-clipped) canvas leaves. Script sizes and places it.
- */
-.terminal-scroll-overscan {
-  position: absolute;
-  z-index: 1;
-  pointer-events: none;
-}
-.terminal-scroll-overscan[hidden] {
-  display: none;
-}
-
 /* Keys, IME and paste land here; the engine moves it to the cursor. */
 .terminal-engine-input {
   position: absolute;
@@ -566,6 +553,9 @@
   user-select: none;
   white-space: pre;
   font-variant-ligatures: none;
+  font-kerning: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   overflow: visible;
 }
 
@@ -575,8 +565,23 @@
   left: 0;
 }
 
-.terminal-echo.is-late .terminal-echo-text {
-  text-decoration: underline dotted;
+.terminal-echo-text::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: var(--terminal-echo-pixel, 1px);
+  background: currentColor;
+  opacity: 0;
+}
+
+.terminal-echo.is-late .terminal-echo-text::after {
+  opacity: 0.28;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .terminal-echo-text::after {
+    transition: opacity 100ms ease-out;
+  }
 }
 
 /* Not committed yet: a tone and a solid line, as the terminal draws it. */
@@ -586,11 +591,12 @@
 
 .terminal-echo-draft {
   text-decoration: underline;
+  text-decoration-thickness: var(--terminal-echo-pixel, 1px);
 }
 
 .terminal-echo-cursor {
   background: currentColor;
-  box-shadow: 0 0 0 0.5px currentColor;
+  box-shadow: none;
 }
 
 /* Only scopes pane-activity listeners; the composer lays out as before. */

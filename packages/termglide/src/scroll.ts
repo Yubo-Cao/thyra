@@ -90,6 +90,9 @@ export function detectBandShift(
   const sign = Math.sign(preferredSign);
   let best: { shift: number; score: number } | null = null;
   for (let k = 1; k <= limit; k++) {
+    // No later candidate has enough overlapping rows to tie this one.
+    // A clean one-row shift on a tall grid needs just one comparison pass.
+    if (best && best.score > height - k) break;
     for (const shift of [-k, k]) {
       if (sign !== 0 && Math.sign(shift) !== sign) continue;
       const score = scoreRegionShift(
@@ -189,7 +192,8 @@ function scoreRegionShift(
   let totalMatches = 0;
   let nonBlankOverlap = 0;
   let nonBlankMatches = 0;
-  const distinct = new Set<number>();
+  let firstHash: number | undefined;
+  let distinct = false;
   for (let r = first; r <= last; r++) {
     const p = r + (shift < 0 ? -k : k);
     const same = currHashes[r] === prevHashes[p];
@@ -198,7 +202,8 @@ function scoreRegionShift(
     nonBlankOverlap++;
     if (same && currNonBlank[r] && prevNonBlank[p]) {
       nonBlankMatches++;
-      if (distinct.size < 2) distinct.add(currHashes[r]!);
+      firstHash ??= currHashes[r]!;
+      if (firstHash !== currHashes[r]) distinct = true;
     }
   }
   // Repeated identical rows (a box border) alone never make a scroll.
@@ -208,7 +213,7 @@ function scoreRegionShift(
   const totalRatio = strict ? 0.75 : TUI_MIN_TOTAL_RATIO;
   if (
     nonBlankMatches < TUI_MIN_NON_BLANK_MATCHES ||
-    distinct.size < 2 ||
+    !distinct ||
     nonBlankMatches < nonBlankOverlap * nonBlankRatio ||
     totalMatches < overlap * totalRatio
   )
@@ -455,24 +460,32 @@ export class FlickCarry {
 }
 
 // Critical damping: displacement (a + bt) exp(-wt), with t in seconds.
-class WheelMotion implements Motion {
+// At 32/s a notch travels 48% in 50 ms and 90% in 122 ms. Keep the
+// analytic tail for retargeting, even after the last visible pixel.
+export class WheelMotion implements Motion {
+  private readonly speed: number;
   private readonly a: number;
   private readonly b: number;
-  private static readonly rate = 60;
   constructor(
     from: number,
-    private readonly speed: number,
+    speed: number,
     private readonly start: number,
     readonly destination: number,
+    private readonly rate = 32,
   ) {
     this.a = from - destination;
-    this.b = speed + WheelMotion.rate * this.a;
+    // Carry velocity across notches, but never overshoot a clipped target
+    // or continue travelling the wrong way after a reversal.
+    const sign = Math.sign(-this.a);
+    this.speed =
+      sign * Math.max(0, Math.min(Math.abs(this.a) * rate, sign * speed));
+    this.b = this.speed + rate * this.a;
   }
   private time(now: number) {
     const t = Math.max(0, now - this.start) / 1000;
-    // Check both terms so crossing the target at speed doesn't stop the curve.
+    // Bounded carry makes the exponential tail monotonic.
     return (Math.abs(this.a) + Math.abs(this.b) * t) *
-      Math.exp(-WheelMotion.rate * t) <
+      Math.exp(-this.rate * t) <
       0.007 && t >= 0.1
       ? null
       : t;
@@ -481,15 +494,51 @@ class WheelMotion implements Motion {
     const t = this.time(now);
     return t === null
       ? this.destination
-      : this.destination +
-          (this.a + this.b * t) * Math.exp(-WheelMotion.rate * t);
+      : this.destination + (this.a + this.b * t) * Math.exp(-this.rate * t);
   }
   velocity(now: number) {
     const t = this.time(now);
     return t === null
       ? 0
-      : (this.speed - WheelMotion.rate * this.b * t) *
-          Math.exp(-WheelMotion.rate * t);
+      : (this.speed - this.rate * this.b * t) * Math.exp(-this.rate * t);
+  }
+}
+
+/** A live-bottom animation is presentation debt, never a queue of writes.
+ * `push` is called once per presented shift; `offset` is positive downwards.
+ * Bound both the debt and the time spent chasing a fast producer. */
+export class OutputGlide {
+  static readonly maxRows = 8;
+  private curve: WheelMotion | null = null;
+  private last = -Infinity;
+  private burst = 0;
+
+  reset() {
+    this.curve = null;
+    this.last = -Infinity;
+    this.burst = 0;
+  }
+  offset(now: number) {
+    return this.curve?.position(now) ?? 0;
+  }
+  push(rows: number, now: number) {
+    const gap = now - this.last;
+    this.last = now;
+    this.burst = gap < 40 ? this.burst + rows : rows;
+    const from = this.offset(now) + rows;
+    if (
+      !Number.isInteger(rows) ||
+      rows < 1 ||
+      from > OutputGlide.maxRows ||
+      this.burst > OutputGlide.maxRows ||
+      (gap < 24 && this.burst >= 3)
+    ) {
+      this.curve = null;
+      return 0;
+    }
+    const speed = this.curve?.velocity(now) ?? 0;
+    this.curve = new WheelMotion(from, speed, now, 0, 42 + 6 * this.burst);
+    return from;
   }
 }
 
@@ -852,7 +901,9 @@ export class ScrollFollower<Row> {
     const curve = this.motion;
     const from = curve?.position(now) ?? this.wanted;
     const goal =
-      (curve instanceof WheelMotion ? curve.destination : from) + rows;
+      (curve instanceof WheelMotion && (curve.destination - from) * rows > 0
+        ? curve.destination
+        : from) + rows;
     this.blocked = 0;
     this.overlapLosses = 0;
     this.direction = sign;
@@ -862,6 +913,8 @@ export class ScrollFollower<Row> {
       curve?.velocity(now) ?? 0,
       now,
       snap(goal, this.rowsPerWheel, this.requested),
+      // Single-line TUI probes should finish before the next remote step.
+      Math.abs(rows) <= 1 ? 60 : 32,
     );
   }
 
@@ -1385,9 +1438,10 @@ export class ScrollFollower<Row> {
       )
         this.motion = null;
     }
-    // Only previous lag decays. New travel passes through 1:1.
-    const next =
-      this.wanted + (this.shown - this.lastWanted) * Math.exp(-dt / 50);
+    // Only catch up after actual starvation. With cached rows, precision
+    // travel and the analytic spring both pass through unchanged.
+    const lag = this.shown - this.lastWanted;
+    const next = lag ? this.wanted + lag * Math.exp(-dt / 40) : this.wanted;
 
     // Strict zero-blank coverage: never visually translate into uncached rows.
     const lower = this.drawn - this.below.length;
@@ -1509,7 +1563,6 @@ export class LocalScrollModel {
   private availableEnd: number;
   private wantedTop: number;
   private shownTop: number;
-  private lastWantedTop: number;
   private readonly rowHeight: number;
   private readonly scale: number;
   private motion: Motion | null = null;
@@ -1538,7 +1591,7 @@ export class LocalScrollModel {
       this.total,
       availableEnd ?? clamped + this.rows,
     );
-    this.wantedTop = this.shownTop = this.lastWantedTop = clamped;
+    this.wantedTop = this.shownTop = clamped;
     this.rowHeight = Math.max(1, rowHeight);
     this.scale = Math.max(1, scale);
     this.dragging = dragging;
@@ -1553,6 +1606,11 @@ export class LocalScrollModel {
   }
   get wanted() {
     return this.wantedTop;
+  }
+  /** Only detents and page keys have a known, committed whole-row target.
+   * A renderer can upload several trailing rows once and glide over them. */
+  get steppedTop(): number | null {
+    return this.motion instanceof WheelMotion ? -this.motion.destination : null;
   }
   get active() {
     return (
@@ -1621,27 +1679,23 @@ export class LocalScrollModel {
       !this.dragging &&
       !this.motion
     ) {
-      this.wantedTop =
-        this.shownTop =
-        this.lastWantedTop =
-          this.clampTop(anchorTop);
+      this.wantedTop = this.shownTop = this.clampTop(anchorTop);
     } else if (
       wasAtBottom &&
       this.maxTop > prevMax &&
       !this.dragging &&
       !this.motion
     ) {
-      this.wantedTop = this.shownTop = this.lastWantedTop = this.maxTop;
+      this.wantedTop = this.shownTop = this.maxTop;
     } else {
       this.wantedTop = this.clampTop(this.wantedTop);
       this.shownTop = this.clampCoverage(this.shownTop);
-      this.lastWantedTop = this.clampTop(this.lastWantedTop);
     }
   }
 
   touch(now: number) {
     this.motion = null;
-    this.wantedTop = this.lastWantedTop = this.shownTop;
+    this.wantedTop = this.shownTop;
     this.dragging = true;
     this.dragSpeed = 0;
     this.direction = 0;
@@ -1721,7 +1775,10 @@ export class LocalScrollModel {
     const curve = this.motion;
     const fromTravel = curve ? curve.position(now) : -this.wantedTop;
     const baseTravel =
-      curve instanceof WheelMotion ? curve.destination : fromTravel;
+      curve instanceof WheelMotion &&
+      (curve.destination - fromTravel) * rows > 0
+        ? curve.destination
+        : fromTravel;
     const rawGoalTop = -(baseTravel + rows);
     const goalTop = this.clampTop(Math.round(rawGoalTop));
     this.dragging = false;
@@ -1745,11 +1802,10 @@ export class LocalScrollModel {
     this.motion = null;
     this.dragging = false;
     this.dragSpeed = 0;
-    this.wantedTop = this.shownTop = this.lastWantedTop = clamped;
+    this.wantedTop = this.shownTop = clamped;
   }
 
   frame(now: number): LocalScrollFrame {
-    const dt = Math.max(0, now - this.lastFrame);
     this.lastFrame = now;
     if (this.motion) {
       const pos = this.motion.position(now);
@@ -1759,13 +1815,7 @@ export class LocalScrollModel {
         (!(this.motion instanceof WheelMotion) || !this.motion.velocity(now));
       if (done) this.motion = null;
     }
-    const next =
-      this.wantedTop +
-      (this.shownTop - this.lastWantedTop) * Math.exp(-dt / 50);
-    const position =
-      Math.abs(next - this.wantedTop) < this.epsilon ? this.wantedTop : next;
-    this.shownTop = this.clampCoverage(position);
-    this.lastWantedTop = this.wantedTop;
+    this.shownTop = this.clampCoverage(this.wantedTop);
 
     const commitTop = this.clampTop(Math.round(this.shownTop));
     const offsetRows = commitTop - this.shownTop;

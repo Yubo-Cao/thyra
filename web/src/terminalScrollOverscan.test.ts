@@ -11,7 +11,6 @@ import {
   STYLE_INVERSE,
   STYLE_ITALIC,
   snapshotRenderState,
-  type TuiExitedRow,
   WebScrollbackCache,
   WebScrollOverscanLayer,
 } from "./terminalScrollOverscan";
@@ -319,11 +318,8 @@ type FakeElement = {
   getContext(): unknown;
 };
 
-/**
- * An overscan layer over stand-in DOM that counts painted rows. With
- * `canvas`, the screen is the engine's canvas of that device size.
- */
-function fakeLayer(canvas?: { width: number; height: number }) {
+/** Track both native frame submissions and any accidental canvas work. */
+function fakeLayer() {
   const draws = { rows: 0, text: 0 };
   const images: { into: FakeElement; args: unknown[] }[] = [];
   const created: FakeElement[] = [];
@@ -362,268 +358,66 @@ function fakeLayer(canvas?: { width: number; height: number }) {
     return element;
   };
   const host = { ownerDocument: { createElement }, append() {} };
-  const screen = {
-    style: {} as Record<string, string>,
-    offsetLeft: 3,
-    offsetTop: 5,
-    ...canvas,
-  };
+  const frames: Parameters<
+    import("./terminalEngine").TerminalEngine["setScroll"]
+  >[] = [];
   const layer = new WebScrollOverscanLayer(
     host as unknown as HTMLElement,
-    screen as unknown as HTMLElement,
+    (...frame) => frames.push(frame),
   );
-  return {
-    layer,
-    draws,
-    images,
-    screen,
-    created,
-    region: () =>
-      created.filter(
-        (item) => item.className === "terminal-scroll-overscan",
-      )[1],
-  };
+  return { layer, draws, images, frames, created };
 }
 
-const exited = (rows: CachedRow[]) =>
-  rows.map((row) => ({ row, pixels: null }));
-
-test("a fast fling never replaces the screen with uncached history", () => {
-  const { layer, screen } = fakeLayer();
-  const cache = new WebScrollbackCache();
-  const viewport = history(10, 40);
-  const view = {
-    cache,
-    history: viewport,
-    rows: 4,
-    cols: 8,
-    cellW: 10,
-    cellH: 20,
-    dpr: 1,
-    fontFamily: "monospace",
-    fontSize: 16,
-    theme: { background: "#000000", foreground: "#ffffff" },
-  };
-  layer.apply(140, view);
-  expect(screen.style.transform ?? "").toBe("");
-  layer.apply(-140, view);
-  expect(screen.style.transform ?? "").toBe("");
-  cache.captureViewport(history(6, 40), live(["a", "b", "c", "d"]).rows);
-  layer.apply(75, view);
-  expect(screen.style.transform).toBe("translate3d(0px, 75px, 0px)");
-});
-
-describe("WebScrollOverscanLayer.renderTuiRegion", () => {
-  // 12 rows: a 9-row band over a 3-row pinned prompt; 20px cells at dpr 1.
-  const lines = (from: number) =>
-    Array.from({ length: 9 }, (_, i) => `t${from + i}`);
-  const prompt = ["> ask", "────", "status"];
-  const rows = live([...lines(7), ...prompt]).rows;
-  const exiting = exited(live(["t16", "t17", "t18"]).rows);
-  const view = (offsetPx: number, exitingRows: TuiExitedRow[] = exiting) => ({
-    rows,
-    cols: 8,
-    regionTop: 0,
-    regionBottom: 8,
-    offsetPx,
-    exitingRows,
-    cellW: 10,
-    cellH: 20,
-    dpr: 1,
-    fontFamily: "monospace",
-    fontSize: 16,
-    theme: { background: "#000000", foreground: "#ffffff" },
+describe("GPU overscan", () => {
+  const grid = { cellH: 21, dpr: 1.25 };
+  const edge = live(["one", "two", "three"]).rows;
+  test("clamps to available cells, snaps device pixels and does no Canvas2D work", () => {
+    const { layer, frames, created, images } = fakeLayer();
+    layer.apply(3.8, grid, 0, 20, []);
+    expect(layer.active).toBe(false);
+    layer.apply(3.8, grid, 0, 20, edge);
+    expect(frames.at(-1)).toEqual([63, 0, 20, edge, 0]);
+    layer.apply(0.49, grid, 0, 20, edge);
+    expect(frames.at(-1)?.[0]).toBe(10);
+    expect(frames.at(-1)?.[3]).toBe(frames[0]?.[3]);
+    layer.apply(-0.49, grid, 0, 20, edge);
+    expect(frames.at(-1)?.[0]).toBe(-10);
+    layer.apply(-1, grid, 0, 20, []);
+    expect(frames.at(-1)).toEqual([0]);
+    expect(created).toEqual([]);
+    expect(images).toEqual([]);
   });
 
-  test("starts where the previous frame showed the band, clipped to it", () => {
-    const { layer, draws, region } = fakeLayer();
-    // Scrolled up three lines: the band starts three rows higher.
-    layer.renderTuiRegion(view(-60));
-    const canvas = region()!;
-    expect(layer.tuiActive).toBe(true);
-    expect(canvas.hidden).toBe(false);
-    // The band and the three rows leaving below it, all painted.
-    expect(canvas.height).toBe(12 * 20);
-    expect(draws.rows).toBe(12);
-    expect(canvas.style.left).toBe("3px");
-    expect(canvas.style.top).toBe("5px");
-    expect(canvas.style.height).toBe("240px");
-    // t10 (new row 3) draws at row 0, where the previous frame had it.
-    expect(canvas.style.transform).toBe("translate3d(0px, -60px, 0px)");
-    // Only rows 0..8 show: the prompt below stays the engine's.
-    expect(canvas.style.clipPath).toBe("inset(60px 0px 0px 0px)");
+  test("a long transcript keeps one bounded window, in screen order, on either side of a band", () => {
+    const { layer, frames, created } = fakeLayer();
+    const rows = live(Array.from({ length: 500 }, (_, i) => `R${i}`)).rows;
+    for (const sign of [-1, 1]) {
+      layer.apply(101.25 * sign, grid, 3, 13, rows, true);
+      const [pixels, top, end, strip, skip] = frames.at(-1)!;
+      expect([pixels, top, end]).toEqual([sign * 2126, 3, 13]);
+      expect(strip!.length).toBeLessThanOrEqual(19);
+      expect(strip!.at(0)).toBe(
+        rows[sign > 0 ? rows.length - skip! - strip!.length : skip!],
+      );
+      for (const pos of [101, 100.5, 99.2]) {
+        layer.apply(pos * sign, grid, 3, 13, rows, true);
+        expect(frames.at(-1)?.[3]).toBe(strip);
+      }
+    }
+    layer.apply(0, grid, 3, 13, rows, true);
+    expect(layer.active).toBe(false);
+    expect(created).toHaveLength(0);
   });
 
-  test("a glide moves the painted strip without repainting it", () => {
-    const { layer, draws, region } = fakeLayer();
-    layer.renderTuiRegion(view(-60));
-    const painted = draws.rows;
-    layer.renderTuiRegion(view(-31.6));
-    layer.renderTuiRegion(view(-4));
-    expect(draws.rows).toBe(painted);
-    const canvas = region()!;
-    expect(canvas.style.transform).toBe("translate3d(0px, -4px, 0px)");
-    expect(canvas.style.clipPath).toBe("inset(4px 0px 56px 0px)");
-    layer.renderTuiRegion(view(0));
-    expect(canvas.hidden).toBe(true);
-    expect(layer.tuiActive).toBe(false);
-  });
-
-  test("a downward scroll keeps the leaving rows above the band", () => {
-    const { layer, region } = fakeLayer();
-    const leaving = exited(live(["t3", "t4"]).rows);
-    layer.renderTuiRegion(view(40, leaving));
-    const canvas = region()!;
-    expect(canvas.height).toBe(11 * 20);
-    // The strip starts two rows above the band, then moves down 40px.
-    expect(canvas.style.transform).toBe("translate3d(0px, 0px, 0px)");
-    expect(canvas.style.clipPath).toBe("inset(0px 0px 40px 0px)");
-  });
-
-  test("strictly clamps TUI offset to available exiting rows so missing blank rows are never exposed", () => {
-    const { layer, region } = fakeLayer();
-    // Requesting -75px with only 1 exiting row (20px) must clamp cleanly to -20px.
-    layer.renderTuiRegion(view(-75, exiting.slice(0, 1)));
-    const canvas = region()!;
-    expect(canvas.height).toBe(10 * 20);
-    expect(canvas.style.transform).toBe("translate3d(0px, -20px, 0px)");
-    expect(canvas.style.clipPath).toBe("inset(20px 0px 0px 0px)");
-    // Requesting any non-zero offset with 0 exiting rows hides the region.
-    layer.renderTuiRegion(view(-40, []));
-    expect(layer.tuiActive).toBe(false);
-  });
-
-  test("a captured screen blits the engine's own pixels, never text", () => {
-    const { layer, draws, images, screen, created, region } = fakeLayer({
-      width: 80,
-      height: 12 * 20,
-    });
-    expect(layer.canCaptureScreen).toBe(true);
-    // The previous draw: its rows 6..8 leave the band below.
-    expect(layer.captureScreen()).toBe(true);
-    const frame = created[created.length - 1]!;
-    expect(frame.width).toBe(80);
-    expect(frame.height).toBe(240);
-    expect(images[images.length - 1]).toEqual({
-      into: frame,
-      args: [screen, 0, 0],
-    });
-    const pixels = layer.capturedRows(6, 3, 20);
-    expect(pixels).toHaveLength(3);
-    expect(images.slice(-3).map((image) => image.args)).toEqual(
-      [6, 7, 8].map((row) => [frame, 0, row * 20, 80, 20, 0, 0, 80, 20]),
-    );
-    // The draw that scrolled: the band comes from its capture.
-    layer.captureScreen();
-    images.length = 0;
-    const leaving = exiting.map((entry, i) => ({
-      ...entry,
-      pixels: pixels[i] ?? null,
-    }));
-    layer.renderTuiRegion(view(-60, leaving));
-    const canvas = region()!;
-    expect(canvas.hidden).toBe(false);
-    expect(canvas.style.transform).toBe("translate3d(0px, -60px, 0px)");
-    expect(canvas.style.clipPath).toBe("inset(60px 0px 0px 0px)");
-    expect(draws.text).toBe(0);
-    expect(images.map((image) => image.args)).toEqual([
-      [pixels[0], 0, 180],
-      [pixels[1], 0, 200],
-      [pixels[2], 0, 220],
-      [frame, 0, 0, 80, 180, 0, 0, 80, 180],
-    ]);
-    expect(images.every((image) => image.into === canvas)).toBe(true);
-    // A glide only moves it; a new draw repaints the band from its capture.
-    layer.renderTuiRegion(view(-30, leaving));
-    expect(images).toHaveLength(4);
-    layer.captureScreen();
-    layer.renderTuiRegion(view(-30, leaving));
-    expect(images[images.length - 1]!.args).toEqual([
-      frame,
-      0,
-      0,
-      80,
-      180,
-      0,
-      0,
-      80,
-      180,
-    ]);
-    expect(draws.text).toBe(0);
-  });
-
-  test("without a canvas screen, rows paint from their cells", () => {
-    const { layer, draws } = fakeLayer();
-    expect(layer.canCaptureScreen).toBe(false);
-    expect(layer.captureScreen()).toBe(false);
-    expect(layer.capturedRows(0, 3, 20)).toEqual([]);
-    layer.renderTuiRegion(view(-60));
-    expect(draws.text).toBeGreaterThan(0);
-  });
-
-  test("never slices rows outside the captured frame", () => {
-    const { layer } = fakeLayer({ width: 80, height: 240 });
-    expect(layer.capturedRows(0, 1, 20)).toEqual([]);
-    layer.captureScreen();
-    expect(layer.capturedRows(10, 3, 20)).toEqual([]);
-    expect(layer.capturedRows(-1, 2, 20)).toEqual([]);
-    expect(layer.capturedRows(9, 3, 20)).toHaveLength(3);
-    layer.releaseScreen();
-    expect(layer.capturedRows(9, 3, 20)).toEqual([]);
-  });
-
-  test("P3 #30: holdZero keeps TUI overlay visible for the settling frame and failed 2D context never shifts screen", () => {
-    const { layer, region } = fakeLayer();
-    layer.renderTuiRegion(view(-20));
-    expect(layer.tuiActive).toBe(true);
-    // Settling frame holds the overlay at offset 0 while engine paints final grid.
-    layer.renderTuiRegion({ ...view(0), holdZero: true });
-    expect(layer.tuiActive).toBe(true);
-    expect(region()!.style.transform).toBe("translate3d(0px, 0px, 0px)");
-    // Next frame without holdZero hides it cleanly.
-    layer.renderTuiRegion(view(0));
-    expect(layer.tuiActive).toBe(false);
-
-    // Failed 2D context in apply() must never leave screen transformed.
-    const host = {
-      ownerDocument: {
-        createElement: () => ({
-          className: "",
-          hidden: true,
-          width: 0,
-          height: 0,
-          style: {} as Record<string, string>,
-          setAttribute() {},
-          remove() {},
-          getContext: () => null,
-        }),
-      },
-      append() {},
-    };
-    const brokenScreen = {
-      style: {} as Record<string, string>,
-      offsetLeft: 0,
-      offsetTop: 0,
-    };
-    const broken = new WebScrollOverscanLayer(
-      host as unknown as HTMLElement,
-      brokenScreen as unknown as HTMLElement,
-    );
+  test("cold live coverage is empty and missing history never becomes a blank strip", () => {
     const cache = new WebScrollbackCache();
-    cache.captureViewport(history(6, 40), live(["a", "b", "c", "d"]).rows);
-    broken.apply(40, {
-      cache,
-      history: history(10, 40),
-      rows: 4,
-      cols: 8,
-      cellW: 10,
-      cellH: 20,
-      dpr: 1,
-      fontFamily: "monospace",
-      fontSize: 16,
-      theme: { background: "#000000", foreground: "#ffffff" },
+    expect(cache.liveCoverageAround(history(40, 60, 12, 8))).toEqual({
+      start: 40,
+      end: 40,
     });
-    expect(brokenScreen.style.transform ?? "").toBe("");
+    const { layer, frames } = fakeLayer();
+    layer.apply(1, grid, 0, 12, []);
+    expect(frames).toEqual([]);
   });
 });
 
@@ -729,14 +523,12 @@ describe("cached terminal screen pixels", () => {
     fontSize: 16,
     theme: { background: "#ffffff", foreground: "#000000" },
   };
-  test("the browser reuses the scroll copy, then paints only changed rows on later visits", () => {
-    const { layer, draws, images } = fakeLayer({ width: 80, height: 60 });
+  test("detached previews paint styled runs and reuse unchanged rows without readback", () => {
+    const { layer, draws, images } = fakeLayer();
     const state = renderState(["one", "two", "three"], 8);
-    layer.captureScreen(snapshotRenderState(state).hashes, 20);
-    const frame = images[0]!.into;
     const a = layer.paintScreen(state, view)!;
-    expect(images[1]?.args).toEqual([frame, 0, 0]);
-    expect(draws.text).toBe(0);
+    expect(images).toEqual([]);
+    expect(draws.text).toBe(3);
     const b = layer.paintScreen(
       renderState(["one", "next", "three"], 8),
       view,
@@ -751,124 +543,13 @@ describe("cached terminal screen pixels", () => {
     )!;
     expect(c.canvas).toBe(a.canvas);
     expect(draws.text).toBe(4);
-    layer.releaseScreen();
-    expect(layer.capturedHashes).toBeUndefined();
     const d = layer.paintScreen(
       renderState(["one", "next", "three"], 9),
       view,
       c,
     )!;
     expect(d.canvas).not.toBe(c.canvas);
-    expect(draws.text).toBe(16);
-  });
-  test("separate dirty spans stay separate and resizing forces a full copy", () => {
-    const { layer, images, screen } = fakeLayer({ width: 80, height: 100 });
-    layer.captureScreen(new Uint32Array([1, 2, 3, 4, 5]), 20);
-    images.length = 0;
-    const hashes = new Uint32Array([2, 3, 3, 4, 6]);
-    layer.captureScreen(hashes, 20);
-    expect(images.map((i) => i.args)).toEqual([
-      [screen, 0, 0, 80, 40, 0, 0, 80, 40],
-      [screen, 0, 80, 80, 20, 0, 80, 80, 20],
-    ]);
-    screen.width = 84;
-    layer.captureScreen(hashes, 20);
-    expect(images[images.length - 1]?.args).toEqual([screen, 0, 0]);
-  });
-
-  test("Finding #21 & #28: liveCoverageAround is empty when cold, rowBitmap fallback paints directly, and incomplete render hides atomically", () => {
-    const cache = new WebScrollbackCache();
-    expect(cache.liveCoverageAround(history(40, 60, 12, 8))).toEqual({
-      start: 40,
-      end: 40,
-    });
-
-    // Simulate failed offscreen rowBitmap canvas (3rd canvas created returns null getContext)
-    const draws = { text: 0, rows: 0 };
-    const created: FakeElement[] = [];
-    const createElement = (): FakeElement => {
-      const idx = created.length;
-      const el: FakeElement = {
-        className: "",
-        hidden: true,
-        width: 0,
-        height: 0,
-        style: {},
-        setAttribute() {},
-        remove() {},
-        getContext:
-          idx >= 2
-            ? () => null
-            : () => ({
-                fillStyle: "",
-                font: "",
-                textBaseline: "",
-                globalCompositeOperation: "source-over",
-                fillRect() {},
-                fillText() {
-                  draws.text++;
-                },
-                clearRect() {},
-                setTransform() {},
-                resetTransform() {},
-                drawImage() {
-                  draws.rows++;
-                },
-                measureText: () => ({
-                  actualBoundingBoxAscent: 12,
-                  actualBoundingBoxDescent: 4,
-                }),
-              }),
-      };
-      created.push(el);
-      return el;
-    };
-    const host = { ownerDocument: { createElement }, append() {} };
-    const screen = {
-      style: {} as Record<string, string>,
-      offsetLeft: 0,
-      offsetTop: 0,
-      width: 80,
-      height: 80,
-    };
-    const layer = new WebScrollOverscanLayer(
-      host as unknown as HTMLElement,
-      screen as unknown as HTMLElement,
-    );
-    const shown = live(["rowA", "rowB"]).rows;
-    const exiting = live(["above0"]).rows;
-    layer.renderTuiRegion({
-      rows: shown,
-      cols: 8,
-      regionTop: 0,
-      regionBottom: 1,
-      offsetPx: -10,
-      exitingRows: exiting.map((row) => ({ row, pixels: null })),
-      cellW: 10,
-      cellH: 20,
-      dpr: 1,
-      fontFamily: "monospace",
-      fontSize: 16,
-      theme: { background: "#000000", foreground: "#ffffff" },
-    });
-    expect(layer.tuiActive).toBe(true);
-    expect(draws.text).toBeGreaterThan(0);
-
-    // Missing visible row in local apply() hides atomically without applying transform.
-    const incomplete = new WebScrollbackCache();
-    layer.apply(30, {
-      cache: incomplete,
-      history: history(10, 40, 4, 8),
-      rows: 4,
-      cols: 8,
-      cellW: 10,
-      cellH: 20,
-      dpr: 1,
-      fontFamily: "monospace",
-      fontSize: 16,
-      theme: { background: "#000000", foreground: "#ffffff" },
-    });
-    expect(created[0]?.hidden ?? true).toBe(true);
-    expect(screen.style.transform ?? "").toBe("");
+    expect(draws.text).toBe(7);
+    expect(images).toEqual([]);
   });
 });

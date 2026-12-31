@@ -46,13 +46,10 @@ describe("TerminalScrollCache", () => {
       cols: 80,
       rows: 8,
       band: { regionTop: 0, regionBottom: 7 },
-      screen: hashes.map((h) => ({
-        row: { key: `r${h}` } as never,
-        pixels: null,
-      })),
+      screen: hashes.map((h) => ({ key: `r${h}` }) as never),
       screenHashes: hashes,
       screenNonBlank: nonBlank,
-      above: [{ row: { key: "old" } as never, pixels: null }],
+      above: [{ key: "old" } as never],
       aboveHashes: [100],
       aboveNonBlank: [true],
       below: [],
@@ -280,7 +277,7 @@ describe("TerminalScrollCache", () => {
       100,
       theme,
     );
-    const wideRows = parsedWide.map((row) => ({ row, pixels: null }));
+    const wideRows = parsedWide;
     cache.saveTuiTranscript(wideKey, {
       cols: 100,
       rows: 30,

@@ -163,6 +163,9 @@ export function installTerminalGestures(
       term,
       refs.composerOpen.current || refs.touchSelection.current?.active === true,
     );
+    // Shift-extension, native selection and application presses all read
+    // the unshifted grid. Resolve its origin before any of them hit-test.
+    smoothScroll.snap(e.clientY);
     if (
       e.button === 0 &&
       e.target === term.screen &&
@@ -170,7 +173,6 @@ export function installTerminalGestures(
       term.modes.mouseTrackingMode !== "none" &&
       (refs.agentPane.current || hasAgentPrompt(term))
     ) {
-      smoothScroll.snap();
       history.reset();
       if (agent.start(e)) {
         swallowEvent(e);
@@ -203,8 +205,6 @@ export function installTerminalGestures(
     appDragStart = null;
     if (e.button !== 0) return;
     selectionDragActive = true;
-    // A selection maps cells as drawn: unshift before it starts.
-    smoothScroll.snap();
     history.reset();
     // Frames hold while the drag selects, so it copies what was displayed.
     presentation.beginSelection(() => {});
@@ -317,11 +317,20 @@ export function installTerminalGestures(
     selectionDragActive = false;
   };
   container.addEventListener("pointerdown", onTerminalPointerDown, capture);
-  window.addEventListener("blur", onSelectionBlur, { signal });
+  window.addEventListener(
+    "blur",
+    () => {
+      scroll.stop();
+      resetTouch();
+      onSelectionBlur();
+    },
+    { signal },
+  );
+  term.screen.addEventListener("pointercancel", onSelectionBlur, { signal });
   term.screen.addEventListener(
     "lostpointercapture",
     (e) => {
-      if (agent.owns(e)) onSelectionBlur();
+      if (agent.owns(e) || selectionDragActive) onSelectionBlur();
     },
     { signal },
   );
@@ -379,11 +388,10 @@ export function installTerminalGestures(
       swallowEvent(e);
       return;
     }
-    const selectionScroll = terminalWheelScroll(
-      e.deltaY,
-      e.deltaMode,
-      term.rows,
-    );
+    // Read the unit before either axis: Firefox can expose legacy pixel
+    // conversions when a listener first touches deltaY.
+    const { deltaMode, deltaY } = e;
+    const selectionScroll = terminalWheelScroll(deltaY, deltaMode, term.rows);
     if (
       selectionScroll &&
       history.wheel(
@@ -441,8 +449,8 @@ export function installTerminalGestures(
       cancelEvent(e);
       return;
     }
-    if (e.deltaY === 0) return;
-    smoothScroll.wheel(e.deltaY, e.deltaMode, { x: e.clientX, y: e.clientY });
+    if (deltaY === 0) return;
+    smoothScroll.wheel(deltaY, deltaMode, { x: e.clientX, y: e.clientY }, e);
     cancelEvent(e);
   };
   container.addEventListener("wheel", onWheel, { ...capture, passive: false });

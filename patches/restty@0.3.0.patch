@@ -1,48 +1,3 @@
-diff --git a/node_modules/restty/.bun-tag-13ff525da2f0a7ab b/.bun-tag-13ff525da2f0a7ab
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-19afaa57923ba7ba b/.bun-tag-19afaa57923ba7ba
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-1da53985077d5c64 b/.bun-tag-1da53985077d5c64
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-275375df6c20dc14 b/.bun-tag-275375df6c20dc14
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-5a2d109e5dde7691 b/.bun-tag-5a2d109e5dde7691
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-687b841979c3ee82 b/.bun-tag-687b841979c3ee82
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-68ce9866d42b44f0 b/.bun-tag-68ce9866d42b44f0
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-77937364697a89a8 b/.bun-tag-77937364697a89a8
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-83939f1551abd0e1 b/.bun-tag-83939f1551abd0e1
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-8747452460d81869 b/.bun-tag-8747452460d81869
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-92384439fc045d9a b/.bun-tag-92384439fc045d9a
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-95cfacde6c8bda23 b/.bun-tag-95cfacde6c8bda23
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-b4b2630233cad9a5 b/.bun-tag-b4b2630233cad9a5
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-e7f0e263b3fb5986 b/.bun-tag-e7f0e263b3fb5986
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/restty/.bun-tag-ec2837af7be89f6 b/.bun-tag-ec2837af7be89f6
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/chunk-6dxqza9q.js b/dist/chunk-6dxqza9q.js
 index 7b9354167553113934a4981fb4c5defef4841fd3..3fdc22953ebe62c4db5c2113b3a236b28cf066a7 100644
 --- a/dist/chunk-6dxqza9q.js
@@ -67,10 +22,15 @@ index 7b9354167553113934a4981fb4c5defef4841fd3..3fdc22953ebe62c4db5c2113b3a236b2
      memory = exports.memory ?? null;
      for (const name of requiredWasmExports) {
 diff --git a/dist/chunk-c0rcpsc5.js b/dist/chunk-c0rcpsc5.js
-index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca31cf4eaf1 100644
+index 76391a3751495ede23e6e346bb558e2ec400f9eb..17f4e5c94f228100874da5b69230f7ebb8e9ea1b 100644
 --- a/dist/chunk-c0rcpsc5.js
 +++ b/dist/chunk-c0rcpsc5.js
-@@ -1428,7 +1428,7 @@ function createInputHandler2(options = {}) {
+@@ -1,3 +1,4 @@
++import { ScrollScene, submitGL, submitGPU } from "./thyra-scroll.js";
+ import {
+   loadResttyWasm2
+ } from "./chunk-6dxqza9q.js";
+@@ -1428,7 +1429,7 @@ function createInputHandler2(options = {}) {
    const positionToCell = options.positionToCell || (() => ({ row: 0, col: 0 }));
    const positionToPixel = options.positionToPixel || null;
    const mouse = new MouseController({
@@ -79,7 +39,135 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      positionToCell,
      positionToPixel: positionToPixel ?? undefined,
      getWheelCellMetrics: options.getWheelCellMetrics
-@@ -9046,6 +9046,37 @@ function syncImeInputTypography(imeInput, fontSizePt, fontFamily = DEFAULT_IME_F
+@@ -8076,7 +8077,7 @@ function constrainGlyphBox2(glyph, constraint, metrics, constraintWidth) {
+ var RECT_SHADER2 = `
+ struct Uniforms {
+   res: vec2f,
+-  _pad: vec2f,
++  scroll: vec2f,
+   blend: vec2f,
+   _pad2: vec2f,
+ };
+@@ -8108,8 +8109,9 @@ fn srgbToLinear3(c: vec3f) -> vec3f {
+ }
+
+ @vertex
+-fn vsMain(input: VSIn) -> VSOut {
+-  let pixel = input.pos + input.quad * input.size;
++fn vsMain(input: VSIn, @builtin(vertex_index) vertex: u32) -> VSOut {
++  let offsetY = select(0.0, select(uniforms.scroll.x, uniforms.scroll.y, vertex >= 12u), vertex >= 6u);
++  let pixel = vec2f(input.pos.x, input.pos.y + offsetY) + input.quad * input.size;
+   let clip = vec2f(
+     (pixel.x / uniforms.res.x) * 2.0 - 1.0,
+     1.0 - (pixel.y / uniforms.res.y) * 2.0
+@@ -8136,6 +8138,7 @@ var RECT_SHADER_GL_VERT = `#version 300 es
+ precision highp float;
+
+ uniform vec2 u_resolution;
++uniform vec2 u_scroll;
+
+ layout(location = 0) in vec2 a_quad;
+ layout(location = 1) in vec2 a_pos;
+@@ -8145,7 +8148,8 @@ layout(location = 3) in vec4 a_color;
+ out vec4 v_color;
+
+ void main() {
+-  vec2 pixel = a_pos + a_quad * a_size;
++  float offsetY = gl_VertexID < 6 ? 0.0 : (gl_VertexID < 12 ? u_scroll.x : u_scroll.y);
++  vec2 pixel = vec2(a_pos.x, a_pos.y + offsetY) + a_quad * a_size;
+   vec2 clip = vec2(
+     (pixel.x / u_resolution.x) * 2.0 - 1.0,
+     1.0 - (pixel.y / u_resolution.y) * 2.0
+@@ -8189,7 +8193,7 @@ void main() {
+ var GLYPH_SHADER2 = `
+ struct Uniforms {
+   res: vec2f,
+-  _pad: vec2f,
++  scroll: vec2f,
+   blend: vec2f,
+   _pad2: vec2f,
+ };
+@@ -8219,8 +8223,9 @@ struct VSOut {
+ };
+
+ @vertex
+-fn vsMain(input: VSIn) -> VSOut {
+-  let pixel = input.pos +
++fn vsMain(input: VSIn, @builtin(vertex_index) vertex: u32) -> VSOut {
++  let offsetY = select(0.0, select(uniforms.scroll.x, uniforms.scroll.y, vertex >= 12u), vertex >= 6u);
++  let pixel = vec2f(input.pos.x, input.pos.y + offsetY) +
+     vec2f(input.quad.x * input.size.x + input.slant * (1.0 - input.quad.y), input.quad.y * input.size.y);
+   let clip = vec2f(
+     (pixel.x / uniforms.res.x) * 2.0 - 1.0,
+@@ -8306,7 +8311,7 @@ fn fsMain(input: VSOut) -> @location(0) vec4f {
+ var GLYPH_SHADER_NEAREST = `
+ struct Uniforms {
+   res: vec2f,
+-  _pad: vec2f,
++  scroll: vec2f,
+   blend: vec2f,
+   _pad2: vec2f,
+ };
+@@ -8336,8 +8341,9 @@ struct VSOut {
+ };
+
+ @vertex
+-fn vsMain(input: VSIn) -> VSOut {
+-  let pixel = input.pos +
++fn vsMain(input: VSIn, @builtin(vertex_index) vertex: u32) -> VSOut {
++  let offsetY = select(0.0, select(uniforms.scroll.x, uniforms.scroll.y, vertex >= 12u), vertex >= 6u);
++  let pixel = vec2f(input.pos.x, input.pos.y + offsetY) +
+     vec2f(input.quad.x * input.size.x + input.slant * (1.0 - input.quad.y), input.quad.y * input.size.y);
+   let clip = vec2f(
+     (pixel.x / uniforms.res.x) * 2.0 - 1.0,
+@@ -8438,7 +8444,8 @@ function configureContextFormat(context, device, preferredFormat, srgbFormat) {
+   return { format, srgbSwapchain: format.endsWith("-srgb") };
+ }
+ function createWebGPUCoreState(device, format, srgbSwapchain) {
+-  const quadVertices = new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]);
++  const quad = [0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1];
++  const quadVertices = new Float32Array([...quad, ...quad, ...quad]);
+   const vertexBuffer = device.createBuffer({
+     size: quadVertices.byteLength,
+     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+@@ -8666,6 +8673,7 @@ var GLYPH_SHADER_GL_VERT = `#version 300 es
+ precision highp float;
+
+ uniform vec2 u_resolution;
++uniform vec2 u_scroll;
+
+ layout(location = 0) in vec2 a_quad;
+ layout(location = 1) in vec2 a_pos;
+@@ -8683,7 +8691,8 @@ out vec4 v_bg;
+ out float v_mode;
+
+ void main() {
+-  vec2 pixel = a_pos + vec2(a_quad.x * a_size.x + a_slant * (1.0 - a_quad.y), a_quad.y * a_size.y);
++  float offsetY = gl_VertexID < 6 ? 0.0 : (gl_VertexID < 12 ? u_scroll.x : u_scroll.y);
++  vec2 pixel = vec2(a_pos.x, a_pos.y + offsetY) + vec2(a_quad.x * a_size.x + a_slant * (1.0 - a_quad.y), a_quad.y * a_size.y);
+   vec2 clip = vec2(
+     (pixel.x / u_resolution.x) * 2.0 - 1.0,
+     1.0 - (pixel.y / u_resolution.y) * 2.0
+@@ -8824,7 +8833,8 @@ function initWebGL2(canvas) {
+   if (!rectResolutionLoc || !rectBlendLoc || !glyphResolutionLoc || !glyphBlendLoc || !glyphAtlasLoc) {
+     return null;
+   }
+-  const quadVertices = new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]);
++  const quad = [0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1];
++  const quadVertices = new Float32Array([...quad, ...quad, ...quad]);
+   const quadBuffer = gl.createBuffer();
+   if (!quadBuffer)
+     return null;
+@@ -8900,6 +8910,8 @@ function initWebGL2(canvas) {
+     glyphResolutionLoc,
+     glyphBlendLoc,
+     glyphAtlasLoc,
++    rectScrollLoc: gl.getUniformLocation(rectProgram, "u_scroll"),
++    glyphScrollLoc: gl.getUniformLocation(glyphProgram, "u_scroll"),
+     quadBuffer,
+     rectVao,
+     glyphVao,
+@@ -9046,6 +9058,37 @@ function syncImeInputTypography(imeInput, fontSizePt, fontFamily = DEFAULT_IME_F
    imeInput.style.fontWeight = "400";
    imeInput.style.letterSpacing = "0";
  }
@@ -117,7 +205,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
  var PREEDIT_BG2 = [0.16, 0.16, 0.2, 1];
  var PREEDIT_ACTIVE_BG2 = [0.3, 0.32, 0.42, 1];
  var PREEDIT_FG2 = [0.95, 0.95, 0.98, 1];
-@@ -34342,7 +34373,8 @@ function createResttyFontResourceStore(options = {}) {
+@@ -34342,7 +34385,8 @@ function createResttyFontResourceStore(options = {}) {
          const parsedFace = parsedFaces[faceIndex];
          faces.push({
            font: parsedFace.font,
@@ -127,16 +215,16 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
          });
        }
      }
-@@ -34366,7 +34398,7 @@ function createResttyFontResourceStore(options = {}) {
+@@ -34366,7 +34410,7 @@ function createResttyFontResourceStore(options = {}) {
  }
- 
+
  // src/runtime/core/session.ts
 -function createResttyRuntimeSession2() {
 +function createResttyRuntimeSession2(sessionOptions = {}) {
    let wasmPromise = null;
    let webgpuCorePromise = null;
    const wasmLogListeners = new Set;
-@@ -34379,7 +34411,7 @@ function createResttyRuntimeSession2() {
+@@ -34379,7 +34423,7 @@ function createResttyRuntimeSession2() {
    return {
      getWasm: () => {
        if (!wasmPromise) {
@@ -145,7 +233,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        }
        return wasmPromise;
      },
-@@ -45620,6 +45652,182 @@ function getBuiltinTheme2(name) {
+@@ -45620,6 +45664,182 @@ function getBuiltinTheme2(name) {
    parsedThemeCache.set(name, parsed);
    return parsed;
  }
@@ -328,7 +416,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
  // src/runtime/fonts/atlas-builder.ts
  function buildFontAtlasIfNeeded(params) {
    const {
-@@ -45760,6 +45968,21 @@ function buildFontAtlasIfNeeded(params) {
+@@ -45760,6 +45980,21 @@ function buildFontAtlasIfNeeded(params) {
      });
      atlas = result?.atlas ?? null;
    }
@@ -350,7 +438,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    if (!atlas) {
      atlas = buildAtlas(entry.font, [...union], {
        fontSize: effectiveFontSizePx,
-@@ -45775,7 +45998,7 @@ function buildFontAtlasIfNeeded(params) {
+@@ -45775,7 +46010,7 @@ function buildFontAtlasIfNeeded(params) {
    if (!atlas || !atlas.bitmap?.width || !atlas.bitmap?.rows) {
      return { rebuilt: false, atlas: null, rgba: null, preferNearest: false };
    }
@@ -359,15 +447,15 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    atlas.colorGlyphs = colorGlyphs;
    let rgba = atlasBitmapToRGBA(atlas);
    if (!rgba) {
-@@ -47447,6 +47670,7 @@ function createShaderStageRuntime(options) {
+@@ -47447,6 +47682,7 @@ function createShaderStageRuntime(options) {
  }
- 
+
  // src/runtime/create-runtime/font-runtime/color-glyph-atlas.ts
 +var TEXT_FALLBACK_FONT_STACK = 'ui-monospace,Menlo,Consolas,"DejaVu Sans Mono","Apple Symbols","Segoe UI Symbol","Noto Sans Symbols 2","Noto Sans Symbols","Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK KR",sans-serif';
  var COLOR_EMOJI_FONT_STACK = '"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji","EmojiOne Color","Twemoji Mozilla",sans-serif';
  function createColorGlyphAtlasHelpers(options) {
    const { pixelModeRgba, atlasToRGBA } = options;
-@@ -47463,6 +47687,8 @@ function createColorGlyphAtlasHelpers(options) {
+@@ -47463,6 +47699,8 @@ function createColorGlyphAtlasHelpers(options) {
      return colorGlyphCtx;
    }
    function resolveColorGlyphFontCss(entry, fontSize) {
@@ -376,7 +464,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      const label = String(entry.label ?? "").split("(")[0].trim().replace(/"/g, "\\\"");
      const families = [];
      if (label && !/openmoji/i.test(label)) {
-@@ -47588,7 +47814,7 @@ function createColorGlyphAtlasHelpers(options) {
+@@ -47588,7 +47826,7 @@ function createColorGlyphAtlasHelpers(options) {
          glyphs: glyphMetrics,
          glyphsByWidth: new Map,
          fontSize,
@@ -385,7 +473,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        },
        constrainedGlyphWidths: null
      };
-@@ -47900,7 +48126,33 @@ function bindImeEvents(options) {
+@@ -47900,7 +48138,33 @@ function bindImeEvents(options) {
      getLastKeydownSeqAt,
      keydownBeforeinputDedupeMs
    } = bindOptions;
@@ -420,7 +508,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    let lastNormalizedKeydownSeq = "";
    let lastNormalizedKeydownSeqSource = "";
    const getNormalizedLastKeydownSeq = () => {
-@@ -47916,26 +48168,42 @@ function bindImeEvents(options) {
+@@ -47916,26 +48180,42 @@ function bindImeEvents(options) {
      lastNormalizedKeydownSeq = inputHandler.mapKeyForPty(source);
      return lastNormalizedKeydownSeq;
    };
@@ -473,7 +561,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    };
    const onBeforeInput = (event) => {
      if (!getWasmReady() || !getWasmHandle())
-@@ -47944,15 +48212,14 @@ function bindImeEvents(options) {
+@@ -47944,15 +48224,14 @@ function bindImeEvents(options) {
        return;
      if (event.inputType === "insertFromPaste") {
        event.preventDefault();
@@ -491,7 +579,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        return;
      }
      const text = inputHandler.encodeBeforeInput(event);
-@@ -47962,46 +48229,40 @@ function bindImeEvents(options) {
+@@ -47962,46 +48241,40 @@ function bindImeEvents(options) {
        const now = performance.now();
        if (normalizedLastKeydownSeq && normalizedText === normalizedLastKeydownSeq && now - getLastKeydownSeqAt() <= keydownBeforeinputDedupeMs) {
          event.preventDefault();
@@ -551,7 +639,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    imeInput.addEventListener("compositionstart", onCompositionStart);
    imeInput.addEventListener("compositionupdate", onCompositionUpdate);
    imeInput.addEventListener("compositionend", onCompositionEnd);
-@@ -48009,6 +48270,7 @@ function bindImeEvents(options) {
+@@ -48009,6 +48282,7 @@ function bindImeEvents(options) {
    imeInput.addEventListener("input", onInput);
    imeInput.addEventListener("paste", onPaste);
    cleanupCanvasFns.push(() => {
@@ -559,7 +647,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      imeInput.removeEventListener("compositionstart", onCompositionStart);
      imeInput.removeEventListener("compositionupdate", onCompositionUpdate);
      imeInput.removeEventListener("compositionend", onCompositionEnd);
-@@ -48017,6 +48279,44 @@ function bindImeEvents(options) {
+@@ -48017,6 +48291,44 @@ function bindImeEvents(options) {
      imeInput.removeEventListener("paste", onPaste);
    });
  }
@@ -601,10 +689,29 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +    removed++;
 +  return backspace.repeat(removed) + after.slice(common);
 +}
- 
+
  // src/runtime/create-runtime/interaction-runtime/bind-pointer-aux-handlers.ts
  function createPointerAuxHandlers(options) {
-@@ -48059,7 +48359,7 @@ function createPointerAuxHandlers(options) {
+@@ -48048,18 +48360,19 @@ function createPointerAuxHandlers(options) {
+       if (touchSelectionState.panPointerId === event.pointerId) {
+         touchSelectionState.panPointerId = null;
+       }
+-      if (touchSelectionState.activePointerId === event.pointerId) {
+-        touchSelectionState.activePointerId = null;
+-        if (selectionState.dragging) {
+-          selectionState.dragging = false;
+-          updateCanvasCursor();
+-          markNeedsRender();
+-        }
++    }
++    // beginSelectionDrag stores both mouse and touch capture here.
++    if (touchSelectionState.activePointerId === event.pointerId) {
++      touchSelectionState.activePointerId = null;
++      if (selectionState.dragging) {
++        selectionState.dragging = false;
++        updateCanvasCursor();
++        markNeedsRender();
+       }
      }
    };
    const onWheel = (event) => {
@@ -613,7 +720,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        if (inputHandler.sendMouseEvent("wheel", event)) {
          event.preventDefault();
          return;
-@@ -48071,10 +48371,12 @@ function createPointerAuxHandlers(options) {
+@@ -48071,10 +48384,12 @@ function createPointerAuxHandlers(options) {
      event.preventDefault();
    };
    const onContextMenu = (event) => {
@@ -627,7 +734,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      updateLinkHover(null);
    };
    return {
-@@ -48181,7 +48483,7 @@ function createPointerUpHandler(options) {
+@@ -48181,7 +48496,7 @@ function createPointerUpHandler(options) {
          markNeedsRender();
        }
      } else {
@@ -636,7 +743,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
          event.preventDefault();
          return;
        }
-@@ -48205,7 +48507,7 @@ function createPointerUpHandler(options) {
+@@ -48205,7 +48520,7 @@ function createPointerUpHandler(options) {
        }
      }
      if (!selectionState.active && event.button === 0 && linkState.hoverUri) {
@@ -645,7 +752,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      }
    };
  }
-@@ -48305,7 +48607,7 @@ function bindPointerEvents(options) {
+@@ -48305,7 +48620,7 @@ function bindPointerEvents(options) {
    };
    canvas.style.touchAction = touchSelectionMode === "long-press" || touchSelectionMode === "drag" ? "none" : "pan-y pinch-zoom";
    const onPointerDown = (event) => {
@@ -654,7 +761,16 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        clearPendingDesktopSelection();
        event.preventDefault();
        canvas.setPointerCapture?.(event.pointerId);
-@@ -48408,7 +48710,7 @@ function bindPointerEvents(options) {
+@@ -48347,6 +48662,8 @@ function bindPointerEvents(options) {
+     desktopSelectionState.startedWithActiveSelection = selectionState.active;
+   };
+   const onPointerMove = (event) => {
++    if (!isTouchPointer(event) && !event.buttons && (selectionState.dragging || desktopSelectionState.pendingPointerId !== null))
++      onPointerCancel(event);
+     if (isTouchPointer(event)) {
+       if (touchSelectionState.pendingPointerId === event.pointerId) {
+         const dx = event.clientX - touchSelectionState.pendingStartX;
+@@ -48408,7 +48725,7 @@ function bindPointerEvents(options) {
        markNeedsRender();
        return;
      }
@@ -663,7 +779,37 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        event.preventDefault();
        return;
      }
-@@ -48836,7 +49138,7 @@ function createScrollbarRuntime(options) {
+@@ -48460,19 +48777,29 @@ function bindPointerEvents(options) {
+     stopSelectionAutoScroll();
+     auxHandlers.onPointerCancel(event);
+   };
++  const onBlur = () => {
++    clearPendingDesktopSelection();
++    clearPendingTouchSelection();
++    touchSelectionState.panPointerId = null;
++    onPointerCancel({ pointerId: touchSelectionState.activePointerId });
++  };
+   const { onWheel, onContextMenu, onPointerLeave } = auxHandlers;
++  canvas.ownerDocument?.defaultView?.addEventListener("blur", onBlur);
+   canvas.addEventListener("pointerdown", onPointerDown);
+   canvas.addEventListener("pointermove", onPointerMove);
+   canvas.addEventListener("pointerup", onPointerUp);
+   canvas.addEventListener("pointercancel", onPointerCancel);
++  canvas.addEventListener("lostpointercapture", onPointerCancel);
+   canvas.addEventListener("pointerleave", onPointerLeave);
+   canvas.addEventListener("wheel", onWheel, { passive: false });
+   canvas.addEventListener("contextmenu", onContextMenu);
+   cleanupCanvasFns.push(() => {
++    canvas.ownerDocument?.defaultView?.removeEventListener("blur", onBlur);
+     canvas.removeEventListener("pointerdown", onPointerDown);
+     canvas.removeEventListener("pointermove", onPointerMove);
+     canvas.removeEventListener("pointerup", onPointerUp);
+     canvas.removeEventListener("pointercancel", onPointerCancel);
++    canvas.removeEventListener("lostpointercapture", onPointerCancel);
+     canvas.removeEventListener("pointerleave", onPointerLeave);
+     canvas.removeEventListener("wheel", onWheel);
+     canvas.removeEventListener("contextmenu", onContextMenu);
+@@ -48836,7 +49163,7 @@ function createScrollbarRuntime(options) {
    let pendingPrecisionScrollPx = 0;
    const hasCoarsePointer = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(any-pointer: coarse)").matches;
    const hasTouchPoints = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
@@ -672,7 +818,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      canvas: getCanvas(),
      getGridState,
      noteScrollActivity: () => {
-@@ -49075,6 +49377,7 @@ function createRuntimeInteraction(options) {
+@@ -49075,6 +49402,7 @@ function createRuntimeInteraction(options) {
      return true;
    };
    const scrollbarRuntime = createScrollbarRuntime({
@@ -680,7 +826,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      scrollbarState,
      selectionState,
      linkState,
-@@ -49182,15 +49485,29 @@ function createRuntimeInteraction(options) {
+@@ -49182,15 +49510,36 @@ function createRuntimeInteraction(options) {
      if (!imeInput || !cursor)
        return;
      const canvas = getCanvas();
@@ -689,7 +835,14 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +    // layout pixels there: ancestor transforms, zoom and containing blocks
 +    // move both alike, and it stays inside the canvas so no ancestor
 +    // scrolls to reveal the composition caret.
++    // A fixed-grid host has a stable local origin. Do not force layout
++    // again for every crossed row with an unchanged IME anchor.
++    const key = !options.nativeScrollbar && imeInput.style.position === "absolute" ?
++      [cursor.col, cursor.row, cellW, cellH, getCurrentDpr(), canvas.width, canvas.height, canvas.style.width, canvas.style.height, imeInput.style.fontSize].join(":") : null;
++    if (key && imeState.anchorKey === key)
++      return;
 +    const local = imeInput.offsetParent !== null && imeInput.offsetParent === canvas.offsetParent;
++    imeState.anchorKey = local ? key : null;
 +    const rect = local ? {
 +      left: canvas.offsetLeft + canvas.clientLeft,
 +      top: canvas.offsetTop + canvas.clientTop,
@@ -713,7 +866,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      imeInput.style.transform = "none";
      imeInput.style.left = `${x}px`;
      imeInput.style.top = `${y}px`;
-@@ -50397,11 +50714,16 @@ function normalizedMetricFactor(primaryMetric, primary, fallbackMetric, fallback
+@@ -50397,11 +50746,16 @@ function normalizedMetricFactor(primaryMetric, primary, fallbackMetric, fallback
    const factor = primaryMetric / primary.unitsPerEm / (fallbackMetric / fallback.unitsPerEm);
    return Number.isFinite(factor) && factor > 0 ? factor : 1;
  }
@@ -730,7 +883,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    if (fallback.icWidth > 0) {
      return normalizedMetricFactor(icWidth(primary), primary, fallback.icWidth, fallback);
    }
-@@ -50451,10 +50773,13 @@ function resolveFallbackTextScale(options) {
+@@ -50451,10 +50805,13 @@ function resolveFallbackTextScale(options) {
    return scale;
  }
  function resolveFallbackGlyphCenterX(options) {
@@ -745,7 +898,29 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    return cellX + (cellWidth - glyphWidth) * 0.5;
  }
  function resolveFallbackBaselineAdjust(options) {
-@@ -50602,7 +50927,7 @@ function buildWebGLTickContext(deps, state) {
+@@ -50516,6 +50873,7 @@ function buildWebGLTickContext(deps, state) {
+   const hasShaderStages = compiledWebGLStages.length > 0 && !!stageTargets;
+   gl.viewport(0, 0, canvas.width, canvas.height);
+   gl.bindFramebuffer(gl.FRAMEBUFFER, hasShaderStages && stageTargets ? stageTargets.sceneFramebuffer : null);
++  gl.disable(gl.SCISSOR_TEST);
+   gl.clearColor(defaultBg[0], defaultBg[1], defaultBg[2], defaultBg[3]);
+   gl.clear(gl.COLOR_BUFFER_BIT);
+   updateGrid();
+@@ -50571,9 +50929,11 @@ function buildWebGLTickContext(deps, state) {
+   const cursorPos = cursor ? resolveCursorPosition(cursor) : null;
+   reportCursor(cursorPos);
+   const isBlinking = (cursor?.blinking || 0) !== 0 || FORCE_CURSOR_BLINK;
+-  const blinkVisible = !isBlinking || Math.floor(performance.now() / CURSOR_BLINK_MS) % 2 === 0;
++  const blinkVisible = Math.floor(performance.now() / CURSOR_BLINK_MS) % 2 === 0;
+   const imeFocused = typeof document !== "undefined" && imeInput ? document.activeElement === imeInput : false;
+-  const cursorStyle = cursor ? resolveCursorStyle(cursor, {
++  deps.scroll.blinking = isBlinking && !!cursor?.visible && !imeState.cursorHidden &&
++    !imeState.preedit && (isFocused || imeFocused);
++  const cursorStyle = cursor && !imeState.cursorHidden ? resolveCursorStyle(cursor, {
+     focused: isFocused || imeFocused,
+     preedit: Boolean(imeState.preedit),
+     blinkVisible
+@@ -50602,7 +50962,7 @@ function buildWebGLTickContext(deps, state) {
        };
      }
    }
@@ -754,7 +929,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    const cellW = gridState.cellW || canvas.width / cols;
    const cellH = gridState.cellH || canvas.height / rows;
    const fontSizePx = gridState.fontSizePx || Math.max(1, Math.round(cellH));
-@@ -51041,6 +51366,8 @@ function renderWebGLGlyphPipeline(ctx) {
+@@ -51041,6 +51401,8 @@ function renderWebGLGlyphPipeline(ctx) {
              cellX: item.x,
              cellWidth: maxWidth,
              glyphWidth: gw,
@@ -763,7 +938,92 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
              isFallback: fontIndex > 0,
              glyphCount: item.shaped.glyphs.length,
              symbolLike
-@@ -51295,30 +51622,27 @@ function populateWebGLOverlays(ctx) {
+@@ -51113,64 +51475,19 @@ function renderWebGLGlyphPipeline(ctx) {
+   emitGlyphs(glyphQueueByFont, glyphDataByFont);
+   emitGlyphs(overlayGlyphQueueByFont, overlayGlyphDataByFont);
+   const kittyPlacements = wasm && wasmHandle ? wasm.getKittyPlacements(wasmHandle) : [];
++  deps.scroll.kitty = deps.scroll.animated && kittyPlacements.length > 0;
+   const kittyPlan = collectKittyDrawPlan(kittyPlacements, cellW, cellH);
++  const batches = [];
+   const drawRects = (data) => {
+-    if (!data.length)
+-      return;
+-    const rectArray = new Float32Array(data);
+-    ensureGLInstanceBuffer(state, "rect", rectArray.byteLength);
+-    gl.bindVertexArray(state.rectVao);
+-    gl.bindBuffer(gl.ARRAY_BUFFER, state.rectInstanceBuffer);
+-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, rectArray);
+-    gl.useProgram(state.rectProgram);
+-    gl.uniform2f(state.rectResolutionLoc, canvas.width, canvas.height);
+-    gl.uniform2f(state.rectBlendLoc, useLinearBlending ? 1 : 0, useLinearCorrection ? 1 : 0);
+-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, data.length / 8);
+-    gl.bindVertexArray(null);
++    if (data.length) batches.push({ kind: "rect", data });
+   };
+-  const drawGlyphs = (fontIndex, data) => {
+-    if (!data.length)
+-      return;
+-    const atlasState = state.glyphAtlases.get(fontIndex);
+-    if (!atlasState)
+-      return;
+-    const glyphArray = new Float32Array(data);
+-    ensureGLInstanceBuffer(state, "glyph", glyphArray.byteLength);
+-    gl.bindVertexArray(state.glyphVao);
+-    gl.bindBuffer(gl.ARRAY_BUFFER, state.glyphInstanceBuffer);
+-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, glyphArray);
+-    gl.useProgram(state.glyphProgram);
+-    gl.uniform2f(state.glyphResolutionLoc, canvas.width, canvas.height);
+-    gl.uniform2f(state.glyphBlendLoc, useLinearBlending ? 1 : 0, useLinearCorrection ? 1 : 0);
+-    gl.activeTexture(gl.TEXTURE0);
+-    gl.bindTexture(gl.TEXTURE_2D, atlasState.texture);
+-    gl.uniform1i(state.glyphAtlasLoc, 0);
+-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+-    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, data.length / GLYPH_INSTANCE_FLOATS);
+-    gl.bindVertexArray(null);
++  const flush = (texture, data) => {
++    if (texture && data.length) batches.push({ kind: "glyph", texture, data });
+   };
++  const drawGlyphs = (fontIndex, data) => flush(state.glyphAtlases.get(fontIndex)?.texture, data);
+   const drawKittySlices = (slices) => {
+     if (!slices.length)
+       return;
+-    const flush = (texture, data) => {
+-      if (!data.length)
+-        return;
+-      const glyphArray = new Float32Array(data);
+-      ensureGLInstanceBuffer(state, "glyph", glyphArray.byteLength);
+-      gl.bindVertexArray(state.glyphVao);
+-      gl.bindBuffer(gl.ARRAY_BUFFER, state.glyphInstanceBuffer);
+-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, glyphArray);
+-      gl.useProgram(state.glyphProgram);
+-      gl.uniform2f(state.glyphResolutionLoc, canvas.width, canvas.height);
+-      gl.uniform2f(state.glyphBlendLoc, useLinearBlending ? 1 : 0, useLinearCorrection ? 1 : 0);
+-      gl.activeTexture(gl.TEXTURE0);
+-      gl.bindTexture(gl.TEXTURE_2D, texture);
+-      gl.uniform1i(state.glyphAtlasLoc, 0);
+-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, data.length / GLYPH_INSTANCE_FLOATS);
+-      gl.bindVertexArray(null);
+-    };
+     let currentTexture = null;
+     let currentData = [];
+     for (const slice of slices) {
+@@ -51208,6 +51525,13 @@ function renderWebGLGlyphPipeline(ctx) {
+   for (const [fontIndex, glyphData] of overlayGlyphDataByFont.entries()) {
+     drawGlyphs(fontIndex, glyphData);
+   }
++  const draw = submitGL(state, canvas, deps.scroll, batches, ensureGLInstanceBuffer, useLinearBlending, useLinearCorrection);
++  draw();
++  if (!hasShaderStages) state.replayScroll = () => {
++    gl.disable(gl.SCISSOR_TEST);
++    gl.clear(gl.COLOR_BUFFER_BIT);
++    draw();
++  };
+   if (hasShaderStages && stageTargets) {
+     gl.disable(gl.BLEND);
+     gl.bindVertexArray(stageTargets.quadVao);
+@@ -51295,30 +51619,27 @@ function populateWebGLOverlays(ctx) {
      scrollbarState,
      syncScrollbar
    } = deps;
@@ -807,7 +1067,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        const rowY = preeditRow * cellH;
        pushRect(bgData, x, rowY, widthPx, cellH, PREEDIT_BG);
        const thickness = underlineThicknessPx;
-@@ -51330,27 +51654,32 @@ function populateWebGLOverlays(ctx) {
+@@ -51330,27 +51651,32 @@ function populateWebGLOverlays(ctx) {
        const selStart = Math.max(0, Math.min(visiblePreeditText.length, rawSelStart - selectionOffset));
        const selEnd = Math.max(selStart, Math.min(visiblePreeditText.length, rawSelEnd - selectionOffset));
        if (selEnd > selStart) {
@@ -855,15 +1115,15 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      }
    }
    const resizeAge = performance.now() - resizeState.lastAt;
-@@ -51463,7 +51792,6 @@ function searchHighlightForColumn(matches, startIndex, endIndex, col, cols) {
- 
+@@ -51463,7 +51789,6 @@ function searchHighlightForColumn(matches, startIndex, endIndex, col, cols) {
+
  // src/runtime/create-runtime/ligature-runs.ts
  var PROGRAMMING_LIGATURE_CHARS = new Set(Array.from("!#%&*+-.:/<=>?@\\^|~"));
 -var MAX_LIGATURE_RUN_CHARS = 8;
  function bytesEqual(left, leftIndex, right, rightIndex) {
    if (!left || !right)
      return left === right;
-@@ -51500,11 +51828,19 @@ function resolveLigatureRun(options) {
+@@ -51500,19 +51825,27 @@ function resolveLigatureRun(options) {
      ulStyle,
      cursorBlock,
      cursorCell,
@@ -883,7 +1143,8 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    if (cursorBlock && cursorCell && row === cursorCell.row && col >= cursorCell.col && col < cursorCell.col + (cursorCell.wide ? 2 : 1)) {
      return null;
    }
-@@ -51512,7 +51848,7 @@ function resolveLigatureRun(options) {
+-  const rowEnd = row * cols + cols;
++  const rowEnd = idx - col + cols;
    const indices = [idx];
    let text = cluster.text;
    let span = cluster.span;
@@ -892,7 +1153,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      const nextCol = col + indices.length;
      const nextCluster = readCellCluster(nextIdx);
      if (!nextCluster || nextCluster.span !== 1 || !isLigatureRunText(nextCluster.text))
-@@ -51520,6 +51856,8 @@ function resolveLigatureRun(options) {
+@@ -51520,6 +51853,8 @@ function resolveLigatureRun(options) {
      if (cursorBlock && cursorCell && row === cursorCell.row && nextCol >= cursorCell.col && nextCol < cursorCell.col + (cursorCell.wide ? 2 : 1)) {
        break;
      }
@@ -901,7 +1162,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      if (!valuesEqual(contentTags, idx, contentTags, nextIdx))
        break;
      if (!valuesEqual(styleFlags, idx, styleFlags, nextIdx))
-@@ -51540,34 +51878,12 @@ function resolveLigatureRun(options) {
+@@ -51540,34 +51875,12 @@ function resolveLigatureRun(options) {
    }
    return indices.length >= 2 ? { text, span, indices } : null;
  }
@@ -942,7 +1203,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
  function resolveRenderableLigatureRun(options) {
    const {
      ligatureRun,
-@@ -51577,16 +51893,45 @@ function resolveRenderableLigatureRun(options) {
+@@ -51577,16 +51890,45 @@ function resolveRenderableLigatureRun(options) {
      shapeClusterWithFont,
      readCellCluster
    } = options;
@@ -995,9 +1256,58 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +  }
 +  return shaped.gridShaped;
  }
- 
+
  // src/runtime/create-runtime/render-tick-webgl-scene.ts
-@@ -51859,6 +52204,9 @@ function populateWebGLSceneData(ctx) {
+@@ -51683,10 +52025,15 @@ function populateWebGLSceneData(ctx) {
+   const searchMatches = getSearchViewportMatches();
+   let searchMatchIndex = 0;
+   const cursorBlock = cursorStyle === 0 && !!cursorCell;
+-  for (let row = 0;row < rows; row += 1) {
+-    const rowY = row * cellH;
++  const live = { codepoints, contentTags, styleFlags, linkIds, fgBytes, bgBytes, ulBytes, ulStyle, mergedEmojiSkip, mergedLigatureSkip, readCellCluster };
++  const edges = deps.scroll.prepare({ rows, cols }, cellH, deps.defaultFg, defaultBg);
++  for (let row = 0;row < rows + edges.length; row += 1) {
++    const edge = row < rows ? null : edges[row - rows];
++    const { codepoints, contentTags, styleFlags, linkIds, fgBytes, bgBytes, ulBytes, ulStyle, mergedEmojiSkip, mergedLigatureSkip, readCellCluster } = edge ?? live;
++    const rowBase = edge ? 0 : row * cols;
++    const rowY = edge ? edge.y : row * cellH;
+     const baseY = rowY + yPad + baselineOffset;
+-    const localSel = selectionState.active ? selectionForRow(row, cols) : null;
++    const localSel = selectionState.active ? selectionForRow(edge ? edge.y / cellH : row, cols) : null;
+     const selStart = localSel?.start ?? -1;
+     const selEnd = localSel?.end ?? -1;
+     const rowSearchStartIndex = searchMatchIndex;
+@@ -51703,7 +52050,7 @@ function populateWebGLSceneData(ctx) {
+     const rowSearchEndIndex = searchMatchIndex;
+     let rowSearchCursor = rowSearchStartIndex;
+     for (let col = 0;col < cols; col += 1) {
+-      const idx = row * cols + col;
++      const idx = rowBase + col;
+       const x = col * cellW;
+       const tag = contentTags ? contentTags[idx] : 0;
+       const bgOnly = tag === 2 || tag === 3;
+@@ -51765,9 +52112,10 @@ function populateWebGLSceneData(ctx) {
+         1
+       ] : bg;
+       if ((bgBytes || inverse) && bg[3] > 0)
+-        pushRect(bgData, x, rowY, cellW, cellH, bg);
++        deps.scroll.background(bgData, x, rowY, cellW, cellH, bg, defaultBg);
+       const linkId = linkIds ? linkIds[idx] ?? 0 : 0;
+       const linkHovered = linkId && linkId === linkState.hoverId;
++      if (blink && !edge) deps.scroll.blinking = true;
+       const blinkOff = blink && !blinkVisible;
+       const textHidden = invisible || blinkOff;
+       if (!textHidden && !bgOnly) {
+@@ -51794,7 +52142,7 @@ function populateWebGLSceneData(ctx) {
+         continue;
+       let text = cluster.text;
+       let baseSpan = cluster.span;
+-      const rowEnd = row * cols + cols;
++      const rowEnd = rowBase + cols;
+       if (isRegionalIndicator(cp)) {
+         const nextIdx = idx + baseSpan;
+         if (nextIdx < rowEnd && !mergedEmojiSkip[nextIdx]) {
+@@ -51859,6 +52207,9 @@ function populateWebGLSceneData(ctx) {
          ulStyle,
          cursorBlock,
          cursorCell,
@@ -1007,7 +1317,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
          readCellCluster
        }) : null;
        const renderableLigatureRun = ligatureRun ? resolveRenderableLigatureRun({
-@@ -51876,16 +52224,15 @@ function populateWebGLSceneData(ctx) {
+@@ -51876,16 +52227,15 @@ function populateWebGLSceneData(ctx) {
            mergedLigatureSkip[renderableLigatureRun.indices[i]] = 1;
          }
        }
@@ -1027,7 +1337,56 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        let cellSpan = baseSpan;
        const nerdConstraint = resolveSymbolConstraint(cp);
        const symbolLike = isRenderSymbolLike(cp) || !!nerdConstraint;
-@@ -52387,6 +52734,9 @@ function collectWebGPUCellPass(params) {
+@@ -52210,10 +52560,15 @@ function collectWebGPUCellPass(params) {
+     }
+     return { cp, text, span: flag === 1 ? 2 : 1 };
+   };
+-  for (let row = 0;row < rows; row += 1) {
+-    const rowY = row * cellH;
++  const live = { codepoints, contentTags, styleFlags, linkIds, fgBytes, bgBytes, ulBytes, ulStyle, mergedEmojiSkip, mergedLigatureSkip, readCellCluster };
++  const edges = deps.scroll.prepare({ rows, cols }, cellH, deps.defaultFg, defaultBg);
++  for (let row = 0;row < rows + edges.length; row += 1) {
++    const edge = row < rows ? null : edges[row - rows];
++    const { codepoints, contentTags, styleFlags, linkIds, fgBytes, bgBytes, ulBytes, ulStyle, mergedEmojiSkip, mergedLigatureSkip, readCellCluster } = edge ?? live;
++    const rowBase = edge ? 0 : row * cols;
++    const rowY = edge ? edge.y : row * cellH;
+     const baseY = rowY + yPad + baselineOffset;
+-    const localSel = selectionState.active ? selectionForRow(row, cols) : null;
++    const localSel = selectionState.active ? selectionForRow(edge ? edge.y / cellH : row, cols) : null;
+     const selStart = localSel?.start ?? -1;
+     const selEnd = localSel?.end ?? -1;
+     const rowSearchStartIndex = searchMatchIndex;
+@@ -52230,7 +52585,7 @@ function collectWebGPUCellPass(params) {
+     const rowSearchEndIndex = searchMatchIndex;
+     let rowSearchCursor = rowSearchStartIndex;
+     for (let col = 0;col < cols; col += 1) {
+-      const idx = row * cols + col;
++      const idx = rowBase + col;
+       const x = col * cellW;
+       const tag = contentTags ? contentTags[idx] : 0;
+       const bgOnly = tag === 2 || tag === 3;
+@@ -52292,9 +52647,10 @@ function collectWebGPUCellPass(params) {
+         1
+       ] : bg;
+       if ((bgBytes || inverse) && bg[3] > 0)
+-        pushRect(bgData, x, rowY, cellW, cellH, bg);
++        deps.scroll.background(bgData, x, rowY, cellW, cellH, bg, defaultBg);
+       const linkId = linkIds ? linkIds[idx] ?? 0 : 0;
+       const linkHovered = linkId && linkId === linkState.hoverId;
++      if (blink && !edge) deps.scroll.blinking = true;
+       const blinkOff = blink && !blinkVisible;
+       const textHidden = invisible || blinkOff;
+       if (!textHidden && !bgOnly) {
+@@ -52321,7 +52677,7 @@ function collectWebGPUCellPass(params) {
+         continue;
+       let text = cluster.text;
+       let baseSpan = cluster.span;
+-      const rowEnd = row * cols + cols;
++      const rowEnd = rowBase + cols;
+       if (isRegionalIndicator(cp)) {
+         const nextIdx = idx + baseSpan;
+         if (nextIdx < rowEnd && !mergedEmojiSkip[nextIdx]) {
+@@ -52387,6 +52743,9 @@ function collectWebGPUCellPass(params) {
          ulStyle,
          cursorBlock,
          cursorCell,
@@ -1037,7 +1396,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
          readCellCluster
        }) : null;
        const renderableLigatureRun = ligatureRun ? resolveRenderableLigatureRun({
-@@ -52404,16 +52754,15 @@ function collectWebGPUCellPass(params) {
+@@ -52404,16 +52763,15 @@ function collectWebGPUCellPass(params) {
            mergedLigatureSkip[renderableLigatureRun.indices[i]] = 1;
          }
        }
@@ -1057,7 +1416,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        let cellSpan = baseSpan;
        const nerdConstraint = resolveSymbolConstraint(cp);
        const symbolLike = isRenderSymbolLike(cp) || !!nerdConstraint;
-@@ -52615,6 +52964,8 @@ function emitWebGPUQueuedGlyphs(params) {
+@@ -52615,6 +52973,8 @@ function emitWebGPUQueuedGlyphs(params) {
            cellX: item.x,
            cellWidth: maxWidth,
            glyphWidth: gw,
@@ -1066,7 +1425,203 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
            isFallback: fontIndex > 0,
            glyphCount: item.shaped.glyphs.length,
            symbolLike
-@@ -53076,30 +53427,27 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
+@@ -52803,28 +53163,6 @@ function drawWebGPUFrame(params) {
+     }
+     syncScrollbar(total, offset, len);
+   }
+-  webgpuUniforms[0] = canvas.width;
+-  webgpuUniforms[1] = canvas.height;
+-  webgpuUniforms[2] = 0;
+-  webgpuUniforms[3] = 0;
+-  webgpuUniforms[4] = useLinearBlending ? 1 : 0;
+-  webgpuUniforms[5] = useLinearCorrection ? 1 : 0;
+-  webgpuUniforms[6] = 0;
+-  webgpuUniforms[7] = 0;
+-  device.queue.writeBuffer(state.uniformBuffer, 0, webgpuUniforms);
+-  const presentView = context.getCurrentTexture().createView();
+-  const mainView = hasShaderStages && stageTargets ? stageTargets.sceneView : presentView;
+-  const encoder = device.createCommandEncoder();
+-  const pass = encoder.beginRenderPass({
+-    colorAttachments: [
+-      {
+-        view: mainView,
+-        clearValue: { r: clearColor[0], g: clearColor[1], b: clearColor[2], a: clearColor[3] },
+-        loadOp: "clear",
+-        storeOp: "store"
+-      }
+-    ]
+-  });
+   const alignTo4 = (value) => value + 3 & ~3;
+   const uploadInstanceBatches = (kind, batches) => {
+     if (!batches.length)
+@@ -52839,6 +53177,8 @@ function drawWebGPUFrame(params) {
+     const buffer = kind === "rect" ? state.rectInstanceBuffer : state.glyphInstanceBuffer;
+     for (const batch of batches) {
+       device.queue.writeBuffer(buffer, batch.offset, batch.array);
++      batch.bytes = batch.array.byteLength;
++      batch.array = null;
+     }
+   };
+   const rectBaseBatches = [];
+@@ -52918,6 +53258,7 @@ function drawWebGPUFrame(params) {
+     });
+   }
+   const kittyPlacements = wasm && wasmHandle ? wasm.getKittyPlacements(wasmHandle) : [];
++  deps.scroll.kitty = deps.scroll.animated && kittyPlacements.length > 0;
+   const kittyPlan = collectKittyDrawPlan(kittyPlacements, cellW, cellH);
+   const kittyUnderlayBatches = [];
+   const kittyOverlayBatches = [];
+@@ -52963,77 +53304,80 @@ function drawWebGPUFrame(params) {
+     ...kittyUnderlayBatches,
+     ...kittyOverlayBatches
+   ]);
+-  pass.setVertexBuffer(0, state.vertexBuffer);
+-  const drawRectBatches = (batches) => {
+-    if (!batches.length)
+-      return;
+-    pass.setPipeline(state.rectPipeline);
+-    pass.setBindGroup(0, state.rectBindGroup);
+-    for (const batch of batches) {
+-      pass.setVertexBuffer(1, state.rectInstanceBuffer, batch.offset, batch.array.byteLength);
+-      pass.draw(6, batch.instances, 0, 0);
+-    }
+-  };
+-  const drawGlyphBatches = (batches) => {
+-    for (const batch of batches) {
+-      pass.setPipeline(batch.pipeline);
+-      pass.setBindGroup(0, batch.bindGroup);
+-      pass.setVertexBuffer(1, state.glyphInstanceBuffer, batch.offset, batch.array.byteLength);
+-      pass.draw(6, batch.instances, 0, 0);
+-    }
+-  };
+-  drawRectBatches(rectBaseBatches);
+-  drawGlyphBatches(kittyUnderlayBatches);
+-  drawRectBatches(rectDecorBatches);
+-  drawGlyphBatches(glyphMainBatches);
+-  drawGlyphBatches(kittyOverlayBatches);
+-  drawRectBatches(rectTopBatches);
+-  drawGlyphBatches(glyphOverlayBatches);
+-  pass.end();
+-  if (hasShaderStages && stageTargets) {
+-    let source = "scene";
+-    const nowSec = performance.now() * 0.001;
+-    for (let i = 0;i < compiledWebGPUStages.length; i += 1) {
+-      const stage = compiledWebGPUStages[i];
+-      stage.uniformData[0] = canvas.width;
+-      stage.uniformData[1] = canvas.height;
+-      stage.uniformData[2] = nowSec;
+-      stage.uniformData[3] = 0;
+-      stage.uniformData[4] = stage.params[0] ?? 0;
+-      stage.uniformData[5] = stage.params[1] ?? 0;
+-      stage.uniformData[6] = stage.params[2] ?? 0;
+-      stage.uniformData[7] = stage.params[3] ?? 0;
+-      stage.uniformData[8] = stage.params[4] ?? 0;
+-      stage.uniformData[9] = stage.params[5] ?? 0;
+-      stage.uniformData[10] = stage.params[6] ?? 0;
+-      stage.uniformData[11] = stage.params[7] ?? 0;
+-      device.queue.writeBuffer(stage.uniformBuffer, 0, stage.uniformData);
+-      const isLast = i === compiledWebGPUStages.length - 1;
+-      const target = !isLast ? source === "ping" ? stageTargets.pongView : stageTargets.pingView : presentView;
+-      const bindGroup = source === "scene" ? stage.bindGroupScene : source === "ping" ? stage.bindGroupPing : stage.bindGroupPong;
+-      if (!bindGroup)
+-        continue;
+-      const stagePass = encoder.beginRenderPass({
+-        colorAttachments: [
+-          {
+-            view: target,
+-            clearValue: { r: 0, g: 0, b: 0, a: 1 },
+-            loadOp: "clear",
+-            storeOp: "store"
+-          }
+-        ]
+-      });
+-      stagePass.setPipeline(stage.pipeline);
+-      stagePass.setBindGroup(0, bindGroup);
+-      stagePass.setVertexBuffer(0, state.vertexBuffer);
+-      stagePass.draw(6, 1, 0, 0);
+-      stagePass.end();
+-      if (!isLast) {
+-        source = source === "ping" ? "pong" : "ping";
++  const batches = [...rectBaseBatches, ...kittyUnderlayBatches, ...rectDecorBatches, ...glyphMainBatches, ...kittyOverlayBatches, ...rectTopBatches, ...glyphOverlayBatches];
++  const draw = () => {
++    webgpuUniforms[0] = canvas.width;
++    webgpuUniforms[1] = canvas.height;
++    webgpuUniforms[2] = deps.scroll.y;
++    webgpuUniforms[3] = deps.scroll.edgeOffset;
++    webgpuUniforms[4] = useLinearBlending ? 1 : 0;
++    webgpuUniforms[5] = useLinearCorrection ? 1 : 0;
++    webgpuUniforms[6] = 0;
++    webgpuUniforms[7] = 0;
++    device.queue.writeBuffer(state.uniformBuffer, 0, webgpuUniforms);
++    const texture = context.getCurrentTexture();
++    const presentView = texture.createView();
++    const mainView = hasShaderStages && stageTargets ? stageTargets.sceneView : presentView;
++    const encoder = device.createCommandEncoder();
++    const pass = encoder.beginRenderPass({
++      colorAttachments: [
++        {
++          view: mainView,
++          clearValue: { r: clearColor[0], g: clearColor[1], b: clearColor[2], a: clearColor[3] },
++          loadOp: "clear",
++          storeOp: "store"
++        }
++      ]
++    });
++    submitGPU(state, canvas, hasShaderStages ? stageTargets : texture, deps.scroll, pass, batches);
++    pass.end();
++    if (hasShaderStages && stageTargets) {
++      let source = "scene";
++      const nowSec = performance.now() * 0.001;
++      for (let i = 0;i < compiledWebGPUStages.length; i += 1) {
++        const stage = compiledWebGPUStages[i];
++        stage.uniformData[0] = canvas.width;
++        stage.uniformData[1] = canvas.height;
++        stage.uniformData[2] = nowSec;
++        stage.uniformData[3] = 0;
++        stage.uniformData[4] = stage.params[0] ?? 0;
++        stage.uniformData[5] = stage.params[1] ?? 0;
++        stage.uniformData[6] = stage.params[2] ?? 0;
++        stage.uniformData[7] = stage.params[3] ?? 0;
++        stage.uniformData[8] = stage.params[4] ?? 0;
++        stage.uniformData[9] = stage.params[5] ?? 0;
++        stage.uniformData[10] = stage.params[6] ?? 0;
++        stage.uniformData[11] = stage.params[7] ?? 0;
++        device.queue.writeBuffer(stage.uniformBuffer, 0, stage.uniformData);
++        const isLast = i === compiledWebGPUStages.length - 1;
++        const target = !isLast ? source === "ping" ? stageTargets.pongView : stageTargets.pingView : presentView;
++        const bindGroup = source === "scene" ? stage.bindGroupScene : source === "ping" ? stage.bindGroupPing : stage.bindGroupPong;
++        if (!bindGroup)
++          continue;
++        const stagePass = encoder.beginRenderPass({
++          colorAttachments: [
++            {
++              view: target,
++              clearValue: { r: 0, g: 0, b: 0, a: 1 },
++              loadOp: "clear",
++              storeOp: "store"
++            }
++          ]
++        });
++        stagePass.setPipeline(stage.pipeline);
++        stagePass.setBindGroup(0, bindGroup);
++        stagePass.setVertexBuffer(0, state.vertexBuffer);
++        stagePass.draw(6, 1, 0, 0);
++        stagePass.end();
++        if (!isLast) {
++          source = source === "ping" ? "pong" : "ping";
++        }
+       }
+     }
+-  }
+-  device.queue.submit([encoder.finish()]);
++    device.queue.submit([encoder.finish()]);
++  };
++  if (!hasShaderStages) state.replayScroll = draw;
++  draw();
+ }
+
+ // src/runtime/create-runtime/render-tick-webgpu-overlays-atlas.ts
+@@ -53076,30 +53420,27 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
      pushRectBox,
      ensureAtlasForFont
    } = deps;
@@ -1109,7 +1664,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        const rowY = preeditRow * cellH;
        pushRect(frame.bgData, x, rowY, widthPx, cellH, PREEDIT_BG);
        const thickness = underlineThicknessPx;
-@@ -53111,27 +53459,32 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
+@@ -53111,27 +53452,32 @@ function augmentWebGPUFrameWithOverlaysAndAtlas(params) {
        const selStart = Math.max(0, Math.min(visiblePreeditText.length, rawSelStart - selectionOffset));
        const selEnd = Math.max(selStart, Math.min(visiblePreeditText.length, rawSelEnd - selectionOffset));
        if (selEnd > selStart) {
@@ -1157,7 +1712,21 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      }
    }
    const resizeAge = performance.now() - resizeState.lastAt;
-@@ -53315,7 +53668,7 @@ function tickWebGPU(deps, state) {
+@@ -53284,9 +53630,11 @@ function tickWebGPU(deps, state) {
+   const cursorPos = cursor ? resolveCursorPosition(cursor) : null;
+   reportCursor(cursorPos);
+   const isBlinking = (cursor?.blinking || 0) !== 0 || FORCE_CURSOR_BLINK;
+-  const blinkVisible = !isBlinking || Math.floor(performance.now() / CURSOR_BLINK_MS) % 2 === 0;
++  const blinkVisible = Math.floor(performance.now() / CURSOR_BLINK_MS) % 2 === 0;
+   const imeFocused = typeof document !== "undefined" && imeInput ? document.activeElement === imeInput : false;
+-  const cursorStyle = cursor ? resolveCursorStyle(cursor, {
++  deps.scroll.blinking = isBlinking && !!cursor?.visible && !imeState.cursorHidden &&
++    !imeState.preedit && (isFocused || imeFocused);
++  const cursorStyle = cursor && !imeState.cursorHidden ? resolveCursorStyle(cursor, {
+     focused: isFocused || imeFocused,
+     preedit: Boolean(imeState.preedit),
+     blinkVisible
+@@ -53315,7 +53663,7 @@ function tickWebGPU(deps, state) {
        };
      }
    }
@@ -1166,7 +1735,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    const cellW = gridState.cellW || canvas.width / cols;
    const cellH = gridState.cellH || canvas.height / rows;
    const fontSizePx = gridState.fontSizePx || Math.max(1, Math.round(cellH));
-@@ -53444,7 +53797,7 @@ function createFontRuntimeGridHelpers(options) {
+@@ -53444,7 +53792,7 @@ function createFontRuntimeGridHelpers(options) {
      const advanceUnits = glyphId !== undefined && glyphId !== null ? primary.font.advanceWidth(glyphId) : shapeClusterWithFont(primary, "M").advance;
      const cellW = Math.max(1, Math.round(advanceUnits * scale));
      const lineHeight = fontHeightUnits2(primary.font) * scale;
@@ -1175,7 +1744,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      const baselineOffset = primary.font.ascender * scale;
      const yPad = Math.max(0, (cellH - lineHeight) * 0.5);
      return { cellW, cellH, fontSizePx, scale, lineHeight, baselineOffset, yPad };
-@@ -53565,14 +53918,17 @@ function createFontRuntimeTextHelpers(options) {
+@@ -53565,14 +53913,17 @@ function createFontRuntimeTextHelpers(options) {
      return shaped;
    }
    function noteColorGlyphText(entry, text, shaped) {
@@ -1196,7 +1765,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    }
    function fontHasGlyph(entry, ch, probeCoverage) {
      const glyphId = entry.font.glyphIdForChar(ch);
-@@ -53668,8 +54024,12 @@ function createFontRuntimeTextHelpers(options) {
+@@ -53668,8 +54019,12 @@ function createFontRuntimeTextHelpers(options) {
        if (result !== null)
          return result;
      }
@@ -1210,7 +1779,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        const result = tryIndex(emojiIndex);
        if (result !== null)
          return result;
-@@ -53679,7 +54039,7 @@ function createFontRuntimeTextHelpers(options) {
+@@ -53679,7 +54034,7 @@ function createFontRuntimeTextHelpers(options) {
        if (result !== null)
          return result;
      }
@@ -1219,7 +1788,239 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      if (firstIndex >= 0) {
        setBoundedMap(fontState.fontPickCache, cacheKey, firstIndex, fontPickCacheLimit);
        return firstIndex;
-@@ -54994,6 +55354,7 @@ function createResttyRuntime2(options) {
+@@ -54083,10 +54438,18 @@ function resolveMaxScrollbackBytes(options) {
+
+ // src/runtime/create-runtime/runtime-controller.input.ts
+ function createRuntimeControllerInput(options) {
++  let graphicsTail = "";
+   function writeToWasm(handle, text) {
+     const shared = options.readState();
+     if (!shared.wasm)
+       return;
++    // Static graphics need no clock. A Kitty animation requires a frame
++    // (a=f) or animation control (a=a); actions can straddle PTY writes.
++    if (!options.scroll.animated) {
++      const stream = graphicsTail + text;
++      options.scroll.animated = /(?:\x1b_G|\x9fG|,)a=[af]/.test(stream);
++      graphicsTail = stream.slice(-5);
++    }
+     shared.wasm.write(handle, text);
+   }
+   function flushWasmOutputToPty() {
+@@ -54397,7 +54760,7 @@ function createRuntimeControllerLifecycle(options) {
+     const initEpoch = lifecycleEpoch;
+     setLifecycleState("initializing");
+     try {
+-      cancelAnimationFrame(internalState.rafId);
++      loop.stop();
+       updateSize();
+       await ensureFont();
+       if (!isCurrentLifecycleEpoch(initEpoch))
+@@ -54440,7 +54803,7 @@ function createRuntimeControllerLifecycle(options) {
+           if (!isCurrentLifecycleEpoch(initEpoch))
+             return;
+           setLifecycleState("ready");
+-          internalState.rafId = requestAnimationFrame(() => loop(gpuState));
++          loop.start(gpuState);
+           return;
+         }
+       }
+@@ -54472,7 +54835,7 @@ function createRuntimeControllerLifecycle(options) {
+           if (!isCurrentLifecycleEpoch(initEpoch))
+             return;
+           setLifecycleState("ready");
+-          internalState.rafId = requestAnimationFrame(() => loop(glState));
++          loop.start(glState);
+           return;
+         }
+       }
+@@ -54495,7 +54858,7 @@ function createRuntimeControllerLifecycle(options) {
+       return;
+     lifecycleEpoch += 1;
+     setLifecycleState("destroyed");
+-    cancelAnimationFrame(internalState.rafId);
++    loop.stop();
+     internalState.backend = "none";
+     lifecycleThemeSizeRuntime.cancelScheduledSizeUpdate();
+     ptyInputRuntime.cancelSyncOutputReset();
+@@ -54581,9 +54944,11 @@ function createRuntimeTerminalView({
+     setRenderer,
+     setPaused: (value) => {
+       internalState.paused = Boolean(value);
++      if (!internalState.paused) internalState.requestFrame();
+     },
+     togglePause: () => {
+       internalState.paused = !internalState.paused;
++      if (!internalState.paused) internalState.requestFrame();
+     },
+     setFontSize: terminalCapabilities.setFontSize,
+     setLigatures: terminalCapabilities.setLigatures,
+@@ -54787,19 +55152,58 @@ function createRuntimePublicApi(deps) {
+
+ // src/runtime/create-runtime/runtime-controller.render-loop.ts
+ function createRuntimeControllerRenderLoop(options) {
++  const { internalState, scroll, CURSOR_BLINK_MS } = options;
++  let state = null;
++  let drawing = false;
++  let timer = null;
++  // Dirtying the current draw (including a synchronous cursor handover)
++  // needs no extra frame. Only ongoing motion explicitly asks for one.
++  function requestFrame(next = false) {
++    if (!state || internalState.paused || internalState.rafId !== null || drawing && !next) return;
++    clearTimeout(timer);
++    internalState.rafId = requestAnimationFrame(loop);
++  }
++  internalState.requestFrame = requestFrame;
++  function wake() {
++    if (!state || internalState.paused || internalState.rafId !== null) return;
++    const now = performance.now();
++    if (scroll.blinking && now >= internalState.nextBlinkTime) return requestFrame();
++    // WASM exposes a tick but no animation deadline. Only poll while
++    // animation-capable Kitty placements exist.
++    if (scroll.kitty) {
++      const shared = options.readState();
++      if (canRenderFrame(shared) && shared.wasm.tickKittyAnimations(shared.wasmHandle, now)) {
++        options.writeState({ needsRender: true });
++        return;
++      }
++    }
++    wait(now);
++  }
++  function wait(now) {
++    if (!state || internalState.paused || internalState.rafId !== null) return;
++    const blink = scroll.blinking ? internalState.nextBlinkTime - now : Infinity;
++    const delay = Math.min(blink, scroll.kitty ? 1000 / 60 : Infinity);
++    if (Number.isFinite(delay)) timer = setTimeout(wake, Math.max(1, Math.ceil(delay)));
++  }
+   function canRenderFrame(shared) {
+     return Boolean(shared.wasmReady && shared.wasm && shared.wasmHandle);
+   }
+-  function loop(state) {
+-    if (!options.internalState.paused) {
++  function loop() {
++    internalState.rafId = null;
++    if (!state || internalState.paused) return;
++    drawing = true;
++    try {
+       const now = performance.now();
+-      if (now >= options.internalState.nextBlinkTime) {
+-        options.internalState.nextBlinkTime = now + options.CURSOR_BLINK_MS;
+-        options.writeState({ needsRender: true });
++      options.onBeforeRender(now);
++      if (now >= internalState.nextBlinkTime) {
++        internalState.nextBlinkTime = (Math.floor(now / CURSOR_BLINK_MS) + 1) * CURSOR_BLINK_MS;
++        if (scroll.blinking)
++          options.writeState({ needsRender: true });
+       }
+       const resizeActive = now - options.resizeState.lastAt <= options.RESIZE_ACTIVE_MS;
+       if (resizeActive) {
+         options.writeState({ needsRender: true });
++        requestFrame(true);
+       }
+       const hidden = typeof document !== "undefined" && typeof document.visibilityState === "string" && document.visibilityState !== "visible";
+       const shared = options.readState();
+@@ -54807,23 +55211,51 @@ function createRuntimeControllerRenderLoop(options) {
+       const imageChanged = canRenderFrame(shared) && shared.wasm.tickKittyAnimations(shared.wasmHandle, now);
+       if (imageChanged)
+         options.writeState({ needsRender: true });
+-      if ((shared.needsRender || imageChanged) && renderBudget) {
++      if (shared.needsRender || imageChanged || scroll.changed) {
++        if (!renderBudget) {
++          if (internalState.rafId === null) timer = setTimeout(requestFrame, 1000 / options.BACKGROUND_RENDER_FPS);
++          return;
++        }
+         if (canRenderFrame(shared) && !options.isSynchronizedOutput()) {
+-          shared.wasm.renderUpdate(shared.wasmHandle);
+-          if (options.internalState.backend === "webgpu" && "device" in state) {
+-            options.tickWebGPU(state);
+-          }
+-          if (options.internalState.backend === "webgl2" && "gl" in state) {
+-            options.tickWebGL(state);
++          const canvas = options.getCanvas();
++          if (!shared.needsRender && !imageChanged && canvas.width === scroll.width &&
++              canvas.height === scroll.canvasHeight && scroll.replay(state)) {
++            options.writeState({ lastRenderTime: now });
++          } else {
++            state.replayScroll = null;
++            scroll.width = canvas.width;
++            scroll.canvasHeight = canvas.height;
++            shared.wasm.renderUpdate(shared.wasmHandle);
++            if (options.internalState.backend === "webgpu" && "device" in state) {
++              options.tickWebGPU(state);
++            }
++            if (options.internalState.backend === "webgl2" && "gl" in state) {
++              options.tickWebGL(state);
++            }
++            scroll.changed = scroll.rebuild = false;
++            options.writeState({ lastRenderTime: now, needsRender: false });
+           }
+-          options.writeState({ lastRenderTime: now, needsRender: false });
+         }
+       }
++      wait(now);
++    } finally {
++      drawing = false;
+     }
+-    options.internalState.rafId = requestAnimationFrame(() => loop(state));
+   }
+   return {
+-    loop
++    requestFrame,
++    loop: {
++      start(renderer) {
++        state = renderer;
++        requestFrame();
++      },
++      stop() {
++        state = null;
++        clearTimeout(timer);
++        if (internalState.rafId !== null) cancelAnimationFrame(internalState.rafId);
++        internalState.rafId = null;
++      }
++    }
+   };
+ }
+
+@@ -54834,12 +55266,13 @@ function createRuntimeController(options) {
+     paused: false,
+     backend: "none",
+     preferredRenderer: render.initialPreferredRenderer,
+-    rafId: 0,
+-    nextBlinkTime: performance.now() + render.CURSOR_BLINK_MS
++    rafId: null,
++    nextBlinkTime: 0
+   };
+   const maxScrollbackBytes = resolveMaxScrollbackBytes(lifecycleDeps);
+-  const { loop } = createRuntimeControllerRenderLoop({
++  const { loop, requestFrame } = createRuntimeControllerRenderLoop({
+     internalState,
++    getCanvas: state.getCanvas,
+     readState: state.readState,
+     writeState: state.writeState,
+     resizeState: state.resizeState,
+@@ -54847,10 +55280,13 @@ function createRuntimeController(options) {
+     RESIZE_ACTIVE_MS: render.RESIZE_ACTIVE_MS,
+     BACKGROUND_RENDER_FPS: render.BACKGROUND_RENDER_FPS,
+     isSynchronizedOutput: () => runtime.inputHandler.isSynchronizedOutput?.() ?? false,
++    onBeforeRender: render.onBeforeRender,
++    scroll: render.scroll,
+     tickWebGPU: render.tickWebGPU,
+     tickWebGL: render.tickWebGL
+   });
+   const { sendInput, clearScreen } = createRuntimeControllerInput({
++    scroll: render.scroll,
+     ptyTransport: runtime.ptyTransport,
+     inputHandler: runtime.inputHandler,
+     ptyInputRuntime: runtime.ptyInputRuntime,
+@@ -54915,6 +55351,7 @@ function createRuntimeController(options) {
+   });
+   return {
+     sendInput,
++    requestFrame,
+     createPublicApi: (publicApiCapabilities) => createRuntimePublicApi({
+       runtimeEvents: options.runtimeEvents,
+       getLifecycleState: lifecycle.getLifecycleState,
+@@ -54994,6 +55431,7 @@ function createResttyRuntime2(options) {
    const autoResize = terminal.autoResize ?? true;
    const showResizeOverlay = terminal.showResizeOverlay ?? true;
    const forwardTerminalReplies = terminal.forwardTerminalReplies ?? true;
@@ -1227,7 +2028,40 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    const touchSelectionMode = normalizeTouchSelectionMode(terminal.touchSelectionMode);
    const touchSelectionLongPressMs = clampFiniteNumber(terminal.touchSelectionLongPressMs, 450, 120, 2000, true);
    const touchSelectionMoveThresholdPx = clampFiniteNumber(terminal.touchSelectionMoveThresholdPx, 10, 1, 64);
-@@ -55147,13 +55508,14 @@ function createResttyRuntime2(options) {
+@@ -55071,7 +55509,7 @@ function createResttyRuntime2(options) {
+   let activeState = null;
+   const RESIZE_OVERLAY_HOLD_MS = showResizeOverlay ? 500 : 0;
+   const RESIZE_OVERLAY_FADE_MS = showResizeOverlay ? 400 : 0;
+-  const RESIZE_ACTIVE_MS = 180;
++  const RESIZE_ACTIVE_MS = showResizeOverlay ? 180 : -1;
+   const resizeState = {
+     active: false,
+     lastAt: 0,
+@@ -55085,6 +55523,12 @@ function createResttyRuntime2(options) {
+   let lastKeydownSeq = "";
+   let lastKeydownSeqAt = 0;
+   let runtimeController = null;
++  const scroll = new ScrollScene();
++  function invalidate() {
++    needsRender = true;
++    if (activeState) activeState.replayScroll = null;
++    runtimeController?.requestFrame();
++  }
+   function sendInput(text, source = "program", config = {}) {
+     runtimeController?.sendInput(text, source, config);
+   }
+@@ -55114,9 +55558,7 @@ function createResttyRuntime2(options) {
+   const shaderStageRuntime = createShaderStageRuntime({
+     getCanvasSize: () => ({ width: canvas.width, height: canvas.height }),
+     getActiveWebGLState: () => activeState && ("gl" in activeState) ? activeState : null,
+-    onShaderStagesChanged: () => {
+-      needsRender = true;
+-    }
++    onShaderStagesChanged: invalidate
+   });
+   const {
+     setShaderStages,
+@@ -55147,13 +55589,14 @@ function createResttyRuntime2(options) {
    const imeInput = imeInputInput ?? null;
    const isMacPlatform = typeof navigator !== "undefined" && /mac/i.test(navigator.platform);
    const fontConfig = {
@@ -1244,7 +2078,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      style.left = "0";
      style.top = "0";
      style.width = "1em";
-@@ -55175,6 +55537,7 @@ function createResttyRuntime2(options) {
+@@ -55175,6 +55618,7 @@ function createResttyRuntime2(options) {
    let lastRenderState = null;
    const runtimeInteraction = createRuntimeInteraction({
      attachCanvasEvents,
@@ -1252,7 +2086,36 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      touchSelectionMode,
      touchSelectionLongPressMs,
      touchSelectionMoveThresholdPx,
-@@ -55249,6 +55612,10 @@ function createResttyRuntime2(options) {
+@@ -55189,9 +55633,7 @@ function createResttyRuntime2(options) {
+     getWasmHandle: () => wasmHandle,
+     getWasmExports: () => wasmExports,
+     updateLinkHover,
+-    markNeedsRender: () => {
+-      needsRender = true;
+-    },
++    markNeedsRender: invalidate,
+     markSearchDirty: () => {
+       searchRuntime.markDirty();
+     }
+@@ -55216,15 +55658,11 @@ function createResttyRuntime2(options) {
+     getWasmReady: () => wasmReady,
+     getWasm: () => wasm,
+     getWasmHandle: () => wasmHandle,
+-    markNeedsRender: () => {
+-      needsRender = true;
+-    }
++    markNeedsRender: invalidate
+   });
+   const kittyRenderRuntime = createKittyRenderRuntime({
+     getWasm: () => wasm,
+-    markNeedsRender: () => {
+-      needsRender = true;
+-    }
++    markNeedsRender: invalidate
+   });
+   const {
+     selectionForRow,
+@@ -55249,6 +55687,10 @@ function createResttyRuntime2(options) {
    inputHandler = createInputHandler2({
      getCursorPosition: resolveCursorForCpr,
      sendReply: (data) => {
@@ -1263,7 +2126,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
        ptyTransport.sendInput(data);
      },
      positionToCell,
-@@ -55278,14 +55645,8 @@ function createResttyRuntime2(options) {
+@@ -55278,14 +55720,8 @@ function createResttyRuntime2(options) {
        const cellHeightPx = Math.max(1, Math.round(gridState.cellH || heightPx / Math.max(1, rows)));
        return { rows, cols, widthPx, heightPx, cellWidthPx, cellHeightPx };
      },
@@ -1280,7 +2143,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      getKittyKeyboardFlags: () => {
        if (!wasm || !wasmHandle)
          return 0;
-@@ -55332,9 +55693,11 @@ function createResttyRuntime2(options) {
+@@ -55332,9 +55768,12 @@ function createResttyRuntime2(options) {
        getLastKeydownSeq: () => lastKeydownSeq,
        getLastKeydownSeqAt: () => lastKeydownSeqAt,
        keydownBeforeinputDedupeMs: KEYDOWN_BEFOREINPUT_DEDUPE_MS,
@@ -1290,10 +2153,11 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
    }
 +  let hostLinkHandler = null;
 +  const hostRenderListeners = new Set();
++  const beforeRenderListeners = new Set();
    bindCanvasEvents();
    const fontState = {
      font: null,
-@@ -55347,7 +55710,7 @@ function createResttyRuntime2(options) {
+@@ -55347,7 +55786,7 @@ function createResttyRuntime2(options) {
    function applyFontSize(value) {
      if (!Number.isFinite(value))
        return;
@@ -1302,7 +2166,111 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      if (fontConfig.sizePx === clamped)
        return;
      fontConfig.sizePx = clamped;
-@@ -55628,6 +55991,8 @@ function createResttyRuntime2(options) {
+@@ -55359,7 +55798,7 @@ function createResttyRuntime2(options) {
+     }
+     updateGrid();
+     wasm?.renderUpdate?.(wasmHandle);
+-    needsRender = true;
++    invalidate();
+   }
+   const resolveGlyphPixelMode2 = (entry) => resolveGlyphPixelMode(entry, PixelMode.Gray, PixelMode.RGBA ?? 4, isColorEmojiFont);
+   const { atlasBitmapToRGBA, buildColorEmojiAtlasWithCanvas } = createColorGlyphAtlasHelpers({
+@@ -55396,9 +55835,7 @@ function createResttyRuntime2(options) {
+     getWasm: () => wasm,
+     getWasmHandle: () => wasmHandle,
+     ptyTransport,
+-    setNeedsRender: () => {
+-      needsRender = true;
+-    },
++    setNeedsRender: invalidate,
+     markSearchDirty: () => {
+       searchRuntime.markDirty();
+     },
+@@ -55476,7 +55913,7 @@ function createResttyRuntime2(options) {
+     destroyWebGLStageTargets,
+     destroyWebGPUStageTargets,
+     setShaderStagesDirty,
+-    markNeedsRender: () => needsRender = true,
++    markNeedsRender: invalidate,
+     resetLastRenderTime: () => lastRenderTime = 0
+   });
+   const {
+@@ -55507,12 +55944,13 @@ function createResttyRuntime2(options) {
+     return textDecoder.decode(render.linkBuffer.subarray(offset, offset + len));
+   }
+   function updateLinkHover(cell) {
++    if (scroll.y) cell = null;
+     if (!lastRenderState || !cell || !lastRenderState.linkIds) {
+       if (linkState.hoverId !== 0) {
+         linkState.hoverId = 0;
+         linkState.hoverUri = "";
+         updateCanvasCursor();
+-        needsRender = true;
++        invalidate();
+       }
+       return;
+     }
+@@ -55522,7 +55960,7 @@ function createResttyRuntime2(options) {
+         linkState.hoverId = 0;
+         linkState.hoverUri = "";
+         updateCanvasCursor();
+-        needsRender = true;
++        invalidate();
+       }
+       return;
+     }
+@@ -55534,13 +55972,13 @@ function createResttyRuntime2(options) {
+       linkState.hoverId = 0;
+       linkState.hoverUri = "";
+       updateCanvasCursor();
+-      needsRender = true;
++      invalidate();
+       return;
+     }
+     linkState.hoverId = linkId;
+     linkState.hoverUri = resolveLinkUri(lastRenderState, linkId);
+     updateCanvasCursor();
+-    needsRender = true;
++    invalidate();
+   }
+   function releaseFontLease() {
+     if (!fontLease)
+@@ -55549,6 +55987,7 @@ function createResttyRuntime2(options) {
+     fontLease = null;
+   }
+   function clearFontRuntimeState() {
++    if (activeState) activeState.replayScroll = null;
+     for (let i = 0;i < fontState.fonts.length; i += 1) {
+       resetFontEntry2(fontState.fonts[i]);
+     }
+@@ -55567,7 +56006,7 @@ function createResttyRuntime2(options) {
+     clearFontRuntimeState();
+     await ensureFont();
+     updateGrid();
+-    needsRender = true;
++    invalidate();
+   }
+   function invalidateFontAtlasesForHinting() {
+     for (let i = 0;i < fontState.fonts.length; i += 1) {
+@@ -55581,7 +56020,7 @@ function createResttyRuntime2(options) {
+     if (activeState?.glyphAtlases) {
+       activeState.glyphAtlases = new Map;
+     }
+-    needsRender = true;
++    invalidate();
+   }
+   function setFontHinting(value) {
+     const next = Boolean(value);
+@@ -55595,7 +56034,7 @@ function createResttyRuntime2(options) {
+     if (ligatures === next)
+       return;
+     ligatures = next;
+-    needsRender = true;
++    invalidate();
+   }
+   function setFontHintTarget(value) {
+     const next = resolveFontHintTarget(value);
+@@ -55628,6 +56067,8 @@ function createResttyRuntime2(options) {
            const face = fontLease.faces[i];
            entries.push(createFontEntry2(face.font, face.label));
          }
@@ -1311,16 +2279,44 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
          if (!entries.length) {
            throw new Error("Unable to parse any loaded font source.");
          }
-@@ -55828,6 +56193,8 @@ function createResttyRuntime2(options) {
+@@ -55658,6 +56099,8 @@ function createResttyRuntime2(options) {
+     fontPromise = null;
+   });
+   const { tickWebGPU, tickWebGL } = createRuntimeRenderTicks({
++    scroll,
++    get defaultFg() { return defaultFg; },
+     isShaderStagesDirty,
+     rebuildWebGPUShaderStages,
+     rebuildWebGLShaderStages,
+@@ -55828,6 +56271,8 @@ function createResttyRuntime2(options) {
      },
      set lastRenderState(value) {
        lastRenderState = value;
 +      for (const listener of hostRenderListeners)
-+        listener();
++        listener(value);
      }
    });
    const readRuntimeControllerState = () => ({
-@@ -55923,7 +56290,7 @@ function createResttyRuntime2(options) {
+@@ -55857,6 +56302,7 @@ function createResttyRuntime2(options) {
+       lastKeydownSeq = lastKeydownSeq,
+       lastKeydownSeqAt = lastKeydownSeqAt
+     } = patch);
++    if (patch.needsRender) invalidate();
+   };
+   cleanupFns.push(() => {
+     kittyRenderRuntime.clearKittyRenderCaches();
+@@ -55901,6 +56347,10 @@ function createResttyRuntime2(options) {
+       CURSOR_BLINK_MS,
+       RESIZE_ACTIVE_MS,
+       BACKGROUND_RENDER_FPS,
++      scroll,
++      onBeforeRender(now) {
++        for (const listener of beforeRenderListeners) listener(now);
++      },
+       tickWebGPU,
+       tickWebGL
+     },
+@@ -55923,7 +56373,7 @@ function createResttyRuntime2(options) {
        maxScrollback: terminal.maxScrollback
      }
    });
@@ -1329,15 +2325,17 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
      terminal: {
        setFontSize: applyFontSize,
        setLigatures,
-@@ -55950,6 +56317,73 @@ function createResttyRuntime2(options) {
+@@ -55950,6 +56400,88 @@ function createResttyRuntime2(options) {
        getShaderStages
      }
    });
-+  const hostRenderState = () => {
++  const hostRenderState = (temporary = false) => {
 +    if (!wasmReady || !wasm || !wasmHandle)
 +      return null;
 +    wasm.renderUpdate(wasmHandle);
-+    return wasm.getRenderState(wasmHandle);
++    const render = wasm.getRenderState(wasmHandle);
++    if (!temporary) lastRenderState = render;
++    return render;
 +  };
 +  publicApi.host = {
 +    canvas: () => canvas,
@@ -1351,7 +2349,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +      selectionState.anchor = { ...anchor };
 +      selectionState.focus = { ...focus };
 +      updateCanvasCursor();
-+      needsRender = true;
++      invalidate();
 +    },
 +    clearSelection,
 +    selectionText: getSelectionText,
@@ -1364,6 +2362,21 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +    setLinkHandler: (handler) => {
 +      hostLinkHandler = handler;
 +    },
++    onBeforeRender: (listener) => {
++      beforeRenderListeners.add(listener);
++      return () => beforeRenderListeners.delete(listener);
++    },
++    requestFrame: () => runtimeController.requestFrame(true),
++    setScroll: (y, top, end, rows, skip) => {
++      scroll.set(y, top, end, rows, skip);
++      if (scroll.y && linkState.hoverId) updateLinkHover(null);
++      if (scroll.changed) runtimeController.requestFrame();
++    },
++    setCursorHidden: (hidden) => {
++      if (!!imeState.cursorHidden === hidden) return;
++      imeState.cursorHidden = hidden;
++      invalidate();
++    },
 +    onRender: (listener) => {
 +      hostRenderListeners.add(listener);
 +      return () => hostRenderListeners.delete(listener);
@@ -1373,13 +2386,11 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +      if (!wasmReady || !wasm || !wasmHandle)
 +        return;
 +      wasm.scrollViewport(wasmHandle, delta);
-+      wasm.renderUpdate(wasmHandle);
-+      needsRender = true;
++      updateLinkHover(null);
++      invalidate();
 +    },
 +    positionToCell,
-+    requestRender: () => {
-+      needsRender = true;
-+    },
++    requestRender: invalidate,
 +    // The page draws the composing text itself (`drawn`), or knows where the
 +    // cursor will be before the program draws it there.
 +    setPreedit: (anchor, drawn) => {
@@ -1388,7 +2399,7 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +        return;
 +      imeState.hostAnchor = anchor;
 +      imeState.hostDrawn = drawn;
-+      needsRender = true;
++      invalidate();
 +    },
 +    mouseActive: () => inputHandler.isMouseActive(),
 +    sendMouseEvent: inputHandler.sendMouseEvent,
@@ -1396,12 +2407,12 @@ index 76391a3751495ede23e6e346bb558e2ec400f9eb..6c8c04ff0957bc35848dbea691234ca3
 +    setLineHeight: (value) => {
 +      fontConfig.lineHeight = value;
 +      updateGrid();
-+      needsRender = true;
++      invalidate();
 +    }
 +  };
 +  return publicApi;
  }
- 
+
  export { createInputHandler2, isSymbolFont2, isNerdSymbolFont2, fontMaxCellSpan2, fontScaleOverride2, fontRasterScale2, fontHeightUnits2, computeCellMetrics2, createGridState2, updateGridState2, clamp2, createFontEntry2, resetFontEntry2, createFontManagerState2, fontHasGlyph2, fontAdvanceUnits2, glyphWidthUnits2, NERD_SYMBOL_RANGES2, isNerdSymbolCodepoint2, pickFontIndexForText2, tryFetchFontBuffer2, tryLocalFontBuffer2, loadPrimaryFontBuffer2, loadFallbackFontBuffers2, NERD_CONSTRAINTS2, getNerdConstraint2, createPtyConnection2, connectPty2, disconnectPty2, sendPtyInput2, sendPtyResize2, isPtyConnected2, createWebSocketPtyTransport2, BOX_STYLE_NONE2, BOX_STYLE_LIGHT2, BOX_STYLE_HEAVY2, BOX_STYLE_DOUBLE2, isPrivateUse2, isSpaceCp2, isBoxDrawing2, isBlockElement2, isLegacyComputing2, isPowerline2, isBraille2, isGraphicsElement2, isSymbolCp2, applyAlpha2, pushRect2, pushRectSnapped2, pushRectBox2, drawBlockElement2, BOX_LINE_MAP2, drawBoxDrawing2, drawBraille2, drawPowerline2, constrainGlyphBox2, RECT_SHADER2, GLYPH_SHADER2, initWebGPUCore2, initWebGPU2, initWebGL2, ensureInstanceBuffer2, configureContext2, ensureGLInstanceBuffer2, createResizeState2, createScrollbarState2, createImeState2, setPreedit2, clearPreedit2, startComposition2, updateComposition2, endComposition2, syncImeSelection2, updateImePosition2, PREEDIT_BG2, PREEDIT_ACTIVE_BG2, PREEDIT_FG2, PREEDIT_UL2, PREEDIT_CARET2, createSelectionState2, clearSelection2, startSelection2, updateSelection2, endSelection2, selectionForRow2, normalizeSelectionCell2, positionToCell2, getSelectionText2, copyToClipboard2, pasteFromClipboard2, createResttyRuntimeSession2, getDefaultResttyRuntimeSession2, cloneShaderStages, normalizeShaderStage, normalizeShaderStages, sortShaderStages, parseGhosttyColor2, colorToFloats2, colorToRgbU322, parseGhosttyTheme2, listBuiltinThemeNames2, isBuiltinThemeName2, getBuiltinThemeSource2, getBuiltinTheme2, createResttyRuntime2 };
 diff --git a/dist/runtime/core/config.d.ts b/dist/runtime/core/config.d.ts
 index 139fc00ee1ddb8a041d654f2d7f7a572402d0e36..7360c32bc9b16f83bb51dc7a07e112f620ee5205 100644
@@ -1425,3 +2436,212 @@ index 139fc00ee1ddb8a041d654f2d7f7a572402d0e36..7360c32bc9b16f83bb51dc7a07e112f6
      /** Attach resize/focus listeners to the window object. */
      attachWindowEvents?: boolean;
      /** Attach pointer/keyboard listeners to the canvas. */
+diff --git a/dist/thyra-scroll.js b/dist/thyra-scroll.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..74892973ebf6f49553568bacb0b12644fa693778
+--- /dev/null
++++ b/dist/thyra-scroll.js
+@@ -0,0 +1,203 @@
++// Device pixels, top-left origin. Extra rows are shaped just outside the
++// grid, using the same glyph atlas and cell pipeline as the live rows.
++export class ScrollScene {
++  changed = false;
++  rebuild = false;
++  blinking = false;
++  animated = false;
++  kitty = false;
++  y = 0;
++  rows = [];
++  // Ghostty emits opaque RGBA even for empty cells. The clear already
++  // painted the default background; coalesce other adjacent cells into
++  // spans before allocating and uploading the GPU instance buffers.
++  background(out, x, y, w, h, color, clear) {
++    if (color[3] === 1 && clear[3] === 1 && color[0] === clear[0] &&
++        color[1] === clear[1] && color[2] === clear[2]) return;
++    const p = out.length - 8;
++    if (p >= 0 && out[p + 1] === y && out[p + 3] === h && out[p] + out[p + 2] === x &&
++        out[p + 4] === color[0] && out[p + 5] === color[1] &&
++        out[p + 6] === color[2] && out[p + 7] === color[3]) {
++      out[p + 2] += w;
++    } else {
++      out.push(x, y, w, h, color[0], color[1], color[2], color[3]);
++    }
++  }
++  set(y, top = 0, end = 0, rows = [], skip = 0) {
++    y = Number.isFinite(y) ? Math.round(y) : 0;
++    if (!Number.isSafeInteger(top) || !Number.isSafeInteger(end) ||
++        !Number.isSafeInteger(skip) || skip < 0 || top < 0 || end <= top) y = 0;
++    if (y === this.y && (!y || (this.top === top && this.end === end &&
++        this.skip === skip && this.rows === rows))) return;
++    if (y && (this.rows !== rows || this.skip !== skip || end > this.gridRows ||
++        Math.sign(y) !== Math.sign(this.y))) {
++      this.rebuild = true;
++    }
++    this.y = y;
++    this.top = top;
++    this.end = end;
++    this.rows = rows;
++    this.skip = skip;
++    this.changed = true;
++  }
++  prepare(render, cellH, fg, bg) {
++    this.cellH = cellH;
++    this.gridRows = render.rows;
++    this.height = render.rows * cellH;
++    if (!this.y) return [];
++    if (this.top < 0 || this.end <= this.top || this.end > render.rows ||
++        this.rows.some(r => r.cols > render.cols)) {
++      this.set(0);
++      return [];
++    }
++    const start = this.y > 0 ? -this.rows.length - this.skip : render.rows + this.skip;
++    return this.rows.map((r, i) => edgeRow(r, render.cols, fg, bg, (start + i) * cellH));
++  }
++  // Select a source translation with the first vertex: 0 = pinned,
++  // 6 = live band, 12 = uncovered edge. No per-draw uniform writes (which
++  // would all take the final value on WebGPU). One slice for a full grid.
++  slices(height, draw) {
++    const y = this.y;
++    // No draw (including a replay after resetting y) should expose a
++    // retained edge in the canvas's residual bottom padding.
++    height = Math.min(Math.floor(height), Math.round(this.height));
++    if (!(height > 0)) return;
++    if (!y) return draw(0, height, 0);
++    // Round shared boundaries, never lengths. Even a partially clipped
++    // last row must belong to exactly one slice on either GPU backend.
++    const top = Math.round(this.top * this.cellH);
++    const end = Math.round(this.end * this.cellH);
++    if (!top && this.end === this.gridRows) return draw(0, height, 6);
++    const slice = (a, b, first) => {
++      a = Math.max(0, a);
++      b = Math.min(b, height);
++      if (b > a) draw(a, b - a, first);
++    };
++    slice(0, top, 0);
++    slice(end, height, 0);
++    slice(Math.max(top, top + y), Math.min(end, end + y), 6);
++    if (y > 0) slice(top, Math.min(end, top + y), 12);
++    else slice(Math.max(top, end + y), end, 12);
++  }
++  get edgeOffset() {
++    return this.y > 0 ? this.y + this.top * this.cellH :
++      this.y < 0 ? this.y + this.end * this.cellH - this.height : 0;
++  }
++  replay(state) {
++    if (!this.changed || this.rebuild || !state.replayScroll) return false;
++    state.replayScroll();
++    this.changed = false;
++    return true;
++  }
++}
++
++// Only materialize the exposed edge. The rest of the grid stays in WASM.
++function edgeRow(row, cols, fg, bg, y) {
++  const codepoints = new Uint32Array(cols);
++  const fgBytes = new Uint8Array(cols * 4);
++  const bgBytes = new Uint8Array(cols * 4);
++  const colors = new DataView(fgBytes.buffer);
++  const backgrounds = new DataView(bgBytes.buffer);
++  for (let i = 0; i < row.cols; i++) {
++    codepoints[i] = row.chars[i].codePointAt(0) || 0;
++    if (row.fg[i] & 255) colors.setUint32(i * 4, row.fg[i]);
++    else for (let c = 0; c < 4; c++) fgBytes[i * 4 + c] = Math.round(fg[c] * 255);
++    // Parsed history uses zero as "theme background". Inverse cells
++    // need the actual ink after swapping, not transparent black.
++    if (!row.hash && !row.bg[i]) {
++      for (let c = 0; c < 4; c++) bgBytes[i * 4 + c] = Math.round(bg[c] * 255);
++    } else backgrounds.setUint32(i * 4, row.bg[i]);
++  }
++  return {
++    y, codepoints, fgBytes, bgBytes, styleFlags: row.flags,
++    contentTags: row.tags, ulBytes: row.ulBytes, ulStyle: row.ulStyle,
++    mergedEmojiSkip: new Uint8Array(cols), mergedLigatureSkip: new Uint8Array(cols),
++    readCellCluster(i) {
++      const cp = codepoints[i];
++      return !cp || row.wide[i] >= 2 ? null :
++        { cp, text: row.chars[i], span: row.wide[i] === 1 ? 2 : 1 };
++    }
++  };
++}
++
++const rectSizes = [2, 2, 4];
++const glyphSizes = [2, 2, 2, 2, 4, 4, 1, 1];
++
++// Unlike overwriting offset zero for each atlas, packing batches leaves
++// the entire scene resident. WebGL2 has no baseInstance; rebase the VAO.
++export function submitGL(state, canvas, scene, batches, ensure, linear, correction) {
++  const { gl } = state;
++  for (const kind of ["rect", "glyph"]) {
++    let bytes = 0;
++    for (const batch of batches) {
++      if (batch.kind !== kind) continue;
++      batch.offset = bytes;
++      bytes += batch.data.length * 4;
++    }
++    if (!bytes) continue;
++    ensure(state, kind, bytes);
++    gl.bindBuffer(gl.ARRAY_BUFFER, state[kind + "InstanceBuffer"]);
++    for (const batch of batches) {
++      if (batch.kind !== kind) continue;
++      gl.bufferSubData(gl.ARRAY_BUFFER, batch.offset, new Float32Array(batch.data));
++      batch.instances = batch.data.length / (kind === "rect" ? 8 : 18);
++      batch.data = null;
++    }
++  }
++  return () => {
++    for (const kind of ["rect", "glyph"]) {
++      gl.useProgram(state[kind + "Program"]);
++      gl.uniform2f(state[kind + "ResolutionLoc"], canvas.width, canvas.height);
++      gl.uniform2f(state[kind + "BlendLoc"], +linear, +correction);
++      gl.uniform2f(state[kind + "ScrollLoc"], scene.y, scene.edgeOffset);
++    }
++    gl.activeTexture(gl.TEXTURE0);
++    gl.uniform1i(state.glyphAtlasLoc, 0);
++    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
++    const width = Math.min(canvas.width, gl.drawingBufferWidth);
++    const bufferHeight = gl.drawingBufferHeight;
++    if (!(width > 0 && bufferHeight > 0)) return;
++    const slice = (top, height, first) => {
++      gl.scissor(0, bufferHeight - (top + height), width, height);
++      for (const { kind, texture, offset, instances } of batches) {
++        gl.useProgram(state[kind + "Program"]);
++        gl.bindVertexArray(state[kind + "Vao"]);
++        if (state[kind + "Offset"] !== offset) {
++          state[kind + "Offset"] = offset;
++          gl.bindBuffer(gl.ARRAY_BUFFER, state[kind + "InstanceBuffer"]);
++          const sizes = texture ? glyphSizes : rectSizes;
++          let base = offset;
++          for (let i = 0; i < sizes.length; i++) {
++            gl.vertexAttribPointer(i + 1, sizes[i], gl.FLOAT, false, texture ? 72 : 32, base);
++            base += sizes[i] * 4;
++          }
++        }
++        if (texture) gl.bindTexture(gl.TEXTURE_2D, texture);
++        gl.drawArraysInstanced(gl.TRIANGLES, first, 6, instances);
++      }
++    };
++    gl.enable(gl.SCISSOR_TEST);
++    try {
++      scene.slices(Math.min(canvas.height, bufferHeight), slice);
++    } finally {
++      gl.disable(gl.SCISSOR_TEST);
++      gl.bindVertexArray(null);
++    }
++  };
++}
++
++export function submitGPU(state, canvas, attachment, scene, pass, batches) {
++  const width = Math.min(canvas.width, attachment.width);
++  if (!(width > 0)) return;
++  pass.setVertexBuffer(0, state.vertexBuffer);
++  scene.slices(Math.min(canvas.height, attachment.height), (top, height, first) => {
++    pass.setScissorRect(0, top, width, height);
++    for (const batch of batches) {
++      pass.setPipeline(batch.pipeline ?? state.rectPipeline);
++      pass.setBindGroup(0, batch.bindGroup ?? state.rectBindGroup);
++      pass.setVertexBuffer(1, batch.pipeline ? state.glyphInstanceBuffer : state.rectInstanceBuffer,
++        batch.offset, batch.bytes);
++      pass.draw(6, batch.instances, first, 0);
++    }
++  });
++}

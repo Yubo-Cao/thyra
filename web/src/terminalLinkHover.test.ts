@@ -133,6 +133,17 @@ test("a click ahead of the lookup opens the link once it is found", () => {
   hover.dispose();
 });
 
+test("a click awaiting lookup cannot activate the same cell in a new viewport", () => {
+  const { hover, replies, opened } = fixture(true);
+  hover.activateAt(event(8, 2));
+  hover.refresh();
+  hover.move(event(8, 2));
+  for (const reply of replies.splice(0)) reply();
+  expect(hover.hovered?.text).toBe("https://example.com");
+  expect(opened).toEqual([]);
+  hover.dispose();
+});
+
 test("a row that seemed empty is asked once more", async () => {
   const { hover, lookups } = fixture();
   hover.move(event(8, 1));

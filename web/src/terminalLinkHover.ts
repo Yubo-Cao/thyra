@@ -140,6 +140,11 @@ export class TerminalLinkHover {
 
   /** The cached row went stale (a scroll or resize). */
   refresh() {
+    // A delayed second look or click belongs to the old viewport too.
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.pointer = null;
+    this.click = null;
     this.row = null;
     this.leave();
   }
@@ -153,10 +158,7 @@ export class TerminalLinkHover {
   }
 
   dispose() {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
     this.providers.clear();
-    this.pointer = null;
     this.refresh();
   }
 

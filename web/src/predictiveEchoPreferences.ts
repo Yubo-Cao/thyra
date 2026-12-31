@@ -21,6 +21,8 @@ export function predictiveEchoModeNow(): PredictiveEchoMode {
   return preferences.getState().mode;
 }
 
+export const onPredictiveEchoModeChange = preferences.subscribe;
+
 export const usePredictiveEchoMode = () => useStore(preferences, (s) => s.mode);
 
 export function setPredictiveEchoMode(mode: PredictiveEchoMode) {

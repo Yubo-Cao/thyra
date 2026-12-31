@@ -1,4 +1,6 @@
 import type { TerminalFrameParts } from "../../shared/terminalFrame";
+import { TERMINAL_RESYNC_RETRY_MS } from "./terminalResync";
+export { TERMINAL_RESYNC_RETRY_MS };
 
 /** Row-update fields of an endpoint frame sent to a `frame_delta` viewer. */
 export interface TerminalFrameUpdate {
@@ -16,9 +18,6 @@ export type TerminalFrameDecodeResult =
   | { kind: "frame"; seq: number; parts: TerminalFrameParts }
   | { kind: "resync" }
   | { kind: "none" };
-
-/** How long a requested full frame may stay missing before it is asked for again. */
-export const TERMINAL_RESYNC_RETRY_MS = 2000;
 
 /**
  * Rebuilds complete endpoint frames from full frames and row updates. A row

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ConnectionClient } from "./api";
+import { store } from "./store";
 import { terminalScrollCache } from "./terminalScrollCache";
 import {
   createTerminalSmoothScroll,
@@ -66,6 +67,69 @@ describe("wheelDeltaToLines", () => {
     expect(wheelDeltaToLines(-1, 2, 18, 30).lines).toBe(30);
     expect(wheelDeltaToLines(-5000, 0, 18, 30).lines).toBe(30);
     expect(wheelDeltaToLines(0, 0, 18, 30).lines).toBe(0);
+  });
+
+  test.each([1.25, 1.5, 1.75, 2])(
+    "Windows DPR %p separates notches and precise travel",
+    (dpr) => {
+      const classify = (
+        y: number,
+        deltaX = 0,
+        wheelDeltaY = 0,
+        precision = false,
+      ) =>
+        wheelDeltaToLines(y, 0, CELL, 30, precision, false, 1, {
+          dpr,
+          deltaX,
+          wheelDeltaY,
+        });
+      for (const unit of [100, 120]) {
+        const y = Number((unit / dpr).toFixed(2));
+        expect(classify(y)).toEqual({ lines: -3, precision: false });
+        expect(classify(y, 0, -120)).toEqual({ lines: -3, precision: false });
+        expect(classify(y, 0.1)).toEqual({ lines: -y / CELL, precision: true });
+        expect(classify(y, 0, -3 * y)).toEqual({
+          lines: -y / CELL,
+          precision: true,
+        });
+        expect(classify(y, 0, -120, true).precision).toBe(true);
+      }
+      expect(classify(100.00000001).lines).toBe(-3);
+      if (dpr === 1.25)
+        for (const y of [80, 96, 100, 120, -80, -96, 80.0000001]) {
+          const lines = -3 * Math.sign(y);
+          expect(classify(y)).toEqual({ lines, precision: false });
+          expect(classify(y, 0, -120 * Math.sign(y))).toEqual({
+            lines,
+            precision: false,
+          });
+          expect(classify(y, 0.125).precision).toBe(true);
+          expect(classify(y, 0, 0, true).precision).toBe(true);
+        }
+      expect(classify(-7.25)).toEqual({ lines: 7.25 / CELL, precision: true });
+      expect(classify(48, 0, -120)).toEqual({ lines: -3, precision: false });
+    },
+  );
+
+  test("partial detents require matching ticks; arbitrary large pixels never inherit wheel gain", () => {
+    const classify = (y: number, ticks?: number, burst = false) =>
+      wheelDeltaToLines(y, 0, CELL, 30, false, burst, 1, {
+        dpr: 1.25,
+        wheelDeltaY: ticks,
+      });
+    expect(classify(10, -15)).toEqual({ lines: -0.375, precision: false });
+    expect(classify(48, -60)).toEqual({ lines: -1.5, precision: false });
+    expect(classify(48, -61)).toEqual({ lines: -2.4, precision: true });
+    expect(classify(80.4, undefined, true)).toEqual({
+      lines: -3,
+      precision: false,
+    });
+    expect(classify(69, undefined, true)).toEqual({
+      lines: -3.45,
+      precision: true,
+    });
+    expect(classify(66.66, -200, true).precision).toBe(true);
+    expect(classify(80, -240, true).precision).toBe(true);
   });
 });
 
@@ -199,6 +263,13 @@ function linesState(lines: string[], cols: number): RenderState {
   return state;
 }
 
+const clocks = new Map<(at: number) => void, () => boolean>();
+const frames = {
+  get size() {
+    return [...clocks.values()].filter((busy) => busy()).length;
+  },
+};
+
 type StandInElement = {
   className: string;
   hidden: boolean;
@@ -217,6 +288,7 @@ type StandInElement = {
 function smoothPane(
   options: {
     followScale?: number;
+    dpr?: number;
     rows?: number;
     mouseReporting?: boolean;
     now?: () => number;
@@ -240,6 +312,8 @@ function smoothPane(
   const localState = () => linesState(local!.slice(top, top + rows), cols);
   const reads: number[] = [];
   const calls: string[] = [];
+  const scrolls: number[] = [];
+  const sources: string[] = [];
   const scrolledBack: boolean[] = [];
   const listeners = new Set<(state: RenderState | null) => void>();
   const painted = {
@@ -283,11 +357,15 @@ function smoothPane(
   };
   let previewDone = false;
   let renders = 0;
+  let frames = 0;
   let gridCalls = 0;
+  let beforeRender: (at: number) => void = () => {};
+  const gpu: Parameters<TerminalEngine["setScroll"]>[] = [];
   const term = {
     cols,
     rows,
     drawing: false,
+    predicting: false,
     element: {
       ownerDocument: { createElement: element },
       append() {},
@@ -302,7 +380,14 @@ function smoothPane(
     cssFontFamily: "monospace",
     deviceGrid: () => {
       gridCalls++;
-      return { cellW: 8, cellH: CELL, dpr: 1 };
+      return { cellW: 8, cellH: CELL, dpr: options.dpr ?? 1 };
+    },
+    hasSelection: () => false,
+    setScroll: (...args: Parameters<TerminalEngine["setScroll"]>) =>
+      gpu.push(args),
+    onBeforeRender(listener: (at: number) => void) {
+      beforeRender = listener;
+      return { dispose: () => clocks.delete(listener) };
     },
     screenBounds: () => ({ left: 0, top: 0, width: 64, height: rows * CELL }),
     cellSize: () => ({ width: 8, height: CELL }),
@@ -312,7 +397,11 @@ function smoothPane(
     scrollPosition: () =>
       local ? { top, total: Math.max(rows, local.length), rows } : null,
     scrollLines(lines: number) {
+      scrolls.push(lines);
       top = clampTop(top + lines);
+    },
+    scrollToTop() {
+      top = 0;
     },
     scrollToBottom() {
       top = clampTop(Number.MAX_SAFE_INTEGER);
@@ -331,6 +420,7 @@ function smoothPane(
       }
     },
     requestRender: () => renders++,
+    requestFrame: () => frames++,
     onSyncRender(listener: (state: RenderState | null) => void) {
       listeners.add(listener);
       return { dispose: () => listeners.delete(listener) };
@@ -350,16 +440,19 @@ function smoothPane(
         params: {
           lines: number;
           direction: string;
+          source: string;
           column: number;
           row: number;
         },
       ) => {
-        if (method === "terminal.scroll")
+        if (method === "terminal.scroll") {
+          sources.push(params.source);
           options.send?.(
             params.direction === "up" ? params.lines : -params.lines,
             params.column,
             params.row,
           );
+        }
         calls.push(method);
         return new Promise(() => {});
       },
@@ -376,16 +469,15 @@ function smoothPane(
     now: options.now,
     roundTripMs: () => options.rtt ?? 80,
   });
+  clocks.set(beforeRender, () => smooth.busy);
   return {
     smooth,
     term,
     painted,
     created,
-    /** The band overlay, once a full-screen app's scroll created it. */
-    get region() {
-      return created.filter(
-        (made) => made.className === "terminal-scroll-overscan",
-      )[1];
+    gpu,
+    get frames() {
+      return frames;
     },
     get renders() {
       return renders;
@@ -427,6 +519,8 @@ function smoothPane(
     },
     /** Lines each read beyond the screen moved the viewport. */
     reads,
+    scrolls,
+    sources,
     /** Methods called on the bridge. */
     calls,
     scrolledBack,
@@ -434,30 +528,15 @@ function smoothPane(
 }
 
 describe("terminal scroll gestures", () => {
-  const raf = globalThis.requestAnimationFrame;
-  const caf = globalThis.cancelAnimationFrame;
-  let frames = new Map<number, (now: number) => void>();
-  let nextFrame = 1;
   beforeEach(() => {
-    frames = new Map();
-    globalThis.requestAnimationFrame = (callback) => {
-      frames.set(nextFrame, callback);
-      return nextFrame++;
-    };
-    globalThis.cancelAnimationFrame = (handle) => frames.delete(handle);
-  });
-  afterEach(() => {
-    globalThis.requestAnimationFrame = raf;
-    globalThis.cancelAnimationFrame = caf;
+    clocks.clear();
   });
 
   const point = { x: 21, y: 65 };
   let time = 0;
   function tick() {
     time += 1000 / 60;
-    const callbacks = [...frames.values()];
-    frames.clear();
-    for (const fn of callbacks) fn(time);
+    for (const fn of clocks.keys()) fn(time);
   }
   function simulation(rtt: number) {
     time = 0;
@@ -560,7 +639,11 @@ describe("terminal scroll gestures", () => {
       expect(sim.drawn).toBe(36);
       expect(frames.size).toBe(0);
       expect(smooth.tuiOffsetPx).toBe(0);
-      expect(pane.region.hidden).toBe(true);
+      expect(pane.gpu.at(-1)).toEqual([0]);
+      expect(pane.gpu.some(([, top, end]) => top === 1 && end === 37)).toBe(
+        true,
+      );
+      expect(pane.created).toHaveLength(0);
       const copies = pane.painted.images.length;
       sim.draw();
       await Promise.resolve();
@@ -645,15 +728,440 @@ describe("terminal scroll gestures", () => {
     expect(pane.smooth.enabled).toBe(true);
     return pane;
   }
-  test("local history follows scaled touch, reads ahead, preserves output and returns to live", async () => {
+  test("cold Windows notch and precision reversal use the engine clock, with no wheel-handler reads", () => {
+    const pane = smoothPane({
+      rows: 12,
+      local: Array.from({ length: 60 }, (_, i) => `L${i}`),
+      dpr: 1.25,
+      now: () => time,
+    });
+    pane.present();
+    pane.finishPreview();
+    pane.draw();
+    pane.smooth.wheel(-80, 0, point, { wheelDeltaY: 120 });
+    expect(pane.reads).toEqual([]);
+    expect(pane.top).toBe(48);
+    expect(pane.gpu).toEqual([]);
+    tick();
+    pane.draw();
+    const position = () => (48 - pane.top) * CELL + (pane.gpu.at(-1)?.[0] ?? 0);
+    expect(position()).toBe(6);
+    pane.smooth.wheel(0.8, 0, point, { deltaX: 0.2 });
+    tick();
+    pane.draw();
+    expect(position()).toBe(5);
+    pane.smooth.wheel(9.6, 0, point);
+    tick();
+    pane.draw();
+    expect(position()).toBe(0);
+    expect(pane.reads).toEqual([]);
+    pane.smooth.dispose();
+  });
+
+  test.each([60, 120, 240])(
+    "one notch has one WASM commit and one reusable strip at %i Hz",
+    (hz) => {
+      const pane = localPane();
+      pane.smooth.wheel(-100, 0, point);
+      let last = 0;
+      for (let frame = 0; frame < hz / 2; frame++) {
+        time += 1000 / hz;
+        for (const fn of clocks.keys()) fn(time);
+        if (!frame) pane.draw();
+        const y = (48 - pane.top) * CELL + (pane.gpu.at(-1)?.[0] ?? 0);
+        expect(y).toBeGreaterThanOrEqual(last);
+        expect(y).toBeLessThanOrEqual(3 * CELL);
+        last = y;
+      }
+      expect(last).toBe(60);
+      expect(pane.scrolls).toEqual([-3]);
+      expect(pane.reads).toEqual([]);
+      expect(pane.gpu[0]?.[3]?.map((row) => row.key)).toEqual([
+        "L57",
+        "L58",
+        "L59",
+      ]);
+      expect(
+        new Set(pane.gpu.filter(([y]) => y).map((frame) => frame[3])).size,
+      ).toBe(1);
+      expect(pane.smooth.busy).toBe(false);
+      pane.smooth.dispose();
+    },
+  );
+
+  test("selection interrupts a precommitted wheel on the nearest visible row", () => {
+    const pane = localPane();
+    pane.smooth.wheel(-100, 0, point);
+    tick();
+    pane.draw();
+    expect(pane.top).toBe(45);
+    expect(pane.gpu.at(-1)?.[0]).toBe(-54);
+    pane.smooth.snap();
+    pane.draw();
+    expect(pane.gpu.at(-1)).toEqual([0]);
+    expect(pane.top).toBe(48);
+    expect(pane.smooth.busy).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("a click on either side of a translated row boundary keeps the clicked line", () => {
+    for (const [y, expected] of [
+      [4, 47],
+      [8, 48],
+    ]) {
+      const pane = localPane();
+      pane.smooth.wheel(-100, 0, point);
+      tick();
+      pane.draw();
+      expect(pane.gpu.at(-1)?.[0]).toBe(-54);
+      pane.smooth.snap(y);
+      expect(pane.top).toBe(expected);
+      expect(pane.gpu.at(-1)).toEqual([0]);
+      pane.smooth.dispose();
+    }
+  });
+
+  test("a stationary touch holds its fractional offset without requesting more frames", () => {
+    const pane = localPane();
+    pane.smooth.touch(time);
+    pane.smooth.drag(13, point, time);
+    tick();
+    pane.draw();
+    expect(pane.smooth.layer.active).toBe(true);
+    expect(pane.frames).toBe(1);
+    const offset = pane.gpu.at(-1);
+    for (let i = 0; i < 30; i++) tick();
+    expect(pane.frames).toBe(1);
+    expect(pane.gpu.at(-1)).toBe(offset);
+    pane.smooth.release(0, time);
+    expect(pane.frames).toBe(2);
+    for (let i = 0; i < 30; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.gpu.at(-1)).toEqual([0]);
+    expect(pane.smooth.busy).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("eight high-resolution Windows ticks add up to a single three-row detent", () => {
+    const pane = localPane();
+    for (let i = 0; i < 8; i++) {
+      pane.smooth.wheel(-12.5, 0, point, { wheelDeltaY: 15 });
+      tick();
+      pane.draw();
+    }
+    for (let i = 0; i < 30; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBe(45);
+    expect(pane.smooth.busy).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("keyboard page replies animate the measured TUI band without injecting any wheel reports", () => {
+    const pane = smoothPane({
+      rows: 16,
+      mouseReporting: true,
+      now: () => time,
+    });
+    const screen = (n: number) =>
+      linesState(
+        [
+          "menu",
+          ...Array.from({ length: 14 }, (_, i) => `R${i + n}`),
+          "status",
+        ],
+        8,
+      );
+    pane.finishPreview();
+    pane.present();
+    pane.draw(screen(10));
+    expect(pane.smooth.page(14)).toBe(true);
+    pane.draw(screen(7));
+    expect(pane.gpu.at(-1)?.slice(0, 3)).toEqual([-60, 1, 15]);
+    expect(pane.gpu.at(-1)?.[3]?.map((row) => row.key)).toEqual([
+      "R21",
+      "R22",
+      "R23",
+    ]);
+    tick();
+    expect(pane.gpu.at(-1)?.[0]).toBeGreaterThan(-60);
+    expect(pane.gpu.at(-1)?.[0]).toBeLessThan(0);
+    for (let i = 0; i < 30; i++) tick();
+    expect(pane.smooth.busy).toBe(false);
+    expect(pane.gpu.at(-1)).toEqual([0]);
+    expect(pane.sources).toEqual(["page-key"]);
+    pane.smooth.dispose();
+  });
+
+  test("remote history page preserves the bridge source and can animate larger than the hash overlap", () => {
+    const pane = smoothPane({ rows: 12, now: () => time });
+    const allowed = spyOn(store, "terminalScrollReason").mockReturnValue(null);
+    try {
+      const draw = (top: number) => {
+        pane.present({ top, total: 50, rows: 12, cols: 8, revision: 1 });
+        pane.draw(
+          linesState(
+            Array.from({ length: 12 }, (_, i) => `R${top + i}`),
+            8,
+          ),
+        );
+      };
+      pane.finishPreview();
+      draw(38);
+      expect(pane.smooth.page(10)).toBe(true);
+      draw(28);
+      expect(pane.gpu.at(-1)?.slice(0, 3)).toEqual([-200, 0, 12]);
+      for (let i = 0; i < 30; i++) tick();
+      expect(pane.smooth.page(-5)).toBe(true);
+      draw(33);
+      expect(pane.gpu.at(-1)?.slice(0, 3)).toEqual([100, 0, 12]);
+      expect(pane.sources).toEqual(["page-key", "history"]);
+      draw(34);
+      expect(pane.gpu.at(-1)).toEqual([0]);
+      expect(pane.smooth.busy).toBe(false);
+    } finally {
+      allowed.mockRestore();
+      pane.smooth.dispose();
+    }
+  });
+
+  test("a bounded history rollover needs a unique shift; a replacement clears old output", () => {
+    const pane = smoothPane({ rows: 12, now: () => time });
+    pane.finishPreview();
+    const draw = (revision: number, lines: string[]) => {
+      pane.present({ revision, rows: 12, cols: 8, top: 20, total: 32 });
+      pane.draw(linesState(lines, 8));
+    };
+    const alternating = Array.from({ length: 13 }, (_, i) => String(i % 2));
+    draw(1, alternating.slice(0, 12));
+    draw(2, alternating.slice(1));
+    expect(pane.smooth.layer.active).toBe(false);
+    const unique = Array.from({ length: 14 }, (_, i) => `r${i}`);
+    draw(3, unique.slice(0, 12));
+    draw(4, unique.slice(2));
+    expect(pane.gpu.at(-1)?.[0]).toBe(40);
+    draw(5, ["r2", ...alternating.slice(2)]);
+    expect(pane.gpu.at(-1)).toEqual([0]);
+    pane.smooth.dispose();
+  });
+
+  test("the first scrollback line glides without enabling input on a history-free pane", () => {
+    const pane = smoothPane({
+      rows: 12,
+      local: Array.from({ length: 12 }, (_, i) => `L${i}`),
+      now: () => time,
+    });
+    pane.finishPreview();
+    pane.present();
+    pane.draw();
+    expect(pane.smooth.enabled).toBe(false);
+    pane.output(["L12"]);
+    pane.draw();
+    expect(pane.smooth.enabled).toBe(true);
+    expect(pane.gpu.at(-1)?.[0]).toBe(CELL);
+    expect(pane.gpu.at(-1)?.[3]?.[0]?.key).toBe("L0");
+    pane.smooth.dispose();
+  });
+
+  test("new output during a stepped return to live never pulls the viewport back", () => {
+    const pane = localPane();
+    pane.smooth.page(3);
+    for (let i = 0; i < 24; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBe(45);
+    pane.smooth.follow(true);
+    tick();
+    pane.draw();
+    expect(pane.top).toBe(48);
+    expect(pane.smooth.layer.active).toBe(true);
+    pane.output(["L60", "L61"]);
+    tick();
+    pane.draw();
+    expect(pane.top).toBe(50);
+    expect(pane.smooth.layer.active).toBe(false);
+    expect(pane.smooth.busy).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("incremental output draws the previous top rows immediately, without moving history", () => {
+    const pane = localPane();
+    pane.output(["line60", "line61"]);
+    pane.draw();
+    expect(pane.top).toBe(50);
+    expect(pane.gpu.at(-1)?.[0]).toBe(40);
+    expect(pane.gpu.at(-1)?.[3]?.map((row) => row.key)).toEqual(["L48", "L49"]);
+    expect(pane.frames).toBe(1);
+    tick();
+    expect(pane.gpu.at(-1)?.[0]).toBeGreaterThan(0);
+    expect(pane.gpu.at(-1)?.[0]).toBeLessThan(40);
+    for (let i = 0; i < 15; i++) tick();
+    expect(pane.smooth.busy).toBe(false);
+    const frames = pane.frames;
+    for (let i = 0; i < 20; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.frames).toBe(frames);
+    expect(pane.gpu.at(-1)).toEqual([0]);
+    expect(pane.top).toBe(50);
+    expect(pane.reads).toEqual([]);
+    pane.smooth.dispose();
+  });
+
+  test.each(["clear", "alternate", "theme", "echo"])(
+    "output glide stops on %s",
+    (change) => {
+      const pane = localPane();
+      pane.output(["line60"]);
+      pane.draw();
+      expect(pane.smooth.layer.active).toBe(true);
+      if (change === "clear") {
+        for (const text of ["\x1b", "[2", "J"])
+          pane.smooth.presented({
+            incremental: true,
+            text,
+          } as TerminalPresentationFrame);
+      } else if (change === "alternate")
+        pane.term.buffer.active.type = "alternate";
+      else if (change === "theme")
+        pane.term.options.theme = { background: "#fff", foreground: "#222" };
+      else pane.term.predicting = true;
+      tick();
+      pane.draw();
+      expect(pane.smooth.busy).toBe(false);
+      expect(pane.gpu.at(-1)).toEqual([0]);
+      if (change === "echo" || change === "alternate") {
+        pane.output(["line61"]);
+        pane.draw();
+        expect(pane.smooth.layer.active).toBe(false);
+      }
+      pane.smooth.dispose();
+    },
+  );
+
+  test("bursting output cancels the old glide; touching history owns the display", () => {
+    const pane = localPane();
+    for (let i = 0; i < 5; i++) {
+      pane.output([`small${i}`]);
+      pane.draw();
+      tick();
+    }
+    expect(pane.smooth.layer.active).toBe(false);
+    pane.output(Array.from({ length: 500 }, (_, i) => `large${i}`));
+    pane.draw();
+    expect(pane.top).toBe(553);
+    expect(pane.smooth.layer.active).toBe(false);
+    time += 200;
+    pane.output(["more"]);
+    pane.draw();
+    time += 200;
+    pane.output(["more2"]);
+    pane.draw();
+    expect(pane.smooth.layer.active).toBe(true);
+    pane.smooth.touch(time);
+    expect(pane.smooth.layer.active).toBe(false);
+    pane.smooth.drag(CELL * 3, point, time);
+    tick();
+    pane.draw();
+    const top = pane.top;
+    pane.output(["latest"]);
+    pane.draw();
+    expect(pane.top).toBe(top);
+    expect(pane.smooth.layer.active).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("remote history glides on live output, never while scrolled back", () => {
+    const pane = smoothPane({ rows: 12, now: () => time });
+    pane.finishPreview();
+    const draw = (top: number, total: number, revision: number) => {
+      pane.present({ top, total, rows: 12, cols: 8, revision });
+      pane.draw(
+        linesState(
+          Array.from({ length: 12 }, (_, i) => `R${top + i}`),
+          8,
+        ),
+      );
+    };
+    draw(10, 22, 1);
+    draw(11, 23, 2);
+    expect(pane.gpu.at(-1)?.[0]).toBe(20);
+    draw(6, 23, 2);
+    expect(pane.smooth.layer.active).toBe(false);
+    draw(6, 24, 3);
+    expect(pane.smooth.layer.active).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("reduced motion prevents automatic output glide", () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { matchMedia: () => ({ matches: true }) },
+    });
+    try {
+      const pane = localPane();
+      pane.output(["line60"]);
+      pane.draw();
+      expect(pane.gpu).toEqual([]);
+      expect(pane.smooth.busy).toBe(false);
+      pane.smooth.page(10);
+      tick();
+      pane.draw();
+      expect(pane.top).toBe(39);
+      pane.smooth.wheel(80, 0, point, { wheelDeltaY: -120 });
+      tick();
+      pane.draw();
+      expect(pane.top).toBe(42);
+      expect(pane.gpu).toEqual([]);
+      pane.smooth.dispose();
+    } finally {
+      if (original) Object.defineProperty(globalThis, "window", original);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+  test("nearby top and bottom jumps glide; distant jumps do not race through history", () => {
+    const pane = localPane();
+    expect(pane.smooth.jump(false)).toBe(true);
+    expect(pane.top).toBe(0);
+    pane.smooth.page(-20);
+    for (let i = 0; i < 40; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBe(20);
+    pane.smooth.jump(false);
+    tick();
+    pane.draw();
+    expect(pane.top).toBeGreaterThan(0);
+    expect(pane.top).toBeLessThan(20);
+    pane.smooth.follow(true);
+    tick();
+    pane.draw();
+    expect(pane.top).toBeLessThan(48);
+    for (let i = 0; i < 40; i++) {
+      tick();
+      pane.draw();
+    }
+    expect(pane.top).toBe(48);
+    pane.smooth.dispose();
+  });
+
+  test("local history follows scaled touch with one trailing row, preserves output and returns to live", async () => {
     const pane = localPane(0.5);
     const { smooth } = pane;
     smooth.touch(time);
     smooth.drag(45, point, time);
     tick();
     expect(smooth.offsetPx).toBe(90);
-    expect(pane.reads.length).toBeGreaterThan(0);
+    expect(pane.reads).toEqual([]);
     pane.draw();
+    expect(pane.gpu.at(-1)?.[3]?.map((r) => r.key)).toEqual(["L55"]);
     expect((48 - pane.top) * CELL + smooth.offsetPx).toBe(90);
     smooth.release(0, time);
     for (let n = 0; n < 60; n++) {
@@ -745,7 +1253,7 @@ describe("terminal scroll gestures", () => {
     smooth.dispose();
   });
 
-  test("P2 #13 & #14: fresh whole-row touch drag preserves fling velocity and guarantees contiguous 2-screen coverage without holes", () => {
+  test("fresh whole-row drag preserves fling velocity without foreground read-ahead", () => {
     const pane = localPane();
     const { smooth } = pane;
     // Fresh touch + exact whole-row drag (2 rows = 40px) without prior localModel.
@@ -761,13 +1269,10 @@ describe("terminal scroll gestures", () => {
       pane.draw();
     }
     expect(pane.top).toBeLessThan(40);
-    // Verify contiguous >= 2-screen coverage around current top after 1-row step.
-    const stepTop = pane.top;
     smooth.wheel(-20, 0, point); // 1 row older
     tick();
     pane.draw();
-    const expectedStart = Math.max(0, stepTop - 1 - 24);
-    expect(pane.reads.some((at) => at <= expectedStart)).toBe(true);
+    expect(pane.reads).toEqual([]);
     smooth.dispose();
   });
 
@@ -824,21 +1329,16 @@ describe("terminal scroll gestures", () => {
     second.smooth.drag(20, point, time + 16);
     tick();
     second.draw();
-    // Stale OLD_* rows must be evicted, never served from the shared cache.
-    const rowAbove = cache.getRow(
-      -1,
-      {
-        revision: cache.currentRevision,
-        top: second.top,
-        total: 60,
-        rows: 12,
-        cols: 8,
-      },
-      12,
-      8,
+    // The newly exposed line comes straight from WASM, not a previous mount.
+    expect(second.term.currentRenderState()?.codepoints?.[0]).toBe(
+      "N".charCodeAt(0),
     );
-    expect(rowAbove?.key.startsWith("OLD_")).toBe(false);
-    expect(rowAbove?.key).toBe(`NEW_${second.top - 1}`);
+    expect(
+      second.gpu
+        .flatMap(([, , , rows]) => rows ?? [])
+        .some((r) => r.key.startsWith("OLD_")),
+    ).toBe(false);
+    expect(second.reads).toEqual([]);
     second.smooth.dispose();
   });
 
@@ -940,23 +1440,12 @@ describe("terminal scroll gestures", () => {
     tick();
     second.draw();
 
-    const cache = terminalScrollCache(sharedClient).scrollback(
-      terminalScrollCache(sharedClient).key("pane", "terminal"),
+    expect(second.reads).toEqual([]);
+    expect(second.top).toBe(29);
+    expect(second.gpu.at(-1)?.[0]).toBe(-15);
+    expect(second.term.currentRenderState()?.codepoints?.[0]).toBe(
+      "n".charCodeAt(0),
     );
-    expect(second.reads.length).toBeGreaterThan(0);
-    const exposed = cache.getRow(
-      -1,
-      {
-        revision: cache.currentRevision,
-        top: second.top,
-        total: 34,
-        rows: 4,
-        cols: 8,
-      },
-      4,
-      8,
-    );
-    expect(exposed?.key).toBe("new29");
     second.smooth.dispose();
   });
 

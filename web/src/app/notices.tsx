@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Latched } from "../components/LazyBoundary";
-import { t } from "../i18n";
 import {
   isTaskNotificationTarget,
-  type Notice,
   noticeAutoDismissDelay,
   store,
   TASK_NOTIFICATION_ACTIVATE_EVENT,
   type TaskNotificationTarget,
-  taskNotificationTargetFromNotice,
   taskNotificationTargetIsCurrent,
   useStoreSelector,
 } from "../store";
-import { copyTextFromUserGesture } from "../terminalClipboard";
 import { listenForTaskNotificationActivation } from "../taskNotifications";
 import { noticeToastsPanel } from "./lazySurfaces";
 import { useShallow } from "zustand/react/shallow";
@@ -44,33 +40,6 @@ export function NoticeHost({
     }, dismissDelay);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  const handleNoticeAction = useCallback(
-    (notice: Notice) => {
-      if (notice.actionClipboardText !== undefined) {
-        const text = notice.actionClipboardText;
-        store.clearNotice();
-        void copyTextFromUserGesture(text).then(
-          () =>
-            store.notify({
-              kind: "success",
-              message: t("Copied to clipboard"),
-              autoDismissMs: 5000,
-            }),
-          (error) =>
-            store.notify({
-              kind: "error",
-              message: t("Terminal copy failed"),
-              detail: error instanceof Error ? error.message : String(error),
-            }),
-        );
-        return;
-      }
-      const target = taskNotificationTargetFromNotice(notice);
-      store.clearNotice();
-      if (target) onOpenTarget(target);
-    },
-    [onOpenTarget],
-  );
   // Direct toast.show calls (Undo after a delete) also open the region.
   const toastRequested = useStore(toastController.requested);
   return (
@@ -78,7 +47,7 @@ export function NoticeHost({
       open={!!notice || updateAvailable || toastRequested}
       fallback={null}
     >
-      <NoticeToasts onNoticeAction={handleNoticeAction} />
+      <NoticeToasts onOpenTarget={onOpenTarget} />
     </Latched>
   );
 }

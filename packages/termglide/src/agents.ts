@@ -35,7 +35,7 @@ const CURSOR_SLASH_OPTION = /^(?: {3}→\s+| {5})\//;
 const COMPACT_MENU = /\besc\s+·\s+(?:close|cancel|back)\b/i;
 const MENU_HINT =
   /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter (?:continue|select)|esc (?:back|close|cancel)|to navigate\b)/i;
-const CURSOR_OPTION = /^\s*(?:│\s*)?[❯›>▶►▸●→]\s*\d+[.)](?:\s|$)/;
+const CURSOR_OPTION = /^\s*(?:│\s*)?[❯›>▶►▸●→»➜]\s*\d+[.)](?:\s|$)/;
 const APPROVAL =
   /(?:[[(]\s*[yn]\s*\/\s*[yn]\s*[\])]|\byes\s*\/\s*no\b|\ballow\s*\/\s*deny\b)/i;
 const STATUS =
@@ -152,19 +152,34 @@ function detectClaudeFramedBox(
     }
     if (!/^\s*│.*│\s*$/.test(rows[row])) return null;
   }
+  if (top < 0 || CURSOR_OPTION.test(rows[top + 1])) return null;
+  // A few other CLIs use the same composer with a different arrow. Both
+  // borders must line up in cells (not UTF-16 offsets), including on wraps.
+  const leftCol = rows[top].search(/[╭┌]/);
+  const rightCol = rows[bottom].trimEnd().length - 1;
   if (
-    top < 0 ||
-    CURSOR_OPTION.test(rows[top + 1]) ||
-    !/^\s*│\s[❯>!#](?:\s|│)/.test(rows[top + 1] ?? "")
+    rightCol - leftCol < 6 ||
+    rows[bottom].search(/[╰└]/) !== leftCol ||
+    rows[top].trimEnd().length !== rightCol + 1 ||
+    !/^\s*│\s[❯>!#›→»➜]\s/.test(rows[top + 1])
   )
     return null;
+  for (let row = top + 1; row < bottom; row++) {
+    const line = rows[row];
+    if (
+      line.indexOf("│") !== leftCol ||
+      columns(line.trimEnd()) !== rightCol + 1 ||
+      (row > top + 1 && !/^\s*│\s{3}/.test(line))
+    )
+      return null;
+  }
   return {
     top,
     bottom,
     inputTop: top + 1,
     inputBottom: bottom - 1,
-    leftCol: rows[top].search(/[╭┌]/),
-    rightCol: rows[bottom].trimEnd().length - 1,
+    leftCol,
+    rightCol,
     markerCol: 2,
     textCol: 4,
     rightPadCols: 2,
@@ -285,7 +300,8 @@ export function agentInputHasText(
 ): boolean {
   for (let row = region.inputTop; row <= region.inputBottom; row++) {
     let text = rows[row] ?? "";
-    if (row === region.inputTop) text = text.replace(/^\s*│?\s?[❯>!#›→]?/, "");
+    if (row === region.inputTop)
+      text = text.replace(/^\s*│?\s?[❯>!#›→»➜]?/, "");
     else if (region.rightPadCols === 2) text = text.replace(/^\s*│/, "");
     text = text.replace(/│\s*$/, "");
     if (text.trim()) return true;

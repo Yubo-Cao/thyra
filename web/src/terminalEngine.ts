@@ -3,6 +3,7 @@ import type { ResttyRuntime } from "restty/internal/runtime";
 import { TERMINAL_FONT_FAMILY, TERMINAL_FONT_OPTIONS } from "./appearance";
 import { PASSWORD_MANAGER_IGNORE } from "./passwordManagerIgnore";
 import { TerminalLinkHover } from "./terminalLinkHover";
+import type { CachedRow } from "./terminalScrollOverscan";
 import { afterStartup, holdStartup } from "./startupGate";
 import { redirectScreenFocus } from "./terminalFocus";
 import {
@@ -77,6 +78,9 @@ export type RenderState = {
   styleFlags: Uint16Array | null;
   fgBytes: Uint8Array | null;
   bgBytes: Uint8Array | null;
+  contentTags?: Uint8Array | null;
+  ulBytes?: Uint8Array | null;
+  ulStyle?: Uint8Array | null;
   graphemeOffset: Uint32Array | null;
   graphemeLen: Uint32Array | null;
   graphemeBuffer: Uint32Array | null;
@@ -91,17 +95,27 @@ type ResttyHost = {
     cellH: number;
     dpr: number;
   };
-  renderState(): RenderState | null;
+  renderState(temporary?: boolean): RenderState | null;
   selection(): { anchor: Cell; focus: Cell; dragging: boolean } | null;
   select(anchor: Cell, focus: Cell): void;
   clearSelection(): void;
   selectionText(): string;
   linkUri(row: number, col: number): string;
   setLinkHandler(handler: (uri: string, event: PointerEvent) => void): void;
-  onRender(listener: () => void): () => void;
+  onBeforeRender(listener: (now: number) => void): () => void;
+  onRender(listener: (state: RenderState) => void): () => void;
+  setScroll(
+    y: number,
+    top?: number,
+    end?: number,
+    rows?: readonly CachedRow[],
+    skip?: number,
+  ): void;
+  setCursorHidden(hidden: boolean): void;
   scrollbar(): { total: number; offset: number; len: number } | null;
   scrollViewport(delta: number): void;
   positionToCell(event: { clientX: number; clientY: number }): Cell;
+  requestFrame(): void;
   requestRender(): void;
   setPreedit(anchor: Cell | null, drawn: boolean): void;
   mouseActive(): boolean;
@@ -778,6 +792,8 @@ export class TerminalEngine {
   private fixedSize: { cols: number; rows: number } | null = null;
   private selectionKey = "";
   private scrollOffset = 0;
+  private translated = false;
+  private cursorHidden = false;
   // The start of a mode sequence the next write completes.
   private modeTail = "";
   private keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
@@ -791,6 +807,7 @@ export class TerminalEngine {
   private linkUnderline: HTMLDivElement;
   private readonly dataEmitter = new Emitter<string>();
   private readonly renderEmitter = new Emitter<void>();
+  private readonly beforeRenderEmitter = new Emitter<number>();
   private readonly writeEmitter = new Emitter<void>();
   private readonly resizeEmitter = new Emitter<{
     cols: number;
@@ -803,6 +820,8 @@ export class TerminalEngine {
   private metrics = "";
   /** Bytes the terminal sends: keys, IME text, paste, mouse reports. */
   readonly onData = this.dataEmitter.event;
+  /** Physics runs before restty decides between replaying and updating WASM. */
+  readonly onBeforeRender = this.beforeRenderEmitter.event;
   readonly onRender = this.renderEmitter.event;
   /**
    * Runs inside the engine's draw, before the canvas shows the state it is
@@ -971,6 +990,7 @@ export class TerminalEngine {
     }) as Runtime;
     this.runtime = runtime;
     this.host = runtime.host;
+    this.host.setCursorHidden(this.cursorHidden);
     this.host.setLineHeight(this.opts.lineHeight);
     this.host.setLinkHandler((uri, event) => {
       if (this.linkHandler) this.linkHandler(uri, event);
@@ -978,12 +998,22 @@ export class TerminalEngine {
     });
     let firstRender: () => void = () => {};
     const rendered = new Promise<void>((resolve) => (firstRender = resolve));
-    this.host.onRender(() => {
+    this.host.onBeforeRender((now) => {
+      try {
+        if (this.beforeRenderEmitter.size) this.beforeRenderEmitter.fire(now);
+      } catch (error) {
+        console.error("[term] before-render listener failed", error);
+      }
+    });
+    this.host.onRender((state) => {
       firstRender();
       // Swaps inside the frame that draws the screen the preview showed,
       // before the render listeners below read `drawing`.
       if (this.previewDone && !unresolved) this.removePreview();
       this.rendered();
+      // This is exactly the WASM state restty will draw. Calling host.renderState
+      // here would run a second renderUpdate and invalidate the first views.
+      this.stateCache = { generation: this.stateGeneration, state };
       // Not every pixel ratio change reports a media query change.
       if (this.host?.grid().dpr !== window.devicePixelRatio)
         requestAnimationFrame(this.refit);
@@ -1185,7 +1215,12 @@ export class TerminalEngine {
 
   /** The screen as drawn last; views die with the next write or render. */
   currentRenderState(): RenderState | null {
-    if (this.stateCache?.generation !== this.stateGeneration)
+    // All panes share one WASM memory. Growth in another pane detaches
+    // even an unchanged screen's views, including the next trailing row.
+    if (
+      this.stateCache?.generation !== this.stateGeneration ||
+      this.stateCache.state?.codepoints?.byteLength === 0
+    )
       this.stateCache = {
         generation: this.stateGeneration,
         state: this.host?.renderState() ?? null,
@@ -1193,7 +1228,42 @@ export class TerminalEngine {
     return this.stateCache.state;
   }
 
-  /** Asks the engine to draw on its next frame. */
+  /** Positive device pixels move the half-open band [top, end) down. */
+  setScroll(
+    y: number,
+    top?: number,
+    end?: number,
+    rows?: readonly CachedRow[],
+    skip?: number,
+  ) {
+    if (y && !this.translated) {
+      // Overscan has no link IDs. Don't leave a hover from a different
+      // viewport active, or aim a fresh lookup at the unshifted grid.
+      this.invalidateLinks();
+      this.screen.title = "";
+      this.screen.style.cursor = "";
+    }
+    this.translated = !!y;
+    this.host?.setScroll(y, top, end, rows, skip);
+  }
+
+  /** Drive the next physics tick without invalidating resident instances. */
+  requestFrame() {
+    this.host?.requestFrame();
+  }
+
+  get predicting() {
+    return this.cursorHidden;
+  }
+
+  /** Hide only the painted cursor, preserving CPR, selection and IME anchors. */
+  setCursorHidden(hidden: boolean) {
+    if (this.cursorHidden === hidden) return;
+    this.cursorHidden = hidden;
+    this.host?.setCursorHidden(hidden);
+    if (this.preview) this.queuePreview();
+  }
+
   /**
    * Where text being composed starts, for the candidate window too, when not
    * at the program's cursor; and whether the page draws that text itself.
@@ -1301,7 +1371,7 @@ export class TerminalEngine {
     }
     // The cursor as the engine draws it focused: a block in the theme's colour.
     const { cursor } = this.textScreen;
-    if (cursor.visible) {
+    if (cursor.visible && !this.cursorHidden) {
       const block = doc.createElement("span");
       block.className = "terminal-engine-preview-cursor";
       const cell = this.cellSize();
@@ -1682,7 +1752,7 @@ export class TerminalEngine {
     host.scrollViewport(lines);
     const top = host.scrollbar()?.offset ?? before;
     try {
-      const state = top === before ? null : host.renderState();
+      const state = top === before ? null : host.renderState(true);
       return state ? read(state, top) : null;
     } finally {
       if (top !== before) host.scrollViewport(before - top);
@@ -1756,7 +1826,7 @@ export class TerminalEngine {
   /** The 1-based buffer cell under a pointer, or null off the grid. */
   private linkCell(event: MouseEvent) {
     const host = this.host;
-    if (!host) return null;
+    if (!host || this.translated) return null;
     const cell = host.positionToCell(event);
     if (cell.row < 0 || cell.row >= this.rows) return null;
     return { x: cell.col + 1, y: this.buffer.active.viewportY + cell.row + 1 };
@@ -1795,7 +1865,7 @@ export class TerminalEngine {
     this.screen.addEventListener(
       "pointermove",
       (event) => {
-        if (event.pointerType === "touch") return;
+        if (event.pointerType === "touch" || this.translated) return;
         if (event.buttons === 0) {
           this.links.move(event);
           this.showHyperlink(event);
@@ -1816,20 +1886,33 @@ export class TerminalEngine {
       capture,
     );
     this.screen.addEventListener(
+      "pointercancel",
+      () => {
+        this.pointerDown = null;
+      },
+      { signal },
+    );
+    this.screen.addEventListener(
       "pointerup",
       (event) => {
         const down = this.pointerDown;
         this.pointerDown = null;
         const link = this.links.hovered;
         if (
-          !link ||
+          this.translated ||
           event.button !== 0 ||
           !down ||
           Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4 ||
           this.hasSelection()
         )
           return;
-        link.activate(event, link.text);
+        // A wheel can retire hover without another pointermove before
+        // the click. Look up that cell on the newly snapped viewport.
+        // Native OSC 8 links already have their own pointerup handler.
+        const cell = this.pointerCell(event);
+        if (cell && this.host?.linkUri(cell.row, cell.col)) return;
+        if (link) link.activate(event, link.text);
+        else this.links.activateAt(event);
       },
       { signal },
     );

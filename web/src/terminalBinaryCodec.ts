@@ -17,7 +17,7 @@ import {
   ENVELOPE_CODEC_ZSTD,
   MAX_COMPRESSED_ENVELOPE_BYTES,
 } from "../../shared/wireCodec";
-import { TERMINAL_RESYNC_RETRY_MS } from "./terminalFrameDecoder";
+import { TERMINAL_RESYNC_RETRY_MS } from "./terminalResync";
 
 export type TerminalCompression = 0 | 1 | 2 | 3;
 export type TerminalOuterCodec = "none" | "deflate" | "zstd";

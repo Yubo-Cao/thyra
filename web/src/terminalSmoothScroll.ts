@@ -3,11 +3,16 @@ import type { TerminalHistoryViewport } from "./terminalHistorySelection";
 /** A precision gesture keeps its 1:1 gain this long after its last event. */
 export const PRECISION_STICKY_MS = 500;
 
-/** Smallest pixel delta a stepped wheel notch reports (Windows: 100, 120). */
-const WHEEL_NOTCH_MIN_PX = 80;
 const DOM_DELTA_PIXEL = 0;
 const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
+
+export type WheelHints = {
+  dpr?: number;
+  deltaX?: number;
+  /** Non-standard Chromium/WebKit device ticks, not CSS pixels. */
+  wheelDeltaY?: number;
+};
 
 export type WheelLines = {
   /** Positive scrolls up into history, negative toward the live bottom. */
@@ -19,8 +24,8 @@ export type WheelLines = {
  * Converts a wheel event to fractional lines (positive = up into history).
  * A precision touchpad (any pixel delta that is not a stepped notch) follows
  * the finger 1:1 in pixels; a mouse wheel notch scrolls about three lines.
- * Stepped wheels report line or page deltas, or exact multiples of 100 or
- * 120 pixels; once a gesture reads as precision it stays so for
+ * Stepped wheels report line or page deltas, or multiples of 100 or
+ * 120 physical or CSS pixels; once a gesture reads as precision it stays so for
  * `PRECISION_STICKY_MS`, so a fast flick never changes its gain mid-swipe.
  */
 export function wheelDeltaToLines(
@@ -31,6 +36,7 @@ export function wheelDeltaToLines(
   recentPrecision = false,
   recentNotch = false,
   followScale = 1,
+  { dpr = 1, deltaX = 0, wheelDeltaY = 0 }: WheelHints = {},
 ): WheelLines {
   if (!Number.isFinite(deltaY) || deltaY === 0)
     return { lines: 0, precision: false };
@@ -48,29 +54,47 @@ export function wheelDeltaToLines(
     };
   const cell =
     Number.isFinite(cellHeightPx) && cellHeightPx > 0 ? cellHeightPx : 18;
-  // Classify the original screen delta. CSS scaling must not turn a 50px
-  // finger movement into a 100px wheel notch. Accelerated wheel events
-  // within a burst need not be exact multiples of the first notch.
-  const stepped =
-    isWheelNotch(deltaY) ||
-    (recentNotch && Math.abs(deltaY) >= WHEEL_NOTCH_MIN_PX);
-  const precision =
-    deltaMode === DOM_DELTA_PIXEL && (recentPrecision || !stepped);
-  const pixelsPerLine = precision
-    ? cell * followScale
-    : (Math.abs(deltaY) % 120 === 0 ? 120 : 100) / 3;
+  const size = Math.abs(deltaY);
+  const ratio = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const ticks = Math.abs(wheelDeltaY);
+  // Chromium can round the legacy 3x pixel report to an integer. Prefer it
+  // and diagonal travel over size alone, especially at Retina scale.
+  const finger =
+    recentPrecision ||
+    deltaX !== 0 ||
+    (ticks > 0 && Math.abs(ticks - size * 3) <= 0.5);
+  const stepped = finger ? 0 : notchCount(size, ratio, ticks, recentNotch);
+  const precision = deltaMode === DOM_DELTA_PIXEL && !stepped;
   // One event never scrolls more than a screen, however fast the flick.
-  const lines = Math.min(viewport, Math.abs(deltaY) / pixelsPerLine);
+  const lines = Math.min(
+    viewport,
+    precision ? size / (cell * followScale) : stepped * 3,
+  );
   return { lines: -Math.sign(deltaY) * lines, precision };
 }
 
-function isWheelNotch(deltaY: number) {
-  const size = Math.abs(deltaY);
-  return (
-    size >= WHEEL_NOTCH_MIN_PX &&
-    Number.isInteger(size) &&
-    (size % 100 === 0 || size % 120 === 0)
-  );
+function notchCount(size: number, dpr: number, ticks: number, burst: boolean) {
+  // A detent usually reports ±120 regardless of the OS lines-per-notch
+  // setting. Accept partial detents only with corroborating pixel travel:
+  // precision pads also report small, integral wheelDeltaY values.
+  if (ticks > 0 && ticks % 120 === 0) return ticks / 120;
+  const tolerance = burst ? 1 : 0.05;
+  if (ticks && ticks % 15 === 0) {
+    const fraction = ticks / 120;
+    for (const px of [size, size * dpr])
+      if (
+        Math.abs(px - 100 * fraction) <= tolerance ||
+        Math.abs(px - ticks) <= tolerance
+      )
+        return fraction;
+  }
+  for (const px of [size, size * dpr]) {
+    for (const unit of [120, 100]) {
+      const count = Math.round(px / unit);
+      if (count > 0 && Math.abs(px - count * unit) <= tolerance) return count;
+    }
+  }
+  return 0;
 }
 
 /** Rounds an offset to the device pixel grid, so text stays crisp. */

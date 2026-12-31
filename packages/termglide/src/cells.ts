@@ -19,13 +19,20 @@ export function isHint(cells: readonly TerminalCell[], i: number) {
 
 const segmenter = new Intl.Segmenter("en", { granularity: "grapheme" });
 export function* graphemes(text: string) {
+  // Avoid constructing an Intl segment record per key in ordinary commands.
+  if (/^[ -~]+$/.test(text)) return yield* text;
   for (const { segment } of segmenter.segment(text)) yield segment;
 }
 
 /** Narrow ambiguous width, East Asian wide/fullwidth and emoji presentation. */
 export function cellWidth(glyph: string) {
+  if (glyph.length === 1 && glyph >= " " && glyph <= "~") return 1;
   if (!glyph || /^[\p{Mark}\p{Control}\p{Format}\p{Cs}]/u.test(glyph)) return 0;
-  if (/^\p{Emoji_Presentation}|[\ufe0f\u20e3]/u.test(glyph)) return 2;
+  // A text-presentation watch/star is narrow in the VT. A ZWJ sequence
+  // can instead acquire its emoji presentation from a later component.
+  if (/^\p{Emoji}\ufe0e$/u.test(glyph) && glyph.length === 2) return 1;
+  if (/(?:^|\u200d)\p{Emoji_Presentation}|[\ufe0f\u20e3]/u.test(glyph))
+    return 2;
   const n = glyph.codePointAt(0)!;
   return (n >= 0x1100 && n <= 0x115f) ||
     n === 0x2329 ||

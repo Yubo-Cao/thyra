@@ -27,7 +27,11 @@ import { t } from "../../i18n";
 import { SHELL_GEOMETRY_CHANGE_EVENT } from "../../app/shellLayout";
 import { isMobileLayout, LAYOUT_CHANGE_EVENT } from "../../layoutPreferences";
 import { detectShortcutPlatform } from "../../shortcutBindings";
-import { terminalLinkModifierMatches } from "../../shortcutPreferences";
+import {
+  getShortcutSnapshot,
+  shortcutMatches,
+  terminalLinkModifierMatches,
+} from "../../shortcutPreferences";
 import { noteTerminalFrame, noteTerminalOutput } from "../../startupGate";
 import { store } from "../../store";
 import {
@@ -62,10 +66,10 @@ import {
 import {
   type CachedRow,
   scrollDigest,
-  type OverscanView,
+  captureRenderStateRow,
+  renderStateRowHash,
   parseHistoryRows,
   snapshotRenderState,
-  type TuiExitedRow,
   WebScrollOverscanLayer,
 } from "../../terminalScrollOverscan";
 import { detectPromptBox } from "termglide/agents";
@@ -78,16 +82,19 @@ import {
   FlickCarry,
   LocalScrollModel,
   lostOverlap,
+  OutputGlide,
   ScrollFollower,
+  WheelMotion,
   wheelBatches,
 } from "termglide/scroll";
-import { terminalCellAtPoint } from "../../terminalScroll";
+import { terminalCellAtPoint, terminalPageScroll } from "../../terminalScroll";
 import {
   detectTerminalScrollShift,
   isMouseWheelReport,
   isMouseReport,
   isMousePressReport,
   PRECISION_STICKY_MS,
+  type WheelHints,
   wheelDeltaToLines,
 } from "../../terminalSmoothScroll";
 import type { TerminalKey } from "../../../../shared/terminalKey";
@@ -217,9 +224,6 @@ export function terminalClipboardRoot(refs?: TerminalRefs) {
 // Start clipboard writes in the release gesture, including on Safari.
 /** Rows of an agent's transcript remembered above and below its screen. */
 const SEEN_ROWS = 2000;
-/** Of those, how many keep the pixels the engine drew. */
-const ROWS_WITH_PIXELS = 100;
-
 export function copyFinishedSelection(
   text: string,
   refs?: TerminalRefs,
@@ -276,6 +280,7 @@ function createTerminalRefs(initial: {
   return {
     term: box<TerminalEngine | null>(null),
     presentation: box<TerminalEndpointPresentation | null>(null),
+    echo: box<ReturnType<typeof installTerminalEcho> | null>(null),
     smoothScroll: box<Pick<
       TerminalSmoothScroll,
       "snap" | "follow" | "page"
@@ -443,7 +448,7 @@ export type TerminalRefs = ReturnType<typeof createTerminalRefs>;
 
 const HISTORY_PREFETCH_LINES = 800;
 const HISTORY_PREFETCH_RETRY_MS = 2000;
-const TRACKPAD_END_MS = 100;
+const TRACKPAD_END_MS = 64;
 const NOTCH_BURST_MS = 180;
 
 /**
@@ -498,12 +503,17 @@ export function createTerminalSmoothScroll(options: {
   localHistory?: () => boolean;
   /** The screen left the live bottom of the local scrollback, or returned. */
   scrolledBack?: (back: boolean) => void;
+  onScrollStart?: () => void;
   now?: () => number;
   roundTripMs?: () => number | null;
 }) {
   const { term, client, refs } = options;
   const localHistory = options.localHistory ?? (() => false);
   const now = options.now ?? (() => performance.now());
+  const reducedMotion =
+    typeof window !== "undefined"
+      ? window.matchMedia?.("(prefers-reduced-motion: reduce)")
+      : undefined;
   const scrollCache = terminalScrollCache(options.cacheClient ?? client);
   const paneKey = () =>
     scrollCache.key(
@@ -524,17 +534,15 @@ export function createTerminalSmoothScroll(options: {
   };
   const layer = new WebScrollOverscanLayer(
     term.element,
-    term.screen,
+    (...args) => term.setScroll(...args),
     options.graphics,
   );
-  let follower: ScrollFollower<TuiExitedRow> | null = null;
+  let follower: ScrollFollower<CachedRow> | null = null;
   let localModel: LocalScrollModel | null = null;
   /** Where the last gesture found no more rows; wrong, it costs part of one. */
   let end = 0;
   /** Original monotonic timestamp (in `now()` units) when `end` was recorded. */
   let endAt: number | null = null;
-  /** Holds the TUI cover one frame after final redraw so the engine paints first. */
-  let tuiSettleFrames = 0;
   const remember = () => {
     if (!app || !follower || !band || !previousScreen) return;
     const screenRows = previousScreen.rows.slice(
@@ -542,11 +550,12 @@ export function createTerminalSmoothScroll(options: {
       band.regionBottom + 1,
     );
     const screenDigest = scrollDigest(screenRows);
-    const aboveRows = follower.above.map(({ row }) => ({ row, pixels: null }));
-    const belowRows = follower.below.map(({ row }) => ({ row, pixels: null }));
-    const aboveDigest = scrollDigest(aboveRows.map(({ row }) => row));
-    const belowDigest = scrollDigest(belowRows.map(({ row }) => row));
-    scrollCache.saveTuiTranscript(paneKey(), {
+    const aboveRows = [...follower.above];
+    const belowRows = [...follower.below];
+    const aboveDigest = scrollDigest(aboveRows);
+    const belowDigest = scrollDigest(belowRows);
+    // Refs can already name the incoming pane when reset retires this one.
+    scrollCache.saveTuiTranscript(gestureKey, {
       cols: previousScreen.rows[0]?.cols ?? term.cols,
       rows: previousScreen.rows.length,
       band,
@@ -556,7 +565,7 @@ export function createTerminalSmoothScroll(options: {
       above: aboveRows,
       aboveHashes: aboveDigest.hashes,
       aboveNonBlank: aboveDigest.nonBlank,
-      screen: screenRows.map((row) => ({ row, pixels: null })),
+      screen: screenRows,
       screenHashes: screenDigest.hashes,
       screenNonBlank: screenDigest.nonBlank,
       below: belowRows,
@@ -597,7 +606,7 @@ export function createTerminalSmoothScroll(options: {
     };
   };
   let carry: FlickCarry | undefined;
-  let frame: number | null = null;
+  let scheduled = false;
   let lateRedrawTimer: ReturnType<typeof setTimeout> | null = null;
   const cancelLateRedrawTimer = () => {
     if (lateRedrawTimer === null) return;
@@ -620,13 +629,21 @@ export function createTerminalSmoothScroll(options: {
     }, delayMs);
   };
   let terminalId: string | null = null;
+  let gestureKey = "";
   let point = { x: 0, y: 0 };
+  let cell: ReturnType<typeof terminalCellAtPoint> | null = null;
+  const aim = (position: typeof point) => {
+    if (position.x !== point.x || position.y !== point.y) cell = null;
+    point = position;
+  };
   let app = false;
   let previousScreen: ReturnType<typeof snapshotRenderState> | null = null;
   let band: Pick<BandShift, "regionTop" | "regionBottom"> | null = null;
   let trackpad = false;
   let lastPrecision = -Infinity;
   let lastNotch = -Infinity;
+  let notchRemainder = 0;
+  let notchSign = 0;
   let step = 1;
   let committedHistory: TerminalHistoryViewport | undefined;
   let committedRows: CachedRow[] = [];
@@ -635,6 +652,8 @@ export function createTerminalSmoothScroll(options: {
     history: TerminalHistoryViewport | undefined;
   } | null = null;
   let theme = term.options.theme;
+  let screen = term.buffer.active.type;
+  let clearTail = "";
   let prefetchKey = "";
   let prefetchAt = Number.NEGATIVE_INFINITY;
   let prefetchInFlight = false;
@@ -646,20 +665,49 @@ export function createTerminalSmoothScroll(options: {
   // Lines the local scrollback moved (positive: older) since the last commit.
   let scrolled = 0;
   let scrolledBack = false;
+  // A drag needs only one trailing row. A stepped wheel can reuse a short
+  // strip for its whole trajectory without changing the WASM origin again.
+  let edge: CachedRow[] = [];
+  let edgeSide = 0;
+  let pendingPage: {
+    before: ReturnType<typeof snapshotRenderState>;
+    history?: TerminalHistoryViewport;
+    sign: number;
+    until: number;
+  } | null = null;
+  let pageGlide: {
+    curve: WheelMotion;
+    top: number;
+    end: number;
+    rows: CachedRow[];
+    tui: boolean;
+  } | null = null;
+  const output = new OutputGlide();
+  let outputHead: CachedRow[] = [];
+  let outputRows: CachedRow[] = [];
+  let quietUntil = 0;
+  const stopOutput = () => {
+    if (outputRows.length) {
+      layer.hide();
+      scheduled = false;
+    }
+    output.reset();
+    outputHead = outputRows = [];
+  };
 
   const cellHeight = () => {
     const grid = term.deviceGrid();
     return grid ? grid.cellH / grid.dpr : term.cellSize().height;
   };
   // `grid` is the screen the rows come from: the drawn state when there is one.
-  const eligibleFor = (
+  const mainViewport = (
     history: TerminalHistoryViewport | undefined,
     mouseReporting: boolean,
     grid: { cols: number; rows: number } = term,
   ): history is TerminalHistoryViewport =>
     !!history &&
     !mouseReporting &&
-    history.total > history.rows &&
+    history.total >= history.rows &&
     history.cols > 0 &&
     history.rows > 0 &&
     history.cols <= grid.cols &&
@@ -668,7 +716,7 @@ export function createTerminalSmoothScroll(options: {
     term.buffer.active.type !== "alternate";
   let ready = false;
   const eligible = () =>
-    ready && eligibleFor(committedHistory, options.mouseReporting() === true);
+    ready && mainViewport(committedHistory, options.mouseReporting() === true);
   /** The engine's scrollback position, in the shape of Herdr's history. */
   const localViewport = (): TerminalHistoryViewport | undefined => {
     const position = term.scrollPosition();
@@ -702,23 +750,8 @@ export function createTerminalSmoothScroll(options: {
     return Number.isFinite(scale) && scale > 0 ? scale : 1;
   };
 
-  const view = (): OverscanView | null => {
-    const grid = term.deviceGrid();
-    if (!grid || !committedHistory) return null;
-    return {
-      cache: currentCache(),
-      history: committedHistory,
-      rows: committedHistory.rows,
-      cols: committedHistory.cols,
-      cellW: grid.cellW,
-      cellH: grid.cellH,
-      dpr: grid.dpr,
-      fontFamily: term.cssFontFamily,
-      fontSize: term.options.fontSize,
-      theme: term.options.theme,
-    };
-  };
   const offset = () => {
+    if (pageGlide) return pageGlide.curve.position(now());
     if (localModel) {
       if (!committedHistory) return 0;
       const { top, total, rows } = committedHistory;
@@ -727,49 +760,43 @@ export function createTerminalSmoothScroll(options: {
         Math.max(top + rows - total, top - localModel.shown),
       );
     }
-    if (!follower) return 0;
+    if (!follower) return outputRows.length ? output.offset(now()) : 0;
     if (app || !committedHistory) return follower.offset;
     const { top, total, rows } = committedHistory;
     return Math.min(top, Math.max(top + rows - total, follower.offset));
   };
-  const apply = (holdZero = false) => {
-    if (term.options.theme !== theme) {
-      theme = term.options.theme;
-      clearRows();
-    }
-    const offsetPx = offset() * cellHeight();
-    if (!app) {
-      layer.apply(offsetPx, view());
-      return;
-    }
+  const apply = (y = offset()) => {
     const grid = term.deviceGrid();
-    if (
-      !grid ||
-      !follower ||
-      !previousScreen ||
-      !band ||
-      (!offsetPx && !holdZero)
-    ) {
-      layer.hideTuiRegion();
-      return;
+    if (!grid || !y || (app && !band) || reducedMotion?.matches)
+      return layer.hide();
+    if (pageGlide) {
+      const { top, end, rows, tui } = pageGlide;
+      return layer.apply(y, grid, top, end, rows, tui);
     }
-    layer.renderTuiRegion({
-      rows: previousScreen.rows,
-      cols: previousScreen.rows[0].cols,
-      ...band,
-      offsetPx,
-      exitingRows: offsetPx > 0 ? follower.above : follower.below,
-      holdZero,
-      ...grid,
-      fontFamily: term.cssFontFamily,
-      fontSize: term.options.fontSize,
-      theme: term.options.theme,
-    });
+    const rows = follower
+      ? y > 0
+        ? follower.above
+        : follower.below
+      : localModel
+        ? edge
+        : outputRows;
+    layer.apply(
+      y,
+      grid,
+      band?.regionTop ?? 0,
+      band ? band.regionBottom + 1 : (committedHistory?.rows ?? term.rows),
+      rows,
+      app,
+    );
   };
   const snap = () => {
     cancelLateRedrawTimer();
-    if (frame !== null) cancelAnimationFrame(frame);
-    frame = null;
+    scheduled = false;
+    stopOutput();
+    pendingPage = pageGlide = null;
+    cell = null;
+    edge = [];
+    edgeSide = 0;
     if (follower) {
       end = follower.end;
       endAt = follower.endAt;
@@ -777,19 +804,69 @@ export function createTerminalSmoothScroll(options: {
     remember();
     follower = null;
     localModel = null;
-    tuiSettleFrames = 0;
     carry = undefined;
     previousScreen = null;
     trackpad = false;
     app = false;
     band = null;
     layer.hide();
-    layer.hideTuiRegion();
-    layer.releaseScreen();
   };
 
-  // onSyncRender runs before the renderer paints. Slice the old pixels now,
-  // then capture the new pixels before the browser composites the canvas.
+  // Commit the leading row instead of the nearest one. The uncovered edge
+  // then always comes from the old viewport, including on reversal. Land a
+  // short detent at its destination in one upload; every subsequent visible
+  // pixel of that spring is a uniform-only replay.
+  const commitLocal = (shown: number, steppedTop: number | null) => {
+    const current = committedHistory!;
+    const before = term.scrollPosition()?.top ?? current.top;
+    if (reducedMotion?.matches) {
+      layer.hide();
+      const move = Math.round(shown) - before;
+      if (move) {
+        term.scrollLines(move);
+        scrolled -= move;
+      }
+      return;
+    }
+    const delta = current.top - shown;
+    if (
+      current.top === before &&
+      (!delta ||
+        (Math.abs(delta) < edge.length && Math.sign(delta) === edgeSide))
+    ) {
+      apply();
+      return;
+    }
+    let target = shown < before ? Math.floor(shown) : Math.ceil(shown);
+    if (
+      steppedTop !== null &&
+      (before - shown) * (shown - steppedTop) > 0 &&
+      Math.abs(steppedTop - before) <= Math.min(4, current.rows) &&
+      !term.hasSelection()
+    )
+      target = steppedTop;
+    const move = before - target;
+    if (!move) return apply();
+    const count = Math.ceil(Math.abs(target - shown));
+    const first = move > 0 ? current.rows - move : -move - count;
+    const state =
+      count && Math.abs(move) <= current.rows
+        ? term.currentRenderState()
+        : null;
+    edge =
+      state && first >= 0 && first + count <= state.rows
+        ? Array.from({ length: count }, (_, i) =>
+            captureRenderStateRow(state, first + i),
+          )
+        : [];
+    edgeSide = -Math.sign(move);
+    // A jump larger than a screen has no overlap. Land on a whole row.
+    const to = edge.length ? target : Math.round(shown);
+    term.scrollLines(to - before);
+    scrolled += before - to;
+    // onSyncRender applies this offset against the new origin this frame.
+  };
+
   const syncApp = (state: RenderState) => {
     const f = follower!;
     const at = now();
@@ -800,15 +877,12 @@ export function createTerminalSmoothScroll(options: {
     }
     const previous = previousScreen;
     const current = snapshotRenderState(state, previous?.rows);
-    const grid = term.deviceGrid();
     const clear = band && clearOfLabel(band, labelRow(current.rows));
     if (band && clear !== band) {
       // The text the label lies on is what stood there before it came.
       if (previous && labelRow(previous.rows) < 0)
         f.cover(
-          previous.rows
-            .slice(clear!.regionBottom + 1, band.regionBottom + 1)
-            .map((row) => ({ row, pixels: null })),
+          previous.rows.slice(clear!.regionBottom + 1, band.regionBottom + 1),
         );
       band = clear;
     }
@@ -826,25 +900,9 @@ export function createTerminalSmoothScroll(options: {
         const k = Math.abs(shiftLines);
         const first = shiftLines < 0 ? regionBottom - k + 1 : regionTop;
         const exiting = previous.rows.slice(first, first + k);
-        const pixels =
-          grid &&
-          exiting.every(
-            (row, i) => row.hash === layer.capturedHashes?.[first + i],
-          )
-            ? layer.capturedRows(first, k, grid.cellH)
-            : [];
-        f.redraw(
-          -shiftLines,
-          exiting.map((row, i) => ({ row, pixels: pixels[i] ?? null })),
-          regionBottom - regionTop + 1,
-          at,
-        );
+        f.redraw(-shiftLines, exiting, regionBottom - regionTop + 1, at);
         end = f.end;
         endAt = f.endAt;
-        // Far rows are drawn from their cells again when they return.
-        for (const row of f.above.slice(0, -ROWS_WITH_PIXELS))
-          row.pixels = null;
-        for (const row of f.below.slice(ROWS_WITH_PIXELS)) row.pixels = null;
         if (f.active) start();
       } else if (lostOverlap(from, to, preferredSign, band ?? undefined)) {
         f.lostOverlap(at);
@@ -852,13 +910,7 @@ export function createTerminalSmoothScroll(options: {
       }
     }
     previousScreen = current;
-    if (!layer.canCaptureScreen) return apply();
-    queueMicrotask(() => {
-      if (options.disposed() || previousScreen !== current) return;
-      if (!layer.captureScreen(current.hashes, grid?.cellH))
-        layer.releaseScreen();
-      apply();
-    });
+    apply();
   };
 
   const clearRows = () => {
@@ -964,58 +1016,6 @@ export function createTerminalSmoothScroll(options: {
       snapshotRenderState(state, committedRows, viewport).rows,
     );
   };
-  /**
-   * Proactively materializes every missing row in `[targetStart, targetEnd)`
-   * (guaranteeing >= `minScreens` contiguous live-captured screen heights above
-   * and below the current viewport, with zero holes).
-   */
-  const readAhead = (
-    target?: { start: number; end: number },
-    minScreens = 2,
-  ) => {
-    const view = localViewport();
-    if (!view || !term.drawing) return;
-    const cache = currentCache();
-    const { rows, top, total } = view;
-    if (total <= rows) return;
-    let cov = cache.liveCoverageAround(view);
-    if (cov.end <= cov.start) {
-      const state = term.currentRenderState();
-      if (state) {
-        captureLocal(view, top, state);
-        cov = cache.liveCoverageAround(view);
-      }
-    }
-    const maxScreens = Math.max(2, Math.min(4, Math.ceil(minScreens)));
-    const targetStart = Math.max(0, target?.start ?? top - maxScreens * rows);
-    const targetEnd = Math.min(
-      total,
-      target?.end ?? top + rows + maxScreens * rows,
-    );
-    // Fill every contiguous missing interval above the viewport.
-    let guard = 0;
-    while (cov.start > targetStart && guard++ < 8) {
-      const wantTop = Math.max(targetStart, cov.start - rows);
-      const delta = wantTop - top;
-      if (delta >= 0) break;
-      const before = cov.start;
-      term.readScrolled(delta, (state, at) => captureLocal(view, at, state));
-      cov = cache.liveCoverageAround(view);
-      if (cov.start >= before) break;
-    }
-    // Fill every contiguous missing interval below the viewport.
-    guard = 0;
-    while (cov.end < targetEnd && guard++ < 8) {
-      const maxTop = total - rows;
-      const wantTop = Math.min(maxTop, cov.end);
-      const delta = wantTop - top;
-      if (delta <= 0) break;
-      const before = cov.end;
-      term.readScrolled(delta, (state, at) => captureLocal(view, at, state));
-      cov = cache.liveCoverageAround(view);
-      if (cov.end <= before) break;
-    }
-  };
   let idleLocalPrefetchHandle:
     | { kind: "idle"; id: number }
     | { kind: "timeout"; id: ReturnType<typeof setTimeout> }
@@ -1034,27 +1034,51 @@ export function createTerminalSmoothScroll(options: {
       globalThis.clearTimeout(handle.id);
     }
   };
-  const scheduleIdleLocalPrefetch = () => {
-    if (idleLocalPrefetchHandle || !localHistory() || localModel || follower)
+  // The shared pane cache is advisory. Never warm it on the input path or
+  // while streaming, and yield between screens even on a tall terminal.
+  const scheduleIdleLocalPrefetch = (remaining = 5) => {
+    if (
+      !remaining ||
+      idleLocalPrefetchHandle ||
+      !localHistory() ||
+      localModel ||
+      follower
+    )
       return;
-    const run = () => {
+    const run = (deadline?: IdleDeadline) => {
       idleLocalPrefetchHandle = null;
       if (
         options.disposed() ||
         !term.drawing ||
         !localScreen() ||
+        outputRows.length ||
+        pendingCommit ||
         localModel ||
         follower
       )
         return;
+      if (deadline && deadline.timeRemaining() < 3) return;
       const view = localViewport();
       if (!view || view.total <= view.rows) return;
-      // Skip all work if the 2-screen live neighborhood is already covered.
       const cov = currentCache().liveCoverageAround(view);
-      const needStart = Math.max(0, view.top - view.rows * 2);
-      const needEnd = Math.min(view.total, view.top + view.rows * 3);
-      if (cov.start <= needStart && cov.end >= needEnd) return;
-      readAhead({ start: needStart, end: needEnd }, 2);
+      const { top, rows, total } = view;
+      if (cov.end <= cov.start) {
+        const state = term.currentRenderState();
+        if (!state) return;
+        captureLocal(view, top, state);
+      } else {
+        const target =
+          cov.start > Math.max(0, top - 2 * rows)
+            ? Math.max(0, cov.start - rows)
+            : cov.end < Math.min(total, top + 3 * rows)
+              ? Math.min(total - rows, cov.end)
+              : top;
+        if (target === top) return;
+        term.readScrolled(target - top, (state, at) =>
+          captureLocal(view, at, state),
+        );
+      }
+      scheduleIdleLocalPrefetch(remaining - 1);
     };
     if (
       typeof window !== "undefined" &&
@@ -1062,34 +1086,154 @@ export function createTerminalSmoothScroll(options: {
     ) {
       idleLocalPrefetchHandle = {
         kind: "idle",
-        id: window.requestIdleCallback(run, { timeout: 250 }),
+        id: window.requestIdleCallback(run),
       };
     } else {
       idleLocalPrefetchHandle = {
         kind: "timeout",
-        id: globalThis.setTimeout(run, 16),
+        id: globalThis.setTimeout(run, 6),
       };
     }
   };
-  /** Scrolls the local scrollback by whole lines (positive: older). */
-  const scrollLocal = (
-    lines: number,
-    target?: { start: number; end: number },
-    minScreens = 2,
+  // At the live edge sample a short prefix, not an entire screen. Its
+  // overlap also identifies a shift when bounded history has rolled over
+  // and total/top no longer advance. Never infer a shift from repeated rows.
+  const syncOutput = (
+    state: RenderState,
+    previous: TerminalHistoryViewport | undefined,
+    current: TerminalHistoryViewport,
   ) => {
-    const before = term.scrollPosition()?.top;
-    if (lines && before !== undefined) {
-      term.scrollLines(-lines);
-      const after = term.scrollPosition()?.top ?? before;
-      scrolled += before - after;
+    const at = now();
+    const growth = previous ? current.total - previous.total : 0;
+    if (
+      current.top + current.rows !== current.total ||
+      reducedMotion?.matches ||
+      term.predicting ||
+      term.hasSelection() ||
+      (previous &&
+        (previous.cols !== current.cols ||
+          previous.rows !== current.rows ||
+          previous.top + previous.rows !== previous.total))
+    ) {
+      stopOutput();
+      return;
     }
-    readAhead(target, minScreens);
+    if (at < quietUntil || growth > OutputGlide.maxRows || growth < 0) {
+      quietUntil = at + 90;
+      stopOutput();
+      return;
+    }
+    const n = Math.min(current.rows, OutputGlide.maxRows + 3);
+    const hashes = Array.from({ length: n }, (_, i) =>
+      renderStateRowHash(state, i, current.cols),
+    );
+    // A shared first line (often blank) isn't enough to carry an edge
+    // across a repaint. Permit edits at the live prompt below this prefix.
+    const overlaps = (k: number) =>
+      outputHead.length === n &&
+      k < n &&
+      hashes
+        .slice(0, Math.min(3, n - k))
+        .every((h, i) => h === outputHead[k + i]?.hash);
+    let shift = growth;
+    if (
+      current.total > current.rows &&
+      !shift &&
+      outputHead.length === n &&
+      hashes[0] !== outputHead[0]?.hash
+    ) {
+      for (let k = 1; k <= n - 3; k++) {
+        if (hashes[0] !== hashes[1] && overlaps(k)) {
+          // A repeated block has no unique origin. Don't animate it, or
+          // leave part of the preceding screen floating over a replacement.
+          if (shift) {
+            shift = 0;
+            break;
+          }
+          shift = k;
+        }
+      }
+    }
+    if (shift && overlaps(shift)) {
+      if (!output.push(shift, at)) {
+        quietUntil = at + 90;
+        stopOutput();
+        return;
+      }
+      outputRows = [...outputRows, ...outputHead.slice(0, shift)].slice(
+        -OutputGlide.maxRows,
+      );
+      apply();
+      start();
+    } else if (shift || (outputRows.length && !overlaps(0))) stopOutput();
+    outputHead = hashes.map((hash, i) => {
+      const old = outputHead[i + shift];
+      return old?.hash === hash
+        ? old
+        : captureRenderStateRow(state, i, hash, current.cols);
+    });
   };
 
-  // No row hashes or screen copies on idle redraws. Seed the old viewport
-  // lazily, before the first request that can displace it.
+  // A page key is one semantic operation on the bridge. Observe the reply,
+  // never synthesize wheel reports to approximate a program's PageUp/Down.
+  const syncPage = (state: RenderState) => {
+    const page = pendingPage!;
+    const at = now();
+    if (at > page.until || reducedMotion?.matches || term.hasSelection()) {
+      pendingPage = null;
+      return;
+    }
+    const view = page.history ? committedHistory : undefined;
+    const { before, sign } = page;
+    if (
+      page.history &&
+      (!view ||
+        !eligible() ||
+        view.rows !== before.rows.length ||
+        view.cols !== before.rows[0]?.cols)
+    )
+      return snap();
+    const current = snapshotRenderState(state, before.rows, view);
+    const shift = view
+      ? {
+          regionTop: 0,
+          regionBottom: view.rows - 1,
+          shiftLines: -detectTerminalScrollShift(
+            page.history,
+            view,
+            before.hashes,
+            current.hashes,
+          ),
+        }
+      : detectBandShift(scrollDigest(before.rows), scrollDigest(current.rows), {
+          preferredSign: sign,
+        });
+    if (!shift || !shift.shiftLines) return;
+    pendingPage = null;
+    const { regionTop: top, shiftLines: lines } = shift;
+    const end = shift.regionBottom + 1;
+    if (Math.sign(lines) !== sign || Math.abs(lines) > end - top) return;
+    const first = lines > 0 ? top : end + lines;
+    pageGlide = {
+      curve: new WheelMotion(lines, 0, at, 0),
+      top,
+      end,
+      rows: before.rows.slice(first, first + Math.abs(lines)),
+      tui: !view,
+    };
+    apply(lines);
+    start();
+  };
+
   const rendered = term.onSyncRender((state) => {
     if (options.disposed() || !term.drawing) return;
+    if (term.options.theme !== theme || term.buffer.active.type !== screen) {
+      theme = term.options.theme;
+      screen = term.buffer.active.type;
+      snap();
+      clearRows();
+      ready = false;
+    }
     // Advance foreground mutation generation unconditionally (including
     // alternate-screen / mouse-reporting TUIs) so delayed passive background
     // refreshes can never overwrite live foreground state.
@@ -1098,6 +1242,7 @@ export function createTerminalSmoothScroll(options: {
     }
     if (pendingCommit || (localHistory() && localMoved()) || !ready) {
       const previous = committedHistory;
+      const presented = !!pendingCommit;
       committedHistory = localHistory()
         ? localViewport()
         : pendingCommit
@@ -1112,26 +1257,32 @@ export function createTerminalSmoothScroll(options: {
           queueMicrotask(() => options.scrolledBack?.(back));
         }
       }
-      ready =
+      // Seed the prefix on a full screen before it has scrollback so the
+      // first new line also has a trailing row. Input still needs history.
+      const main =
         !!state &&
-        eligibleFor(current, options.mouseReporting() === true, state);
+        mainViewport(current, options.mouseReporting() === true, state);
+      ready = main && current.total > current.rows;
+      // A page strip belongs to one particular pair of viewports. Do not
+      // composite it over a subsequent server scroll or screen replacement.
+      if (
+        pageGlide &&
+        !pageGlide.tui &&
+        (!ready ||
+          current?.top !== previous?.top ||
+          current?.total !== previous?.total ||
+          current?.revision !== previous?.revision)
+      )
+        snap();
       if (follower && app !== appScreen()) snap();
       if (localModel && !localScreen()) snap();
       const cache = currentCache();
       if (ready && state && current && localModel) {
-        const snapshot = snapshotRenderState(state, committedRows, current);
-        if (scrolled && committedRows.length) {
-          cache.recordShiftOverscan(scrolled, committedRows);
-        }
-        committedRows = snapshot.rows;
-        committedHashes = snapshot.hashes;
-        cache.captureViewport(current, committedRows);
-        const cov = cache.liveCoverageAround(current);
         localModel.sync({
           rows: current.rows,
           total: current.total,
-          availableStart: cov.start,
-          availableEnd: cov.end,
+          availableStart: 0,
+          availableEnd: current.total,
         });
         apply();
       } else if (ready && state && current && follower && !app) {
@@ -1150,12 +1301,7 @@ export function createTerminalSmoothScroll(options: {
             shift > 0
               ? committedRows.slice(-shift)
               : committedRows.slice(0, -shift);
-          follower.redraw(
-            shift,
-            exiting.map((row) => ({ row, pixels: null })),
-            current.rows,
-            now(),
-          );
+          follower.redraw(shift, exiting, current.rows, now());
         }
         committedRows = snapshot.rows;
         committedHashes = snapshot.hashes;
@@ -1163,6 +1309,11 @@ export function createTerminalSmoothScroll(options: {
         apply();
       } else {
         committedRows = [];
+        if (!follower && !localModel && !pendingPage && !pageGlide) {
+          if (!main || !state || !current) stopOutput();
+          else if (presented || !outputHead.length)
+            syncOutput(state, previous, current);
+        }
         if (ready && state && current && localScreen()) {
           const passive = scrollCache.passiveRows(paneKey(), current.cols);
           if (passive && cache.cachedAbsoluteCount === 0) {
@@ -1172,20 +1323,53 @@ export function createTerminalSmoothScroll(options: {
               requireAlignment: true,
             });
           }
-          scheduleIdleLocalPrefetch();
+          // Repeated parser commits (typing, token streaming) must not
+          // materialize two screens of WASM history for each revision.
+          if (!previous && now() >= quietUntil && !outputRows.length)
+            scheduleIdleLocalPrefetch();
         }
       }
       scrolled = 0;
     }
+    if (pendingPage && state) syncPage(state);
     if (app && follower && state) syncApp(state);
   });
 
   const start = () => {
     cancelLateRedrawTimer();
-    if (frame === null) frame = requestAnimationFrame(tick);
+    if (scheduled) return;
+    scheduled = true;
+    term.requestFrame();
   };
-  const tick = () => {
-    frame = null;
+  const tick = (at: number) => {
+    scheduled = false;
+    if (pageGlide) {
+      if (
+        options.disposed() ||
+        term.hasSelection() ||
+        reducedMotion?.matches ||
+        pageGlide.tui !== appScreen()
+      )
+        return snap();
+      apply(pageGlide.curve.position(at));
+      if (layer.active) start();
+      else pageGlide = null;
+      return;
+    }
+    if (outputRows.length && !localModel && !follower) {
+      if (
+        options.disposed() ||
+        !eligible() ||
+        term.predicting ||
+        term.hasSelection() ||
+        reducedMotion?.matches
+      )
+        return stopOutput();
+      apply(output.offset(at));
+      if (layer.active) start();
+      else outputRows = [];
+      return;
+    }
     if (localModel) {
       if (
         options.disposed() ||
@@ -1196,7 +1380,6 @@ export function createTerminalSmoothScroll(options: {
         !committedHistory
       )
         return snap();
-      const at = now();
       // Keep the background-refresh busy lease alive for the full duration of
       // an active scroll or fling so refreshes never run mid-glide.
       scrollCache.markUserBusy();
@@ -1204,42 +1387,23 @@ export function createTerminalSmoothScroll(options: {
         trackpad = false;
         localModel.release(0, at);
       }
+      // Output can move the live edge between a stepped return to bottom
+      // and its final frame. Never scroll back to the obsolete destination.
+      if (pendingCommit && localModel.steppedTop === localModel.maxTop) {
+        const view = term.scrollPosition();
+        if (view && view.total - view.rows > localModel.maxTop) {
+          snap();
+          if (view.top + view.rows < view.total) term.scrollToBottom();
+          return;
+        }
+      }
       const s = localModel.frame(at);
-      const rtt = (options.roundTripMs ?? medianRoundTrip)() ?? 60;
-      const pre = localModel.prefetchRange(rtt, 2);
-      const preScreens = Math.max(
-        2,
-        Math.ceil(pre.highWatermark / Math.max(1, committedHistory.rows)),
-      );
-      const target = { start: pre.start, end: pre.end };
-      const engineTop = term.scrollPosition()?.top ?? committedHistory.top;
-      const delta = engineTop - s.commitTop;
-      if (delta !== 0) {
-        scrollLocal(delta, target, preScreens);
-      } else if (pre.needed) {
-        readAhead(target, preScreens);
-      }
-      const liveView = localViewport();
-      if (liveView) {
-        const cov = currentCache().liveCoverageAround(liveView);
-        localModel.sync({
-          rows: liveView.rows,
-          total: liveView.total,
-          availableStart: cov.start,
-          availableEnd: cov.end,
-        });
-      }
-      apply();
-      if (
-        s.active ||
-        (term.scrollPosition()?.top ?? committedHistory.top) !==
-          committedHistory.top ||
-        Math.abs(committedHistory.top - s.shownTop) > 1e-4
-      ) {
-        start();
-      } else {
-        snap();
-      }
+      commitLocal(s.shownTop, localModel.steppedTop);
+      // A stationary finger owns this fractional position; the next move
+      // or release, not a perpetual display tick, restarts the clock.
+      if (carry) return;
+      if (s.active || scrolled) start();
+      else snap();
       return;
     }
     const f = follower;
@@ -1254,12 +1418,12 @@ export function createTerminalSmoothScroll(options: {
         store.terminalScrollReason(terminalId, options.mouseReporting()))
     )
       return snap();
-    const at = now();
     scrollCache.markUserBusy();
     if (trackpad && at - lastPrecision >= TRACKPAD_END_MS) {
       trackpad = false;
       f.release(0, at);
     }
+    const before = f.shown;
     const lines = f.frame(at);
     if (!app && committedHistory) {
       const { top, total, rows } = committedHistory;
@@ -1272,7 +1436,7 @@ export function createTerminalSmoothScroll(options: {
     }
     if (lines) {
       if (!app && lines > 0) schedulePrefetch(true);
-      const cell = terminalCellAtPoint(term, point.x, point.y);
+      cell ??= terminalCellAtPoint(term, point.x, point.y);
       for (const batch of wheelBatches(lines)) {
         void client
           .call("terminal.scroll", {
@@ -1286,16 +1450,8 @@ export function createTerminalSmoothScroll(options: {
       }
     }
     if (f.active) {
-      if (app) tuiSettleFrames = 1;
       apply();
-      start();
-    } else if (app && tuiSettleFrames > 0) {
-      // Hold the settled TUI overlay at offset 0 for one frame while the
-      // engine finishes painting the final grid, then hide on the next tick.
-      apply(true);
-      tuiSettleFrames--;
-      term.requestRender();
-      start();
+      if (!carry || f.inFlight || f.shown !== before) start();
     } else if (app && f.acceptsRedraw(at)) {
       // Keep the follower quietly observing late post-timeout redraws without
       // scheduling rAF ticks so a transient latency spike can clear `end` and
@@ -1306,34 +1462,28 @@ export function createTerminalSmoothScroll(options: {
       endAt = f.endAt;
       remember();
       layer.hide();
-      layer.hideTuiRegion();
-      tuiSettleFrames = 0;
       scheduleLateRedrawCleanup(at);
     } else {
       if (app) step = f.rowsPerWheel;
       snap();
     }
   };
+  const beforeRender = term.onBeforeRender((at) => {
+    if (scheduled) tick(options.now?.() ?? at);
+  });
 
   const rowHeight = () => cellHeight() * followScale();
   const beginLocal = (at: number, dragging = false) => {
     if (localModel) return localModel;
+    options.onScrollStart?.();
+    if (pendingPage || pageGlide) snap();
+    stopOutput();
     cancelIdleLocalPrefetch();
     terminalId = refs.desiredTerminal.current;
     app = false;
     const grid = term.deviceGrid();
     const view = localViewport() ?? committedHistory;
     if (view) committedHistory = view;
-    const state = term.drawing ? term.currentRenderState() : null;
-    const cache = currentCache();
-    if (state && committedHistory && eligible()) {
-      const snapshot = snapshotRenderState(state, [], committedHistory);
-      committedRows = snapshot.rows;
-      committedHashes = snapshot.hashes;
-      scrollCache.bumpMutation(paneKey());
-      cache.captureViewport(committedHistory, committedRows);
-      readAhead(undefined, 2);
-    }
     const activeView = committedHistory ?? {
       revision: localRevision,
       top: 0,
@@ -1341,7 +1491,6 @@ export function createTerminalSmoothScroll(options: {
       rows: term.rows,
       cols: term.cols,
     };
-    const cov = cache.liveCoverageAround(activeView);
     localModel = new LocalScrollModel({
       rows: activeView.rows,
       total: activeView.total,
@@ -1349,13 +1498,15 @@ export function createTerminalSmoothScroll(options: {
       rowHeight: rowHeight(),
       scale: grid?.dpr ?? 1,
       now: at,
-      availableStart: cov.start,
-      availableEnd: cov.end,
+      availableStart: 0,
+      availableEnd: activeView.total,
       dragging,
     });
     return localModel;
   };
   const begin = (at: number) => {
+    if (pendingPage || pageGlide) snap();
+    stopOutput();
     if (follower) {
       if (
         terminalId === refs.desiredTerminal.current &&
@@ -1369,7 +1520,9 @@ export function createTerminalSmoothScroll(options: {
     }
     cancelLateRedrawTimer();
     cancelIdleLocalPrefetch();
-    scrollCache.bumpMutation(paneKey());
+    options.onScrollStart?.();
+    gestureKey = paneKey();
+    scrollCache.bumpMutation(gestureKey);
     terminalId = refs.desiredTerminal.current;
     app = appScreen();
     const grid = term.deviceGrid();
@@ -1390,7 +1543,6 @@ export function createTerminalSmoothScroll(options: {
         if (box && box.top > 0)
           band = { regionTop: 0, regionBottom: box.top - 1 };
       }
-      if (layer.canCaptureScreen) term.requestRender();
     } else if (state && committedHistory && eligible()) {
       const snapshot = snapshotRenderState(state, [], committedHistory);
       committedRows = snapshot.rows;
@@ -1399,7 +1551,7 @@ export function createTerminalSmoothScroll(options: {
       currentCache().captureViewport(committedHistory, committedRows);
       if (!localHistory()) schedulePrefetch(false);
     }
-    let around: { above: TuiExitedRow[]; below: TuiExitedRow[] } | null = null;
+    let around: { above: CachedRow[]; below: CachedRow[] } | null = null;
     if (app && previousScreen) {
       around = recall(previousScreen.rows);
     } else if (!app && committedHistory) {
@@ -1407,17 +1559,17 @@ export function createTerminalSmoothScroll(options: {
       // prefetched history serves the scroll immediately without blank frames.
       const cache = currentCache();
       const { rows, cols } = committedHistory;
-      const above: TuiExitedRow[] = [];
+      const above: CachedRow[] = [];
       for (let i = 1; i <= rows * 3; i++) {
         const row = cache.getRow(-i, committedHistory, rows, cols);
         if (!row) break;
-        above.unshift({ row, pixels: null });
+        above.unshift(row);
       }
-      const below: TuiExitedRow[] = [];
+      const below: CachedRow[] = [];
       for (let i = 0; i < rows * 3; i++) {
         const row = cache.getRow(rows + i, committedHistory, rows, cols);
         if (!row) break;
-        below.push({ row, pixels: null });
+        below.push(row);
       }
       if (above.length || below.length) around = { above, below };
     }
@@ -1440,6 +1592,10 @@ export function createTerminalSmoothScroll(options: {
     return follower;
   };
 
+  const stepLocal = (model: LocalScrollModel, lines: number, at: number) => {
+    if (reducedMotion?.matches) model.jumpTo(Math.round(model.wanted - lines));
+    else model.nudge(lines, at);
+  };
   const smooth = {
     layer,
     get enabled() {
@@ -1449,18 +1605,20 @@ export function createTerminalSmoothScroll(options: {
       return localScreen();
     },
     get offsetPx() {
-      return app ? 0 : offset() * cellHeight();
+      return app || pageGlide?.tui ? 0 : offset() * cellHeight();
     },
     get tuiActive() {
-      return layer.tuiActive;
+      return !!(app || pageGlide?.tui) && layer.active;
     },
     get tuiOffsetPx() {
-      return app ? offset() * cellHeight() : 0;
+      return app || pageGlide?.tui ? offset() * cellHeight() : 0;
     },
     get busy() {
-      return !!localModel?.active || !!follower?.active || frame !== null;
+      return !!localModel?.active || !!follower?.active || scheduled;
     },
     touch(at: number) {
+      if (pendingPage || pageGlide) snap();
+      stopOutput();
       cancelIdleLocalPrefetch();
       scrollCache.markUserBusy();
       trackpad = false;
@@ -1476,7 +1634,7 @@ export function createTerminalSmoothScroll(options: {
       if (!pixels || (localScreen() && !eligible())) return;
       cancelIdleLocalPrefetch();
       scrollCache.markUserBusy();
-      point = position;
+      aim(position);
       carry?.move(at);
       if (localScreen()) {
         beginLocal(at, true).drag(pixels / rowHeight(), at);
@@ -1486,68 +1644,151 @@ export function createTerminalSmoothScroll(options: {
       start();
     },
     release(speed: number, at: number) {
+      const flick = carry;
+      carry = undefined;
       if (!localModel && !follower) return;
       scrollCache.markUserBusy();
       const velocity = (speed * 1000) / rowHeight();
-      const carried = carry?.release(velocity) ?? velocity;
+      const carried = reducedMotion?.matches
+        ? 0
+        : (flick?.release(velocity) ?? velocity);
       if (localModel) localModel.release(carried, at);
       else follower?.release(carried, at);
-      carry = undefined;
       start();
     },
-    wheel(deltaY: number, deltaMode: number, position: typeof point) {
+    wheel(
+      deltaY: number,
+      deltaMode: number,
+      position: typeof point,
+      hints?: WheelHints,
+    ) {
       if (localScreen() && !eligible()) return;
       cancelIdleLocalPrefetch();
       scrollCache.markUserBusy();
-      point = position;
+      aim(position);
       const at = now();
-      const { lines, precision } = wheelDeltaToLines(
+      const burst = at - lastNotch <= NOTCH_BURST_MS;
+      const { lines: raw, precision } = wheelDeltaToLines(
         deltaY,
         deltaMode,
         cellHeight(),
         term.rows,
         at - lastPrecision <= PRECISION_STICKY_MS,
-        at - lastNotch <= NOTCH_BURST_MS,
+        burst,
         followScale(),
+        {
+          dpr: term.deviceGrid()?.dpr,
+          deltaX: hints?.deltaX,
+          wheelDeltaY: hints?.wheelDeltaY,
+        },
       );
+      let lines = raw;
       if (!lines) return;
+      carry = undefined;
+      if (precision) {
+        lastPrecision = at;
+        lastNotch = -Infinity;
+      } else {
+        // High-resolution detents can be fractions of a row. Keep their
+        // sum accurate instead of rounding each 1/8 click independently.
+        const sign = Math.sign(lines);
+        const travel =
+          Math.abs(lines) + (burst && notchSign === sign ? notchRemainder : 0);
+        lines = sign * Math.round(travel);
+        notchRemainder = travel - Math.abs(lines);
+        notchSign = sign;
+        lastPrecision = -Infinity;
+        lastNotch = at;
+        if (!lines) return;
+      }
       if (localScreen()) {
         const m = beginLocal(at, precision);
         if (precision) {
           if (!trackpad) m.touch(at);
-          lastPrecision = at;
           m.drag(lines, at);
-        } else {
-          lastNotch = at;
-          m.nudge(lines, at);
-        }
+        } else stepLocal(m, lines, at);
       } else {
         const f = begin(at);
         if (precision) {
           if (!trackpad) f.touch(at);
-          lastPrecision = at;
           f.drag(lines, at);
-        } else {
-          lastNotch = at;
-          f.nudge(lines, at);
-        }
+        } else f.nudge(lines, at);
       }
       trackpad = precision;
       start();
     },
     page(lines: number) {
-      if (!localScreen()) return false;
+      carry = undefined;
       cancelIdleLocalPrefetch();
       scrollCache.markUserBusy();
-      if (eligible()) {
+      const at = now();
+      if (!localScreen()) {
+        const id = refs.desiredTerminal.current;
+        if (
+          !id ||
+          reducedMotion?.matches ||
+          !term.drawing ||
+          term.hasSelection() ||
+          store.terminalScrollReason(id, options.mouseReporting())
+        )
+          return false;
+        const state = term.currentRenderState();
+        if (!state) return false;
+        options.onScrollStart?.();
+        snap();
+        const history = eligible() ? committedHistory : undefined;
+        pendingPage = {
+          before: snapshotRenderState(state, [], history),
+          history,
+          sign: -Math.sign(lines),
+          until:
+            at +
+            Math.max(
+              800,
+              3 * ((options.roundTripMs ?? medianRoundTrip)() ?? 60),
+            ),
+        };
+        const direction = lines > 0 ? "up" : "down";
+        const page = terminalPageScroll(direction, term.rows);
+        void client
+          .call("terminal.scroll", {
+            terminal_id: id,
+            direction,
+            lines: Math.abs(lines),
+            source: Math.abs(lines) === page.lines ? "page-key" : "history",
+          })
+          .catch(() => {});
+      } else if (eligible()) {
         trackpad = false;
-        const at = now();
-        beginLocal(at, false).nudge(lines, at);
+        stepLocal(beginLocal(at), lines, at);
         start();
       }
       return true;
     },
+    jump(bottom: boolean) {
+      if (!localScreen() || !eligible()) return false;
+      const position = term.scrollPosition();
+      if (!position) return false;
+      snap();
+      const distance =
+        position.top - (bottom ? position.total - position.rows : 0);
+      if (Math.abs(distance) <= position.rows * 3) smooth.page(distance);
+      else if (bottom) term.scrollToBottom();
+      else term.scrollToTop();
+      return true;
+    },
     presented(frame: TerminalPresentationFrame) {
+      cancelIdleLocalPrefetch();
+      // Full snapshots include an erase as framing. Only an incremental
+      // erase/reset is an explicit break in the terminal's history.
+      if (frame.incremental) {
+        const text = clearTail + frame.text;
+        clearTail = /\x1b(?:\[\??[23]?)?$/.exec(text)?.[0] ?? "";
+        if (/\x1b(?:\[\??[23]J|c)/.test(text)) {
+          snap();
+          clearRows();
+        }
+      } else clearTail = "";
       scrollCache.bumpMutation(paneKey());
       if (localHistory()) localRevision = nextGlobalLocalRevision++;
       pendingCommit = { history: frame.history };
@@ -1563,23 +1804,57 @@ export function createTerminalSmoothScroll(options: {
       )
         term.requestRender();
     },
-    snap,
-    follow() {
+    snap(clientY?: number) {
+      // Pointer hit testing needs the nearest *visible* row, not the
+      // destination precommitted for a wheel detent. Never restore an
+      // old origin across a pane switch or a pending viewport update.
+      if (
+        localModel &&
+        edge.length &&
+        committedHistory &&
+        localScreen() &&
+        terminalId === refs.desiredTerminal.current &&
+        !pendingCommit &&
+        !localMoved()
+      ) {
+        let move = Math.round(localModel.shown) - committedHistory.top;
+        if (clientY !== undefined && layer.active) {
+          // At a fractional origin the two halves of a cell can belong
+          // to different lines. Keep the line under the pointer in place.
+          const bounds = term.screenBounds();
+          if (bounds.height > 0) {
+            const row = ((clientY - bounds.top) * term.rows) / bounds.height;
+            move = Math.floor(row - layer.offsetRows) - Math.floor(row);
+          }
+        }
+        if (move) {
+          term.scrollLines(move);
+          // A press can read link and wide-cell data before the next draw.
+          term.currentRenderState();
+        }
+      }
+      snap();
+    },
+    follow(animate = false) {
+      if (animate && smooth.jump(true)) return;
       snap();
       const position = localScreen() ? term.scrollPosition() : null;
-      if (position && position.top + position.rows < position.total)
-        term.scrollToBottom();
+      if (!position || position.top + position.rows >= position.total) return;
+      term.scrollToBottom();
     },
     reset() {
       // Save the active pane's transcript to the connection-scoped cross-pane
       // cache before resetting per-view state so returning is instant.
       cancelIdleLocalPrefetch();
       snap();
-      scrollCache.scrollback(paneKey()).demoteLiveRows();
+      if (claimedCacheKey)
+        scrollCache.scrollback(claimedCacheKey).demoteLiveRows();
       claimedCacheKey = "";
       localRevision = nextGlobalLocalRevision++;
       end = 0;
       endAt = null;
+      quietUntil = 0;
+      clearTail = "";
       pendingCommit = null;
       scrolled = 0;
       ready = false;
@@ -1595,13 +1870,15 @@ export function createTerminalSmoothScroll(options: {
     },
     dispose() {
       cancelIdleLocalPrefetch();
+      beforeRender.dispose();
       rendered.dispose();
       snap();
-      scrollCache.scrollback(paneKey()).demoteLiveRows();
+      if (claimedCacheKey)
+        scrollCache.scrollback(claimedCacheKey).demoteLiveRows();
       claimedCacheKey = "";
       if (prefetchTimer !== null) window.clearTimeout(prefetchTimer);
       prefetchEpoch++;
-      layer.dispose();
+      layer.invalidate();
     },
   };
   return smooth;
@@ -2045,6 +2322,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     mouseReporting: () => presentation.mouseReporting,
     disposed: () => session.disposed,
     localHistory: () => client.supports?.("terminal_local_history") === true,
+    onScrollStart: () => session.echo.hide(),
     scrolledBack: (back) => {
       if (!session.disposed) ui.setScrolledBack(back);
     },
@@ -2205,6 +2483,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       );
       refs.restoreScreen.current = null;
       session.disposed = true;
+      if (refs.echo.current === session.echo) refs.echo.current = null;
       abort.abort();
       off();
       refs.resumeFrame.current = null;
@@ -2519,6 +2798,8 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     bindings.identity,
     (sendRemoteDetach) => {
       leaseDisposed = true;
+      session.echo.hide();
+      smoothScroll.reset();
       screenCache.clear();
       invalidateLinks();
       refs.linkReady.current = false;
@@ -2583,10 +2864,45 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     }
   });
   abort.signal.addEventListener("abort", () => typed.dispose());
+  term.textarea.addEventListener(
+    "compositionstart",
+    () => smoothScroll.follow(),
+    {
+      capture: true,
+      signal: abort.signal,
+    },
+  );
   container.addEventListener(
     "keydown",
     (event) => {
       if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+        // Keep key repeat on the same spring. Respect user bindings and
+        // leave unmodified Home/End and application screens to the PTY.
+        if (
+          smoothScroll.busy &&
+          (shortcutMatches(event, "terminal.pageUp") ||
+            shortcutMatches(event, "terminal.pageDown") ||
+            shortcutMatches(event, "terminal.halfPageUp") ||
+            shortcutMatches(event, "terminal.halfPageDown"))
+        )
+          return;
+        if (
+          (event.key === "Home" || event.key === "End") &&
+          event.shiftKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.isComposing &&
+          !event.defaultPrevented &&
+          !term.hasSelection() &&
+          !Object.values(getShortcutSnapshot().preset.bindings).some((keys) =>
+            keys.includes(`Shift+${event.key}`),
+          ) &&
+          smoothScroll.jump(event.key === "End")
+        ) {
+          swallowEvent(event);
+          return;
+        }
         scrollCache.markUserBusy();
         smoothScroll.snap();
       }
@@ -2628,6 +2944,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   });
   abort.signal.addEventListener("abort", () => offInput());
   refs.smoothScroll.current = smoothScroll;
+  refs.echo.current = session.echo;
   abort.signal.addEventListener("abort", () => {
     if (refs.smoothScroll.current === smoothScroll)
       refs.smoothScroll.current = null;

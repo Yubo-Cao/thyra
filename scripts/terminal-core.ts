@@ -22,7 +22,8 @@ const header =
   "\n";
 if (process.argv.includes("--check")) {
   const file = Bun.file(output);
-  if (!(await file.exists()) || !(await file.text()).startsWith(header)) {
+  const source = (await file.exists()) ? await file.text() : "";
+  if (!source.startsWith(header) || /[\x00-\x08\x0b-\x1f\x7f]/.test(source)) {
     console.error(
       "TerminalCoreScript.swift is missing or stale. Run bun run core:gen.",
     );
@@ -40,6 +41,12 @@ if (process.argv.includes("--check")) {
   // Bun may encode a newline string as a multiline template literal.
   const source = (await result.outputs[0].text())
     .trim()
+    // Bun emits literal DEL in Backspace sequences. Swift rejects control
+    // bytes even in a raw string; let JavaScriptCore decode the escapes.
+    .replace(
+      /[\x00-\x08\x0b-\x1f\x7f]/g,
+      (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"),
+    )
     .replaceAll("`\n`", '"\\n"');
   let delimiter = "#";
   while (source.includes('"' + delimiter) || source.includes("\\" + delimiter))

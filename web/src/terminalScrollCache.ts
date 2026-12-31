@@ -17,7 +17,6 @@ import {
   scrollDigest,
   WebScrollbackCache,
   type CachedRow,
-  type TuiExitedRow,
 } from "./terminalScrollOverscan";
 import type { Pane } from "./types";
 
@@ -44,7 +43,7 @@ export interface PassivePrefetchEntry {
  * gain, and passively refreshed inactive-pane content warm.
  */
 export class TerminalScrollCache {
-  readonly tuiStore = new CrossPaneScrollStore<TuiExitedRow>({
+  readonly tuiStore = new CrossPaneScrollStore<CachedRow>({
     maxPanes: MAX_TUI_PANES,
     maxTotalRows: MAX_TUI_TOTAL_ROWS,
     maxRowsPerPane: MAX_TUI_ROWS_PER_PANE,
@@ -102,8 +101,8 @@ export class TerminalScrollCache {
   /** Save an authoritative foreground TUI transcript, invalidating any in-flight passive refresh. */
   saveTuiTranscript(
     key: string,
-    entry: Parameters<CrossPaneScrollStore<TuiExitedRow>["save"]>[1],
-  ): TuiExitedRow[] {
+    entry: Parameters<CrossPaneScrollStore<CachedRow>["save"]>[1],
+  ): CachedRow[] {
     this.bumpMutation(key);
     return this.tuiStore.save(key, entry);
   }
@@ -410,7 +409,7 @@ export class TerminalScrollCache {
           const digest: BandDigest = scrollDigest(tail);
           this.tuiStore.updatePassive(
             key,
-            tail.map((row) => ({ row, pixels: null })),
+            tail,
             digest,
             currentTui.cols,
             currentTui.rows,

@@ -3,9 +3,12 @@ import { t } from "../i18n";
 import {
   type Notice,
   store,
+  type TaskNotificationTarget,
+  taskNotificationTargetFromNotice,
   type UpdateInfo,
   useStoreSelector,
 } from "../store";
+import { copyTextFromUserGesture } from "../terminalClipboard";
 import {
   toast,
   ToastRegion,
@@ -195,9 +198,9 @@ function useWebUpdateToast(available: boolean) {
 
 /** Renders the toast region and keeps it in sync with the store. */
 export function NoticeToasts({
-  onNoticeAction,
+  onOpenTarget,
 }: {
-  onNoticeAction: (notice: Notice) => void;
+  onOpenTarget: (target: TaskNotificationTarget) => void;
 }) {
   const s = useStoreSelector(
     useShallow((state) => ({
@@ -207,7 +210,32 @@ export function NoticeToasts({
       webUpdateAvailable: state.webUpdateAvailable,
     })),
   );
-  useNoticeToast(s.notice, onNoticeAction);
+  // Keep the clipboard module off the entry path, but start the write
+  // synchronously in the click handler to preserve WebKit user activation.
+  useNoticeToast(s.notice, (notice) => {
+    if (notice.actionClipboardText !== undefined) {
+      const text = notice.actionClipboardText;
+      store.clearNotice();
+      void copyTextFromUserGesture(text).then(
+        () =>
+          store.notify({
+            kind: "success",
+            message: t("Copied to clipboard"),
+            autoDismissMs: 5000,
+          }),
+        (error) =>
+          store.notify({
+            kind: "error",
+            message: t("Terminal copy failed"),
+            detail: error instanceof Error ? error.message : String(error),
+          }),
+      );
+      return;
+    }
+    const target = taskNotificationTargetFromNotice(notice);
+    store.clearNotice();
+    if (target) onOpenTarget(target);
+  });
   useUpdateToast(s.updateInfo, s.updateInstalling);
   useWebUpdateToast(s.webUpdateAvailable);
   return <ToastRegion />;

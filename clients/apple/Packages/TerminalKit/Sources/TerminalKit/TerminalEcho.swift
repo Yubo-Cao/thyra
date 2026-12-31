@@ -27,7 +27,7 @@ extension TerminalContentRowSnapshot {
 @MainActor
 final class TerminalEcho {
     enum Edit: Equatable {
-        case insert(String), backspace
+        case insert(String), backspace, command(TerminalKey)
 
         init?(_ key: TerminalKey) {
             if key.key == "Enter", key.modifiers == .shift || key.modifiers == .option {
@@ -36,6 +36,12 @@ final class TerminalEcho {
                 self = .insert("\n")
             } else if key.modifiers.isEmpty, key.key == "Backspace" {
                 self = .backspace
+            } else if (key.modifiers.isEmpty &&
+                       ["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].contains(key.key)) ||
+                      (key.modifiers == .option && key.key == "Backspace") ||
+                      (key.modifiers == .control &&
+                       ["a", "e", "w", "u", "k"].contains(key.key.lowercased())) {
+                self = .command(key)
             } else if key.modifiers.subtracting(.shift).isEmpty, key.key.count == 1, key.key.first?.isNewline == false {
                 self = .insert(key.key)
             } else { return nil }
@@ -48,6 +54,11 @@ final class TerminalEcho {
             // sends CR for Shift, ESC CR for Option, and LF for Control-J.
             case .insert("\n"): return bytes.elementsEqual([13]) || bytes.elementsEqual([27, 13]) || bytes.elementsEqual([10])
             case .insert(let text): return bytes.elementsEqual(text.utf8)
+            case .command(let key):
+                return bytes.elementsEqual(KeyEncoder.xterm(key).utf8) ||
+                    bytes.elementsEqual(KeyEncoder.xterm(
+                        key, applicationCursor: true, applicationKeypad: false
+                    ).utf8)
             }
         }
     }
@@ -73,7 +84,7 @@ final class TerminalEcho {
     private(set) var partial = false
 
     init?() {
-        guard let engine = TerminalCore.bridge?.make("echo", [], methods: ["insert", "backspace", "reconcile", "ack", "reset"])
+        guard let engine = TerminalCore.bridge?.make("echo", [], methods: ["insert", "backspace", "command", "reconcile", "ack", "reset"])
         else { return nil }
         self.engine = engine
     }
@@ -132,6 +143,7 @@ final class TerminalEcho {
         switch edit {
         case .insert(let text): result = engine.call("insert", [text] + args)?.toArray()
         case .backspace: result = engine.call("backspace", args)?.toArray()
+        case .command(let key): result = engine.call("command", [KeyEncoder.xterm(key)] + args)?.toArray()
         case nil: result = engine.call("reconcile", args)?.toArray()
         }
         guard let result, result.count == 2, let due = result[0] as? Double, due >= 0 else {

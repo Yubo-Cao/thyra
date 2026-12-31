@@ -9,7 +9,7 @@ import {
   terminalPaletteColor,
 } from "./terminalEngine";
 import type { TerminalHistoryViewport } from "./terminalHistorySelection";
-import { snapScrollOffsetToDevicePixel } from "./terminalSmoothScroll";
+import type { TerminalEngine } from "./terminalEngine";
 
 /**
  * Rows just outside the viewport, for drawing while a smooth scroll shows a
@@ -36,6 +36,9 @@ export type CachedRow = {
   /** 0 narrow, 1 wide (two cells), 2 the cell a wide glyph spills into. */
   wide: Uint8Array;
   flags: Uint16Array;
+  tags?: Uint8Array;
+  ulBytes?: Uint8Array;
+  ulStyle?: Uint8Array;
   /** Packed 0xRRGGBBAA; alpha 0 is the theme's default colour. */
   fg: Uint32Array;
   bg: Uint32Array;
@@ -107,6 +110,11 @@ export function renderStateRowHash(
     const at = index * 4;
     const fg = state.fgBytes;
     const bg = state.bgBytes;
+    const ul = state.ulBytes;
+    if (ul && state.ulStyle?.[index])
+      mix(packRgba(ul[at]!, ul[at + 1]!, ul[at + 2]!, ul[at + 3]!));
+    if (state.contentTags)
+      mix(state.contentTags[index]! | ((state.ulStyle?.[index] ?? 0) << 8));
     if (fg) mix(packRgba(fg[at]!, fg[at + 1]!, fg[at + 2]!, fg[at + 3]!));
     if (bg) mix(packRgba(bg[at]!, bg[at + 1]!, bg[at + 2]!, bg[at + 3]!));
   }
@@ -152,7 +160,13 @@ export function captureRenderStateRow(
     if (f) fg[col] = packRgba(f[at]!, f[at + 1]!, f[at + 2]!, f[at + 3]!);
     if (b) bg[col] = packRgba(b[at]!, b[at + 1]!, b[at + 2]!, b[at + 3]!);
   }
-  return makeRow(cols, chars, wide, flags, fg, bg, hash);
+  const result = makeRow(cols, chars, wide, flags, fg, bg, hash);
+  result.tags = state.contentTags?.slice(base, base + cols);
+  if (state.ulStyle?.subarray(base, base + cols).some(Boolean)) {
+    result.ulStyle = state.ulStyle.slice(base, base + cols);
+    result.ulBytes = state.ulBytes?.slice(base * 4, (base + cols) * 4);
+  }
+  return result;
 }
 
 /**
@@ -794,227 +808,104 @@ export function resolveHistoryBaseLine(
   return resolveHistoryAlignment(parsed, top, total, liveRows).base;
 }
 
-/** What the overscan layer draws from. */
-export type OverscanView = {
-  cache: WebScrollbackCache;
-  history: TerminalHistoryViewport | undefined;
-  rows: number;
-  cols: number;
-  /** Cell size in device pixels, and the pixel ratio. */
+type RowStyle = {
   cellW: number;
   cellH: number;
   dpr: number;
   fontFamily: string;
-  /** CSS pixels. */
   fontSize: number;
   theme: TerminalTheme;
 };
 
-/** What a row is painted with. */
-type RowStyle = Pick<
-  OverscanView,
-  "cellW" | "cellH" | "dpr" | "fontFamily" | "fontSize" | "theme"
->;
-
-type RowCanvas = HTMLCanvasElement | OffscreenCanvas;
-type Context2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-
-/**
- * A row a scroll pushed out of a full-screen app's band: its cells, and the
- * pixels the engine drew for it when its frame was captured.
- */
-export type TuiExitedRow = { row: CachedRow; pixels: RowCanvas | null };
-
-/** A full-screen app's scrolling band, drawn mid-glide over the screen. */
-export type TuiRegionView = RowStyle & {
-  /** The screen's current rows. */
-  rows: readonly CachedRow[];
-  cols: number;
-  regionTop: number;
-  regionBottom: number;
-  /** CSS pixels; positive moves the band's rows down. */
-  offsetPx: number;
-  /** Rows that left the band, top to bottom: above it for a positive offset. */
-  exitingRows: readonly TuiExitedRow[];
-};
-
-const ROW_BITMAP_LIMIT = 48;
-
-/**
- * Shifts the canvas (and its graphics overlay) by the smooth scroll offset,
- * clipped to the grid so no row bleeds into the padding, and shows the rows
- * it uncovers in a strip whose edge meets the screen's with no seam.
- */
+/** The renderer shapes only a bounded window of exited cells. Keep that
+ * window stable through sub-row ticks: identity is restty's replay key.
+ * Canvas2D is reserved for detached pane previews, never the live surface. */
 export class WebScrollOverscanLayer {
-  readonly canvas: HTMLCanvasElement;
-  private applied = false;
-  private rowBitmaps = new Map<CachedRow, RowCanvas>();
   private styleKey = "";
-  private paintKey = "";
   private colors = new Map<number, string>();
   private themeBg = "";
   private themeFg = "";
   private baseline = 0;
-  private stripRows = 0;
-  private stripBelow = false;
-  private regionCanvas: HTMLCanvasElement | null = null;
-  private regionPainted: (CachedRow | TuiExitedRow | undefined)[] = [];
-  private regionPaintedFrame = 0;
-  private regionStyleKey = "";
-  private regionLayout = "";
-  private regionExtra = 0;
-  /** The rows of a long strip that are painted, `[from, to)`. */
-  private regionWindow: [number, number] = [0, 0];
-  private frame: RowCanvas | null = null;
-  private frameVersion = 0;
-  private frameHashes?: Uint32Array;
-
-  get capturedHashes() {
-    return this.frameHashes;
-  }
+  private source?: readonly CachedRow[];
+  private count = 0;
+  private skip = 0;
+  private window: readonly CachedRow[] = [];
+  private above = false;
+  private graphic: HTMLElement | null = null;
+  offsetRows = 0;
 
   constructor(
     private readonly host: HTMLElement,
-    private readonly screen: HTMLElement,
+    private readonly setScroll: TerminalEngine["setScroll"],
     private readonly graphics: () => HTMLElement | null = () => null,
+  ) {}
+
+  get active() {
+    return !!this.source;
+  }
+
+  apply(
+    offset: number,
+    { cellH, dpr }: { cellH: number; dpr: number },
+    top: number,
+    end: number,
+    rows: readonly CachedRow[],
+    tui = false,
   ) {
-    this.canvas = host.ownerDocument.createElement("canvas");
-    this.canvas.className = "terminal-scroll-overscan";
-    this.canvas.hidden = true;
-    this.canvas.setAttribute("aria-hidden", "true");
-    host.append(this.canvas);
-  }
-
-  /** Whether the screen is shifted now. */
-  get active(): boolean {
-    return this.applied;
-  }
-
-  /** Shows the screen shifted by `offsetPx` CSS pixels (0 restores it). */
-  apply(offsetPx: number, view: OverscanView | null): void {
-    let rounded = view ? snapScrollOffsetToDevicePixel(offsetPx, view.dpr) : 0;
-    if (!view || rounded === 0 || view.rows <= 0 || view.cols <= 0) {
-      this.hide();
-      return;
-    }
-    const { dpr, cellW, cellH, rows, cols } = view;
-    const below = rounded < 0;
-    // Strict zero-blank coverage: never translate past rows actually present
-    // in the cache, eliminating blank-strip flashes under fast flings or high RTT.
-    const cell = cellH / dpr;
-    const wanted = Math.min(rows * 2, Math.ceil(Math.abs(rounded) / cell));
-    let covered = 0;
-    for (let i = 0; i < wanted; i++) {
-      if (
-        !view.cache.getRow(below ? rows + i : -1 - i, view.history, rows, cols)
-      ) {
-        break;
-      }
-      covered = i + 1;
-    }
-    rounded = Math.sign(rounded) * Math.min(Math.abs(rounded), covered * cell);
-    if (rounded === 0) {
-      this.hide();
-      return;
-    }
-    // Prepare and paint the strip BEFORE shifting the screen so a failed 2D
-    // canvas context can never leave an exposed blank gap.
-    const needed = Math.min(
-      rows * 2 + 2,
-      Math.ceil((Math.abs(rounded) * dpr) / cellH),
+    const band = end - top;
+    const above = offset > 0;
+    const y = Math.min(
+      rows.length * cellH,
+      Math.round(Math.abs(offset) * cellH),
     );
-    const width = Math.max(1, Math.round(cols * cellW));
-    let repaint = below !== this.stripBelow || this.canvas.width !== width;
-    let nextStripRows = this.stripRows;
-    if (repaint || needed > this.stripRows) {
-      nextStripRows = Math.min(rows * 2 + 2, needed + 2);
-      repaint = true;
+    if (!y || !Number.isFinite(y) || !(cellH > 0) || top < 0 || band <= 0)
+      return this.hide();
+    const needed = Math.ceil(y / cellH);
+    const start = Math.max(0, Math.floor(y / cellH) - band);
+    if (
+      this.source !== rows ||
+      this.count !== rows.length ||
+      this.above !== above ||
+      this.skip > start ||
+      this.skip + this.window.length < needed
+    ) {
+      this.source = rows;
+      this.count = rows.length;
+      this.above = above;
+      this.skip = Math.max(0, start - 4);
+      const limit = Math.min(rows.length, needed + 4);
+      this.window =
+        this.skip === 0 && limit === rows.length
+          ? rows
+          : above
+            ? rows.slice(rows.length - limit, rows.length - this.skip)
+            : rows.slice(this.skip, limit);
     }
-    const desiredHeight = Math.max(1, Math.round(nextStripRows * cellH));
-    if (this.canvas.height !== desiredHeight) {
-      repaint = true;
-    }
-    this.updateStyle(view);
-    const key = `${this.styleKey}|${below}|${nextStripRows}|${view.cache.version}|${view.history?.top}|${view.history?.revision}|${rows}x${cols}`;
-    if (repaint || key !== this.paintKey) {
-      if (this.canvas.width !== width) this.canvas.width = width;
-      if (this.canvas.height !== desiredHeight)
-        this.canvas.height = desiredHeight;
-      const ctx = this.canvas.getContext("2d");
-      if (!ctx) {
-        this.hide();
-        return;
-      }
-      this.stripRows = nextStripRows;
-      this.stripBelow = below;
-      const height = this.canvas.height;
-      ctx.clearRect(0, 0, width, height);
-      const used = new Set<CachedRow>();
-      const visibleNeeded = Math.min(
-        this.stripRows,
-        Math.ceil(Math.abs(rounded) / cell),
-      );
-      for (let i = 0; i < this.stripRows; i++) {
-        const relative = below ? rows + i : -1 - i;
-        const y = below ? i * cellH : height - (i + 1) * cellH;
-        const row = view.cache.getRow(relative, view.history, rows, cols);
-        if (!row) {
-          if (i < visibleNeeded) {
-            this.paintKey = "";
-            this.hide();
-            return;
-          }
-          ctx.fillStyle = this.themeBg;
-          ctx.fillRect(0, y, width, cellH);
-          continue;
-        }
-        used.add(row);
-        const bitmap = this.rowBitmap(row, view);
-        if (bitmap) {
-          ctx.drawImage(bitmap, 0, y);
-        } else {
-          // Direct-paint fallback when offscreen 2D contexts are unavailable.
-          this.paintRow(ctx, row, view, width, cellH, y);
-        }
-      }
-      this.paintKey = key;
-      this.trimBitmaps(used);
-    }
+    const pixels = above ? y : -y;
+    this.offsetRows = pixels / cellH;
+    this.setScroll(pixels, top, end, this.window, this.skip);
+    const graphic = tui ? null : this.graphics();
+    if (this.graphic && this.graphic !== graphic)
+      this.graphic.style.transform = "";
+    this.graphic = graphic;
+    if (graphic)
+      graphic.style.transform = `translate3d(0, ${pixels / dpr}px, 0)`;
+  }
 
-    const left = this.screen.offsetLeft;
-    const top = this.screen.offsetTop;
-    const gridHeight = (rows * cellH) / dpr;
-    const gridWidth = (cols * cellW) / dpr;
-    const visible = Math.min(Math.abs(rounded), gridHeight);
-    const transform = `translate3d(0px, ${rounded}px, 0px)`;
-    const clip =
-      rounded > 0
-        ? `inset(0px 0px ${visible}px 0px)`
-        : `inset(${visible}px 0px 0px 0px)`;
-    for (const element of [this.screen, this.graphics()]) {
-      if (!element) continue;
-      element.style.transform = transform;
-      element.style.clipPath = clip;
-    }
-    this.applied = true;
+  hide() {
+    if (!this.source) return;
+    this.offsetRows = 0;
+    this.setScroll(0);
+    this.source = undefined;
+    this.window = [];
+    if (this.graphic) this.graphic.style.transform = "";
+    this.graphic = null;
+  }
 
-    const strip = (this.stripRows * cellH) / dpr;
-    const shift = Math.abs(rounded);
-    const style = this.canvas.style;
-    style.left = `${left}px`;
-    style.top = `${top}px`;
-    style.width = `${gridWidth}px`;
-    style.height = `${strip}px`;
-    style.transform = `translate3d(0px, ${
-      below ? gridHeight + rounded : rounded - strip
-    }px, 0px)`;
-    // Only the part over the grid shows; the screen covers the rest.
-    const near = Math.max(0, strip - shift);
-    const far = Math.max(0, shift - gridHeight);
-    style.clipPath = below
-      ? `inset(${far}px 0px ${near}px 0px)`
-      : `inset(${near}px 0px ${far}px 0px)`;
-    this.canvas.hidden = false;
+  invalidate() {
+    this.hide();
+    this.styleKey = "";
+    this.colors.clear();
   }
 
   /** A detached, opaque preview. Repaint only rows that changed since the
@@ -1042,22 +933,9 @@ export class WebScrollOverscanLayer {
     }
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
-    this.updateStyle(view);
+    this.updateStyle(view, ctx);
     const hashes = new Uint32Array(rows);
-    // Reuse the last live scroll capture, including the engine's shaping
-    // of wide glyphs. Rows changed since the capture are painted below.
-    let source = previous?.hashes;
-    if (
-      !source &&
-      !Array.isArray(state) &&
-      this.frame &&
-      this.frameHashes &&
-      this.frame.width >= width &&
-      this.frame.height >= height
-    ) {
-      ctx.drawImage(this.frame, 0, 0);
-      source = this.frameHashes;
-    }
+    const source = previous?.hashes;
     for (let i = 0; i < rows; i++) {
       const hash = Array.isArray(state) ? 0 : renderStateRowHash(state, i);
       hashes[i] = hash;
@@ -1079,323 +957,7 @@ export class WebScrollOverscanLayer {
     return { canvas, hashes };
   }
 
-  /** Restores the unshifted screen and hides the strip. */
-  hide(): void {
-    if (!this.applied) return;
-    this.applied = false;
-    for (const element of [this.screen, this.graphics()]) {
-      if (!element) continue;
-      element.style.transform = "";
-      element.style.clipPath = "";
-    }
-    this.canvas.hidden = true;
-    this.paintKey = "";
-    this.stripRows = 0;
-  }
-
-  /** Whether a full-screen app's band shows mid-glide. */
-  get tuiActive(): boolean {
-    return this.regionCanvas?.hidden === false;
-  }
-
-  /** Whether the screen is a canvas whose drawn frames can be captured. */
-  get canCaptureScreen(): boolean {
-    const { width, height } = this.screen as Partial<HTMLCanvasElement>;
-    return !!width && !!height;
-  }
-
-  /**
-   * Copies the frame the engine just drew. Only valid after the engine's
-   * draw and before the frame composites: the canvas drawing buffer is not
-   * kept past that. The band then paints from the engine's own pixels.
-   */
-  captureScreen(hashes?: Uint32Array, cellH?: number): boolean {
-    if (!this.canCaptureScreen) return false;
-    const screen = this.screen as HTMLCanvasElement;
-    const previous = this.frameHashes;
-    const patch =
-      this.frame?.width === screen.width &&
-      this.frame.height === screen.height &&
-      hashes &&
-      previous &&
-      hashes.length === previous.length &&
-      cellH &&
-      cellH > 0;
-    const frame = (this.frame ??= this.createCanvas(
-      screen.width,
-      screen.height,
-    ));
-    if (frame.width !== screen.width) frame.width = screen.width;
-    if (frame.height !== screen.height) frame.height = screen.height;
-    const ctx = frame.getContext("2d") as Context2D | null;
-    if (!ctx) return false;
-    if (patch) {
-      // "copy" outside a clip clears even the rows outside the destination
-      // rectangle. Replace each dirty run while preserving its neighbours.
-      ctx.globalCompositeOperation = "source-over";
-      let changed = false;
-      for (let i = 0; i < hashes.length; ) {
-        if (hashes[i] === previous[i]) {
-          i++;
-          continue;
-        }
-        const y = Math.round(i * cellH);
-        while (i < hashes.length && hashes[i] !== previous[i]) i++;
-        const h = Math.min(frame.height, Math.round(i * cellH)) - y;
-        if (h <= 0) continue;
-        ctx.clearRect(0, y, frame.width, h);
-        ctx.drawImage(screen, 0, y, frame.width, h, 0, y, frame.width, h);
-        changed = true;
-      }
-      if (!changed) return true;
-    } else {
-      ctx.globalCompositeOperation = "copy";
-      ctx.drawImage(screen, 0, 0);
-    }
-    this.frameHashes = hashes;
-    this.frameVersion++;
-    return true;
-  }
-
-  /** The captured frame's rows `first..first + count - 1`, top to bottom. */
-  capturedRows(first: number, count: number, cellH: number): RowCanvas[] {
-    const frame = this.frame;
-    const height = Math.round(cellH);
-    if (
-      !frame ||
-      !(height > 0) ||
-      first < 0 ||
-      Math.round((first + count) * cellH) > frame.height
-    )
-      return [];
-    const rows: RowCanvas[] = [];
-    for (let i = 0; i < count; i++) {
-      const row = this.createCanvas(frame.width, height);
-      const ctx = row.getContext("2d") as Context2D | null;
-      if (!ctx) return [];
-      const y = Math.round((first + i) * cellH);
-      ctx.drawImage(
-        frame,
-        0,
-        y,
-        frame.width,
-        height,
-        0,
-        0,
-        frame.width,
-        height,
-      );
-      rows.push(row);
-    }
-    return rows;
-  }
-
-  /** Forgets the captured frame (the screen left full-screen app mode). */
-  releaseScreen(): void {
-    if (!this.frame) return;
-    this.frame = null;
-    this.frameHashes = undefined;
-    this.frameVersion++;
-  }
-
-  /**
-   * Draws a full-screen app's scrolling band shifted by `view.offsetPx` over
-   * the screen, clipped to the band so the pinned rows above and below stay
-   * the engine's own. With a captured frame, the band and its exited rows
-   * are copies of the engine's pixels, so the glide shows exactly what the
-   * engine drew; otherwise each row is painted from its cells. Painted once
-   * per change of rows: a glide only moves it. An offset of 0 hides it.
-   */
-  renderTuiRegion(view: TuiRegionView & { holdZero?: boolean }): void {
-    const { dpr, cellW, cellH, cols, regionTop, regionBottom } = view;
-    const band = regionBottom - regionTop + 1;
-    if (
-      band <= 0 ||
-      regionTop < 0 ||
-      cols <= 0 ||
-      !(cellH > 0) ||
-      view.rows.length <= regionBottom
-    ) {
-      this.hideTuiRegion();
-      return;
-    }
-    const cell = cellH / dpr;
-    const exiting = view.exitingRows;
-    // Independent renderer-level strict coverage clamp: never translate past
-    // actually available exiting rows, eliminating synthesized blank rows.
-    const rawRounded = snapScrollOffsetToDevicePixel(view.offsetPx, dpr);
-    const maxOffsetPx = snapScrollOffsetToDevicePixel(
-      exiting.length * cell,
-      dpr,
-    );
-    const rounded =
-      Math.sign(rawRounded) * Math.min(Math.abs(rawRounded), maxOffsetPx);
-    const holdingZero = rounded === 0 && !!view.holdZero && this.tuiActive;
-    if (rounded === 0 && !holdingZero) {
-      this.hideTuiRegion();
-      return;
-    }
-    const above = rounded > 0;
-    const layout = `${regionTop}|${regionBottom}|${above}|${cols}`;
-    const needed = holdingZero ? 0 : exiting.length;
-    const sameLayout =
-      this.tuiActive &&
-      layout === this.regionLayout &&
-      needed <= this.regionExtra;
-    const extra = holdingZero ? 0 : sameLayout ? this.regionExtra : needed;
-    this.regionLayout = layout;
-    this.regionExtra = extra;
-    // The whole strip has the exited rows and the band. Of a long one only the
-    // part around what shows is painted, and again when the glide leaves it.
-    const total = extra + band;
-    const first = (above ? extra : 0) - rounded / cell;
-    let [from, to] = this.regionWindow;
-    if (total <= band * 3) [from, to] = [0, total];
-    else if (
-      sameLayout === false ||
-      from > first ||
-      to < Math.min(total, first + band)
-    ) {
-      from = Math.max(0, Math.floor(first) - band);
-      to = Math.min(total, Math.ceil(first) + band * 2);
-    }
-    this.regionWindow = [from, to];
-    const strip: (CachedRow | TuiExitedRow | undefined)[] = [];
-    const bandStart = above ? extra : 0;
-    for (let i = from; i < to; i++) {
-      const r = i - bandStart;
-      strip.push(
-        r >= 0 && r < band
-          ? view.rows[regionTop + r]
-          : above
-            ? exiting[exiting.length - extra + i]
-            : exiting[r - band],
-      );
-    }
-    const bandAt = bandStart - from;
-
-    const canvas = (this.regionCanvas ??= this.createRegionCanvas());
-    const width = Math.max(1, Math.round(cols * cellW));
-    const height = Math.max(1, Math.round(strip.length * cellH));
-    this.updateStyle(view);
-    const frame = this.frame;
-    const bandFrom = Math.round(regionTop * cellH);
-    const bandHeight = Math.round(band * cellH);
-    const fromFrame =
-      !!frame && frame.width >= width && frame.height >= bandFrom + bandHeight;
-    const frameKey = fromFrame ? this.frameVersion : 0;
-    const needsPaint = !(
-      canvas.width === width &&
-      canvas.height === height &&
-      this.regionStyleKey === this.styleKey &&
-      this.regionPaintedFrame === frameKey &&
-      strip.length === this.regionPainted.length &&
-      strip.every((row, i) => row === this.regionPainted[i])
-    );
-    if (needsPaint) {
-      if (canvas.width !== width) canvas.width = width;
-      if (canvas.height !== height) canvas.height = height;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        this.hideTuiRegion();
-        return;
-      }
-      ctx.fillStyle = this.themeBg;
-      ctx.fillRect(0, 0, width, height);
-      const used = new Set<CachedRow>();
-      for (let i = 0; i < strip.length; i++) {
-        const entry = strip[i];
-        if (!entry || (fromFrame && i >= bandAt && i < bandAt + band)) continue;
-        if ("pixels" in entry && entry.pixels) {
-          ctx.drawImage(entry.pixels, 0, i * cellH);
-          continue;
-        }
-        const row = "pixels" in entry ? entry.row : entry;
-        used.add(row);
-        const bitmap = this.rowBitmap(row, view);
-        if (bitmap) {
-          ctx.drawImage(bitmap, 0, i * cellH);
-        } else {
-          this.paintRow(ctx, row, view, width, cellH, i * cellH);
-        }
-      }
-      if (frame && fromFrame)
-        ctx.drawImage(
-          frame,
-          0,
-          bandFrom,
-          width,
-          bandHeight,
-          0,
-          Math.round(bandAt * cellH),
-          width,
-          bandHeight,
-        );
-      this.regionStyleKey = this.styleKey;
-      this.regionPaintedFrame = frameKey;
-      this.regionPainted = strip;
-      this.trimBitmaps(used);
-    }
-
-    const style = canvas.style;
-    style.left = `${this.screen.offsetLeft}px`;
-    style.top = `${this.screen.offsetTop}px`;
-    style.width = `${(cols * cellW) / dpr}px`;
-    style.height = `${(strip.length * cellH) / dpr}px`;
-    const stripTop = (regionTop - bandAt) * cell;
-    style.transform = `translate3d(0px, ${stripTop + rounded}px, 0px)`;
-    const clipTop = Math.max(0, bandAt * cell - rounded);
-    const clipBottom = Math.max(0, (strip.length - band) * cell - clipTop);
-    style.clipPath = `inset(${clipTop}px 0px ${clipBottom}px 0px)`;
-    canvas.hidden = false;
-  }
-
-  /** Shows the engine's own band again. */
-  hideTuiRegion(): void {
-    if (!this.regionCanvas || this.regionCanvas.hidden) return;
-    this.regionCanvas.hidden = true;
-    this.regionLayout = "";
-    this.regionExtra = 0;
-  }
-
-  /** Drops painted rows (theme, font or pixel ratio changed). */
-  invalidate(): void {
-    this.rowBitmaps.clear();
-    this.styleKey = "";
-    this.paintKey = "";
-    this.regionStyleKey = "";
-  }
-
-  dispose(): void {
-    this.hide();
-    this.hideTuiRegion();
-    this.rowBitmaps.clear();
-    this.releaseScreen();
-    this.canvas.remove();
-    this.regionCanvas?.remove();
-    this.regionCanvas = null;
-  }
-
-  /** A canvas kept out of the document. */
-  private createCanvas(width: number, height: number): RowCanvas {
-    return typeof OffscreenCanvas !== "undefined"
-      ? new OffscreenCanvas(width, height)
-      : Object.assign(this.host.ownerDocument.createElement("canvas"), {
-          width,
-          height,
-        });
-  }
-
-  private createRegionCanvas(): HTMLCanvasElement {
-    const canvas = this.host.ownerDocument.createElement("canvas");
-    canvas.className = "terminal-scroll-overscan";
-    canvas.hidden = true;
-    canvas.setAttribute("aria-hidden", "true");
-    this.host.append(canvas);
-    return canvas;
-  }
-
-  private updateStyle(view: RowStyle) {
+  private updateStyle(view: RowStyle, ctx: CanvasRenderingContext2D) {
     const key = JSON.stringify([
       view.fontFamily,
       view.fontSize,
@@ -1407,7 +969,6 @@ export class WebScrollOverscanLayer {
     ]);
     if (key === this.styleKey && this.themeBg) return;
     this.styleKey = key;
-    this.rowBitmaps.clear();
     this.colors.clear();
     let computed: CSSStyleDeclaration | null = null;
     const hostStyle = () => (computed ??= getComputedStyle(this.host));
@@ -1417,20 +978,17 @@ export class WebScrollOverscanLayer {
       view.theme.foreground ||
       hostStyle().getPropertyValue("--terminal-fg").trim() ||
       "#ddd";
-    const ctx = this.canvas.getContext("2d");
     this.baseline = Math.round(view.cellH * 0.8);
-    if (ctx) {
-      ctx.font = `${view.fontSize * view.dpr}px ${view.fontFamily}`;
-      const metrics = ctx.measureText("M");
-      const ascent =
-        metrics.fontBoundingBoxAscent || metrics.actualBoundingBoxAscent;
-      const descent =
-        metrics.fontBoundingBoxDescent || metrics.actualBoundingBoxDescent;
-      if (ascent > 0)
-        this.baseline = Math.round(
-          Math.max(0, (view.cellH - (ascent + descent)) / 2) + ascent,
-        );
-    }
+    ctx.font = `${view.fontSize * view.dpr}px ${view.fontFamily}`;
+    const metrics = ctx.measureText("M");
+    const ascent =
+      metrics.fontBoundingBoxAscent || metrics.actualBoundingBoxAscent;
+    const descent =
+      metrics.fontBoundingBoxDescent || metrics.actualBoundingBoxDescent;
+    if (ascent > 0)
+      this.baseline = Math.round(
+        Math.max(0, (view.cellH - (ascent + descent)) / 2) + ascent,
+      );
   }
 
   /** `faint` fades the colour as restty draws faint text. */
@@ -1445,33 +1003,8 @@ export class WebScrollOverscanLayer {
     return value;
   }
 
-  private rowBitmap(row: CachedRow, view: RowStyle): RowCanvas | null {
-    const cached = this.rowBitmaps.get(row);
-    if (cached) {
-      this.rowBitmaps.delete(row);
-      this.rowBitmaps.set(row, cached);
-      return cached;
-    }
-    const width = Math.max(1, Math.round(row.cols * view.cellW));
-    const height = Math.max(1, Math.round(view.cellH));
-    const bitmap = this.createCanvas(width, height);
-    const ctx = bitmap.getContext("2d") as Context2D | null;
-    if (!ctx) return null;
-    this.paintRow(ctx, row, view, width, height);
-    this.rowBitmaps.set(row, bitmap);
-    return bitmap;
-  }
-
-  private trimBitmaps(used: Set<CachedRow>) {
-    const limit = Math.max(ROW_BITMAP_LIMIT, used.size);
-    for (const row of this.rowBitmaps.keys()) {
-      if (this.rowBitmaps.size <= limit) break;
-      if (!used.has(row)) this.rowBitmaps.delete(row);
-    }
-  }
-
   private paintRow(
-    ctx: Context2D,
+    ctx: CanvasRenderingContext2D,
     row: CachedRow,
     view: RowStyle,
     width: number,
@@ -1489,9 +1022,24 @@ export class WebScrollOverscanLayer {
     let font = "";
     for (let col = 0; col < row.cols; col++) {
       if (row.wide[col] === 2) continue;
-      const span = row.wide[col] === 1 ? 2 : 1;
+      let span = row.wide[col] === 1 ? 2 : 1;
       const x = col * cellW;
       const flags = row.flags[col]!;
+      let text = row.chars[col]!;
+      // Batch narrow ASCII of one style. Restart at the exact grid origin
+      // for fallback fonts, combined graphemes and double-width cells.
+      if (span === 1 && /^[ -~]$/.test(text)) {
+        while (
+          col + span < row.cols &&
+          row.wide[col + span] === 0 &&
+          row.flags[col + span] === flags &&
+          row.fg[col + span] === row.fg[col] &&
+          row.bg[col + span] === row.bg[col] &&
+          /^[ -~]$/.test(row.chars[col + span]!)
+        )
+          text += row.chars[col + span++]!;
+        col += span - 1;
+      }
       const inverse = (flags & STYLE_INVERSE) !== 0;
       let fg = row.fg[col]! & 255 ? row.fg[col]! : defaultFg;
       let bg = row.bg[col]!;
@@ -1504,11 +1052,10 @@ export class WebScrollOverscanLayer {
         ctx.fillStyle = this.css(bg);
         ctx.fillRect(x, offsetY, span * cellW, height);
       }
-      const text = row.chars[col]!;
       if ((flags & STYLE_INVISIBLE) !== 0) continue;
       if (flags & STYLE_BOLD) fg = brighten(fg, BOLD_BRIGHTEN);
       ctx.fillStyle = this.css(fg, (flags & STYLE_FAINT) !== 0);
-      if (text && text !== " ") {
+      if (text.trim()) {
         const next = `${flags & STYLE_ITALIC ? "italic " : ""}${flags & STYLE_BOLD ? "bold " : ""}${fontPx}px ${view.fontFamily}`;
         if (next !== font) {
           font = next;

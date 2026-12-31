@@ -127,6 +127,38 @@ private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnap
     #expect(TerminalEcho.Edit(.init(key: "Enter", modifiers: .control)) == nil)
 }
 
+@MainActor @Test func hardwareEchoCommands() async throws {
+    await TerminalCore.warmUp()
+    let terminal = Terminal(delegate: EchoSink(), options: TerminalOptions(cols: 40, rows: 8))
+    terminal.feed(text: "$ abc def\u{1b}[2D")
+    let state = terminal.contentSnapshot(region: .viewport)
+    #expect(state.cursorColumn == 7)
+    let esc = "\u{1b}"
+    let cases: [(Int, String, TerminalKey.Modifiers, String, Int)] = [
+        (80, "", [], esc + "[D", 6), (79, "", [], esc + "[C", 8),
+        (74, "", [], esc + "[H", 2), (77, "", [], esc + "[F", 9),
+        (76, "", [], esc + "[3~", 7), (42, "", .option, esc + "\u{7f}", 6),
+        (4, "a", .control, "\u{1}", 2), (8, "e", .control, "\u{5}", 9),
+        (26, "w", .control, "\u{17}", 6), (24, "u", .control, "\u{15}", 2),
+        (14, "k", .control, "\u{b}", 7),
+    ]
+    for (usage, base, mods, bytes, target) in cases {
+        let key = try #require(KeyboardLayout.key(usage: usage, characters: bytes, base: base,
+                                                  modifiers: mods, optionIsMeta: true))
+        let edit = try #require(TerminalEcho.Edit(key))
+        #expect(edit == .command(key))
+        #expect(KeyEncoder.xterm(key) == bytes)
+        for application in [false, true] {
+            let sent = KeyEncoder.xterm(key, applicationCursor: application, applicationKeypad: true)
+            #expect(edit.matches(Array(sent.utf8)[...]))
+            #expect(!edit.matches(Array((sent + "x").utf8)[...]))
+        }
+        let echo = try #require(TerminalEcho())
+        let overlay = echo.update(edit, state: state, visible: true, now: 0, rtt: 90)
+        #expect(overlay?.cursorCol == target, "usage \(usage)")
+    }
+}
+
 @MainActor @Test func liftedPromptKeepsStyledCellsWithoutOldBlock() async throws {
     await TerminalCore.warmUp()
     let echo = try #require(TerminalEcho())

@@ -471,6 +471,20 @@ export const bridge = {
       ) => result(engine.insert(text, screen(s), now, rtt, seq)),
       backspace: (s: Snapshot | [], now: number, rtt: number, seq?: number) =>
         result(engine.backspace(screen(s), now, rtt, seq)),
+      command: (
+        bytes: string,
+        s: Snapshot | [],
+        now: number,
+        rtt: number,
+        seq?: number,
+      ) => {
+        const edit = core.echoCommand(bytes);
+        return result(
+          edit
+            ? engine.command(edit, screen(s), now, rtt, seq)
+            : engine.reset(now, seq),
+        );
+      },
       reconcile: (s: Snapshot | [], now: number) =>
         result(engine.reconcile(screen(s), now)),
       ack: (seq: number, now: number) => engine.ack(seq, now),

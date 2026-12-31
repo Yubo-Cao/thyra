@@ -15,7 +15,7 @@ export const WRAP_MARGIN: Record<WrapStyle, number> = {
 
 export type Layout = {
   rows: Glyph[][];
-  /** Cursor after the last glyph: row, and columns from the text's start. */
+  /** Cursor row and columns from the text's start. */
   row: number;
   col: number;
 };
@@ -24,12 +24,14 @@ const width = (glyphs: readonly Glyph[]) =>
   glyphs.reduce((sum, g) => sum + g.width, 0);
 const space = (g: Glyph | undefined) => g?.text === " ";
 
-/** Lays out text ending at the cursor. Null where the rules are unclear. */
+/** Wrap the whole input, including words that straddle the caret. */
 export function layout(
   text: readonly Glyph[],
   columns: number,
   style: WrapStyle,
+  caret = text.length,
 ): Layout | null {
+  if (columns < 1 || caret < 0 || caret > text.length) return null;
   const rows: Glyph[][] = [];
   let line: Glyph[] = [];
   let last: Layout | null = null;
@@ -43,13 +45,34 @@ export function layout(
     return !!last;
   };
   for (const glyph of text)
-    if (glyph.text !== "\n") line.push(glyph);
+    if (glyph.width > columns) return null;
+    else if (glyph.text !== "\n") line.push(glyph);
     else if (!flush()) return null;
   const before = rows.length;
   if (!flush()) return null;
   const end = last! as Layout;
   const row = before + end.row;
   while (rows.length <= row) rows.push([]);
+  if (caret < text.length) {
+    // Wrapping preserves glyph identity. A swallowed separator or an explicit
+    // newline has no cell: the caret then stands after the previous glyph.
+    const next = text[caret];
+    for (const [i, glyphs] of rows.entries()) {
+      const index = glyphs.indexOf(next);
+      if (index >= 0) {
+        const col = width(glyphs.slice(0, index));
+        // Cursor can give the text its reserved caret cell when a long
+        // word breaks exactly on the edge. Codex's excess spaces, in
+        // contrast, have no visible cell the caret can safely occupy.
+        const limit = columns + Number(style === "cursor");
+        return col < limit ? { rows, row: i, col } : null;
+      }
+    }
+    const prefix = layout(text.slice(0, caret), columns, style);
+    return prefix && prefix.row < rows.length
+      ? { rows, row: prefix.row, col: prefix.col }
+      : null;
+  }
   return { rows, row, col: end.col };
 }
 
