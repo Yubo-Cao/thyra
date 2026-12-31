@@ -379,7 +379,7 @@ test("analytic wheel motion preserves velocity through retargeting", () => {
   f.nudge(1, 0);
   expect(f.frame(0)).toBe(1);
   f.frame(40);
-  expect(f.shown).toBeCloseTo(1 - 3.4 * Math.exp(-2.4), 10);
+  expect(f.shown).toBeCloseTo(1 - 2.28 * Math.exp(-1.28), 10);
   const speed = f.velocity;
   f.nudge(1, 40);
   expect(f.velocity).toBe(speed);
@@ -389,17 +389,17 @@ test("analytic wheel motion preserves velocity through retargeting", () => {
   other.nudge(1, 40);
   other.frame(80);
   expect(f.wanted).toBeCloseTo(other.wanted, 10);
-  other.frame(180);
+  other.frame(300);
   expect(other.wanted).toBe(2);
   // Without cached coverage, shown never reveals a blank row while wanted moves.
   const uncached = new ScrollFollower(options);
   uncached.nudge(-1, 0);
-  uncached.frame(120);
+  uncached.frame(240);
   expect(uncached.wanted).toBe(-1);
   expect(uncached.shown).toBe(0);
   const cachedDown = new ScrollFollower<number>({ ...options, below: [10] });
   cachedDown.nudge(-1, 0);
-  cachedDown.frame(120);
+  cachedDown.frame(240);
   expect(cachedDown.shown).toBe(-1);
 });
 test("signed wheel batches", () => {
@@ -861,7 +861,7 @@ for (const hz of [60, 120, 240]) {
       const f = app.follower;
       f.nudge(sign * 3, 0);
       app.frame();
-      expect(f.requested).toBe(sign);
+      expect(f.requested).toBe(3 * sign);
       let farthest = 0;
       let seen = 0;
       for (let i = 0; i < hz * 3; i++) {
@@ -900,12 +900,72 @@ test("idle probe verifies one wheel, pins zero and restores all available text e
       expect(f.wanted).toBe(0);
       expect(-f.offset).toBeLessThanOrEqual(f.below.length);
     }
-    const kept = Math.min(oldest, 12);
+    const kept = Math.min(oldest, 35);
     expect(f.above).toEqual(range(-kept, kept));
     expect(f.below).toEqual([]);
     expect(f.drawn).toBe(0);
     expect(f.active).toBe(false);
   }
+});
+
+test("a sustained wheel pipelines refills over outstanding replies and rides through reading pauses", () => {
+  const f = new ScrollFollower<number>({
+    ...options,
+    height: 46,
+    roundTripMs: 220,
+    keep: 2000,
+    readAhead: true,
+    gainVerified: true,
+    above: range(-56, 56),
+  });
+  const pending: { due: number; rows: number }[] = [];
+  let pipelined = false;
+  let next = 0;
+  let notches = 0;
+  for (let t = 0; t < 5400; t += 10) {
+    const before = f.shown;
+    if (t === next && notches < 45) {
+      f.nudge(notches < 30 ? 3 : -3, t);
+      notches++;
+      next += 70 + (notches === 15 ? 350 : notches === 30 ? 400 : 0);
+    }
+    while (pending.length && pending[0].due <= t) {
+      const { rows } = pending.shift()!;
+      f.redraw(rows, range(0, Math.abs(rows)), 46, t);
+    }
+    const wheels = f.frame(t);
+    if (wheels) {
+      if (t < 2850) expect(wheels).toBeGreaterThan(0);
+      if (wheels > 3 && pending.length) pipelined = true;
+      pending.push({ due: t + 220, rows: wheels });
+    }
+    expect(Math.abs(f.requested - f.drawn)).toBeLessThanOrEqual(38);
+    expect(f.shown).toBeCloseTo(f.wanted, 6);
+    expect(Math.abs(f.shown - before)).toBeLessThan(0.7);
+  }
+  expect(pipelined).toBe(true);
+  expect(f.active).toBe(false);
+  expect(f.drawn).toBe(45);
+});
+
+test("a delayed first redraw releases the deficit from rest, not in one jump", () => {
+  const f = new ScrollFollower<number>({
+    ...options,
+    height: 46,
+    roundTripMs: 250,
+    gainVerified: true,
+  });
+  f.nudge(18, 0);
+  for (let t = 0; t <= 256; t += 16) f.frame(t);
+  expect(f.shown).toBe(0);
+  f.redraw(18, range(0, 18), 46, 257);
+  for (let t = 272; t <= 1200; t += 16) {
+    const before = f.shown;
+    f.frame(t);
+    expect(f.shown - before).toBeLessThan(t === 272 ? 0.25 : 1.6);
+    expect(f.shown).toBeGreaterThanOrEqual(before);
+  }
+  expect(f.shown).toBe(18);
 });
 
 test("a wheel takes over a pinned in-flight probe without resetting the origin", () => {
@@ -932,13 +992,15 @@ test("read-ahead learns high gain on a jittery link before a bounded refill", ()
     for (let i = 0; i < 900; i++) {
       app.frame();
       expect(f.shown).toBe(0);
-      expect(f.requested).toBeLessThan(20);
+      expect(f.requested).toBeLessThanOrEqual(gain === 1 ? 35 : 12);
+      expect(Math.abs(f.requested - f.drawn)).toBeLessThan(20);
       if (app.position === 0 && !f.gainVerified) expect(app.sent).toBe(1);
     }
     expect(f.rowsPerWheel).toBe(gain);
     expect(f.drawn).toBe(0);
     expect(f.correction).toBe(0);
-    expect(f.above).toEqual(range(-12, 12));
+    const kept = gain === 1 ? 35 : 12;
+    expect(f.above).toEqual(range(-kept, kept));
     expect(f.active).toBe(false);
   }
 });

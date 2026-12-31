@@ -29,7 +29,8 @@ test("classic JavaScriptCore script exposes core and bridge only in the bundle",
   f.nudge(1, 0);
   expect(f.frame(0).slice(0, 6)).toEqual([1, 0, 0, 0, 1, 1]);
   f.redraw(1, [123], 28, 80);
-  const state = f.frame(120);
+  expect(f.frame(120)[1]).toBeCloseTo(1 - 4.84 * Math.exp(-3.84), 8);
+  const state = f.frame(240);
   expect(state.slice(0, 6)).toEqual([0, 1, 0, 1, 1, 0]);
   expect(f.rows()).toEqual([[], [123]]);
   expect(state[13]).toBe(0);

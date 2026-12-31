@@ -3,6 +3,7 @@ import { terminalScrollCache } from "../../terminalScrollCache";
 import {
   captureTui,
   coldClaudeBand,
+  emptyClaudePrompt,
   saveTui,
   TuiRecorder,
   tuiShift,
@@ -844,7 +845,8 @@ export function createTerminalSmoothScroll(options: {
     if (!terminalId || !lines) return;
     const sign = Math.sign(lines);
     const at = now();
-    // Fullscreen Claude debounces the first report of a rapid reversal.
+    // On hc, Claude 2.1.358 consumes exactly one report on a reversal
+    // before 1500 ms, even when the reports arrive in a single batch.
     // Count only the reports it scrolls by, including on the hidden return.
     if (
       previousScreen?.claude &&
@@ -990,7 +992,7 @@ export function createTerminalSmoothScroll(options: {
         !current.claude ||
         current.box?.top !== warm.origin.box?.top ||
         !current.box ||
-        !/^❯\s*$/.test(current.text[current.box.inputTop]!) ||
+        !emptyClaudePrompt(current) ||
         screenShowsSelection(current.text, current.box.inputTop - 1) ||
         current.rows[0]?.cols !== warm.origin.rows[0]?.cols ||
         current.rows.length !== warm.origin.rows.length)
@@ -1594,6 +1596,8 @@ export function createTerminalSmoothScroll(options: {
     // settle the live origin before issuing its first wheel.
     if (at < probeAt) return start();
     if (app && !solo()) f.disableReadAhead();
+    // Control may arrive after the first detent on a freshly attached pane.
+    else if (app && previousScreen?.claude) f.enableReadAhead();
     if (!warm) scrollCache.markUserBusy();
     if (trackpad && at - lastPrecision >= TRACKPAD_END_MS) {
       trackpad = false;
@@ -1769,11 +1773,17 @@ export function createTerminalSmoothScroll(options: {
     }
     const effectiveEnd =
       !app || (end < 0 ? around?.below : around?.above)?.length ? 0 : end;
+    const readAhead =
+      app && !!solo() && (!previousScreen?.grok || !!previousScreen.band);
     follower = new ScrollFollower({
       ...around,
+      // hc's fullscreen Claude scrolls one row per SGR report. Prewarm
+      // still probes one, but a gesture can take over before its reply.
+      gainVerified:
+        around?.gainVerified || (!!previousScreen?.claude && step === 1),
       keep: app ? SEEN_ROWS : 0,
-      readAhead:
-        app && !!solo() && (!previousScreen?.grok || !!previousScreen.band),
+      readAhead,
+      coldWheelLimit: readAhead && previousScreen?.grok ? 1 : undefined,
       now: at,
       // Use true band height (not regionBottom + 1) when regionTop > 0.
       height: band ? band.regionBottom - band.regionTop + 1 : term.rows,
@@ -1848,7 +1858,7 @@ export function createTerminalSmoothScroll(options: {
       apply();
       sendWheels(-1);
       start();
-    }, 520);
+    }, 220);
   };
 
   const stepLocal = (model: LocalScrollModel, lines: number, at: number) => {
@@ -1946,7 +1956,7 @@ export function createTerminalSmoothScroll(options: {
       );
       let lines = raw;
       if (!lines) return;
-      if (lines < 0) cancelWarm();
+      if (lines < 0 && warm) return cancelWarm();
       carry = undefined;
       if (precision) {
         lastPrecision = at;
@@ -1972,8 +1982,17 @@ export function createTerminalSmoothScroll(options: {
         } else stepLocal(m, lines, at);
       } else {
         const f = begin(at);
-        if (lines < 0 && previousScreen?.claude && previousScreen.label < 0)
-          f.disableReadAhead();
+        // A downward nudge at the live bottom cannot be answered. Don't
+        // leave a phantom flight (or turn off the next upward refill).
+        if (
+          lines < 0 &&
+          previousScreen?.claude &&
+          previousScreen.label < 0 &&
+          !f.inFlight &&
+          !f.offset &&
+          !f.below.length
+        )
+          return snap();
         if (precision) {
           if (!trackpad) f.touch(at);
           f.drag(lines, at);
@@ -3150,7 +3169,9 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
     if (event.type === "pointerdown")
       pointers.add((event as PointerEvent).pointerId);
     if (event.type === "compositionstart") composing = true;
-    scrollCache.markUserBusy();
+    // Taking control with a click should not defer the first idle fetch
+    // for the full typing grace period. Held pointers still gate canWarm.
+    scrollCache.markUserBusy(event.type === "pointerdown" ? 200 : undefined);
     smoothScroll.cancelWarm();
   };
   const inputRoot = container.parentElement ?? container;
@@ -3193,7 +3214,8 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   // a full-screen app's scroll sends keep its glide.
   const typed = term.onData((data) => {
     if (!passiveReport(data)) {
-      scrollCache.markUserBusy();
+      // A forwarded press already got its click grace in stopProbe.
+      if (!isMouseReport(data)) scrollCache.markUserBusy();
       smoothScroll.snap();
     }
   });

@@ -10,6 +10,7 @@ import {
 import { editorWheelToTerminal } from "./components/terminal/terminalGestures";
 import type { RenderState, TerminalEngine } from "./terminalEngine";
 import type { TerminalPresentationFrame } from "./terminalEndpointPresentation";
+import { STYLE_FAINT, STYLE_INVERSE } from "./terminalScrollOverscan";
 import {
   detectScrollShiftFromHashes,
   detectTerminalScrollShift,
@@ -555,7 +556,7 @@ describe("terminal scroll gestures", () => {
     time += 1000 / 60;
     for (const fn of clocks.keys()) fn(time);
   }
-  function claudePane() {
+  function claudePane(hint = "") {
     time = 0;
     const sent: number[] = [];
     const input = { accepted: true, interacting: false };
@@ -577,6 +578,7 @@ describe("terminal scroll gestures", () => {
         replacement?: boolean;
         prefix?: string;
         sticky?: boolean;
+        typed?: string;
       } = {},
     ) => {
       const lines = Array.from(
@@ -590,21 +592,25 @@ describe("terminal scroll gestures", () => {
       }
       if (opts.replacement) lines.fill("dialog");
       pane.present();
-      pane.draw(
-        linesState(
-          [
-            ...lines,
-            "   ◐ medium · /effort",
-            "─".repeat(72) + " a-named-session ─",
-            "❯ ",
-            "─".repeat(90),
-            opts.menu
-              ? "enter to confirm"
-              : "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
-          ],
-          90,
-        ),
+      const state = linesState(
+        [
+          ...lines,
+          "   ◐ medium · /effort",
+          "─".repeat(72) + " a-named-session ─",
+          `❯ ${opts.typed ?? hint}`,
+          "─".repeat(90),
+          opts.menu
+            ? "enter to confirm"
+            : "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+        ],
+        90,
       );
+      if (hint && opts.typed === undefined) {
+        const start = 33 * 90 + 2;
+        state.styleFlags![start] = STYLE_INVERSE;
+        state.styleFlags!.fill(STYLE_FAINT, start + 1, start + hint.length);
+      }
+      pane.draw(state);
     };
     draw(0);
     const stored = () =>
@@ -795,8 +801,8 @@ describe("terminal scroll gestures", () => {
   test("one quiet idle probe pins the entire original Claude band through sticky header, label and return", () => {
     jest.useFakeTimers();
     try {
-      const p = claudePane();
-      jest.advanceTimersByTime(519);
+      const p = claudePane('Try "fix typecheck errors"');
+      jest.advanceTimersByTime(219);
       tick();
       expect(p.sent).toEqual([]);
       jest.advanceTimersByTime(1);
@@ -807,10 +813,16 @@ describe("terminal scroll gestures", () => {
       expect(strip.length).toBe(31);
       p.draw(1);
       tick();
-      expect(p.sent).toEqual([-1, 2, 8, 4]);
-      p.draw(13);
+      expect(p.sent).toEqual([-1, 2, 8, 8, 3]);
+      p.draw(20);
       tick();
-      expect(p.sent).toEqual([-1, 2, 8, 4, -8, -6]);
+      expect(p.sent.slice(5)).toEqual([8, 8]);
+      p.draw(36);
+      tick();
+      expect(p.sent.slice(7)).toEqual([-8, -8, -4]);
+      p.draw(17);
+      tick();
+      expect(p.sent.slice(10)).toEqual([-8, -8, -1]);
       expect(
         p.gpu.every(
           ([y, top, end, rows]) =>
@@ -822,13 +834,13 @@ describe("terminal scroll gestures", () => {
       expect(p.smooth.tuiActive).toBe(false);
       const text = p.stored()!.above.map((r) => r.key);
       expect(text).toEqual(
-        Array.from({ length: 12 }, (_, i) => `Line ${88 + i}`),
+        Array.from({ length: 35 }, (_, i) => `Line ${65 + i}`),
       );
       expect(p.stored()?.below).toEqual([]);
       p.smooth.checkWarm();
       jest.advanceTimersByTime(1000);
       tick();
-      expect(p.sent.length).toBe(6);
+      expect(p.sent.length).toBe(13);
       p.smooth.wheel(-100, 0, point);
       tick();
       expect(p.smooth.tuiOffsetPx).toBeGreaterThan(0);
@@ -848,8 +860,12 @@ describe("terminal scroll gestures", () => {
       tick();
       p.draw(1);
       tick();
-      expect(p.sent).toEqual([-1, 2, 8, 4]);
-      p.draw(13);
+      expect(p.sent).toEqual([-1, 2, 8, 8, 5]);
+      p.draw(22);
+      tick();
+      p.draw(36);
+      tick();
+      p.draw(17);
       tick();
       p.draw(0, { sticky: true });
       for (let i = 0; i < 10; i++) tick();
@@ -858,13 +874,60 @@ describe("terminal scroll gestures", () => {
       tick();
       expect(p.smooth.tuiActive).toBe(false);
       expect(p.stored()?.above.map((r) => r.key)).toEqual(
-        Array.from({ length: 12 }, (_, i) => `Line ${88 + i}`),
+        Array.from({ length: 35 }, (_, i) => `Line ${65 + i}`),
       );
       expect(p.stored()?.below).toEqual([]);
       expect(p.stored()?.gainVerified).toBe(true);
       p.smooth.dispose();
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  test("a suggestion can warm, but the same text entered in the prompt cancels the probe", () => {
+    jest.useFakeTimers();
+    const suggestion = "可以，按这个写法放进论文";
+    const p = claudePane(suggestion);
+    try {
+      jest.advanceTimersByTime(220);
+      for (let i = 0; i < 6; i++) tick();
+      p.draw(1);
+      tick();
+      expect(p.smooth.tuiActive).toBe(true);
+      p.draw(20, { typed: suggestion });
+      expect(p.smooth.tuiActive).toBe(false);
+      expect(p.sent.slice(-3)).toEqual([-8, -8, -5]);
+    } finally {
+      p.smooth.dispose();
+      jest.useRealTimers();
+    }
+  });
+
+  test("a bottom nudge cannot strand a cold flick or poison the first solo refill", () => {
+    for (const solo of [true, false]) {
+      const p = claudePane();
+      try {
+        p.refs.solo.current = solo;
+        p.smooth.wheel(80, 0, point, { wheelDeltaY: -120 });
+        tick();
+        expect(p.sent).toEqual([]);
+        for (let i = 0; i < 3; i++)
+          p.smooth.wheel(-80, 0, point, { wheelDeltaY: 120 });
+        tick();
+        const reports = p.sent.reduce((a, b) => a + b, 0);
+        expect(reports).toBeGreaterThanOrEqual(9);
+        expect(reports).toBeLessThanOrEqual(23);
+        if (solo) expect(reports).toBeGreaterThan(9);
+        else {
+          expect(reports).toBe(9);
+          p.refs.solo.current = true;
+          p.smooth.wheel(-80, 0, point, { wheelDeltaY: 120 });
+          tick();
+          expect(p.sent.reduce((a, b) => a + b, 0)).toBeGreaterThan(12);
+        }
+      } finally {
+        p.smooth.dispose();
+      }
     }
   });
 
@@ -906,6 +969,9 @@ describe("terminal scroll gestures", () => {
           p.draw(0, { menu: true });
         },
         (p: ReturnType<typeof claudePane>) => {
+          p.draw(0, { typed: 'Try "fix typecheck errors"' });
+        },
+        (p: ReturnType<typeof claudePane>) => {
           p.cache.markUserBusy();
         },
         (p: ReturnType<typeof claudePane>) => {
@@ -920,6 +986,25 @@ describe("terminal scroll gestures", () => {
         p.smooth.dispose();
       }
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("taking over before the idle probe replies pipelines the complete flick", () => {
+    jest.useFakeTimers();
+    const p = claudePane();
+    try {
+      jest.advanceTimersByTime(220);
+      for (let i = 0; i < 6; i++) tick();
+      expect(p.sent).toEqual([-1, 2]);
+      for (let i = 0; i < 3; i++)
+        p.smooth.wheel(-80, 0, point, { wheelDeltaY: 120 });
+      tick();
+      const total = p.sent.reduce((a, b) => a + b, 0);
+      expect(total).toBeGreaterThanOrEqual(9);
+      expect(total).toBeLessThanOrEqual(23);
+    } finally {
+      p.smooth.dispose();
       jest.useRealTimers();
     }
   });

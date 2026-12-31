@@ -123,6 +123,8 @@ try {
     focus: true,
     argv: [
       "/usr/bin/env",
+      "HOME=" + home,
+      "CLAUDE_CODE_TMPDIR=" + home,
       "CLAUDE_CONFIG_DIR=" + config,
       "ANTHROPIC_API_KEY=" + key,
       "ANTHROPIC_BASE_URL=" + dead,
@@ -211,10 +213,12 @@ try {
     WebSocket.prototype.send = function (data) {
       if (typeof data === "string" && data.includes("terminal.scroll")) {
         const msg = JSON.parse(data);
-        if (msg.method === "terminal.scroll")
+        if (msg.method === "terminal.scroll") {
+          w.firstScroll ??= performance.now();
           w.wheels.push(
             msg.params.lines * (msg.params.direction === "up" ? 1 : -1),
           );
+        }
       }
       return send.call(this, data);
     };
@@ -232,8 +236,19 @@ try {
           w.pinned++;
       });
       const check = term.onRender(() => {
-        if (!w.pinned || term.scrollPresentation().y) return;
+        if (!w.pinned) return;
         const view = term.buffer.active;
+        if (term.scrollPresentation().y) {
+          if (!w.hinted)
+            for (let i = term.rows - 1; i >= 0; i--)
+              if (
+                /^❯\s+Try /.test(
+                  view.getLine(view.viewportY + i).translateToString(true),
+                )
+              )
+                w.hinted = true;
+          return;
+        }
         for (let i = 0; i < term.rows; i++)
           if (
             view
@@ -264,6 +279,7 @@ try {
       cols: number;
       rows: number;
       undrawn: boolean;
+      write(text: string): void;
       onSyncRender(fn: () => void): { dispose(): void };
       deviceGrid(): { cellH: number } | null;
       scrollPresentation(): { y: number };
@@ -283,7 +299,9 @@ try {
     };
     reports: string[];
     wheels: number[];
+    firstScroll?: number;
     pinned: number;
+    hinted?: boolean;
     exposed: number;
     painted: Promise<{ frames: number; ms: number } | null>;
   };
@@ -298,23 +316,49 @@ try {
       const w = window as unknown as TestWindow;
       return {
         pinned: w.pinned,
+        hinted: w.hinted,
         exposed: w.exposed,
         wheels: w.wheels,
+        firstScroll: w.firstScroll,
         offset: w.testTerm.scrollPresentation().y,
       };
     });
+  // Offline resumed sessions don't generate a next-prompt suggestion.
+  // Seed only the empty prompt's styled cells in restty, never PTY input.
+  const hint = (show: boolean) =>
+    page.evaluate((show) => {
+      const term = (window as unknown as TestWindow).testTerm;
+      const view = term.buffer.active;
+      for (let i = term.rows - 1; i >= 0; i--) {
+        const line = view.getLine(view.viewportY + i).translateToString(true);
+        if (!/^❯(?:\s+Try .*|\s*)$/.test(line)) continue;
+        const cells = show
+          ? '\x1b[7mT\x1b[0;2mry "fix typecheck errors"'
+          : "\x1b[K\x1b[7m ";
+        term.write(`\x1b7\x1b[${i + 1};3H${cells}\x1b[0m\x1b8`);
+        return performance.now();
+      }
+      throw new Error("No idle Claude prompt");
+    }, show);
+  const hintedAt = await hint(true);
   await page.locator(".terminal-view").click({ position: { x: 300, y: 200 } });
   // Opening a new page only follows the shared grid. The click takes
   // control. Wait for a quiet, *owned* pane before checking read-ahead.
   await page.waitForTimeout(4500);
   const warm = await telemetry();
   console.log("idle prefetch", warm);
+  assert(
+    warm.firstScroll && warm.firstScroll - hintedAt < 1200,
+    "taking control does not incur the typing grace period",
+  );
   assert(warm.pinned > 0, "the idle probe pinned the native GPU band");
+  assert(warm.hinted, "the probe ran with an inverse/faint placeholder");
   assert.equal(warm.exposed, 0, "no probe label was exposed while warming");
   const requested = warm.wheels.filter((n) => n > 0).reduce((a, b) => a + b, 0);
-  assert(requested >= 12 && requested <= 19, "one bounded read-ahead");
+  assert(requested >= 32 && requested <= 65, "one multi-step read-ahead");
   assert(warm.wheels.at(-1)! < 0, "the probe sent the return trip");
   assert.equal(warm.offset, 0, "the live screen is unshifted before typing");
+  await hint(false);
   await page.keyboard.type("a");
   await page.waitForTimeout(1500);
 
@@ -735,6 +779,93 @@ try {
     "the first notch moves before Claude replies",
   );
   await page.waitForTimeout(1200);
+  // The real PTY can move in either direction as the cache fills/returns.
+  // Track the numbered rows in the fixture plus the GPU displacement, not
+  // just the offset (which resets whenever Ink moves the origin).
+  const glide = await page.evaluate(async () => {
+    const w = window as unknown as TestWindow;
+    const term = w.testTerm;
+    const row = () => {
+      const view = term.buffer.active;
+      for (let i = 1; i < term.rows; i++) {
+        const match = /Line (\d+)-(\d+) /.exec(
+          view.getLine(view.viewportY + i).translateToString(true),
+        );
+        // Each adjacent pair of turns has 25 numbered lines, the
+        // question and two blank lines. Skip the sticky first row.
+        if (match) return i + (39 - Number(match[1])) * 14 - Number(match[2]);
+      }
+      throw new Error("Lost the transcript");
+    };
+    const origin = row();
+    let drawn = 0;
+    const updates = term.onSyncRender(() => {
+      drawn = row() - origin;
+    });
+    const height = term.deviceGrid()!.cellH;
+    const rect = term.screenBounds();
+    let previous = 0,
+      peak = 0,
+      wrong = 0,
+      moving = 0,
+      longest = 0;
+    let direction = 1,
+      running = true;
+    let last: number;
+    const sample = () => {
+      const shown = drawn + term.scrollPresentation().y / height;
+      const delta = shown - previous;
+      if (Math.abs(delta) > 0.01) {
+        if (delta * direction < -0.1) wrong++;
+        peak = Math.max(peak, Math.abs(delta));
+        moving++;
+        last = performance.now();
+      }
+      previous = shown;
+      if (running) requestAnimationFrame(sample);
+    };
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const start = w.wheels.length;
+    sample();
+    for (const pause of [350, 400, 0]) {
+      direction = pause ? 1 : -1;
+      last = performance.now();
+      for (let n = 0; n < 15; n++) {
+        // Windows detent: 100 physical pixels at 125% display scale.
+        const wheel = new WheelEvent("wheel", {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + 100,
+          clientY: rect.top + 100,
+          deltaY: -direction * 80,
+        });
+        Object.defineProperty(wheel, "wheelDeltaY", { value: direction * 120 });
+        term.screen.dispatchEvent(wheel);
+        await wait(70);
+        longest = Math.max(longest, performance.now() - last);
+      }
+      await wait(pause);
+      if (pause && w.wheels.slice(start).some((n) => n < 0))
+        throw new Error("Returned readable rows during a short pause");
+    }
+    await wait(1600);
+    running = false;
+    updates.dispose();
+    return {
+      peak,
+      wrong,
+      moving,
+      longest,
+      drawn,
+      offset: term.scrollPresentation().y,
+    };
+  });
+  console.log("multi-screen scroll", glide);
+  assert.equal(glide.drawn, 45);
+  assert.equal(glide.offset, 0);
+  assert.equal(glide.wrong, 0);
+  assert(glide.moving > 45 && glide.longest < DELAY, "no full-RTT wall");
+  assert(glide.peak < 6, "no multi-notch catch-up jump");
   const samples = band();
   for (let i = 0; i < 25; i++) {
     await page.mouse.wheel(0, -47);

@@ -3,6 +3,7 @@ import {
   detectClaudePromptBox,
   detectGrokPromptBox,
   screenShowsSelection,
+  undimmedLine,
 } from "termglide/agents";
 import {
   type BandShift,
@@ -18,6 +19,8 @@ import {
   type CachedRow,
   scrollDigest,
   snapshotRenderState,
+  STYLE_FAINT,
+  STYLE_INVERSE,
 } from "./terminalScrollOverscan";
 
 type Band = Pick<BandShift, "regionTop" | "regionBottom">;
@@ -70,6 +73,26 @@ export function captureTui(
   };
 }
 
+/** Keep the real text in the digest. Only the prompt's input test should
+ * ignore suggestions and the inverse cursor over the first hint glyph. */
+export function emptyClaudePrompt({ box, rows, text }: TuiScreen) {
+  if (!box || !/^❯(?:\s|$)/.test(text[box.inputTop]!)) return false;
+  const input = text.slice();
+  for (let y = box.inputTop; y <= box.inputBottom; y++) {
+    const row = rows[y]!;
+    if (!row.key.trim()) continue;
+    input[y] = undimmedLine(
+      row.chars.map((text, i) => ({
+        text,
+        width: row.wide[i] === 2 ? 0 : row.wide[i] === 1 ? 2 : 1,
+        muted: !!(row.flags[i]! & STYLE_FAINT),
+        inverse: !!(row.flags[i]! & STYLE_INVERSE),
+      })),
+    );
+  }
+  return /^❯\s*$/.test(input[box.inputTop]!) && !agentInputHasText(input, box);
+}
+
 export function coldClaudeBand(screen: TuiScreen) {
   // Grok can move several rows before its jump control appears. No
   // reliable live-bottom signal: learn only from redraws and gestures.
@@ -79,9 +102,8 @@ export function coldClaudeBand(screen: TuiScreen) {
     !claude ||
     label >= 0 ||
     claude.regionBottom < 12 ||
-    agentInputHasText(text, box) ||
     screenShowsSelection(text) ||
-    !/^❯\s*$/.test(text[box.inputTop]!)
+    !emptyClaudePrompt(screen)
   )
     return null;
   // Don't probe an empty welcome screen or a short, sparse conversation
@@ -115,7 +137,7 @@ export function tuiShift(
   let shift = detectBandShift(before.digest, after.digest, {
     preferredSign,
     expectedShift,
-    region: before.grok ? common : undefined,
+    region: common,
   });
   if (common) {
     // Ink may paint the sticky question and label one frame *after* the

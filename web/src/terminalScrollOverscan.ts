@@ -888,8 +888,12 @@ export class WebScrollOverscanLayer {
       this.source = rows;
       this.count = rows.length;
       this.above = above;
-      this.skip = Math.max(0, start - 4);
-      const limit = Math.min(rows.length, needed + 4);
+      // A real Ink shift changes the strip's origin, even if its array
+      // was spliced in place. Between shifts, cover a whole wheel batch
+      // on larger bands so a precision drag can replay one GPU buffer.
+      const pad = tui ? Math.max(4, Math.min(12, band >> 2)) : 4;
+      this.skip = Math.max(0, start - pad);
+      const limit = Math.min(rows.length, needed + pad);
       this.window =
         this.skip === 0 && limit === rows.length
           ? rows

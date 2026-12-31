@@ -596,6 +596,8 @@ export interface ScrollOptions {
   readAhead?: boolean;
   /** Reuse a gain measured on this same application and screen. */
   gainVerified?: boolean;
+  /** Optional stricter calibration for apps with variable wheel gain. */
+  coldWheelLimit?: number;
 }
 
 /** Rows a gesture left around the screen, for the next one on the same screen. */
@@ -605,7 +607,7 @@ export interface KeptRows<Row> {
 }
 
 /** Surplus pipelined rows are held until a pause lasts this long. */
-const REST_MS = 300;
+const REST_MS = 720;
 /** Rows an app may gain or lose by itself while it scrolls. */
 const PINNED_ROWS = 2;
 /** Upper bound on smoothed RTT estimate (supports severe cellular / satellite links). */
@@ -632,6 +634,7 @@ export class ScrollFollower<Row> {
   #below: Row[] = [];
   #end: number;
   private readonly keep: number;
+  private readonly coldWheelLimit: number;
   private readAhead: boolean;
   private refill = false;
   private ahead = 0;
@@ -644,6 +647,7 @@ export class ScrollFollower<Row> {
   private latency: number;
   private latencyVar: number;
   private lastWanted = 0;
+  private recoverySpeed = 0;
   private lastFrame: number;
   private lastMove: number;
   private dragSpeed = 0;
@@ -684,10 +688,12 @@ export class ScrollFollower<Row> {
     keep = 0,
     readAhead = false,
     gainVerified = false,
+    coldWheelLimit = 4,
     above = [],
     below = [],
   }: ScrollOptions & Partial<KeptRows<Row>>) {
     this.keep = keep;
+    this.coldWheelLimit = coldWheelLimit;
     this.readAhead = readAhead && keep > 0;
     this.everReceivedRows = gainVerified;
     this.#above = [...above];
@@ -748,7 +754,6 @@ export class ScrollFollower<Row> {
       this.everReceivedRows &&
       !this.overlapLosses &&
       !this.pendingDecreaseCount &&
-      !this.inFlight &&
       !this.stallSign
     );
   }
@@ -782,7 +787,7 @@ export class ScrollFollower<Row> {
     const rows = Math.min(
       this.keep,
       this.height - TUI_MIN_REGION_ROWS - 3,
-      Math.floor(this.height * 0.45),
+      Math.floor(this.height * (this.rowsPerWheel === 1 ? 0.55 : 0.45)),
     );
     return Math.floor(rows / this.rowsPerWheel) * this.rowsPerWheel;
   }
@@ -806,6 +811,9 @@ export class ScrollFollower<Row> {
   disableReadAhead() {
     this.readAhead = this.refill = false;
     this.warming = null;
+  }
+  enableReadAhead() {
+    this.readAhead = this.keep > 0;
   }
   get velocity() {
     return (
@@ -1021,8 +1029,6 @@ export class ScrollFollower<Row> {
       curve?.velocity(now) ?? 0,
       now,
       snap(goal, this.rowsPerWheel, this.requested),
-      // Single-line TUI probes should finish before the next remote step.
-      Math.abs(rows) <= 1 ? 60 : 32,
     );
   }
 
@@ -1072,7 +1078,8 @@ export class ScrollFollower<Row> {
     this.#drawn += rows;
     this.#end = 0;
     this._endAt = null;
-    this.everReceivedRows = true;
+    // A split first answer has not yet confirmed the gain.
+    this.everReceivedRows ||= (this.drawn - this.requested) * rows >= 0;
     this.overlapLosses = 0;
     this.lastProgress = this.noProgressSince = now;
     // Enforce zero-blank coverage synchronously after every cache mutation.
@@ -1348,6 +1355,7 @@ export class ScrollFollower<Row> {
   }
 
   private reconcile(now: number) {
+    if (this.mixed && !this.inFlight) this.finishBurst();
     if (this.warming === "return" && !this.drawn) {
       // The top may have truncated a wheel. Its inverse is then clipped
       // by the original live bottom, even though fewer rows arrived.
@@ -1523,10 +1531,20 @@ export class ScrollFollower<Row> {
       if (this.warming === "probe") {
         if (!this.drawn) return this.rowsPerWheel;
         this.warming = "fill";
+      }
+      if (this.warming === "fill") {
+        // The host pins the original screen, so a verified one-row app
+        // can cross more than one overlap window. Each leg still waits
+        // for a complete, aligned reply before taking another step.
         const target =
-          Math.floor(Math.min(18, this.watermark) / this.rowsPerWheel) *
-          this.rowsPerWheel;
-        if (this.everReceivedRows && this.drawn < target) return target;
+          this.rowsPerWheel === 1
+            ? Math.min(
+                this.keep,
+                64,
+                Math.max(24, Math.floor(this.height * 1.25)),
+              )
+            : this.watermark;
+        if (this.drawn < target) return target;
       }
       this.warming = this.drawn ? "return" : null;
       return (
@@ -1540,21 +1558,29 @@ export class ScrollFollower<Row> {
     const sign =
       this.direction ||
       Math.sign((this.motion?.destination ?? this.requested) - this.wanted);
+    const edge = sign > 0 ? this.above.length : this.below.length;
+    const flight = sign * (this.requested - this.drawn);
+    const advance = sign * (goal - this.requested);
     if (
       this.refill &&
       this.readAhead &&
       sign &&
       this.gainVerified &&
-      !this.mixed &&
+      (!this.mixed || this.preferredSign === -sign) &&
       (sign > 0 || !this.below.length) &&
       this.end !== sign &&
       this.watermark > 0
     ) {
-      const edge = sign > 0 ? this.above.length : this.below.length;
-      const known = edge + sign * (this.drawn - goal);
-      // Below the low watermark, cross the already-known strip in one
-      // transaction. Don't trickle a wheel for every pixel of a long drag.
+      // Flights crossing cached rows don't extend the edge until they
+      // pass it. Count only the projected *new* coverage past the goal.
+      const projected = Math.max(edge, flight);
+      const known = projected + sign * (this.drawn - goal);
+      // A deep cache can extend past the entire safe flight window. Start
+      // crossing it during sustained motion, before a refill is due: the
+      // first trip can only move the live origin, not extend the cache.
       const limit = this.height - TUI_MIN_REGION_ROWS - 3;
+      const crossing =
+        edge > limit && flight > 0 && advance > 0 && known < 2 * this.watermark;
       const distance = Math.min(
         limit,
         this.keep + sign * (this.shown - this.drawn),
@@ -1562,15 +1588,26 @@ export class ScrollFollower<Row> {
       );
       const fill = Math.floor(distance / this.rowsPerWheel) * this.rowsPerWheel;
       if (
-        known < this.watermark / 2 &&
-        fill > Math.max(edge, sign * (goal - this.drawn))
+        (crossing || known < this.watermark * 0.8) &&
+        fill > Math.max(flight, sign * (goal - this.drawn))
       ) {
         this.refill = false;
         this.ahead = sign;
         return this.drawn + sign * fill;
       }
     }
-    return (now - this.lastMove < REST_MS ||
+    // While an earlier batch is crossing known rows, combine subsequent
+    // pixels into one wheel batch. Every Ink shift changes the GPU strip's
+    // origin; replay the current strip until a reply or a full batch.
+    if (
+      this.readAhead &&
+      flight > 0 &&
+      advance > 0 &&
+      advance < 8 &&
+      flight + advance <= edge
+    )
+      return this.requested;
+    return (now - this.lastMove < (this.readAhead ? REST_MS : 300) ||
       (this.ahead === sign && (this.dragging || this.motion))) &&
       sign * (this.requested - this.wanted) > 0 &&
       sign * (goal - this.requested) < 0
@@ -1609,6 +1646,7 @@ export class ScrollFollower<Row> {
     const needed =
       (speed * horizon) / 1000 + Math.max(1, 0.5 * this.rowsPerWheel);
     const ahead = Math.min(this.height / 3, needed);
+    if (this.readAhead) return this.wanted + sign * ahead;
     return (
       sign *
       Math.max(sign * this.requested, sign * (this.wanted + sign * ahead))
@@ -1631,7 +1669,20 @@ export class ScrollFollower<Row> {
     // Only catch up after actual starvation. With cached rows, precision
     // travel and the analytic spring both pass through unchanged.
     const lag = this.shown - this.lastWanted;
-    const next = lag ? this.wanted + lag * Math.exp(-dt / 40) : this.wanted;
+    let next = this.wanted;
+    if (lag) {
+      // Smooth just the missing distance. Carry recovery velocity between
+      // frames, but restart at rest after hitting a coverage boundary.
+      const recovery = new WheelMotion(
+        lag,
+        this.recoverySpeed,
+        0,
+        0,
+        Math.min(32, 120 / Math.abs(lag)),
+      );
+      next += recovery.position(dt);
+      this.recoverySpeed = recovery.velocity(dt);
+    }
 
     // Strict zero-blank coverage: never visually translate into uncached rows.
     const lower = this.drawn - this.below.length;
@@ -1644,6 +1695,7 @@ export class ScrollFollower<Row> {
           ? Math.max(this.shown, position)
           : Math.min(this.shown, position);
     this.#shown = Math.min(upper, Math.max(lower, position));
+    if (this.shown !== next || !lag) this.recoverySpeed = 0;
     this.lastWanted = this.wanted;
 
     const goal = this.goal(now, Math.min(1000 / 30, dt));
@@ -1657,19 +1709,25 @@ export class ScrollFollower<Row> {
     const coldLimit = Math.max(
       1,
       Math.min(
-        4,
+        this.coldWheelLimit,
         Math.floor((this.height - (TUI_MIN_REGION_ROWS + 2)) / MAX_GAIN),
       ),
     );
     const limit = cold
-      ? this.readAhead
-        ? 1
-        : Math.min(safeLimit, coldLimit)
-      : safeLimit;
-    const available = Math.floor(
-      Math.max(0, limit - (this.requested - this.drawn) * Math.sign(wheels)) /
-        step,
-    );
+      ? Math.min(safeLimit, coldLimit)
+      : this.warming
+        ? Math.min(safeLimit, Math.max(step, Math.floor(this.height * 0.68)))
+        : safeLimit;
+    const direction = Math.sign(wheels);
+    let pending = (this.requested - this.drawn) * direction;
+    // Opposite flights can land in separate paints. Don't borrow their
+    // overlap allowance to send a reversal larger than an entire band.
+    if (this.readAhead && (this.mixed || pending < 0))
+      pending = this.flights.reduce(
+        (sum, f) => sum + Math.max(0, direction * f.rows),
+        0,
+      );
+    const available = Math.floor(Math.max(0, limit - pending) / step);
     wheels = Math.sign(wheels) * Math.min(Math.abs(wheels), available);
     // Rows asked for ahead go back only once drawn. At the end of its content
     // an app ignores wheels that way but obeys every one that takes them back.
@@ -1678,6 +1736,9 @@ export class ScrollFollower<Row> {
       (this.requested - this.drawn) * wheels < 0;
     if (!wheels || this.surplus || this.blocked || correcting) return 0;
     if (!this.inFlight) {
+      // A clean return is a new one-way burst, not an ambiguous mixture
+      // of reports. Only opposite directions still on the wire are mixed.
+      if (this.burstWheels * wheels < 0) this.finishBurst();
       this.lastProgress = now;
       this.noProgressSince = now;
     }
