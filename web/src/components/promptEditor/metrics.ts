@@ -1,6 +1,7 @@
 import { undimmedLine as undimmed } from "termglide/agents";
 import { terminalCells } from "../../terminalEcho";
-import { type RefObject, useLayoutEffect } from "react";
+import { useLayoutEffect } from "react";
+import { snapScrollOffsetToDevicePixel as snap } from "../../terminalSmoothScroll";
 import { SHELL_GEOMETRY_CHANGE_EVENT } from "../../app/shellLayout";
 import type { TerminalBufferLine, TerminalEngine } from "../../terminalEngine";
 
@@ -8,6 +9,10 @@ export type TerminalMetrics = {
   left: number;
   top: number;
   width: number;
+  scale: number;
+  dpr: number;
+  gridTop: number;
+  gridBottom: number;
   rows: number;
   cols: number;
   rowHeight: number;
@@ -29,6 +34,8 @@ export function measureTerminal(
   if (!bounds.height || !bounds.width) return null;
   const origin = host.getBoundingClientRect();
   const left = bounds.left - origin.left;
+  const top = bounds.top - origin.top + liftedPx;
+  const scale = bounds.height / screen.height;
   // Restty rounds the font size to a whole device pixel before shaping.
   const fontSizePx = Math.max(
     1,
@@ -36,13 +43,17 @@ export function measureTerminal(
   );
   return {
     left,
-    top: bounds.top - origin.top + liftedPx,
+    top,
+    scale,
+    dpr: ratio,
+    gridTop: snap(Math.max(0, top), ratio),
+    gridBottom: snap(Math.min(origin.height, top + bounds.height), ratio),
     width: Math.max(0, Math.min(bounds.width, host.clientWidth - left)),
     rows: term.rows,
     cols: term.cols,
     rowHeight: bounds.height / term.rows,
     cellWidth: bounds.width / term.cols,
-    fontSize: (fontSizePx / ratio) * (bounds.height / screen.height),
+    fontSize: (fontSizePx / ratio) * scale,
     fontFamily: term.cssFontFamily,
   };
 }
@@ -56,6 +67,10 @@ export function sameTerminalMetrics(
   return (
     a.rows === b.rows &&
     a.cols === b.cols &&
+    a.dpr === b.dpr &&
+    Math.abs(a.scale - b.scale) < 0.0001 &&
+    a.gridTop === b.gridTop &&
+    a.gridBottom === b.gridBottom &&
     a.fontFamily === b.fontFamily &&
     Math.abs(a.left - b.left) < 0.01 &&
     Math.abs(a.top - b.top) < 0.01 &&
@@ -75,16 +90,26 @@ export function observeTerminalGeometry(
 ) {
   const resized = term.onResize(measureNow);
   const metricsChanged = term.onMetricsChange(measureNow);
-  const rendered = term.onRender(scheduleRemeasure);
   const sizes = new ResizeObserver(scheduleRemeasure);
   sizes.observe(term.element);
   sizes.observe(term.screen);
   if (host) sizes.observe(host);
 
-  const transforms = new MutationObserver(scheduleRemeasure);
-  const attributes = { attributeFilter: ["style", "class"], attributes: true };
-  // Follow mode sets variables on the parent; pinch preview edits the engine.
+  // Follow mode sets variables on the parent; pinch preview edits transform.
+  // Our own translate (draft lift) never changes the unlifted grid.
   const stage = term.element.parentElement;
+  const style = term.element.style;
+  let transform = style.transform;
+  const transforms = new MutationObserver((records) => {
+    if (
+      transform !== style.transform ||
+      records.some((r) => r.target === stage || r.attributeName === "class")
+    ) {
+      transform = style.transform;
+      scheduleRemeasure();
+    }
+  });
+  const attributes = { attributeFilter: ["style", "class"], attributes: true };
   if (stage) transforms.observe(stage, attributes);
   transforms.observe(term.element, attributes);
 
@@ -93,7 +118,6 @@ export function observeTerminalGeometry(
   return () => {
     resized.dispose();
     metricsChanged.dispose();
-    rendered.dispose();
     sizes.disconnect();
     transforms.disconnect();
     window.removeEventListener("resize", scheduleRemeasure);
@@ -136,36 +160,21 @@ export function liftOffset(rows: number, rowHeight: number, ratio: number) {
   return Math.round(rows * rowHeight * ratio) / ratio;
 }
 
-/**
- * Moves the terminal up by `rows` rows while a local editor grows above the
- * agent's box, so the newest output shows above the editor rather than
- * under it. The pane keeps its size: the agent neither reflows nor sees
- * the move. `liftedPx` holds the applied translation in pane pixels.
- */
-export function useTerminalLift(
-  term: TerminalEngine,
-  rows: number,
-  rowHeight: number,
-  liftedPx: RefObject<number>,
+/** Snap edges, not dimensions: the right and bottom share the canvas pixels. */
+export function editorBounds(
+  metrics: TerminalMetrics,
+  topPx: number,
+  heightPx: number,
+  leftCol = 0,
+  rightCol = metrics.cols - 1,
 ) {
-  useLayoutEffect(() => {
-    if (rows <= 0) return;
-    const element = term.element;
-    const previous = element.style.translate;
-    const applyLift = () => {
-      const offset = liftOffset(rows, rowHeight, window.devicePixelRatio || 1);
-      if (liftedPx.current === offset) return;
-      element.style.translate = `0 ${-offset}px`;
-      liftedPx.current = offset;
-    };
-    applyLift();
-    const metricsChanged = term.onMetricsChange(applyLift);
-    window.addEventListener("resize", applyLift);
-    return () => {
-      metricsChanged.dispose();
-      window.removeEventListener("resize", applyLift);
-      element.style.translate = previous;
-      liftedPx.current = 0;
-    };
-  }, [liftedPx, rowHeight, rows, term]);
+  const { dpr, cellWidth } = metrics;
+  const left = snap(metrics.left + leftCol * cellWidth, dpr);
+  const right = snap(
+    metrics.left + Math.min(metrics.width, (rightCol + 1) * cellWidth),
+    dpr,
+  );
+  const top = snap(metrics.top + topPx, dpr);
+  const bottom = snap(metrics.top + topPx + heightPx, dpr);
+  return { left, top, width: Math.max(0, right - left), height: bottom - top };
 }

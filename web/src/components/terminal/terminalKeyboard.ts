@@ -422,7 +422,8 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
     return false;
   };
   // The editor is a sibling of the terminal. Keep custom paste bindings and
-  // silent host reads there too, without taking over find/replace fields.
+  // silent host reads there too. A parked draft can still own keyboard focus
+  // while the user pages through history or copies a terminal selection.
   document.addEventListener(
     "keydown",
     (event) => {
@@ -434,11 +435,19 @@ export function installTerminalKeyboard(session: TerminalSession): () => void {
         event.defaultPrevented ||
         event.isComposing ||
         !(event.target instanceof HTMLElement) ||
-        event.target.closest(".cm-panels") ||
-        !shortcutMatches(event, "terminal.paste")
+        event.target.closest(".cm-panels")
       )
         return;
-      handleShortcut(event);
+      if (
+        shortcutMatches(event, "terminal.paste") ||
+        (term.scrollPresentation().backRows &&
+          (shortcutMatches(event, "terminal.pageUp") ||
+            shortcutMatches(event, "terminal.pageDown") ||
+            shortcutMatches(event, "terminal.halfPageUp") ||
+            shortcutMatches(event, "terminal.halfPageDown") ||
+            (term.hasSelection() && shortcutMatches(event, "terminal.copy"))))
+      )
+        handleShortcut(event);
     },
     { capture: true, signal },
   );

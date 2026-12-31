@@ -493,6 +493,10 @@ export function TerminalView({
     openTerminalInput,
   });
   const { focusTerminalSoon } = sessionBindings;
+  const followLive = useCallback(
+    () => refs.smoothScroll.current?.follow(true),
+    [refs],
+  );
   useLayoutEffect(() => {
     refs.linkRevision.current++;
     refs.term.current?.refresh();
@@ -775,17 +779,23 @@ export function TerminalView({
       if (e.repeat) return;
       const editor = refs.promptEditor.current;
       if (toggle) setPromptEditorOpen(!promptEditorOpen);
-      else if (editor?.hasFocus()) {
+      else if (
+        editor?.hasFocus() &&
+        !refs.term.current?.scrollPresentation().backRows
+      ) {
         terminalChosen.current = true;
         focusTerminal();
-      } else if (!promptEditorOpen) setPromptEditorOpen(true);
-      else editor?.focus();
+      } else if (!promptEditorOpen) {
+        followLive();
+        setPromptEditorOpen(true);
+      } else editor?.focus(true);
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () =>
       window.removeEventListener("keydown", onKey, { capture: true });
   }, [
     focusTerminal,
+    followLive,
     isActivePane,
     promptEditorAvailable,
     promptEditorOpen,
@@ -1313,6 +1323,7 @@ export function TerminalView({
                 focusAllowed={focusAllowed}
                 controlRef={refs.promptEditor}
                 onFocusTerminal={focusTerminal}
+                onFollowLive={followLive}
                 onSpanChange={setEditorSpan}
                 onForward={(data) => {
                   const terminalId =
@@ -1363,6 +1374,7 @@ export function TerminalView({
                 imageUrl={promptImageUrl}
                 controlRef={refs.promptEditor}
                 onSubmit={(text) => submitTerminalComposer(text, true)}
+                onFollowLive={followLive}
                 onForward={(key) => {
                   sendPromptKey(termInstance, key);
                   if (framesPaused && key.kind !== "release")
@@ -1408,8 +1420,13 @@ export function TerminalView({
             <Button
               variant="secondary"
               className="terminal-live-button"
+              style={
+                editorSpan
+                  ? { bottom: mainHeight - editorSpan.top + 8 }
+                  : undefined
+              }
               onClick={() => {
-                refs.smoothScroll.current?.follow(true);
+                followLive();
                 focusTerminalSoon();
               }}
             >

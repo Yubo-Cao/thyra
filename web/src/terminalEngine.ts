@@ -128,6 +128,15 @@ type Runtime = ResttyRuntime & { host: ResttyHost };
 type Listener<T> = (value: T) => void;
 export type Disposable = { dispose(): void };
 
+/** Live-screen displacement: whole history rows plus the GPU band in device pixels. */
+export type ScrollPresentation = {
+  backRows: number;
+  y: number;
+  top: number;
+  end: number;
+  dpr: number;
+};
+
 class Emitter<T> {
   private listeners = new Set<Listener<T>>();
   readonly event = (listener: Listener<T>): Disposable => {
@@ -792,7 +801,8 @@ export class TerminalEngine {
   private fixedSize: { cols: number; rows: number } | null = null;
   private selectionKey = "";
   private scrollOffset = 0;
-  private translated = false;
+  private scrollState?: ScrollPresentation;
+  private scrollListeners?: Set<Listener<Readonly<ScrollPresentation>>>;
   private cursorHidden = false;
   // The start of a mode sequence the next write completes.
   private modeTail = "";
@@ -1010,13 +1020,13 @@ export class TerminalEngine {
       // Swaps inside the frame that draws the screen the preview showed,
       // before the render listeners below read `drawing`.
       if (this.previewDone && !unresolved) this.removePreview();
-      this.rendered();
+      const dpr = this.host?.grid().dpr;
+      this.rendered(dpr);
       // This is exactly the WASM state restty will draw. Calling host.renderState
       // here would run a second renderUpdate and invalidate the first views.
       this.stateCache = { generation: this.stateGeneration, state };
       // Not every pixel ratio change reports a media query change.
-      if (this.host?.grid().dpr !== window.devicePixelRatio)
-        requestAnimationFrame(this.refit);
+      if (dpr !== window.devicePixelRatio) requestAnimationFrame(this.refit);
       if (this.syncRenderEmitter.size) this.fireSyncRender();
     });
     runtime.events.subscribe((event) => {
@@ -1181,14 +1191,17 @@ export class TerminalEngine {
     this.metricsEmitter.fire();
   }
 
-  private rendered() {
+  private rendered(dpr: number | undefined) {
     this.stateGeneration++;
     // Every frame: compare the few numbers rather than serialize the object.
     const selection = this.host?.selection();
     const key = selection
       ? `${selection.anchor.row},${selection.anchor.col},${selection.focus.row},${selection.focus.col},${selection.dragging}`
       : "none";
-    const offset = this.host?.scrollbar()?.offset ?? 0;
+    const bar = this.host?.scrollbar();
+    const offset = bar?.offset ?? 0;
+    // Output can move the live edge without changing the history viewport.
+    this.updateScrollback(bar, dpr);
     queueMicrotask(() => {
       if (this.disposed) return;
       if (offset !== this.scrollOffset) {
@@ -1228,6 +1241,51 @@ export class TerminalEngine {
     return this.stateCache.state;
   }
 
+  private backRows(bar: ReturnType<ResttyHost["scrollbar"]> | undefined) {
+    return bar && !this.alternate()
+      ? Math.max(0, bar.total - bar.len - bar.offset)
+      : 0;
+  }
+
+  /** Borrowed, not a snapshot. Replay ticks need no layout, WASM or grid reads. */
+  scrollPresentation(): Readonly<ScrollPresentation> {
+    return (this.scrollState ??= {
+      backRows: this.backRows(this.host?.scrollbar()),
+      y: 0,
+      top: 0,
+      end: this.rows,
+      dpr: this.host?.grid().dpr || globalThis.devicePixelRatio || 1,
+    });
+  }
+
+  /** Synchronous with the canvas. Listeners must not read or write terminal cells. */
+  onScrollPresentation(
+    listener: Listener<Readonly<ScrollPresentation>>,
+  ): Disposable {
+    this.scrollPresentation();
+    const listeners = (this.scrollListeners ??= new Set());
+    listeners.add(listener);
+    return { dispose: () => listeners.delete(listener) };
+  }
+
+  private publishScroll() {
+    if (!this.scrollListeners) return;
+    for (const listener of this.scrollListeners) listener(this.scrollState!);
+  }
+
+  private updateScrollback(
+    bar: ReturnType<ResttyHost["scrollbar"]> | undefined,
+    dpr = this.scrollState?.dpr,
+  ) {
+    const state = this.scrollState;
+    if (!state) return;
+    const backRows = this.backRows(bar);
+    if (state.backRows === backRows && state.dpr === dpr) return;
+    state.backRows = backRows;
+    state.dpr = dpr || 1;
+    this.publishScroll();
+  }
+
   /** Positive device pixels move the half-open band [top, end) down. */
   setScroll(
     y: number,
@@ -1236,15 +1294,20 @@ export class TerminalEngine {
     rows?: readonly CachedRow[],
     skip?: number,
   ) {
-    if (y && !this.translated) {
+    this.scrollPresentation();
+    const state = this.scrollState!;
+    if (y && !state.y) {
       // Overscan has no link IDs. Don't leave a hover from a different
       // viewport active, or aim a fresh lookup at the unshifted grid.
       this.invalidateLinks();
       this.screen.title = "";
       this.screen.style.cursor = "";
     }
-    this.translated = !!y;
     this.host?.setScroll(y, top, end, rows, skip);
+    state.y = y;
+    state.top = top ?? 0;
+    state.end = end ?? this.rows;
+    this.publishScroll();
   }
 
   /** Drive the next physics tick without invalidating resident instances. */
@@ -1717,7 +1780,8 @@ export class TerminalEngine {
     const before = host.scrollbar()?.offset ?? 0;
     host.scrollViewport(lines);
     // A selection stays on its text, as in restty's own scrolling.
-    const moved = before - (host.scrollbar()?.offset ?? 0);
+    const bar = host.scrollbar();
+    const moved = before - (bar?.offset ?? 0);
     const selection = moved ? host.selection() : null;
     if (selection && !selection.dragging)
       host.select(
@@ -1726,6 +1790,7 @@ export class TerminalEngine {
       );
     this.stateGeneration++;
     this.links.refresh();
+    if (moved) this.updateScrollback(bar);
   }
 
   /**
@@ -1773,10 +1838,14 @@ export class TerminalEngine {
    * (normal, alternate) keeps one identity while its contents change.
    */
   get buffer() {
-    const alternate = [47, 1047, 1049].some((mode) =>
-      this.privateModes.has(mode),
-    );
-    return { active: alternate ? this.alternateBuffer : this.normalBuffer };
+    return {
+      active: this.alternate() ? this.alternateBuffer : this.normalBuffer,
+    };
+  }
+
+  private alternate() {
+    const modes = this.privateModes;
+    return modes.has(47) || modes.has(1047) || modes.has(1049);
   }
 
   private normalBuffer = this.screenBuffer("normal");
@@ -1826,7 +1895,7 @@ export class TerminalEngine {
   /** The 1-based buffer cell under a pointer, or null off the grid. */
   private linkCell(event: MouseEvent) {
     const host = this.host;
-    if (!host || this.translated) return null;
+    if (!host || this.scrollState?.y) return null;
     const cell = host.positionToCell(event);
     if (cell.row < 0 || cell.row >= this.rows) return null;
     return { x: cell.col + 1, y: this.buffer.active.viewportY + cell.row + 1 };
@@ -1865,7 +1934,7 @@ export class TerminalEngine {
     this.screen.addEventListener(
       "pointermove",
       (event) => {
-        if (event.pointerType === "touch" || this.translated) return;
+        if (event.pointerType === "touch" || this.scrollState?.y) return;
         if (event.buttons === 0) {
           this.links.move(event);
           this.showHyperlink(event);
@@ -1899,7 +1968,7 @@ export class TerminalEngine {
         this.pointerDown = null;
         const link = this.links.hovered;
         if (
-          this.translated ||
+          this.scrollState?.y ||
           event.button !== 0 ||
           !down ||
           Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4 ||

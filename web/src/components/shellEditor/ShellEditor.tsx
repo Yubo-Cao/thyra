@@ -21,7 +21,10 @@ import { useShellEditorMode } from "../../shellEditorPreferences";
 import { useStoreSelector } from "../../store";
 import { frameCoalescer } from "../../utils";
 import type { PromptEditorControl } from "../promptEditor/PromptEditor";
+import { editorClip, useEditorScroll } from "../promptEditor/editorScroll";
 import {
+  editorBounds,
+  liftOffset,
   measureTerminal,
   observeTerminalGeometry,
   sameTerminalMetrics,
@@ -57,6 +60,7 @@ export function ShellEditor({
   controlRef,
   onForward,
   onFocusTerminal,
+  onFollowLive,
   onSpanChange,
 }: {
   client: ConnectionClient;
@@ -70,6 +74,7 @@ export function ShellEditor({
   controlRef: RefObject<PromptEditorControl | null>;
   onForward(data: string): void;
   onFocusTerminal(): void;
+  onFollowLive(): void;
   onSpanChange(span: EditorSpan | null): void;
 }) {
   const mode = useShellEditorMode();
@@ -94,7 +99,7 @@ export function ShellEditor({
   const [row, setRow] = useState(0);
   const [col, setCol] = useState(0);
   const [height, setHeight] = useState(0);
-  const [atBottom, setAtBottom] = useState(true);
+  const [anchored, setAnchored] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const lifted = useRef(0);
   const surface = useRef<PromptEditorSurface | null>(null);
@@ -118,7 +123,7 @@ export function ShellEditor({
     !!state?.available &&
     state.seq !== dismissed &&
     term.buffer.active.type !== "alternate" &&
-    atBottom &&
+    anchored &&
     !!metrics;
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -200,17 +205,30 @@ export function ShellEditor({
       return () => parsed.dispose();
     }
     const host = root.current?.parentElement ?? null;
+    let back = false;
+    let cols = 0;
+    let rows = 0;
     const measure = () => {
       const buffer = term.buffer.active;
       const measured = measureTerminal(term, host, lifted.current);
       setMetrics((current) =>
         sameTerminalMetrics(current, measured) ? current : measured,
       );
-      setRow(buffer.baseY + buffer.cursorY - buffer.viewportY);
+      back = buffer.viewportY < buffer.baseY;
+      if (buffer.type === "alternate" || back) {
+        if (
+          buffer.type === "alternate" ||
+          cols !== term.cols ||
+          rows !== term.rows
+        )
+          setAnchored(false);
+        return;
+      }
+      cols = term.cols;
+      rows = term.rows;
+      setAnchored(true);
+      setRow(buffer.cursorY);
       setCol(buffer.cursorX);
-      setAtBottom(
-        buffer.viewportY === buffer.baseY && buffer.type !== "alternate",
-      );
     };
     // Measuring forces layout: once per frame, however much output arrives.
     const frame = frameCoalescer(measure);
@@ -219,7 +237,11 @@ export function ShellEditor({
       frame.request();
       setPending(null);
     });
-    const scroll = term.onScroll(frame.request);
+    const scroll = term.onScroll(() => {
+      const wasBack = back;
+      back = !!term.scrollPresentation().backRows;
+      if (wasBack && !back) measure();
+    });
     const stopGeometry = observeTerminalGeometry(
       term,
       host,
@@ -251,6 +273,7 @@ export function ShellEditor({
       setSearch(null);
     } else if (
       active &&
+      !term.scrollPresentation().backRows &&
       editorMayTakeFocus(
         document.activeElement,
         document.body,
@@ -262,7 +285,7 @@ export function ShellEditor({
     }
     controlRef.current = {
       focus: () => {
-        if (!visible) return false;
+        if (!visible || term.scrollPresentation().backRows) return false;
         surface.current?.focus();
         return true;
       },
@@ -440,6 +463,7 @@ export function ShellEditor({
     if (!controlRef.current) return;
     controlRef.current.insertText = async (value, execute) => {
       if (!visible || sending.current) return;
+      if (term.scrollPresentation().backRows) onFollowLive();
       const selection = surface.current?.selection();
       const start = selection?.start ?? textRef.current.length;
       const end = selection?.end ?? start;
@@ -555,37 +579,32 @@ export function ShellEditor({
   );
   // Make room below a prompt on the last row, moving the real PS1 with the
   // terminal. No terminal resize or PTY input is needed for local draft growth.
+  const shown = anchored && (visible || !!pending);
   const lift =
-    metrics && (visible || pending)
-      ? Math.max(
-          0,
+    metrics && shown
+      ? liftOffset(
+          1,
           row * lineHeight +
             editorHeight +
             (items.length ? Math.min(180, items.length * 28) : 0) +
             (hint || search !== null ? lineHeight : 0) -
             metrics.rows * lineHeight,
+          metrics.dpr,
         )
       : 0;
-  useLayoutEffect(() => {
-    const element = term.element;
-    const previous = element.style.translate;
-    lifted.current = lift;
-    // `translate` applies outside a follow transform's scale: pane px.
-    element.style.translate = `0 ${-lift}px`;
-    return () => {
-      element.style.translate = previous;
-      lifted.current = 0;
-    };
-  }, [lift, term]);
+  const bounds =
+    metrics &&
+    editorBounds(metrics, row * lineHeight - lift, editorHeight, col);
+  const scrolledOff = useEditorScroll(term, root, metrics, lifted, {
+    row,
+    end: row + 1,
+    top: bounds?.top ?? 0,
+    height: shown && bounds ? bounds.height : 0,
+    lift,
+  });
   const style = metrics
     ? ({
-        left: metrics.left + col * metrics.cellWidth,
-        top: metrics.top + row * lineHeight - lift,
-        width: Math.max(
-          metrics.cellWidth,
-          metrics.width - col * metrics.cellWidth,
-        ),
-        height: editorHeight,
+        ...bounds,
         fontFamily: metrics.fontFamily,
         fontSize: metrics.fontSize,
         "--prompt-editor-row": `${lineHeight}px`,
@@ -597,16 +616,19 @@ export function ShellEditor({
       } as CSSProperties)
     : undefined;
   useEditorSpan(
-    (visible || pending) && style ? (style.top as number) : null,
-    editorHeight,
+    shown && !scrolledOff && bounds ? bounds.top : null,
+    bounds?.height ?? 0,
     onSpanChange,
   );
-  return (
+  const editor = (
     <div
       ref={root}
       className="shell-editor"
       style={style}
-      hidden={!visible && !pending}
+      hidden={!shown}
+      onInputCapture={() => {
+        if (term.scrollPresentation().backRows) onFollowLive();
+      }}
     >
       {pending ? (
         <div className="shell-editor-pending">{pending.text}</div>
@@ -673,6 +695,11 @@ export function ShellEditor({
           )}
         </>
       )}
+    </div>
+  );
+  return (
+    <div className="terminal-editor-clip" style={editorClip(metrics)}>
+      {editor}
     </div>
   );
 }

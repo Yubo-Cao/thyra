@@ -69,7 +69,7 @@ export function capturePromptTyping(options: {
   terminal: Element;
   editor(): {
     visible(): boolean;
-    focus(): boolean;
+    focus(followLive: boolean): boolean;
     suggests?(): boolean;
   } | null;
   hasDraft(): boolean;
@@ -112,7 +112,7 @@ export function capturePromptTyping(options: {
         event.stopImmediatePropagation();
         return;
       }
-      if (!editor.visible() || !editor.focus()) return;
+      if (!editor.visible() || !editor.focus(true)) return;
       event.stopImmediatePropagation();
       // The browser types into whatever has focus when this handler returns.
       // The editor's own handlers see a copy first: they may send the draft,

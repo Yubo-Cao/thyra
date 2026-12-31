@@ -1,14 +1,17 @@
 import { uiScaleFactor } from "../../appearance";
 import { keepFocus } from "../ui/keepFocus";
+import { editorClip, useEditorScroll } from "./editorScroll";
+import { promptEditorTakesKey } from "./typingCapture";
 import {
+  editorBounds,
   type EditorSpan,
+  liftOffset,
   measureTerminal,
   observeTerminalGeometry,
   sameTerminalMetrics,
   type TerminalMetrics,
   undimmedLine,
   useEditorSpan,
-  useTerminalLift,
 } from "./metrics";
 import type { TerminalEngine, TerminalTheme } from "../../terminalEngine";
 import { CornerDownLeft, X } from "lucide-react";
@@ -30,7 +33,7 @@ import {
   agentSuggestion,
   screenShowsSelection,
 } from "termglide/agents";
-import { decidePromptEditor } from "../../promptEditorDecision";
+import { decidePromptEditor, livePromptRows } from "../../promptEditorDecision";
 import type { TerminalKey } from "../../../../shared/terminalKey";
 import {
   createPromptEditorKeys,
@@ -82,10 +85,10 @@ const PROMPT_MARKERS: Partial<Record<AgentKind, string>> = {
 
 /** How TerminalView reaches the editor of its pane. */
 export type PromptEditorControl = {
-  /** Focuses the editor; false while it is hidden. */
-  focus(): boolean;
+  /** Only explicit focus or typing may bring a scrolled-away editor back. */
+  focus(followLive?: boolean): boolean;
   hasFocus(): boolean;
-  /** Shown over the pane (not hidden for an agent menu). */
+  /** Owns the live prompt, even in scrollback. False for agent menus/dialogs. */
   visible(): boolean;
   /** Shows a prompt that the agent suggests. */
   suggests?(): boolean;
@@ -120,19 +123,10 @@ export type PromptEditorProps = {
   onError: (message: string) => void;
   onClose: () => void;
   onFocusTerminal: () => void;
+  onFollowLive: () => void;
   /** What the editor covers in the pane, or null while hidden. */
   onSpanChange: (span: EditorSpan | null) => void;
 };
-
-function visibleRows(term: TerminalEngine): string[] {
-  const buffer = term.buffer.active;
-  const rows: string[] = [];
-  for (let row = 0; row < term.rows; row++)
-    rows.push(
-      buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "",
-    );
-  return rows;
-}
 
 /** Rows `from`..`to` with dim cells (agent placeholder hints) blanked. */
 function undimmedRows(
@@ -199,6 +193,7 @@ export function PromptEditor({
   onError,
   onClose,
   onFocusTerminal,
+  onFollowLive,
   onSpanChange,
 }: PromptEditorProps) {
   const draft = usePromptDraft({
@@ -224,9 +219,22 @@ export function PromptEditor({
   const sentAt = useRef(Number.NEGATIVE_INFINITY);
   const [enqueuePaste] = useState(createPromptPasteQueue);
   const afterComposition = useRef<(() => void)[]>([]);
+  const follow = () => {
+    if (term.scrollPresentation().backRows) onFollowLive();
+  };
+  const focusSurface = () => {
+    follow();
+    const root = rootRef.current;
+    if (!root) return;
+    // The browser must be able to focus the surface synchronously, before
+    // the first keystroke's default action. The clip stays in place.
+    root.style.visibility = "visible";
+    surfaceRef.current?.focus();
+    root.style.visibility = "";
+  };
   const paste = (source: PromptPasteSource) => {
     draft.surface.onUse();
-    surfaceRef.current?.focus();
+    focusSurface();
     return enqueuePaste(source, async (contents) => {
       if (composingRef.current)
         await new Promise<void>((resolve) =>
@@ -254,6 +262,13 @@ export function PromptEditor({
   };
   // The pane asks for a choice: an empty draft passes choice keys to it.
   const selection = useRef(false);
+  const anchor = useRef<{
+    term: TerminalEngine;
+    agent: AgentKind;
+    cols: number;
+    rows: number;
+    dockOnly: boolean;
+  } | null>(null);
 
   // Scan the grid for the agent's box as frames land, and follow resizes.
   useEffect(() => {
@@ -269,13 +284,42 @@ export function PromptEditor({
     let scheduledAt = Number.POSITIVE_INFINITY;
     let last = 0;
     let agentTextSince: number | null = null;
+    let back = !!term.scrollPresentation().backRows;
     const scan = () => {
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
       scheduledAt = Number.POSITIVE_INFINITY;
       const now = performance.now();
       last = now;
-      const rows = visibleRows(term);
+      const live = livePromptRows(term);
+      if (!live && !dockOnly) {
+        back = true;
+        const previous = anchor.current;
+        if (
+          previous?.term !== term ||
+          previous.agent !== agent ||
+          previous.cols !== term.cols ||
+          previous.rows !== term.rows ||
+          previous.dockOnly !== dockOnly ||
+          agentStatus === "blocked"
+        ) {
+          anchor.current = null;
+          boxSeen.current = false;
+          setPlacement((current) =>
+            current.mode === "hidden" ? current : { mode: "hidden" },
+          );
+          setSuggestion("");
+        }
+        return;
+      }
+      const rows = live ?? [];
+      anchor.current = {
+        term,
+        agent,
+        cols: term.cols,
+        rows: term.rows,
+        dockOnly,
+      };
       const result = dockOnly
         ? ({ state: "unsupported" } as const)
         : scanPromptBox(agent, rows, term.cols);
@@ -341,6 +385,11 @@ export function PromptEditor({
     };
     scanNow();
     const parsed = term.onWriteParsed(() => schedule());
+    const scroll = term.onScroll(() => {
+      const wasBack = back;
+      back = !!term.scrollPresentation().backRows;
+      if (wasBack && !back) scan();
+    });
     const stopGeometry = observeTerminalGeometry(
       term,
       host,
@@ -350,6 +399,7 @@ export function PromptEditor({
     return () => {
       if (timer !== null) window.clearTimeout(timer);
       parsed.dispose();
+      scroll.dispose();
       stopGeometry();
       geometry.cancel();
     };
@@ -402,9 +452,13 @@ export function PromptEditor({
 
   useLayoutEffect(() => {
     controlRef.current = {
-      focus: () => {
-        if (hidden || !surfaceRef.current) return false;
-        surfaceRef.current.focus();
+      focus: (followLive) => {
+        if (!visible || !surfaceRef.current) return false;
+        if (followLive) focusSurface();
+        else {
+          if (term.scrollPresentation().backRows) return false;
+          surfaceRef.current.focus();
+        }
         // False sends the caller on to the terminal rather than leave the
         // keyboard with nothing.
         const focused = document.activeElement;
@@ -471,7 +525,17 @@ export function PromptEditor({
       selection: selection.current,
       suggestion: !!suggestion,
     });
-    if (!action) return false;
+    if (!action) {
+      // A key copied by capturePromptTyping already woke the surface.
+      if (
+        event.isTrusted &&
+        term.scrollPresentation().backRows &&
+        promptEditorTakesKey(event, "terminal", false)
+      )
+        onFollowLive();
+      return false;
+    }
+    if (action.type === "newline" || action.type === "suggestion") follow();
     if (action.type === "send") void send();
     else if (action.type === "newline")
       surfaceRef.current?.insertText("\n", "newline");
@@ -502,6 +566,7 @@ export function PromptEditor({
   const surfaceProps: PromptEditorSurfaceProps = {
     ...draft.surface,
     onCompositionChange: (active) => {
+      if (active) follow();
       draft.surface.onCompositionChange(active);
       if (!active) {
         const waiting = afterComposition.current.splice(0);
@@ -518,23 +583,20 @@ export function PromptEditor({
     onContentHeight: setContentHeight,
   };
 
-  let style: CSSProperties | undefined;
-  if (metrics && frame) {
-    const leftCol = frame.leftCol ?? 0;
-    const rightCol = Math.min(
-      metrics.cols - 1,
-      frame.rightCol ?? metrics.cols - 1,
+  const bounds =
+    metrics &&
+    frame &&
+    editorBounds(
+      metrics,
+      frame.top * metrics.rowHeight,
+      frame.rows * metrics.rowHeight,
+      frame.leftCol,
+      frame.rightCol,
     );
-    const boxCols = Math.max(1, rightCol - leftCol + 1);
-    const leftInset = leftCol * metrics.cellWidth;
+  let style: CSSProperties | undefined;
+  if (metrics && frame && bounds) {
     style = {
-      left: metrics.left + leftInset,
-      top: metrics.top + frame.top * metrics.rowHeight,
-      width: Math.min(
-        boxCols * metrics.cellWidth,
-        Math.max(0, metrics.width - leftInset),
-      ),
-      height: frame.rows * metrics.rowHeight,
+      ...bounds,
       "--prompt-editor-row": `${metrics.rowHeight}px`,
       "--prompt-editor-cell": `${metrics.cellWidth}px`,
       "--prompt-editor-marker-left": `${frame.markerCol * metrics.cellWidth}px`,
@@ -555,16 +617,19 @@ export function PromptEditor({
       fontFamily: font.family,
     } as CSSProperties;
   }
-  // Rows grown above the agent's box push its newest output up, not under.
-  useTerminalLift(
-    term,
-    visible && frame && !dockOnly ? frame.lift : 0,
-    metrics?.rowHeight ?? 0,
-    liftedPx,
-  );
+  const scrolledOff = useEditorScroll(term, rootRef, metrics, liftedPx, {
+    row: placement.mode === "overlay" ? placement.region.top : null,
+    end: frame ? frame.top + frame.rows : 0,
+    top: bounds?.top ?? 0,
+    height: bounds?.height ?? 0,
+    lift:
+      metrics && frame && !dockOnly
+        ? liftOffset(frame.lift, metrics.rowHeight, metrics.dpr)
+        : 0,
+  });
   useEditorSpan(
-    visible && metrics && frame ? (style?.top as number) : null,
-    frame && metrics ? frame.rows * metrics.rowHeight : 0,
+    !scrolledOff && bounds ? bounds.top : null,
+    bounds?.height ?? 0,
     onSpanChange,
   );
   const uncertain = draft.uncertainSubmission;
@@ -586,11 +651,12 @@ export function PromptEditor({
       : status;
   const marker = PROMPT_MARKERS[agent] ?? ">";
 
-  return (
+  const editor = (
     <div
       ref={rootRef}
       className="prompt-editor"
       onBlurCapture={keys.reset}
+      onBeforeInputCapture={coarsePointer ? follow : undefined}
       onPasteCapture={(event) => {
         if ((event.target as HTMLElement).closest(".cm-panels")) return;
         const files = clipboardImageFiles(event.clipboardData);
@@ -697,6 +763,11 @@ export function PromptEditor({
           onClick={onClose}
         />
       </div>
+    </div>
+  );
+  return (
+    <div className="terminal-editor-clip" style={editorClip(metrics)}>
+      {editor}
     </div>
   );
 }

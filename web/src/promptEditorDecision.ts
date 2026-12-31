@@ -1,4 +1,16 @@
 import type { PromptBoxScan, PromptEditorPlacement } from "termglide/agents";
+import type { TerminalEngine } from "./terminalEngine";
+
+/** History can contain perfectly formed older boxes, menus and suggestions. */
+export function livePromptRows(term: TerminalEngine): string[] | null {
+  const buffer = term.buffer.active;
+  const top = buffer.viewportY;
+  if (buffer.type !== "alternate" && top < buffer.baseY) return null;
+  const rows: string[] = [];
+  for (let row = 0; row < term.rows; row++)
+    rows.push(buffer.getLine(top + row)?.translateToString(true) ?? "");
+  return rows;
+}
 
 /** What the prompt editor knows about its pane at one scan. */
 export type PromptEditorSituation = {

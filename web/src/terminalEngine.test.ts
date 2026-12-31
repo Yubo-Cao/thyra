@@ -283,6 +283,58 @@ test("a sibling pane growing WASM memory cannot blank a cached trailing row", ()
   expect(reads).toBe(2);
 });
 
+test("presentation is synchronous and reuses one object without polling WASM on GPU replays", () => {
+  let reads = 0;
+  let offset = 15;
+  const modes = new Set<number>();
+  const engine = Object.assign(Object.create(TerminalEngine.prototype), {
+    stateGeneration: 0,
+    rows: 5,
+    screen: { style: {} },
+    privateModes: modes,
+    links: { refresh() {} },
+    host: {
+      grid: () => {
+        reads++;
+        return { dpr: 1.25 };
+      },
+      scrollbar: () => {
+        reads++;
+        return { total: 20, offset, len: 5 };
+      },
+      scrollViewport: (lines: number) => {
+        offset += lines;
+      },
+      selection: () => null,
+      setScroll() {},
+    },
+  }) as TerminalEngine;
+  const shared = engine.scrollPresentation();
+  const commits: number[][] = [];
+  const listener = engine.onScrollPresentation((state) => {
+    expect(state).toBe(shared);
+    commits.push([state.backRows, state.y, state.top, state.end, state.dpr]);
+  });
+  engine.scrollLines(-3);
+  const before = reads;
+  engine.setScroll(-40, 0, 5);
+  engine.setScroll(-3, 1, 4);
+  engine.setScroll(0);
+  expect(reads).toBe(before);
+  modes.add(1049);
+  engine.scrollLines(1);
+  expect(commits).toEqual([
+    [3, 0, 0, 5, 1.25],
+    [3, -40, 0, 5, 1.25],
+    [3, -3, 1, 4, 1.25],
+    [3, 0, 0, 5, 1.25],
+    [0, 0, 0, 5, 1.25],
+  ]);
+  listener.dispose();
+  engine.setScroll(10);
+  expect(commits).toHaveLength(5);
+});
+
 test("scrolling keeps a selection on its text", () => {
   let offset = 10;
   let selection = {

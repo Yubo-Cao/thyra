@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { type KeyboardPlace, promptEditorTakesKey } from "./typingCapture";
+import {
+  capturePromptTyping,
+  type KeyboardPlace,
+  promptEditorTakesKey,
+} from "./typingCapture";
 
 const takes = (
   key: string,
@@ -67,5 +71,90 @@ test("the agent keeps its controls, a draft its editing keys", () => {
     expect(takes(key)).toBe(false);
     expect(takes(key, "terminal", true)).toBe(true);
     expect(takes(key, "control", true)).toBe(false);
+  }
+});
+
+test("typing wakes the live prompt before the terminal can send the key; menus and history controls keep it", () => {
+  const saved = Object.getOwnPropertyDescriptors(globalThis);
+  let keyDown!: (event: KeyboardEvent) => void;
+  const doc = { activeElement: null as unknown, body: {} };
+  const terminal = {
+    contains: (focused: unknown) => focused === terminal,
+    ownerDocument: doc,
+  };
+  const surface = {
+    dispatchEvent: (copy: KeyboardEvent) => received.push(copy.key),
+  };
+  const received: string[] = [];
+  const globals = {
+    document: doc,
+    window: {
+      addEventListener(_: string, listener: typeof keyDown) {
+        keyDown = listener;
+      },
+    },
+    KeyboardEvent: class {
+      constructor(_: string, event: KeyboardEventInit) {
+        Object.assign(this, event);
+      }
+    },
+  };
+  let menu = false;
+  let follows = 0;
+  try {
+    for (const [key, value] of Object.entries(globals))
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    capturePromptTyping({
+      terminal: terminal as unknown as Element,
+      editor: () => ({
+        visible: () => !menu,
+        focus(followLive) {
+          if (!followLive) return false;
+          follows++;
+          doc.activeElement = surface;
+          return true;
+        },
+      }),
+      hasDraft: () => false,
+      append: () => false,
+      suspended: () => false,
+      signal: new AbortController().signal,
+    });
+    const press = (key: string, ctrlKey = false, shiftKey = false) => {
+      let stopped = false;
+      keyDown({
+        isTrusted: true,
+        key,
+        ctrlKey,
+        shiftKey,
+        timeStamp: 10,
+        getModifierState: () => false,
+        stopImmediatePropagation() {
+          stopped = true;
+        },
+      } as unknown as KeyboardEvent);
+      return stopped;
+    };
+    doc.activeElement = terminal;
+    for (const key of ["Escape", "PageUp", "PageDown"])
+      expect(press(key)).toBe(false);
+    expect(press("c", true)).toBe(false);
+    expect(press("C", true, true)).toBe(false);
+    menu = true;
+    expect(press("y")).toBe(false);
+    expect(follows).toBe(0);
+    menu = false;
+    expect(press("a")).toBe(true);
+    doc.activeElement = null;
+    expect(press("b")).toBe(true);
+    doc.activeElement = terminal;
+    expect(press("Process")).toBe(true);
+    expect(follows).toBe(3);
+    expect(received).toEqual(["a", "b"]);
+  } finally {
+    for (const name of Object.keys(globals)) {
+      if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);
+      else Reflect.deleteProperty(globalThis, name);
+    }
   }
 });

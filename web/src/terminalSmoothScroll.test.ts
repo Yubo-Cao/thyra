@@ -4,8 +4,10 @@ import { store } from "./store";
 import { terminalScrollCache } from "./terminalScrollCache";
 import {
   createTerminalSmoothScroll,
+  keepsEditorHistory,
   type TerminalRefs,
 } from "./components/terminal/terminalSession";
+import { editorWheelToTerminal } from "./components/terminal/terminalGestures";
 import type { RenderState, TerminalEngine } from "./terminalEngine";
 import type { TerminalPresentationFrame } from "./terminalEndpointPresentation";
 import {
@@ -728,6 +730,83 @@ describe("terminal scroll gestures", () => {
     expect(pane.smooth.enabled).toBe(true);
     return pane;
   }
+  test("typing during a precommitted detent reverses it without jumping or restarting on repeat", () => {
+    const pane = localPane();
+    pane.smooth.wheel(-100, 0, point);
+    tick();
+    pane.draw();
+    const position = () => (48 - pane.top) * CELL + (pane.gpu.at(-1)?.[0] ?? 0);
+    const initial = position();
+    expect(initial).toBe(6);
+    pane.smooth.follow(true);
+    expect(position()).toBe(initial);
+    for (let i = 0; i < 40; i++) {
+      if (pane.top < 48) pane.smooth.follow(true);
+      tick();
+      pane.draw();
+      expect(position()).toBeLessThanOrEqual(initial);
+    }
+    expect(position()).toBe(0);
+    expect(pane.smooth.busy).toBe(false);
+    pane.smooth.dispose();
+  });
+
+  test("forwarding a non-typing control or release does not follow live", () => {
+    for (const key of ["Esc", "PageUp", "PageDown"] as const)
+      expect(keepsEditorHistory([{ key, mods: 0 }])).toBe(true);
+    expect(keepsEditorHistory([{ key: "Char", char: "c", mods: 2 }])).toBe(
+      true,
+    );
+    expect(
+      keepsEditorHistory([
+        { key: "Char", char: "c", mods: 0, kind: "release" },
+      ]),
+    ).toBe(true);
+    expect(keepsEditorHistory(new Uint8Array([3]))).toBe(true);
+    expect(keepsEditorHistory([{ key: "Char", char: "c", mods: 0 }])).toBe(
+      false,
+    );
+    expect(keepsEditorHistory(null)).toBe(false);
+  });
+
+  test.each([
+    [".prompt-editor", ".prompt-editor-textarea"],
+    [".prompt-editor", ".cm-scroller"],
+    [".shell-editor", ".prompt-editor-textarea"],
+    [".shell-editor", "[role=listbox]"],
+  ])("%s delegates wheel only beyond the %s boundary", (editor, selector) => {
+    const pane = localPane();
+    const scroller = { scrollTop: 0, clientHeight: 40, scrollHeight: 40 };
+    const target = {
+      closest: (query: string) =>
+        query.split(", ").includes(editor)
+          ? {}
+          : query.includes(selector)
+            ? scroller
+            : null,
+    };
+    const wheel = (deltaY: number) => {
+      const event = { target, deltaY, deltaMode: 0 } as unknown as WheelEvent;
+      if (!editorWheelToTerminal(event)) return false;
+      pane.smooth.wheel(event.deltaY, event.deltaMode, point, event);
+      return true;
+    };
+    expect(wheel(0)).toBe(false);
+    expect(wheel(-100)).toBe(true);
+    tick();
+    pane.draw();
+    expect(pane.top).toBe(45);
+    scroller.scrollHeight = 160;
+    expect(wheel(12)).toBe(false);
+    expect(wheel(-12)).toBe(true);
+    scroller.scrollTop = 30;
+    expect(wheel(-12)).toBe(false);
+    expect(wheel(12)).toBe(false);
+    scroller.scrollTop = 119.5;
+    expect(wheel(-12)).toBe(false);
+    expect(wheel(12)).toBe(true);
+    pane.smooth.dispose();
+  });
   test("cold Windows notch and precision reversal use the engine clock, with no wheel-handler reads", () => {
     const pane = smoothPane({
       rows: 12,

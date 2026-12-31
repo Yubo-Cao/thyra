@@ -7,7 +7,8 @@ import {
   scanPromptBox,
   screenShowsSelection,
 } from "termglide/agents";
-import { decidePromptEditor } from "./promptEditorDecision";
+import { decidePromptEditor, livePromptRows } from "./promptEditorDecision";
+import type { TerminalEngine } from "./terminalEngine";
 import {
   type PromptEditorKeyEvent,
   promptEditorKeyAction,
@@ -193,6 +194,45 @@ const cases: [string, ReturnType<typeof situation>, Expected][] = [
 ];
 
 describe("prompt editor decision", () => {
+  test("never reads a historical Cursor box, even on a write or resize; live and alternate rows are safe", () => {
+    const lines = readFileSync(
+      join(
+        import.meta.dir,
+        "../../packages/termglide/tests/promptBoxFixtures/cursor-fresh-100.txt",
+      ),
+      "utf8",
+    )
+      .trimEnd()
+      .split("\n");
+    let reads = 0;
+    const active = {
+      type: "normal",
+      viewportY: 7,
+      baseY: 80,
+      getLine(y: number) {
+        reads++;
+        return { translateToString: () => lines[y - active.viewportY] };
+      },
+    };
+    const term = {
+      rows: lines.length,
+      cols: 100,
+      buffer: { active },
+    } as unknown as TerminalEngine;
+    for (const top of [7, 23, 79]) {
+      active.viewportY = top;
+      expect(livePromptRows(term)).toBeNull();
+    }
+    expect(reads).toBe(0);
+    active.viewportY = active.baseY;
+    expect(
+      scanPromptBox("cursor", livePromptRows(term)!, term.cols).state,
+    ).toBe("box");
+    active.type = "alternate";
+    active.viewportY = 0;
+    expect(livePromptRows(term)).toEqual(lines);
+  });
+
   test.each(["claude", "codex", "cursor"] as const)(
     "%s hides on startup before drawing its prompt box",
     (agent) => {

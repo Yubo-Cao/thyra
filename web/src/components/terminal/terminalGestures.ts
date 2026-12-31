@@ -40,6 +40,29 @@ const REFINE_COPY_MS = 1500;
 
 const TERMINAL_TOUCH_TAP_SLOP_PX = 8;
 
+/** Let a draft or completion list consume its own vertical scroll first. */
+export function editorWheelToTerminal(event: WheelEvent) {
+  const target = event.target as Element | null;
+  if (
+    event.defaultPrevented ||
+    !target?.closest?.(".prompt-editor, .shell-editor")
+  )
+    return false;
+  // Firefox chooses wheel units on the first delta access.
+  void event.deltaMode;
+  const dy = event.deltaY;
+  if (!dy) return false;
+  const scroller = target.closest(
+    ".prompt-editor-textarea, .cm-scroller, [role=listbox]",
+  );
+  return (
+    !scroller ||
+    (dy < 0
+      ? scroller.scrollTop <= 0
+      : scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1)
+  );
+}
+
 /**
  * The terminal's touch scroll, shared by one-finger drags and two-finger
  * pans (terminalPinch): the engine's own scrollback moves on a herdr-core
@@ -376,6 +399,8 @@ export function installTerminalGestures(
 
   const onWheel = (e: WheelEvent) => {
     if (session.replayingWheel) return;
+    const fromEditor = !container.contains(e.target as Node);
+    if (fromEditor && !editorWheelToTerminal(e)) return;
     if (agent.pending && !agent.reporting) {
       cancelEvent(e);
       return;
@@ -426,7 +451,7 @@ export function installTerminalGestures(
         }
         if (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) {
           smoothScroll.snap();
-          if (session.acceptsInput()) return;
+          if (!fromEditor && session.acceptsInput()) return;
           swallowEvent(e);
 
           // Let the engine encode only this wheel event, not keyboard input.
@@ -453,7 +478,12 @@ export function installTerminalGestures(
     smoothScroll.wheel(deltaY, deltaMode, { x: e.clientX, y: e.clientY }, e);
     cancelEvent(e);
   };
-  container.addEventListener("wheel", onWheel, { ...capture, passive: false });
+  // The editors are siblings of the canvas. Keep the original event (including
+  // trackpad and detent hints) and the terminal's selection/input gates.
+  (container.parentElement ?? container).addEventListener("wheel", onWheel, {
+    ...capture,
+    passive: false,
+  });
 
   const onTouchSelectionEscape = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || !touch.active) return;

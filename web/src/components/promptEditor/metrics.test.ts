@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { TerminalBufferLine, TerminalEngine } from "../../terminalEngine";
 import {
+  editorBounds,
   liftOffset,
   measureTerminal,
   sameTerminalMetrics,
@@ -18,12 +19,16 @@ test("prompt width is clipped to the visible pane and follows the grid's scale",
   } as unknown as TerminalEngine;
   const host = {
     clientWidth: 300,
-    getBoundingClientRect: () => ({ left: 10, top: 10 }),
+    getBoundingClientRect: () => ({ left: 10, top: 10, height: 700 }),
   } as unknown as HTMLElement;
   expect(measureTerminal(term, host)).toEqual({
     left: 20,
     top: 40,
     width: 280,
+    scale: 2,
+    dpr: 1,
+    gridTop: 40,
+    gridBottom: 700,
     rows: 20,
     cols: 100,
     rowHeight: 40,
@@ -51,12 +56,14 @@ test("measurement cancels the applied lift even after the grid resizes", () => {
   } as unknown as TerminalEngine;
   const host = {
     clientWidth: 300,
-    getBoundingClientRect: () => ({ left: 10, top: 10 }),
+    getBoundingClientRect: () => ({ left: 10, top: 10, height: 600 }),
   } as unknown as HTMLElement;
   expect(measureTerminal(term, host, liftedPx)).toMatchObject({
     left: -35,
     top: 40,
     width: 335,
+    gridTop: 40,
+    gridBottom: 440,
     rowHeight: 20,
   });
 });
@@ -75,6 +82,10 @@ test("equal measurements compare as the same grid", () => {
     left: 10,
     top: 20,
     width: 290,
+    scale: 1,
+    dpr: 1,
+    gridTop: 20,
+    gridBottom: 420,
     rows: 20,
     cols: 100,
     rowHeight: 20,
@@ -91,6 +102,40 @@ test("equal measurements compare as the same grid", () => {
   ).toBe(false);
   expect(sameTerminalMetrics(null, null)).toBe(true);
   expect(sameTerminalMetrics(metrics, null)).toBe(false);
+});
+
+test("125% zoom rounds all four edges independently, including a clipped right edge", () => {
+  const metrics = {
+    left: 3.35,
+    top: 4.15,
+    width: 601.2,
+    scale: 0.75,
+    dpr: 1.25,
+    gridTop: 4,
+    gridBottom: 300,
+    rows: 24,
+    cols: 100,
+    rowHeight: 14.35,
+    cellWidth: 6.25,
+    fontSize: 12,
+    fontFamily: "monospace",
+  };
+  for (const last of [57, 99]) {
+    const { left, top, width, height } = editorBounds(
+      metrics,
+      11.3,
+      36.4,
+      3,
+      last,
+    );
+    const pixel = (v: number) => Math.round(v * 1.25);
+    expect(left * 1.25).toBeCloseTo(pixel(3.35 + 3 * 6.25));
+    expect(top * 1.25).toBeCloseTo(pixel(4.15 + 11.3));
+    expect((left + width) * 1.25).toBeCloseTo(
+      pixel(3.35 + Math.min(601.2, (last + 1) * 6.25)),
+    );
+    expect((top + height) * 1.25).toBeCloseTo(pixel(4.15 + 11.3 + 36.4));
+  }
 });
 
 test("a cursor over a dim placeholder is blanked across wide-cell continuation", () => {

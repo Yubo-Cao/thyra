@@ -97,7 +97,7 @@ import {
   type WheelHints,
   wheelDeltaToLines,
 } from "../../terminalSmoothScroll";
-import type { TerminalKey } from "../../../../shared/terminalKey";
+import { KEY_CTRL, type TerminalKey } from "../../../../shared/terminalKey";
 import type { TerminalModifiedInput } from "../../terminalModifiers";
 import {
   registerTerminalLinkProvider,
@@ -116,7 +116,10 @@ import {
   TerminalResizeSync,
   type TerminalSize,
 } from "../../terminalResize";
-import { onTerminalInput } from "../../terminalInputBatcher";
+import {
+  onTerminalInput,
+  type TerminalInput,
+} from "../../terminalInputBatcher";
 import { TerminalTouchSelection } from "../../terminalTouchSelection";
 import {
   terminalScreens,
@@ -478,6 +481,21 @@ function passiveReport(data: string) {
     (isMouseReport(data) && !isMousePressReport(data)) ||
     isMouseWheelReport(data) ||
     /^(?:\x1b\[[IO])+$/.test(data)
+  );
+}
+
+/** Forward interrupts to the agent without treating them as prompt typing. */
+export function keepsEditorHistory(input: TerminalInput | null): boolean {
+  if (!input) return false;
+  if (input instanceof Uint8Array)
+    return input.length === 1 && (input[0] === 3 || input[0] === 27);
+  return input.every(
+    ({ kind, key, char, mods }) =>
+      kind === "release" ||
+      key === "Esc" ||
+      key === "PageUp" ||
+      key === "PageDown" ||
+      (key === "Char" && char === "c" && !!(mods & KEY_CTRL)),
   );
 }
 
@@ -1769,9 +1787,21 @@ export function createTerminalSmoothScroll(options: {
       if (!localScreen() || !eligible()) return false;
       const position = term.scrollPosition();
       if (!position) return false;
-      snap();
       const distance =
         position.top - (bottom ? position.total - position.rows : 0);
+      // Reverse an in-flight detent from its shown position, not its committed
+      // row. Key repeats and IME events must not restart the return spring.
+      if (
+        bottom &&
+        localModel &&
+        Math.abs(distance) <= position.rows * 3 &&
+        localModel.maxTop === position.total - position.rows
+      ) {
+        if (localModel.steppedTop !== localModel.maxTop)
+          smooth.page(-localModel.maxTop);
+        return true;
+      }
+      snap();
       if (Math.abs(distance) <= position.rows * 3) smooth.page(distance);
       else if (bottom) term.scrollToBottom();
       else term.scrollToTop();
@@ -2920,14 +2950,16 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
       signal: abort.signal,
     },
   );
-  // Input of any kind (keys, a paste, the composer) returns a scrolled-back
-  // screen to the live one, as in any terminal. A wheel or focus report is
-  // not typing.
+  // A paste, a composer submission or typing returns to live. An editor's
+  // forwarded controls (including releases) aren't typing.
   const offInput = onTerminalInput((connectionId, terminalId, input) => {
     if (
       connectionId !== client.connectionId ||
       terminalId !== desiredTerminal.current ||
-      (input instanceof Uint8Array && reportsOnly(input))
+      (input instanceof Uint8Array && reportsOnly(input)) ||
+      (refs.promptEditor.current &&
+        term.scrollPresentation().backRows &&
+        keepsEditorHistory(input))
     )
       return;
     if (

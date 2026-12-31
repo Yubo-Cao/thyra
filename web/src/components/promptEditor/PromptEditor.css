@@ -1,3 +1,28 @@
+/* A clipped sibling of the canvas, never a scroll container: moving a caret
+   must not pan the wrapper. Leave the rest of the pane hit-testable. */
+.terminal-editor-clip {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: clip;
+  pointer-events: none;
+}
+.terminal-editor-clip > * {
+  pointer-events: auto;
+}
+.terminal-editor-clip > [data-scrolled-off] {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+}
+/* Keep an existing keyboard/IME session alive while reading history. */
+.terminal-editor-clip > [data-scrolled-off]:focus-within {
+  visibility: visible;
+}
+.terminal-editor-clip > [data-scrolled-off] * {
+  pointer-events: none;
+}
+
 /* The prompt editor sits on the terminal grid in the terminal's own font and
    colours: its box is whole rows, its text starts at the agent's input
    column, and a lighter tone of the terminal background sets it apart. */
