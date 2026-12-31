@@ -587,7 +587,7 @@ export function createTerminalSmoothScroll(options: {
     saveTui(scrollCache, gestureKey, previousScreen, band, follower);
   };
   /** What was seen around the screen as it is now, which may have moved. */
-  const recall = ({ rows, digest, label }: TuiScreen) => {
+  const recall = ({ rows, digest, label, grok, band: live }: TuiScreen) => {
     if (!rows.length) {
       end = 0;
       endAt = null;
@@ -602,7 +602,12 @@ export function createTerminalSmoothScroll(options: {
       Date.now(),
       label,
     );
-    if (!restored) {
+    if (
+      !restored ||
+      (grok &&
+        (restored.band.regionTop !== live?.regionTop ||
+          restored.band.regionBottom !== live.regionBottom))
+    ) {
       end = 0;
       endAt = null;
       return null;
@@ -973,6 +978,12 @@ export function createTerminalSmoothScroll(options: {
     }
     const previous = previousScreen;
     const current = captureTui(state, previous?.rows);
+    // Never send queued read-ahead (including corrective wheel events)
+    // through a picker or another app replacing the Grok transcript.
+    if (previous?.grok && (!current.grok || !current.band)) {
+      f.disableReadAhead();
+      return snap();
+    }
     if (
       warm &&
       (!canWarm() ||
@@ -1020,8 +1031,8 @@ export function createTerminalSmoothScroll(options: {
         )
           return snap();
         f.redraw(-shiftLines, exiting, regionBottom - regionTop + 1, at);
-        band = current.claude ?? { regionTop, regionBottom };
-        if (current.claude)
+        band = current.band ?? { regionTop, regionBottom };
+        if (current.band)
           f.uncover(
             regionTop - band.regionTop,
             band.regionBottom - regionBottom,
@@ -1717,7 +1728,7 @@ export function createTerminalSmoothScroll(options: {
             cursorCol: state.cursor?.col ?? -1,
           },
         );
-        if (previousScreen.claude) band = previousScreen.claude;
+        if (previousScreen.band) band = previousScreen.band;
         else if (box && box.top > 0)
           band = { regionTop: 0, regionBottom: box.top - 1 };
       }
@@ -1761,7 +1772,8 @@ export function createTerminalSmoothScroll(options: {
     follower = new ScrollFollower({
       ...around,
       keep: app ? SEEN_ROWS : 0,
-      readAhead: app && !!solo(),
+      readAhead:
+        app && !!solo() && (!previousScreen?.grok || !!previousScreen.band),
       now: at,
       // Use true band height (not regionBottom + 1) when regionTop > 0.
       height: band ? band.regionBottom - band.regionTop + 1 : term.rows,

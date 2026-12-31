@@ -23,8 +23,9 @@ struct PromptScan: Equatable {
     enum Placement: Equatable { case hidden, overlay, dock }
 
     func decision(supported: Bool, blocked: Bool) -> (placement: Placement, selection: Bool) {
-        if box != nil {
-            if occupied { return (.hidden, true) }
+        if let box {
+            // Grok keeps its frame visible during transcript selection.
+            if occupied || (box.kind == .claudeFramed && box.selectionActive) { return (.hidden, true) }
             return (.overlay, blocked && menu)
         }
         if supported { return (.hidden, blocked || menu || seen) }
@@ -40,7 +41,7 @@ extension OpenTerminal {
     }
 
     var promptDecision: (placement: PromptScan.Placement, selection: Bool) {
-        let supported = ["claude", "claude-code", "codex", "cursor", "cursor-agent"].contains(voiceAgent?.lowercased() ?? "")
+        let supported = [PaneBrand.claude, .codex, .cursor, .grok].contains(PaneBrand.identify(voiceAgent))
         // SSH has no agent metadata. A disappeared box must yield focus,
         // but a subsequent explicit Compose can still dock in the shell.
         return prompt.decision(supported: supported, blocked: agent == "blocked")

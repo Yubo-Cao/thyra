@@ -1,0 +1,12 @@
+
+  main ~/demo                                       138k / 300k │ [Dashboard]
+
+  Running the example.
+
+   ⠴ Waiting for response… 2.2s                              11m0s ⇣138k [stop]
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯ Build anything                                                         │
+  ╰────────────────────────────────────────── Grok 4.6 (high) · auto-review ─╯
+
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+b:send to bg             [unified]

@@ -39,6 +39,7 @@ export interface EchoSnapshot {
             | "selectionActive"
             | "inputLeft"
             | "inputRight"
+            | "isEmpty"
             | "kind"
             | "promptChar"
             | "footer"
@@ -306,6 +307,15 @@ function read(
   }
   if (!cursorVisible && !blockCursor) return null;
   glyphs.length = keep;
+  // A fixed framed hint can be painted in the normal foreground. Keep
+  // coverEnd so the preview clears it, but never insert in front of it.
+  if (
+    box?.rightPadCols === 2 &&
+    box.isEmpty &&
+    col === inputLeft &&
+    box.inputTop === box.inputBottom
+  )
+    glyphs.length = inputLeft;
   // A host may omit trailing blanks, including an echoed space.
   for (; x < col; x++) {
     text += " ";

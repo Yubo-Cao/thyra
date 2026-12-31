@@ -9,7 +9,9 @@ export function normalizeAgentName(value: string) {
   if (normalized === "claude-code") return "claude";
   if (normalized === "muse-code" || normalized === "muse code") return "muse";
   if (normalized === "kimi-code" || normalized === "kimi code") return "kimi";
-  if (normalized === "grok-build" || normalized === "grok build") return "grok";
+  if (/^cursor(?:[-_ ]agent)?(?:\.exe)?$/.test(normalized)) return "cursor";
+  if (/^grok(?:[-_ ](?:build|agent))?(?:\.exe)?$/.test(normalized))
+    return "grok";
   if (
     normalized === "antigravity" ||
     normalized === "antigravity-cli" ||

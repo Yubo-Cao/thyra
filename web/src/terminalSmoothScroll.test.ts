@@ -612,6 +612,124 @@ describe("terminal scroll gestures", () => {
     return { ...pane, input, draw, sent, stored };
   }
 
+  function grokPane() {
+    time = 0;
+    const sent: number[] = [];
+    const pane = smoothPane({
+      rows: 36,
+      cols: 80,
+      mouseReporting: true,
+      now: () => time,
+      acceptsInput: () => true,
+      send: (n) => sent.push(n),
+    });
+    pane.term.buffer.active.type = "alternate";
+    pane.finishPreview();
+    const draw = (
+      up: number,
+      mode: "working" | "menu" | "idle" | "scrolled" = "working",
+    ) => {
+      const lines = Array.from(
+        { length: 28 },
+        (_, i) => `Output ${100 + i - up}`,
+      );
+      if (mode === "menu") lines[26] = "    ❯ /tutorial     Quick tips";
+      if (mode === "scrolled")
+        lines[27] = "                                    ▼";
+      pane.present();
+      pane.draw(
+        linesState(
+          [
+            "",
+            `  main ~/example         ${50 - up}k / 300k │ [Dashboard]`,
+            "",
+            ...lines,
+            mode === "idle"
+              ? "Output " + (128 - up)
+              : `  ⠴ Working ${up}s   ${up > 0 && mode !== "scrolled" ? "[↓]" : ""}[stop]`,
+            "  ╭" + "─".repeat(74) + "╮",
+            "  │ ❯ " +
+              (mode === "menu" ? "/" : "Build anything").padEnd(71) +
+              "│",
+            "  ╰" + "─".repeat(60) + " Grok · Ask ──╯",
+            "  Shift+Tab:mode   │   Ctrl+c:cancel   [unified]",
+          ],
+          80,
+        ),
+      );
+    };
+    const stored = () =>
+      pane.cache.tuiStore.peek(pane.cache.key("pane", "terminal"));
+    return { ...pane, sent, draw, stored };
+  }
+
+  test("Grok Build passively records only transcript rows despite dashboard and status redraws", () => {
+    jest.useFakeTimers();
+    const p = grokPane();
+    try {
+      p.draw(0, "idle");
+      jest.advanceTimersByTime(1000);
+      tick();
+      expect(p.sent).toEqual([]);
+      p.draw(0);
+      p.draw(-3);
+      const first = p.stored()!;
+      expect(first.band).toEqual({ regionTop: 3, regionBottom: 30 });
+      expect(first.above.map((r) => r.key)).toEqual([
+        "Output 100",
+        "Output 101",
+        "Output 102",
+      ]);
+      p.draw(3);
+      const next = p.stored()!;
+      expect(next.below.map((r) => r.key)).toEqual(
+        Array.from({ length: 6 }, (_, i) => `Output ${125 + i}`),
+      );
+      expect(
+        [...next.above, ...next.screen, ...next.below].every((r) =>
+          r.key.startsWith("Output "),
+        ),
+      ).toBe(true);
+      p.draw(5, "scrolled");
+      const scrolled = p.stored()!;
+      expect(scrolled.band?.regionBottom).toBe(29);
+      expect(scrolled.screen.at(-1)?.key).toBe("Output 121");
+      p.draw(6, "menu");
+      expect(p.stored()).toBe(scrolled);
+      expect(p.sent).toEqual([]);
+    } finally {
+      p.smooth.dispose();
+      jest.useRealTimers();
+    }
+  });
+
+  test("Grok wheel measures one report, reads ahead only on a solo gesture and stops at a picker", () => {
+    for (const solo of [true, false]) {
+      const p = grokPane();
+      try {
+        p.refs.solo.current = solo;
+        p.draw(0);
+        p.smooth.wheel(-100, 0, point);
+        tick();
+        // Only a solo view can probe one report and refill beyond the gesture.
+        expect(p.sent).toEqual([solo ? 1 : 3]);
+        p.draw(p.sent[0]!);
+        tick();
+        expect(p.smooth.tuiOffsetPx).not.toBe(0);
+        expect(p.gpu.at(-1)?.slice(1, 3)).toEqual([3, 31]);
+        const reports = p.sent.reduce((a, b) => a + b, 0);
+        if (solo) expect(reports).toBeGreaterThan(4);
+        else expect(reports).toBeLessThanOrEqual(4);
+        p.draw(1, "menu");
+        for (let i = 0; i < 30; i++) tick();
+        expect(p.sent.reduce((a, b) => a + b, 0)).toBe(reports);
+        expect(p.smooth.tuiActive).toBe(false);
+      } finally {
+        p.smooth.dispose();
+      }
+    }
+  });
+
   test("live TUI recording captures streaming, page keys and gaps, never pinned chrome or an unrelated replacement", () => {
     const p = claudePane();
     try {

@@ -54,7 +54,8 @@ export function agentKind(agent?: string): AgentKind {
   if (name === "kiro" || name === "kiro-cli") return "kiro";
   if (name === "droid") return "droid";
   if (name === "amp" || name === "amp-local") return "amp";
-  if (name === "grok" || name === "grok-build") return "grok";
+  if (name === "grok" || name === "grok-build" || name === "grok-agent")
+    return "grok";
   if (name === "hermes" || name === "hermes-agent") return "hermes";
   if (name === "kilo" || name === "kilo-code") return "kilo";
   if (

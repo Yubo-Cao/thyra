@@ -81,6 +81,7 @@ const PROMPT_MARKERS: Partial<Record<AgentKind, string>> = {
   claude: "❯",
   codex: "›",
   cursor: "→",
+  grok: "❯",
 };
 
 /** How TerminalView reaches the editor of its pane. */
@@ -210,6 +211,7 @@ export function PromptEditor({
   const [placement, setPlacement] = useState<PromptEditorPlacement>({
     mode: "hidden",
   });
+  const [liveMarker, setLiveMarker] = useState("");
   const [metrics, setMetrics] = useState<TerminalMetrics | null>(null);
   const [contentHeight, setContentHeight] = useState(0);
   /** What the agent suggests to send next. Its own box is under the editor. */
@@ -329,9 +331,19 @@ export function PromptEditor({
       let suggested = "";
       if (result.state === "box") {
         boxSeen.current = true;
-        const { inputTop, inputBottom } = result.region;
+        const {
+          inputTop,
+          inputBottom,
+          leftCol = 0,
+          markerCol = 0,
+        } = result.region;
+        setLiveMarker(rows[inputTop]?.[leftCol + markerCol]?.trim() ?? "");
         const undimmed = undimmedRows(term, inputTop, inputBottom);
-        agentText = agentInputHasText(undimmed, result.region);
+        agentText = agentInputHasText(
+          undimmed,
+          result.region,
+          term.buffer.active.cursorX,
+        );
         if (agent === "claude" && agentStatus !== "working")
           suggested = agentSuggestion(rows, undimmed, result.region);
       }
@@ -341,7 +353,8 @@ export function PromptEditor({
       // current rule. Match the live prompt/echo scanner's menu boundary.
       const menu = screenShowsSelection(
         rows,
-        agent === "claude" && result.state === "box"
+        result.state === "box" &&
+          (agent === "claude" || result.region.rightPadCols === 2)
           ? result.region.inputTop - 1
           : -1,
       );
@@ -656,7 +669,10 @@ export function PromptEditor({
     suggestion && !text && !busy && !uncertain && !coarsePointer
       ? `⇥ ${t("Use suggestion")}`
       : status;
-  const marker = PROMPT_MARKERS[agent] ?? ">";
+  const marker =
+    (placement.mode === "overlay" && liveMarker) ||
+    PROMPT_MARKERS[agent] ||
+    ">";
 
   const editor = (
     <div

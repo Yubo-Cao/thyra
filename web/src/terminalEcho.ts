@@ -163,7 +163,9 @@ function snapshot(
     if (
       !edges &&
       !footer.some((r) =>
-        /^\s*(?:\? for shortcuts|(?:gpt-|codex\b|gemini\b).+ · )/i.test(r),
+        /^\s*(?:\? for shortcuts|(?:gpt-|codex\b|gemini\b|grok\b).* · )/i.test(
+          r,
+        ),
       )
     )
       box = null;

@@ -906,9 +906,10 @@ public actor ThyraSession: TerminalSession {
     public func submitPrompt(_ text: String, asPaste: Bool) async throws {
         guard !text.isEmpty else { return }
         guard let paneID = pane else { throw ThyraClient.Failure.invalidTerminal }
-        let cursor = voiceAgent == "cursor" || voiceAgent == "cursor-agent"
+        let pasteAgent = ["codex", "cursor", "cursor-agent", "grok", "grok-build", "grok-agent"]
+            .contains(voiceAgent?.lowercased() ?? "")
         let hasLineBreak = text.contains { $0.isNewline || $0 == "\u{2028}" || $0 == "\u{2029}" }
-        let paste = cursor || voiceAgent == "codex" || asPaste || hasLineBreak
+        let paste = pasteAgent || asPaste || hasLineBreak
         let body: String
         if paste {
             let normalized = Self.pasteParams(text, pane: paneID).text ?? ""

@@ -53,7 +53,8 @@ export function decidePromptEditor({
 }: PromptEditorSituation): PromptEditorDecision {
   const blocked = status === "blocked";
   if (scan.state === "box") {
-    if (agentHasText) return { placement: { mode: "hidden" }, selection: true };
+    if (agentHasText || scan.transcriptFocused)
+      return { placement: { mode: "hidden" }, selection: true };
     // A stale status alone must not swallow the first digit of a prompt, so
     // a box still on screen yields keys only when a choice is drawn too.
     return {

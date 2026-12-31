@@ -148,13 +148,6 @@ async function sessionFileFor(
   files: AgentSessionFileAccess,
   context: AgentSessionResolverContext,
 ) {
-  if (agent === "grok") {
-    const descriptor =
-      session.kind === "path"
-        ? await describeGrokSessionPath(resolve(session.value))
-        : await findGrokSessionById(session.value, cwd);
-    return descriptor?.file ?? null;
-  }
   if (agent === "agy") {
     const descriptor =
       session.kind === "path"
@@ -201,6 +194,7 @@ const SUPPORTED_AGENTS = new Set([
   "claude",
   "kimi",
   "grok",
+  "cursor",
   "pi",
   "muse",
   "agy",
@@ -224,8 +218,21 @@ export async function resolveAgentSessionFile(
   // launched after `cd`. Herdr's `cwd` remains the pane's identity directory.
   const cwd =
     stringValue(agentInfo.foreground_cwd) || stringValue(agentInfo.cwd);
+  if (agent === "grok" || agent === "cursor") {
+    if (files.remote) return null;
+    if (session?.kind === "path") {
+      const path = resolve(session.value);
+      // Legacy Cursor may supply a transcript outside Grok's home.
+      if (agent === "cursor" && !/[/\\]agent-host[/\\]/.test(path))
+        return files.statFile(path);
+      return (await describeGrokSessionPath(path))?.file ?? null;
+    }
+    const descriptor = session
+      ? await findGrokSessionById(session.value, cwd)
+      : await findGrokSessionForCwd(cwd);
+    return descriptor?.file ?? null;
+  }
   if (session) return sessionFileFor(agent, session, cwd, files, context);
-  if (agent === "grok") return (await findGrokSessionForCwd(cwd))?.file ?? null;
   if (agent === "agy")
     return (await findAntigravitySessionForCwd(cwd))?.file ?? null;
   if (agent === "muse" && !files.remote)

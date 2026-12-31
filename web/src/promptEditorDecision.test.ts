@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentKind } from "./agentKind";
+import { agentKind, type AgentKind } from "./agentKind";
 import {
   agentInputHasText,
   scanPromptBox,
@@ -67,6 +67,41 @@ const PROMPT_KEYS = [null, null, "Up", "Left", "Esc"];
 const CHOICE_KEYS = ["1", "y", "Up", "Left", "Esc"];
 
 const cases: [string, ReturnType<typeof situation>, Expected][] = [
+  [
+    "Grok Build first prompt",
+    situation("grok", "grok-idle-80", "idle", { boxSeen: false }),
+    { mode: "overlay", keys: PROMPT_KEYS },
+  ],
+  [
+    "Grok Build streaming",
+    situation("grok", "grok-working-80", "working"),
+    { mode: "overlay", keys: PROMPT_KEYS },
+  ],
+  [
+    "Space:prompt leaves focus with the transcript even with the frame visible",
+    situation("grok", "grok-scrolled-80", "working"),
+    { mode: "hidden", keys: CHOICE_KEYS },
+  ],
+  [
+    "Grok Build slash picker above the composer",
+    situation("grok", "grok-slash-menu-80", "idle"),
+    { mode: "hidden", keys: CHOICE_KEYS },
+  ],
+  [
+    "Grok Build trust before startup",
+    situation("grok", "grok-trust-80", "idle", { boxSeen: false }),
+    { mode: "hidden", keys: CHOICE_KEYS },
+  ],
+  [
+    "Cursor alias with a unified recalled draft",
+    situation("cursor", "grok-multiline-80", "idle", { typed: true }),
+    { mode: "hidden", keys: CHOICE_KEYS },
+  ],
+  [
+    "Grok alias with a legacy Cursor half-block composer",
+    situation("grok", "cursor-idle-100", "idle"),
+    { mode: "overlay", keys: PROMPT_KEYS },
+  ],
   [
     "Claude Code permission prompt",
     situation("claude", "claude-permission-80", "blocked"),
@@ -194,6 +229,13 @@ const cases: [string, ReturnType<typeof situation>, Expected][] = [
 ];
 
 describe("prompt editor decision", () => {
+  test("agent aliases use the reported family, including executable suffixes", () => {
+    for (const name of ["cursor", "Cursor-Agent", "cursor_agent.exe"])
+      expect(agentKind(name)).toBe("cursor");
+    for (const name of ["grok", "Grok Build", "grok-build", "GROK_AGENT.exe"])
+      expect(agentKind(name)).toBe("grok");
+    expect(agentKind("agent")).toBe("unknown");
+  });
   test("never reads a historical Cursor box, even on a write or resize; live and alternate rows are safe", () => {
     const lines = readFileSync(
       join(
@@ -233,7 +275,7 @@ describe("prompt editor decision", () => {
     expect(livePromptRows(term)).toEqual(lines);
   });
 
-  test.each(["claude", "codex", "cursor"] as const)(
+  test.each(["claude", "codex", "cursor", "grok"] as const)(
     "%s hides on startup before drawing its prompt box",
     (agent) => {
       const scan = scanPromptBox(agent, ["Starting up", "", ""], 100);

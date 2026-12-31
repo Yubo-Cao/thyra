@@ -25,16 +25,20 @@ export async function enrichAgentActivity(
         const agent: unknown = source[index];
         agents[index] = agent;
         if (!isRecord(agent) || typeof agent.pane_id !== "string") continue;
-        const session = agent.agent_session;
-        if (!isRecord(session)) continue;
-        const name = normalizeAgentName(String(agent.agent ?? session.agent));
+        const session = isRecord(agent.agent_session)
+          ? agent.agent_session
+          : null;
+        const name = normalizeAgentName(String(agent.agent ?? session?.agent));
+        const grok = name === "grok" || name === "cursor";
+        // OSC status can carry only an app and foreground cwd.
+        if (!session && !grok) continue;
         // ID-based resolvers (except Pi) search local directories. Never use
         // this host's sessions as activity evidence for a remote connection.
         if (
           files.remote &&
-          (name === "grok" ||
+          (grok ||
             name === "agy" ||
-            (session.kind !== "path" && name !== "pi"))
+            (session?.kind !== "path" && name !== "pi"))
         )
           continue;
         try {

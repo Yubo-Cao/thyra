@@ -14,13 +14,14 @@ import {
   detectClaudePromptBox,
   detectCodexPromptBox,
   detectCursorPromptBox,
+  detectGrokPromptBox,
   promptEditorFrame,
   scanPromptBox,
   screenShowsSelection,
 } from "termglide/agents";
 
-// Fixtures cover Claude Code 2.1, Codex 0.158 and Cursor CLI 2026.12.10
-// layouts. File names end in the width.
+// Fixtures cover Claude Code 2.1, Codex 0.158, Cursor CLI 2026.12.10
+// and synthetic unified Grok Build 2.0.31 screens. Names end in the width.
 function screen(name: string) {
   const text = readFileSync(
     join(import.meta.dir, "promptBoxFixtures", `${name}.txt`),
@@ -278,6 +279,188 @@ describe("Cursor prompt box", () => {
     ].map((rows) => [rows] as const),
   )("rejects screen %j", (rows) => {
     expect(detectCursorPromptBox(rows, 100)).toBeNull();
+  });
+});
+
+describe("Cursor and unified Grok Build", () => {
+  test.each([
+    ["grok-idle-80", 10, "  Done."],
+    ["grok-working-80", 7, "  Running the example."],
+    ["grok-scrolled-80", 7, "  Older output."],
+  ] as const)(
+    "%s: model label, footer and pinned chrome",
+    (name, top, output) => {
+      const { rows, cols } = screen(name);
+      const region = {
+        top,
+        bottom: top + 2,
+        inputTop: top + 1,
+        inputBottom: top + 1,
+        leftCol: 2,
+        rightCol: 77,
+        markerCol: 2,
+        textCol: 4,
+        rightPadCols: 2,
+      };
+      expect(detectGrokPromptBox(rows, cols)).toEqual(region);
+      expect(detectCursorPromptBox(rows, cols)).toEqual(region);
+      for (const agent of [
+        "grok",
+        "grok-build",
+        "cursor",
+        "cursor-agent",
+        "grok-agent",
+      ])
+        expect(scanPromptBox(agent, rows, cols)).toEqual({
+          state: "box",
+          region,
+          ...(name === "grok-scrolled-80" ? { transcriptFocused: true } : {}),
+        });
+      const box = detectPromptBox(rows, {
+        cols,
+        cursorRow: top + 1,
+        cursorCol: 6,
+      });
+      expect(box).toMatchObject({
+        ...region,
+        kind: "claudeFramed",
+        inputLeft: 6,
+        inputRight: 76,
+        promptChar: "❯",
+        currentText: "",
+        isEmpty: true,
+        selectionActive: name === "grok-scrolled-80",
+        footer: top + 4,
+      });
+      expect(screenShowsSelection(rows)).toBe(false);
+      expect(extractRecentOutput(rows, box)).toBe(output);
+      expect(
+        promptEditorFrame({ mode: "overlay", region }, 40, 4),
+      ).toMatchObject({
+        top: top - 3,
+        rows: 6,
+        lift: 3,
+        leftCol: 2,
+        rightCol: 77,
+        textCol: 4,
+        markerCol: 2,
+        rightPadCols: 2,
+      });
+    },
+  );
+
+  test("a fixed hint is never a suggestion; the same words typed are text", () => {
+    const { rows, cols } = screen("grok-idle-80");
+    const region = detectGrokPromptBox(rows, cols)!;
+    const blank = [...rows];
+    blank[region.inputTop] = blank[region.inputTop].replace(
+      "Build anything",
+      " ".repeat(14),
+    );
+    expect(agentInputHasText(blank, region)).toBe(false);
+    expect(agentInputHasText(rows, region, 6)).toBe(false);
+    expect(agentInputHasText(rows, region, 20)).toBe(true);
+    expect(agentSuggestion(rows, blank, region)).toBe("");
+    for (const undimmed of [undefined, rows]) {
+      const options = { cols, cursorRow: region.inputTop, undimmed };
+      expect(detectPromptBox(rows, { ...options, cursorCol: 6 })?.isEmpty).toBe(
+        true,
+      );
+      expect(
+        detectPromptBox(rows, { ...options, cursorCol: 20 })?.currentText,
+      ).toBe("Build anything");
+    }
+  });
+
+  test("wide labels, wraps, both corner styles and a titled top use cell widths", () => {
+    const { rows, cols } = screen("grok-multiline-80");
+    const options = { cols, cursorRow: 5, cursorCol: 17 };
+    expect(detectPromptBox(rows, options)).toMatchObject({
+      inputTop: 4,
+      inputBottom: 5,
+      currentText: "hello 世界\nsecond line",
+      inputLeft: 6,
+      inputRight: 76,
+    });
+    const copy = [...rows];
+    copy[3] = "  ┌─ 标题 " + "─".repeat(67) + "┐";
+    copy[6] = copy[6].replace("╰", "└").replace("╯", "┘");
+    expect(detectGrokPromptBox(copy, cols)).toEqual(
+      detectGrokPromptBox(rows, cols),
+    );
+    for (const edit of [
+      [3, rows[3].replace("─", "")],
+      [4, rows[4].replace("世界", "ab")],
+      [5, rows[5].replace("│   ", "│ ❯ ")],
+      [6, rows[6].replace("模型", "ab")],
+      [6, rows[6].replace("╰", "└")],
+      [6, rows[6].replace("👩‍💻", "a")],
+    ] as const) {
+      const broken = [...rows];
+      broken[edit[0]] = edit[1];
+      expect(detectPromptBox(broken, options)).toBeNull();
+      expect(detectGrokPromptBox(broken, cols)).toBeNull();
+    }
+    expect(detectCursorPromptBox(rows, 77)).toBeNull();
+  });
+
+  test.each(["grok-trust-80", "grok-slash-menu-80"])(
+    "%s yields the keyboard even with an intact frame",
+    (name) => {
+      const { rows, cols } = screen(name);
+      expect(screenShowsSelection(rows)).toBe(true);
+      for (const agent of ["grok", "cursor"])
+        expect(scanPromptBox(agent, rows, cols)).toEqual({ state: "absent" });
+      expect(
+        detectPromptBox(rows, { cols, cursorRow: 9, cursorCol: 7 }),
+      ).toBeNull();
+    },
+  );
+
+  test("welcome, approval, table and numbered menus are not composers", () => {
+    for (const text of [
+      "Grok Build  2.0.31",
+      "❯ Allow once",
+      "❯ /help    Commands",
+      "❯ Yes, proceed",
+      "❯ 1. Select",
+      "Name │ Value",
+    ]) {
+      const rows = [
+        "╭" + "─".repeat(24) + "╮",
+        "│ " + text.padEnd(23) + "│",
+        "╰" + "─".repeat(24) + "╯",
+      ];
+      expect(detectGrokPromptBox(rows, 26)).toBeNull();
+    }
+    expect(
+      screenShowsSelection(["Do you trust the contents of this directory?"]),
+    ).toBe(true);
+    expect(screenShowsSelection(["❯ Allow once"])).toBe(true);
+    expect(screenShowsSelection(["Enter:select │ Esc:cancel"])).toBe(true);
+    expect(
+      extractRecentOutput([
+        "Grok Build  2.0.31 [unified]",
+        "response",
+        "  Grok 4.6 · mode",
+      ]),
+    ).toBe("response");
+  });
+
+  test("the reported app does not determine half-block geometry", () => {
+    const { rows, cols } = screen("cursor-idle-100");
+    expect(detectGrokPromptBox(rows, cols)).toMatchObject(cursorColumns);
+    expect(scanPromptBox("grok", rows, cols)).toEqual(
+      scanPromptBox("cursor", rows, cols),
+    );
+    expect(
+      detectPromptBox(rows, { cols, cursorRow: 45, cursorCol: 4 }),
+    ).toMatchObject({
+      kind: "cursor",
+      promptChar: "→",
+      inputLeft: 4,
+      inputRight: 98,
+    });
   });
 });
 

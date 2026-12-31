@@ -6,7 +6,7 @@ import Testing
 @testable import ThyraKit
 
 struct ResilienceTransportTests {
-    @Test(arguments: ["shell", "codex", "cursor"])
+    @Test(arguments: ["shell", "codex", "cursor", "Cursor-Agent", "grok", "GROK-Build", "grok-agent"])
     func binaryAttachChunkAckResumeAndOrderedBatches(agent: String) async throws {
         let server = try LoopbackWebSocket { _ in true }
         defer { server.stop() }

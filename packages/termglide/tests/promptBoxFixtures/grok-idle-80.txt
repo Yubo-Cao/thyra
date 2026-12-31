@@ -1,0 +1,15 @@
+
+  main ~/example                                       5k / 300k │ [Dashboard]
+
+   ╭───────────────────────────────╮
+   │  Grok Build  2.0.31           │
+   │  Resume session      ctrl+r   │
+   ╰───────────────────────────────╯
+
+  Done.
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯ Build anything                                                         │
+  ╰─────────────────────────────────── Gemini Neon (xhigh) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+.:shortcuts                                [unified]

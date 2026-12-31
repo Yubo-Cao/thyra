@@ -23,7 +23,7 @@ enum PaneBrand: String, CaseIterable {
         "pi-agent": .pi, "pi-coding-agent": .pi, "claude-code": .claude, "gemini-cli": .gemini,
         "cursor-agent": .cursor, "devin-cli": .devin, "antigravity": .agy, "antigravity-cli": .agy,
         "open-code": .opencode, "github-copilot": .copilot, "ghcs": .copilot, "kimi-code": .kimi,
-        "kiro-cli": .kiro, "amp-local": .amp, "grok-build": .grok, "hermes-agent": .hermes,
+        "kiro-cli": .kiro, "amp-local": .amp, "grok-build": .grok, "grok-agent": .grok, "hermes-agent": .hermes,
         "kilo-code": .kilo, "qoderclicn": .qodercli, "qoder": .qodercli, "qodercn": .qodercli,
         "bash": .shell, "zsh": .shell, "fish": .shell, "sh": .shell, "pwsh": .shell, "powershell": .shell,
         "cmd": .shell, "nu": .shell, "nushell": .shell, "elvish": .shell, "tcsh": .shell, "ksh": .shell,

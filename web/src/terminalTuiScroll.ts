@@ -1,6 +1,7 @@
 import {
   agentInputHasText,
   detectClaudePromptBox,
+  detectGrokPromptBox,
   screenShowsSelection,
 } from "termglide/agents";
 import {
@@ -8,6 +9,7 @@ import {
   clearOfLabel,
   detectBandShift,
   floatingRow,
+  grokScreen,
   lostOverlap,
 } from "termglide/scroll";
 import type { RenderState } from "./terminalEngine";
@@ -28,29 +30,49 @@ export function captureTui(
   const snapshot = snapshotRenderState(state, previous);
   const { rows } = snapshot;
   const text = rows.map((r) => r.key);
-  const label = floatingRow(text);
-  const box = detectClaudePromptBox(text, state.cols);
+  const grok = grokScreen(text);
+  const label = floatingRow(text, grok);
+  const box = grok
+    ? detectGrokPromptBox(text, state.cols)
+    : detectClaudePromptBox(text, state.cols);
   // Fullscreen Claude leaves a status slot (sometimes just spaces) above
   // its top rule. While scrolled, the last line is covered by a jump label
   // and the first can be replaced by a sticky copy of an older question.
   const claude =
-    box && box.top >= 2 && text[box.top]!.startsWith("──")
+    !grok && box && box.top >= 2 && text[box.top]!.startsWith("──")
       ? {
           regionTop: label >= 0 && /^❯(?:\s|$)/.test(text[0]!) ? 1 : 0,
           regionBottom: label >= 0 ? label - 1 : box.top - 2,
         }
       : null;
+  // Unified keeps three dashboard rows, even when its counters change.
+  // A working row may have a spacer, a tip or queued turns below it.
+  let band = claude;
+  if (grok && box?.rightPadCols === 2) {
+    let end = box.top;
+    for (let i = end - 1; i >= Math.max(3, box.top - 8); i--)
+      if (/\[stop\]$/.test(text[i]!)) {
+        end = i;
+        break;
+      }
+    if (label >= 3) end = Math.min(end, label);
+    if (end > 3) band = { regionTop: 3, regionBottom: end - 1 };
+  }
   return {
     ...snapshot,
     text,
     label,
     box,
     claude,
+    band,
+    grok,
     digest: scrollDigest(rows, label),
   };
 }
 
 export function coldClaudeBand(screen: TuiScreen) {
+  // Grok can move several rows before its jump control appears. No
+  // reliable live-bottom signal: learn only from redraws and gestures.
   const { box, text, claude, label } = screen;
   if (
     !box ||
@@ -78,18 +100,24 @@ export function tuiShift(
   preferredSign = 0,
   expectedShift = 0,
 ) {
+  const common =
+    before.band && after.band
+      ? {
+          regionTop: Math.max(before.band.regionTop, after.band.regionTop),
+          regionBottom: Math.min(
+            before.band.regionBottom,
+            after.band.regionBottom,
+          ),
+        }
+      : undefined;
+  if ((before.grok || after.grok) && (!common || before.grok !== after.grok))
+    return null;
   let shift = detectBandShift(before.digest, after.digest, {
     preferredSign,
     expectedShift,
+    region: before.grok ? common : undefined,
   });
-  if (before.claude && after.claude) {
-    const common = {
-      regionTop: Math.max(before.claude.regionTop, after.claude.regionTop),
-      regionBottom: Math.min(
-        before.claude.regionBottom,
-        after.claude.regionBottom,
-      ),
-    };
+  if (common) {
     // Ink may paint the sticky question and label one frame *after* the
     // transcript moves. Only the band edges changed: transfer the covered
     // rows to/from the sides without counting a second wheel response.
@@ -114,11 +142,11 @@ export function tuiShift(
 
 function chromeChanged(before: TuiScreen, after: TuiScreen) {
   return (
-    before.claude &&
-    after.claude &&
+    before.band &&
+    after.band &&
     before.box?.top === after.box?.top &&
     (before.label !== after.label ||
-      before.claude.regionTop !== after.claude.regionTop)
+      before.band.regionTop !== after.band.regionTop)
   );
 }
 
@@ -237,7 +265,7 @@ export class TuiRecorder {
       above.splice(Math.max(0, above.length + shiftLines));
       below.unshift(...exiting);
     }
-    const band = current.claude ?? shift;
+    const band = current.band ?? shift;
     above.splice(Math.max(0, above.length - (regionTop - band.regionTop)));
     below.splice(0, band.regionBottom - regionBottom);
     saveTui(this.cache, key, current, band, {

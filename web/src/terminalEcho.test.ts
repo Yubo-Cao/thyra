@@ -196,6 +196,107 @@ async function fixture({
   };
 }
 
+test("unified Grok echo clears the hint and preserves both walls when the input grows", async () => {
+  const { echo, vt, at, of, text, status, dispose } = await fixture({
+    alternate: true,
+    mouse: true,
+  });
+  try {
+    vt.write(
+      "\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[20;1H" +
+        "  ╭" +
+        "─".repeat(74) +
+        "╮\r\n" +
+        "  │ ❯ Build anything" +
+        " ".repeat(57) +
+        "│\r\n" +
+        "  ╰" +
+        "─".repeat(60) +
+        " Grok · Ask ──╯\r\n" +
+        "  Shift+Tab:mode  │  Ctrl+c:cancel  [unified]\x1b[21;7H",
+    );
+    echo.data("hi");
+    expect(status.visible).toBe(true);
+    expect(text()).toBe("hi");
+    expect(at(of("text")[0])).toEqual([6, 20]);
+    expect(at(of("cursor")[0])).toEqual([8, 20]);
+    echo.key({ key: "Enter", mods: KEY_SHIFT });
+    echo.data("世界");
+    expect(at(of("cursor")[0])).toEqual([10, 20]);
+    expect(
+      of("row")
+        .filter((s) => s.textContent === "│")
+        .map(at),
+    ).toContainEqual([77, 20]);
+    expect(
+      of("row")
+        .filter((s) => s.textContent === "│")
+        .map(at),
+    ).toContainEqual([2, 20]);
+    expect(vt.line(20)?.getCell(77)?.getChars()).toBe("│");
+  } finally {
+    dispose();
+  }
+});
+
+test("unified Grok wraps before the right pad and yields to the transcript and slash picker", async () => {
+  const { echo, vt, at, of, status, render, dispose } = await fixture({
+    alternate: true,
+    mouse: true,
+  });
+  try {
+    const frame = (input: string) =>
+      "\x1b[20;1H  ╭" +
+      "─".repeat(74) +
+      "╮\r\n  │ ❯ " +
+      input.padEnd(71) +
+      "│\r\n  ╰" +
+      "─".repeat(60) +
+      " Grok · Ask ──╯\r\n  Shift+Tab:mode   [unified]";
+    vt.write("\x1b[?1049h\x1b[?1002h" + frame("x".repeat(69)) + "\x1b[21;76H");
+    echo.data("中");
+    expect(at(of("cursor")[0])).toEqual([8, 20]);
+    expect(at(of("text").at(-1))).toEqual([6, 20]);
+    // A parked cursor inside the empty box is not evidence of focus.
+    vt.write(
+      frame("").replace("Shift+Tab:mode", "Space:prompt") + "\x1b[21;7H",
+    );
+    render();
+    echo.data(" ");
+    expect(status.visible).toBe(false);
+    vt.write(
+      "\x1b[18;1H    ❯ /tutorial       Quick tips" + frame("/") + "\x1b[21;8H",
+    );
+    render();
+    echo.data("t");
+    expect(status.visible).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+test.each([true, false])(
+  "legacy Cursor input echoes at column four with a Grok footer (half blocks: %s)",
+  async (edges) => {
+    const { echo, vt, at, of, text, dispose } = await fixture();
+    try {
+      vt.write(
+        "\x1b[20;1H " +
+          (edges ? "▄".repeat(78) : "") +
+          "\r\n  → \r\n " +
+          (edges ? "▀".repeat(78) : "") +
+          "\r\n  Grok 4.6 · 20% · example\x1b[21;5H",
+      );
+      echo.data("hi");
+      expect(text()).toBe("hi");
+      expect(at(of("text")[0])).toEqual([4, 20]);
+      expect(at(of("cursor")[0])).toEqual([6, 20]);
+    } finally {
+      dispose();
+    }
+  },
+);
+
 test("hidden Claude cursor follows committed wide text across redraws and partial echoes", async () => {
   const { echo, vt, term, status, spans, of, at, text, render, dispose } =
     await fixture({ alternate: true, mouse: true });

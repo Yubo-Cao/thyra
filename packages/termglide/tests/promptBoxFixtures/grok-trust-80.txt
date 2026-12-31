@@ -1,0 +1,11 @@
+
+  Do you trust the contents of this directory?
+
+  ~/demo
+
+  ╭──────────────────────╮
+  │ ❯ Yes, proceed     y │
+  │   No, quit         n │
+  ╰──────────────────────╯
+
+  Grok Build  2.0.31 [unified]

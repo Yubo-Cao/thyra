@@ -829,6 +829,7 @@ export function TerminalView({
       (promptAgent === "codex" ||
         promptAgent === "claude" ||
         promptAgent === "cursor" ||
+        promptAgent === "grok" ||
         promptAgent === "gemini" ||
         promptAgent === "opencode" ||
         promptAgent === "pi") &&

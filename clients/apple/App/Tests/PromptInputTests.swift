@@ -50,6 +50,26 @@ import ThyraKit
 import TerminalKit
 import UIKit
 
+@MainActor @Test func unifiedComposerTracksTheBoxAcrossAliases() async throws {
+    await TerminalCore.warmUp()
+    let tab = OpenTerminal(FakeSession(.localShell))
+    let rows = ["╭──────────────────╮", "│ ❯ Build anything │", "╰──── Grok · Ask ──╯"]
+    let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: 1, cursorCol: 4))
+    let transcript = try #require(PromptBoxDetector.detect(
+        rows: rows + ["Space:prompt  │  Enter:open"], cursorRow: 1, cursorCol: 4))
+    for name in ["grok", "Grok-Build", "grok-agent", "cursor", "Cursor-Agent"] {
+        tab.voiceAgent = name
+        tab.prompt = PromptScan()
+        #expect(tab.promptDecision.placement == .hidden)
+        tab.prompt = PromptScan(seen: true, box: box)
+        #expect(tab.promptDecision.placement == .overlay)
+        tab.prompt.box = transcript
+        #expect(tab.promptDecision.placement == .hidden)
+        tab.prompt = PromptScan(seen: true, menu: true)
+        #expect(tab.promptDecision.placement == .hidden && tab.promptDecision.selection)
+    }
+}
+
 @MainActor @Test func promptRulesAndResponderExclusion() async throws {
     let tab = OpenTerminal(FakeSession(.localShell))
     await TerminalCore.warmUp()

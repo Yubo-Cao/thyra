@@ -119,13 +119,16 @@ Without acknowledgements the engine estimates the delay from confirmed edits.
 ## Agent prompts
 
 `detectPromptBox(rows, { cols, cursorRow, cursorCol, undimmed })` recognizes
-Claude Code, Codex and Cursor, returning geometry, text and selection state.
+Claude Code, Codex, legacy Cursor and unified Grok Build, returning geometry,
+text and selection state. Both Cursor and Grok accept half-block and framed
+composers. `claudeFramed` describes the frame geometry, not the agent brand.
 Box row bounds are inclusive. Input columns are half-open. Optionally pass
 viewport rows processed by `undimmedLine(cells)` to distinguish placeholders
 from drafts. Use `extractRecentOutput(rows, box)` for the transcript above it.
 
 For a known agent, `scanPromptBox(agent, rows, cols)` distinguishes a visible
-box, an absent box and an unsupported agent. `promptEditorFrame` computes
+box, an absent box and an unsupported agent. A visible box marked
+`transcriptFocused` leaves the keyboard with the TUI. `promptEditorFrame` computes
 placement. `screenShowsSelection(rows, belowRow)` checks recent choices below
 an optional cutoff.
 

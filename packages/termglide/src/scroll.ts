@@ -10,16 +10,34 @@ export interface BandDigest {
 /** Stands for a row that a floating label covers. */
 export const FLOATING_ROW = 2;
 
+export function grokScreen(rows: readonly string[]) {
+  return (
+    rows.slice(0, 3).some((r) => /\[Dashboard\]\s*$/.test(r)) ||
+    rows.slice(-4).some((r) => /\[unified\]\s*$/.test(r))
+  );
+}
+
 /**
- * The row Claude Code floats "Jump to bottom" over while it is scrolled up, or
- * -1. The label stays where it is and hides part of the text it lies on, so the
+ * The row Claude Code or Grok Build floats a jump control over, or -1.
+ * The label stays where it is and hides part of the text it lies on, so the
  * row is pinned chrome and never a row of the transcript. A digest gives it
  * `FLOATING_ROW` for a hash: the band of `detectBandShift` then ends above it.
  */
-export function floatingRow(rows: readonly string[]): number {
-  for (let row = rows.length - 1; row >= 0; row--)
+export function floatingRow(
+  rows: readonly string[],
+  grok = grokScreen(rows),
+): number {
+  for (let row = rows.length - 1; row >= 0; row--) {
+    if (grok) {
+      if (/\[↓\](?:\[stop\])?\s*$/.test(rows[row]!))
+        return rows[row - 1]?.trim() === "▼" ? row - 1 : row;
+      if (/^ *▼ *$/.test(rows[row]!) && /╭─|\[stop\]/.test(rows[row + 1] ?? ""))
+        return row;
+      continue;
+    }
     if (/(?:^| )Jump to bottom \([^()]+\)(?: \u2193| |$)/.test(rows[row]!))
       return row;
+  }
   return -1;
 }
 
@@ -54,7 +72,12 @@ export function detectBandShift(
   {
     preferredSign = 0,
     expectedShift = 0,
-  }: { preferredSign?: number; expectedShift?: number } = {},
+    region,
+  }: {
+    preferredSign?: number;
+    expectedShift?: number;
+    region?: Pick<BandShift, "regionTop" | "regionBottom">;
+  } = {},
 ): BandShift | null {
   const rows = prevHashes.length;
   if (
@@ -64,21 +87,32 @@ export function detectBandShift(
     currNonBlank.length !== rows
   )
     return null;
-  let regionBottom = rows - 1;
+  // A changing dashboard and spinner outside a known transcript must
+  // neither count against a short overlap nor vote for a false shift.
+  const first = region?.regionTop ?? 0;
+  const last = region?.regionBottom ?? rows - 1;
+  if (
+    !Number.isInteger(first) ||
+    !Number.isInteger(last) ||
+    first < 0 ||
+    last >= rows
+  )
+    return null;
+  let regionBottom = last;
   while (
-    regionBottom >= 0 &&
+    regionBottom >= first &&
     currHashes[regionBottom] === prevHashes[regionBottom]
   )
     regionBottom--;
-  if (regionBottom < 0) return null;
-  let regionTop = 0;
+  if (regionBottom < first) return null;
+  let regionTop = first;
   while (currHashes[regionTop] === prevHashes[regionTop]) regionTop++;
   // A blank line that sits still is no evidence of pinned chrome: paragraph
   // gaps land on the band's edge rows in both frames of many scrolls. Only
   // non-blank rows pin, so the band keeps the same bounds tick after tick.
   const blank = (r: number) => !currNonBlank[r] && !prevNonBlank[r];
-  while (regionTop > 0 && blank(regionTop - 1)) regionTop--;
-  while (regionBottom < rows - 1 && blank(regionBottom + 1)) regionBottom++;
+  while (regionTop > first && blank(regionTop - 1)) regionTop--;
+  while (regionBottom < last && blank(regionBottom + 1)) regionBottom++;
   const height = regionBottom - regionTop + 1;
   if (height < TUI_MIN_REGION_ROWS) return null;
 

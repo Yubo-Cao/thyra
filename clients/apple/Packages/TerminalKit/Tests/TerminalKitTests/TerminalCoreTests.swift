@@ -8,6 +8,36 @@ private final class EchoSink: TerminalDelegate {
     func send(source: Terminal, data: ArraySlice<UInt8>) {}
 }
 
+@MainActor @Test func unifiedGrokComposerUsesFrameCellBounds() async throws {
+    await TerminalCore.warmUp()
+    let top = "  ╭" + String(repeating: "─", count: 36) + "╮"
+    let bottom = "  ╰" + String(repeating: "─", count: 12) + " 模型 · always-approve ─╯"
+    let rows = [top, "  │ ❯ Build anything" + String(repeating: " ", count: 19) + "│",
+                bottom, "  Shift+Tab:mode   [unified]"]
+    let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: 1, cursorCol: 6))
+    #expect(box.kind == .claudeFramed && box.promptChar == "❯")
+    #expect(box.inputLeft == 6 && box.inputRight == 38)
+    #expect(box.isEmpty && !box.selectionActive && box.suggestion.isEmpty)
+    let multiline = [top, "  │ ❯ first" + String(repeating: " ", count: 28) + "│",
+                     "  │   第二行" + String(repeating: " ", count: 27) + "│", bottom]
+    #expect(PromptBoxDetector.detect(rows: multiline, cursorRow: 2, cursorCol: 12)?.currentText == "first\n第二行")
+    #expect(PromptBoxDetector.screenShowsSelection(rows: ["Do you trust the contents of this directory?"], belowRow: nil))
+}
+
+@MainActor @Test func unifiedGrokEchoYieldsToTranscriptSelection() async throws {
+    await TerminalCore.warmUp()
+    let echo = try #require(TerminalEcho())
+    let terminal = Terminal(delegate: EchoSink(), options: TerminalOptions(cols: 40, rows: 8))
+    terminal.feed(text: "\u{1b}[?1049h\u{1b}[?1002h\u{1b}[4;1H╭──────────────────╮"
+        + "\r\n│ ❯ Build anything │\r\n╰──── Grok · Ask ──╯\r\nShift+Tab:mode   [unified]\u{1b}[5;5H")
+    let preview = try #require(echo.update(.insert("hi"), state: terminal.contentSnapshot(region: .viewport),
+                                           visible: true, now: 0, rtt: 90))
+    #expect(preview.cursorCol == 6 && preview.rows.last?.text == "hi")
+    terminal.feed(text: "\u{1b}[7;1HSpace:prompt     [unified]\u{1b}[5;5H")
+    #expect(echo.update(.insert(" "), state: terminal.contentSnapshot(region: .viewport),
+                        visible: true, now: 10, rtt: 90) == nil)
+}
+
 // termglide/tests/claude-fullscreen.json, Claude Code 2.1.356. Replay its
 // two input rows through SwiftTerm so the actual continuation slots cross JS.
 private func claude(_ suffix: String, block: Bool = true) -> TerminalContentSnapshot {

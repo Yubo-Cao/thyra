@@ -1,0 +1,9 @@
+
+  main ~/demo                                         1k / 300k │ [Dashboard]
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯ hello 世界                                                             │
+  │   second line                                                            │
+  ╰────────────────────────────────── 模型 👩‍💻 (high) · auto-review · INSERT ─╯
+
+  Enter:send  │  Alt+Enter:newline  │  Shift+Tab:mode                [unified]

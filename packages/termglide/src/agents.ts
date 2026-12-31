@@ -19,7 +19,7 @@ export type PromptBoxRegion = {
 
 export type PromptBoxScan =
   /** The agent's prompt box is on screen. */
-  | { state: "box"; region: PromptBoxRegion }
+  | { state: "box"; region: PromptBoxRegion; transcriptFocused?: true }
   /** A supported agent shows something else: a menu, a dialog, history. */
   | { state: "absent" }
   /** No detector for this agent: the editor docks at the pane bottom. */
@@ -30,16 +30,18 @@ const MAX_CLAUDE_FOOTER_ROWS = 10;
 const MAX_COMPOSER_FOOTER_ROWS = 4;
 
 const CURSOR_SLASH_OPTION = /^(?: {3}→\s+| {5})\//;
+// The unified picker is *above* the still-visible composer, between rules.
+const GROK_OPTION = /^\s*(?:│\s*)?❯\s+\/[\w-]+(?:\s{2,}[^\s│]|$)/;
 // Key hints that only selection menus, forms and dialogs print.
 // Codex inline pickers can leave a second, empty input below the hint.
 const COMPACT_MENU = /\besc\s+·\s+(?:close|cancel|back)\b/i;
 const MENU_HINT =
-  /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter (?:continue|select)|esc (?:back|close|cancel)|to navigate\b)/i;
+  /\b(?:enter to (?:confirm|select|continue|submit)|esc to (?:cancel|go back|back|close)|press enter\b|enter (?:continue|select)|esc (?:back|close|cancel)|enter:(?:confirm|select)|esc:(?:cancel|close)|to navigate\b)/i;
 const CURSOR_OPTION = /^\s*(?:│\s*)?[❯›>▶►▸●→»➜]\s*\d+[.)](?:\s|$)/;
 const APPROVAL =
-  /(?:[[(]\s*[yn]\s*\/\s*[yn]\s*[\])]|\byes\s*\/\s*no\b|\ballow\s*\/\s*deny\b)/i;
+  /(?:[[(]\s*[yn]\s*\/\s*[yn]\s*[\])]|\byes\s*\/\s*no\b|\ballow\s*\/\s*deny\b|do you trust the contents of this directory\?|yes, proceed\b|no, quit\b|❯\s+(?:allow (?:once|always)|deny)\b)/i;
 const STATUS =
-  /^\s*(?:[⏸⏵]|ctrl\+[yg] to (?:paste|edit)|[●◐] .+ · \/effort|\? for shortcuts|← for agents|(?:gpt-|codex\b|gemini\b|model\b|claude\b).* · |⚠ .*f2 to view|✻ .* · done \d+:\d+|\d{1,2}:\d{2} [ap]m$)/i;
+  /\[(?:unified|stop|↓)\]$|^\s*(?:[⏸⏵]|ctrl\+[yg] to (?:paste|edit)|[●◐] .+ · \/effort|\? for shortcuts|← for agents|(?:gpt-|codex\b|gemini\b|model\b|claude\b|grok\b).* · |Shift\+Tab:mode|Space:prompt|Enter:send\b|▼$|⚠ .*f2 to view|✻ .* · done \d+:\d+|\d{1,2}:\d{2} [ap]m$)/i;
 // Menus and forms keep their options and hints near the bottom.
 const MENU_ROWS = 14;
 
@@ -129,41 +131,61 @@ function detectClaudeRuledBox(
   return { top, bottom, inputTop: top + 1, inputBottom: bottom - 1 };
 }
 
-function detectClaudeFramedBox(
+const FRAME_TOP = /^ *[╭┌]─+(?: \S.* ─+)?[╮┐] *$/;
+const FRAME_BOTTOM = /^ *[╰└]─+(?: \S.* ─+)?[╯┘] *$/;
+
+function detectFramedBox(
   rows: readonly string[],
+  cols?: number,
 ): PromptBoxRegion | null {
   let bottom = -1;
   for (let row = rows.length - 1; row >= 0; row--) {
-    if (/^\s*(?:╰─+╯|└─+┘)\s*$/.test(rows[row])) {
+    if (FRAME_BOTTOM.test(rows[row])) {
       bottom = row;
       break;
     }
   }
   if (bottom < 2 || !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS))
     return null;
-  if (footerLooksLikeMenu(rows.slice(bottom + 1))) return null;
-  const rounded = rows[bottom].trimEnd().endsWith("╯");
-  const topRule = rounded ? /^\s*╭─+╮\s*$/ : /^\s*┌─+┐\s*$/;
+  if (screenShowsSelection(rows, bottom)) return null;
   let top = -1;
   for (let row = bottom - 1; row >= 0; row--) {
-    if (topRule.test(rows[row])) {
+    if (FRAME_TOP.test(rows[row])) {
       top = row;
       break;
     }
-    if (!/^\s*│.*│\s*$/.test(rows[row])) return null;
+    if (!/^ *│.*│ *$/.test(rows[row])) return null;
   }
-  if (top < 0 || CURSOR_OPTION.test(rows[top + 1])) return null;
-  // A few other CLIs use the same composer with a different arrow. Both
-  // borders must line up in cells (not UTF-16 offsets), including on wraps.
-  const leftCol = rows[top].search(/[╭┌]/);
-  const rightCol = rows[bottom].trimEnd().length - 1;
   if (
-    rightCol - leftCol < 6 ||
-    rows[bottom].search(/[╰└]/) !== leftCol ||
-    rows[top].trimEnd().length !== rightCol + 1 ||
-    !/^\s*│\s[❯>!#›→»➜]\s/.test(rows[top + 1])
+    top < 0 ||
+    top + 1 === bottom ||
+    CURSOR_OPTION.test(rows[top + 1]) ||
+    screenShowsSelection(rows.slice(top, bottom))
   )
     return null;
+  const head = rows[top].trimEnd();
+  const foot = rows[bottom].trimEnd();
+  const leftCol = head.search(/[╭┌]/);
+  const rightCol = columns(foot) - 1;
+  const corners = head[leftCol] + head.at(-1) + foot[leftCol] + foot.at(-1);
+  if (
+    foot.search(/[╰└]/) !== leftCol ||
+    (corners !== "╭╮╰╯" && corners !== "┌┐└┘") ||
+    rightCol - leftCol < 6 ||
+    (cols !== undefined && rightCol >= cols) ||
+    columns(head) !== rightCol + 1 ||
+    !/^ *│\s[❯>!#›→»➜]\s/.test(rows[top + 1]) ||
+    (/^ *│ ❯ \//.test(rows[top + 1]) &&
+      rows
+        .slice(Math.max(0, top - MENU_ROWS), top)
+        .some((r) => GROK_OPTION.test(r) || /^ *❯ \//.test(r))) ||
+    /─ (?:welcome|approval|permissions?|trust|select|choose|commands?)\b/i.test(
+      head,
+    )
+  )
+    return null;
+  // Grok Build 2.0.31 pads both soft wraps and explicit newlines to the
+  // first text cell. A second marker is an option, not another input row.
   for (let row = top + 1; row < bottom; row++) {
     const line = rows[row];
     if (
@@ -190,7 +212,7 @@ export function detectClaudePromptBox(
   rows: readonly string[],
   cols: number,
 ): PromptBoxRegion | null {
-  return detectClaudeRuledBox(rows, cols) ?? detectClaudeFramedBox(rows);
+  return detectClaudeRuledBox(rows, cols) ?? detectFramedBox(rows, cols);
 }
 
 function composer(
@@ -285,8 +307,9 @@ export function detectCodexPromptBox(
   return composer(rows, false, cols, cursorRow);
 }
 export function detectCursorPromptBox(rows: readonly string[], cols?: number) {
-  return composer(rows, true, cols);
+  return detectFramedBox(rows, cols) ?? composer(rows, true, cols);
 }
+export const detectGrokPromptBox = detectCursorPromptBox;
 
 /**
  * Whether the agent's own input holds text. `rows` must have placeholder
@@ -297,6 +320,7 @@ export function detectCursorPromptBox(rows: readonly string[], cols?: number) {
 export function agentInputHasText(
   rows: readonly string[],
   region: PromptBoxRegion,
+  cursorCol?: number,
 ): boolean {
   for (let row = region.inputTop; row <= region.inputBottom; row++) {
     let text = rows[row] ?? "";
@@ -304,6 +328,15 @@ export function agentInputHasText(
       text = text.replace(/^\s*│?\s?[❯>!#›→»➜]?/, "");
     else if (region.rightPadCols === 2) text = text.replace(/^\s*│/, "");
     text = text.replace(/│\s*$/, "");
+    // Unified can paint its fixed hint as ordinary RGB instead of dim.
+    if (
+      row === region.inputTop &&
+      region.rightPadCols === 2 &&
+      cursorCol !== undefined &&
+      cursorCol <= (region.leftCol ?? 0) + 4 &&
+      text.trim() === "Build anything"
+    )
+      continue;
     if (text.trim()) return true;
   }
   return false;
@@ -350,6 +383,7 @@ export function screenShowsSelection(rows: readonly string[], belowRow = -1) {
     if (
       MENU_HINT.test(line) ||
       COMPACT_MENU.test(line) ||
+      GROK_OPTION.test(line) ||
       CURSOR_OPTION.test(line) ||
       APPROVAL.test(line)
     )
@@ -357,6 +391,15 @@ export function screenShowsSelection(rows: readonly string[], belowRow = -1) {
     count++;
   }
   return false;
+}
+
+// The frame stays pinned while Space, Enter and arrows belong to the
+// transcript. Keep the geometry but yield both the editor and local echo.
+function transcriptFocused(rows: readonly string[], box: PromptBoxRegion) {
+  return (
+    box.rightPadCols === 2 &&
+    rows.slice(box.bottom + 1).some((r) => /^\s*Space:prompt\b/i.test(r))
+  );
 }
 
 /** Scans the visible rows for the prompt box of `agent`. */
@@ -368,8 +411,17 @@ export function scanPromptBox(
   let region: PromptBoxRegion | null;
   if (agent === "claude") region = detectClaudePromptBox(rows, cols);
   else if (agent === "codex") region = detectCodexPromptBox(rows, cols);
-  else if (agent === "cursor") region = detectCursorPromptBox(rows, cols);
+  else if (
+    agent === "cursor" ||
+    agent === "cursor-agent" ||
+    agent === "grok" ||
+    agent === "grok-build" ||
+    agent === "grok-agent"
+  )
+    region = detectCursorPromptBox(rows, cols);
   else return { state: "unsupported" };
+  if (region && transcriptFocused(rows, region))
+    return { state: "box", region, transcriptFocused: true };
   return region ? { state: "box", region } : { state: "absent" };
 }
 
@@ -466,6 +518,7 @@ export function undimmedLine(cells: readonly TerminalCell[]) {
 }
 
 export interface DetectedPromptBox extends PromptBoxRegion {
+  /** Geometry, not agent identity: claudeFramed also covers unified Grok. */
   kind: "claudeRuled" | "claudeFramed" | "codex" | "cursor";
   /** Half-open input columns in the viewport. */
   inputLeft: number;
@@ -475,6 +528,7 @@ export interface DetectedPromptBox extends PromptBoxRegion {
   isEmpty: boolean;
   /** What the agent suggests to send next, when styled rows are given. */
   suggestion: string;
+  /** A menu or transcript selection owns the keyboard instead of the input. */
   selectionActive: boolean;
   /** The last row below the box that shows anything, and the blank rows left. */
   footer: number;
@@ -490,7 +544,7 @@ export interface DetectOptions {
 }
 
 const PLACEHOLDER =
-  /^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|plan, search, build anything|add a follow-up(?:\s+ctrl\+c to stop)?|press (?:up|↑) to .+|message @.+)$/i;
+  /^(?:try ["“].+["”]|ask anything(?:\.{3}|…)?|ask codex to do anything|(?:plan, search, )?build anything|add a follow-up(?:\s+ctrl\+c to stop)?|press (?:up|↑) to .+|message @.+)$/i;
 
 /** What stands below the box: its last row, and the blank rows after it. */
 function footerOf(rows: readonly string[], bottom: number) {
@@ -509,7 +563,7 @@ export function detectPromptBox(
   const box =
     detectClaudePromptBox(rows, width) ??
     detectCodexPromptBox(rows, width, cursorRow) ??
-    detectCursorPromptBox(rows, width);
+    composer(rows, true, width);
   if (!box) return null;
   const inputLeft = (box.leftCol ?? 0) + (box.textCol ?? 2);
   const inputRight = Math.max(
@@ -527,7 +581,7 @@ export function detectPromptBox(
   }
   let currentText = lines.join("\n");
   if (
-    !undimmed &&
+    (!undimmed || (framed && currentText === "Build anything")) &&
     (cursorRow !== box.inputTop || cursorCol <= inputLeft) &&
     PLACEHOLDER.test(currentText)
   )
@@ -547,7 +601,9 @@ export function detectPromptBox(
     currentText,
     isEmpty: !currentText.trim(),
     suggestion: undimmed ? agentSuggestion(rows, undimmed, box) : "",
-    selectionActive: screenShowsSelection(rows, box.inputTop - 1),
+    selectionActive:
+      transcriptFocused(rows, box) ||
+      screenShowsSelection(rows, box.inputTop - 1),
     ...footerOf(rows, box.bottom),
   };
 }
@@ -563,14 +619,26 @@ export function extractRecentOutput(
     lines.pop();
   let start = lines.findIndex(Boolean);
   if (start < 0) return "";
-  if (/^\s*[╭┌]─+[╮┐]$/.test(lines[start])) {
-    const end = lines.findIndex((line) => /^\s*[╰└]─+[╯┘]$/.test(line));
+  if (
+    start < 3 &&
+    (/\[Dashboard\]$/.test(lines[start]) ||
+      (/^\s*~\//.test(lines[start]) &&
+        lines
+          .slice(start, start + 7)
+          .some((line) => /Grok Build\s+\d/.test(line))))
+  )
+    start = lines.findIndex((line, i) => i > start && !!line);
+  if (start < 0) return "";
+  if (FRAME_TOP.test(lines[start])) {
+    const end = lines.findIndex((line) => FRAME_BOTTOM.test(line));
     if (
       end > start &&
       lines
         .slice(start, end)
         .some((line) =>
-          /welcome to claude code|openai codex|update available!/i.test(line),
+          /welcome to claude code|openai codex|update available!|grok build\s+v?\d/i.test(
+            line,
+          ),
         )
     ) {
       start = end + 1;
@@ -578,7 +646,7 @@ export function extractRecentOutput(
     }
   }
   if (
-    /^\s*(?:[▐▛▜▝▀█ ]*Claude Code v|[▐▛▜▝▀█]+ |>?_? ?OpenAI Codex\b|Cursor Agent\s*$)/i.test(
+    /^\s*(?:[▐▛▜▝▀█ ]*Claude Code v|[▐▛▜▝▀█]+ |>?_? ?OpenAI Codex\b|Cursor Agent\s*$|Grok Build(?:\s+v?\d|$))/i.test(
       lines[start],
     )
   ) {

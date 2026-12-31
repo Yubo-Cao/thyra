@@ -24,6 +24,29 @@ const digest = (hashes: number[], blank?: number) => ({
   nonBlank: hashes.map((x) => x !== blank),
 });
 
+test("Grok jump controls are pinned only on a dashboard, not transcript arrows or ordinary stop buttons", () => {
+  const bar = "main ~/demo  5k / 300k │ [Dashboard]";
+  expect(floatingRow(["", bar, "", "line", "     ▼", "╭──╮"])).toBe(4);
+  expect(floatingRow([bar, "line", "  ▼", "working [stop]"])).toBe(2);
+  expect(floatingRow([bar, "line", "working [↓][stop]"])).toBe(2);
+  expect(floatingRow([bar, "line", "working [stop]"])).toBe(-1);
+  expect(floatingRow(["working [↓][stop]"])).toBe(-1);
+  expect(floatingRow([bar, "▼", "line", "╭──╮"])).toBe(-1);
+});
+
+test("animated dashboard, spinner and footer cannot outvote a short transcript", () => {
+  const region = { regionTop: 3, regionBottom: 10 };
+  const before = digest([...range(40, 3), ...range(10, 8), ...range(70, 7)]);
+  const after = digest([...range(47, 3), ...range(8, 8), ...range(77, 7)]);
+  expect(detectBandShift(before, after, { region })).toEqual({
+    ...region,
+    shiftLines: -2,
+  });
+  expect(
+    detectBandShift(before, after, { region, preferredSign: 1 }),
+  ).toBeNull();
+});
+
 class App {
   follower: ScrollFollower<number>;
   oldest = 10000;
