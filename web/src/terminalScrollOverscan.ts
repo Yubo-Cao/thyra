@@ -219,18 +219,28 @@ export function snapshotRenderState(
   return { rows, hashes, nonBlank };
 }
 
+// Snapshots share immutable rows across redraws, including shifts. Hash
+// their text only once, without keeping old transcripts alive.
+const textHashes = new WeakMap<CachedRow, number>();
+
 /** The rows' text for termglide, whatever their colours. */
-export function scrollDigest(rows: readonly CachedRow[]) {
-  const floating = floatingRow(rows.map(({ key }) => key));
+export function scrollDigest(
+  rows: readonly CachedRow[],
+  floating = floatingRow(rows.map(({ key }) => key)),
+) {
   return {
-    hashes: rows.map(({ key }, row) => {
+    hashes: rows.map((line, row) => {
       if (row === floating) return FLOATING_ROW;
+      const cached = textHashes.get(line);
+      if (cached !== undefined) return cached;
+      const { key } = line;
       let hash = 5381;
       for (let i = 0; i < key.length; i++)
         hash = (Math.imul(hash, 33) + key.charCodeAt(i)) | 0;
+      textHashes.set(line, hash);
       return hash;
     }),
-    nonBlank: rows.map(({ key }) => key.trim() !== ""),
+    nonBlank: rows.map(({ key }) => key.length !== 0),
   };
 }
 
@@ -842,6 +852,12 @@ export class WebScrollOverscanLayer {
 
   get active() {
     return !!this.source;
+  }
+
+  /** Fill the whole band from one immutable strip. Unlike merely offsetting
+   * the live grid, this also masks chrome that appears *during* a probe. */
+  pin(rows: readonly CachedRow[], grid: { cellH: number; dpr: number }) {
+    this.apply(rows.length, grid, 0, rows.length, rows, true);
   }
 
   apply(

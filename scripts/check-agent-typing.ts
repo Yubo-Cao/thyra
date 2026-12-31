@@ -205,6 +205,47 @@ try {
         add.call(this, "message", late(this, fn));
       },
     });
+    const w = window as unknown as TestWindow;
+    w.wheels = [];
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (typeof data === "string" && data.includes("terminal.scroll")) {
+        const msg = JSON.parse(data);
+        if (msg.method === "terminal.scroll")
+          w.wheels.push(
+            msg.params.lines * (msg.params.direction === "up" ? 1 : -1),
+          );
+      }
+      return send.call(this, data);
+    };
+    w.pinned = 0;
+    w.exposed = 0;
+    const observe = () => {
+      const term = w.testTerm;
+      if (!term) return requestAnimationFrame(observe);
+      term.onScrollPresentation(({ y, end }) => {
+        if (
+          y > 0 &&
+          end > term.rows / 2 &&
+          y === Math.round(end * term.deviceGrid()!.cellH)
+        )
+          w.pinned++;
+      });
+      const check = term.onRender(() => {
+        if (!w.pinned || term.scrollPresentation().y) return;
+        const view = term.buffer.active;
+        for (let i = 0; i < term.rows; i++)
+          if (
+            view
+              .getLine(view.viewportY + i)
+              ?.translateToString(true)
+              .includes("Jump to bottom")
+          )
+            w.exposed++;
+      });
+      window.addEventListener("keydown", () => check.dispose(), { once: true });
+    };
+    requestAnimationFrame(observe);
   }, DELAY);
   // Observe the real renderer without shipping a test hook in the client.
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -222,6 +263,13 @@ try {
       screenBounds(): DOMRect;
       cols: number;
       rows: number;
+      undrawn: boolean;
+      onSyncRender(fn: () => void): { dispose(): void };
+      deviceGrid(): { cellH: number } | null;
+      scrollPresentation(): { y: number };
+      onScrollPresentation(
+        fn: (state: { y: number; end: number }) => void,
+      ): void;
       modes: { mouseTrackingMode: string };
       buffer: {
         active: {
@@ -234,6 +282,9 @@ try {
       onRender(fn: () => void): { dispose(): void };
     };
     reports: string[];
+    wheels: number[];
+    pinned: number;
+    exposed: number;
     painted: Promise<{ frames: number; ms: number } | null>;
   };
   await page.goto(url);
@@ -242,7 +293,28 @@ try {
     page.screenshot({ path: join(process.env.SHOTS, name + ".png") });
   await page.locator(".terminal-view canvas").first().waitFor();
   await page.waitForTimeout(9000);
+  const telemetry = () =>
+    page.evaluate(() => {
+      const w = window as unknown as TestWindow;
+      return {
+        pinned: w.pinned,
+        exposed: w.exposed,
+        wheels: w.wheels,
+        offset: w.testTerm.scrollPresentation().y,
+      };
+    });
   await page.locator(".terminal-view").click({ position: { x: 300, y: 200 } });
+  // Opening a new page only follows the shared grid. The click takes
+  // control. Wait for a quiet, *owned* pane before checking read-ahead.
+  await page.waitForTimeout(4500);
+  const warm = await telemetry();
+  console.log("idle prefetch", warm);
+  assert(warm.pinned > 0, "the idle probe pinned the native GPU band");
+  assert.equal(warm.exposed, 0, "no probe label was exposed while warming");
+  const requested = warm.wheels.filter((n) => n > 0).reduce((a, b) => a + b, 0);
+  assert(requested >= 12 && requested <= 19, "one bounded read-ahead");
+  assert(warm.wheels.at(-1)! < 0, "the probe sent the return trip");
+  assert.equal(warm.offset, 0, "the live screen is unshifted before typing");
   await page.keyboard.type("a");
   await page.waitForTimeout(1500);
 
@@ -264,6 +336,8 @@ try {
     });
   const screen = await grid();
   assert.equal(screen.mouse, "drag");
+  assert(screen.lines.some((line) => line.includes("Line 39-24 ")));
+  assert(!screen.lines.some((line) => line.includes("Jump to bottom")));
   const first = screen.lines.findIndex((line) => line.includes("Line 39-1 "));
   assert(first > 0);
   const point = (col: number, row: number) => ({
@@ -390,7 +464,9 @@ try {
   const { read } = await herdr.call("pane.read", {
     pane_id: pane.pane_id,
     source: "visible",
-    lines: 60,
+    // A positive history count makes hc scroll a fullscreen app to stitch
+    // earlier pages, changing the very screen the check is observing.
+    lines: 0,
   });
   assert.match(read.text, /─ a-named-session ─/, "the session shows its name");
 
@@ -465,7 +541,8 @@ try {
       },
       { capture: true },
     );
-    const poll = () => {
+    const term = (window as unknown as TestWindow).testTerm;
+    const sample = () => {
       // Within the shortest delay the screen cannot have caught up.
       if (w.typed && performance.now() - w.last < 100) {
         w.frames++;
@@ -478,6 +555,17 @@ try {
         else if (!bare(w.typed).endsWith(bare(text)))
           w.bad.push(text + " | " + w.typed);
       }
+    };
+    // A queued VT update defers echo handover to the GPU draw. A rAF
+    // callback may run *before* that draw and see the previous DOM. Sample
+    // that frame synchronously with restty, after its echo listener.
+    const poll = () => {
+      if (term.undrawn) {
+        const listener = term.onSyncRender(() => {
+          listener.dispose();
+          sample();
+        });
+      } else sample();
       requestAnimationFrame(poll);
     };
     requestAnimationFrame(() => requestAnimationFrame(poll));
@@ -577,7 +665,7 @@ try {
   const { read: composed } = await herdr.call("pane.read", {
     pane_id: pane.pane_id,
     source: "visible",
-    lines: 60,
+    lines: 0,
   });
   const lines: string[] = composed.text.split("\n");
   const rule = (from?: number) =>
@@ -601,19 +689,13 @@ try {
 
   const band = () =>
     page.evaluate(() => {
+      const term = (window as unknown as TestWindow).testTerm;
       const samples: number[] = [];
       const start = performance.now();
       return new Promise<number[]>((resolve) => {
         const poll = () => {
-          for (const c of document.querySelectorAll<HTMLElement>(
-            ".terminal-scroll-overscan",
-          ))
-            if (!c.hidden) {
-              const y = /translate3d\([^,]+, ?([-\d.]+)px/.exec(
-                c.style.transform,
-              );
-              if (y) samples.push(Number(y[1]));
-            }
+          const { y } = term.scrollPresentation();
+          if (y && y !== samples.at(-1)) samples.push(y);
           if (performance.now() - start < 4000) requestAnimationFrame(poll);
           else resolve(samples);
         };
@@ -621,16 +703,38 @@ try {
       });
     });
   const covered = () =>
-    page.evaluate(() =>
-      [
-        ...document.querySelectorAll<HTMLElement>(".terminal-scroll-overscan"),
-      ].some((c) => !c.hidden),
+    page.evaluate(
+      () => !!(window as unknown as TestWindow).testTerm.scrollPresentation().y,
     );
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(end.x, end.y);
   await page.mouse.up();
   await page.mouse.move(400, 300);
+  await page.evaluate(() => {
+    const w = window as unknown as TestWindow & { firstPixel?: number };
+    window.addEventListener(
+      "wheel",
+      () => {
+        const start = performance.now();
+        w.testTerm.onScrollPresentation(({ y }) => {
+          if (y > 0) w.firstPixel ??= performance.now() - start;
+        });
+      },
+      { capture: true, once: true },
+    );
+  });
+  await page.mouse.wheel(0, -100);
+  await page.waitForTimeout(DELAY);
+  const firstPixel = await page.evaluate(
+    () => (window as unknown as { firstPixel?: number }).firstPixel,
+  );
+  console.log("first cached movement (ms)", firstPixel);
+  assert(
+    firstPixel !== undefined && firstPixel < DELAY,
+    "the first notch moves before Claude replies",
+  );
+  await page.waitForTimeout(1200);
   const samples = band();
   for (let i = 0; i < 25; i++) {
     await page.mouse.wheel(0, -47);
@@ -640,6 +744,7 @@ try {
   console.log("scroll cover frames", (await samples).length);
   assert((await samples).length > 5, "the band moved between redraws");
   await until("at rest the live screen shows", async () => !(await covered()));
+  console.log("scroll settled", await telemetry());
   await shot("scrolled");
 
   // A draft in the prompt editor outlives a reload. Esc there reaches Claude.
@@ -693,7 +798,7 @@ try {
   const { read: untouched } = await herdr.call("pane.read", {
     pane_id: pane.pane_id,
     source: "visible",
-    lines: 60,
+    lines: 0,
   });
   assert.doesNotMatch(untouched.text, /first|second|您\s*$/m);
   // The same person's second page gets it from the server.

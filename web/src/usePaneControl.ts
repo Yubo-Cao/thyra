@@ -212,6 +212,24 @@ export function usePaneControl(
   );
   return {
     access,
+    // Includes this person's *other* pages: a speculative wheel moves the
+    // same application for every attached viewer, even on the same device.
+    solo:
+      access.canResize &&
+      !!snapshot &&
+      !snapshot.participants.some(
+        (p) =>
+          p.pane_id === paneId &&
+          p.participant_id !== participantId &&
+          p.activity !== "away" &&
+          p.expires_at_unix_ms > collaborationNow(snapshot),
+      ) &&
+      !snapshot.pane_claims.some(
+        (c) =>
+          c.pane_id === paneId &&
+          c.participant_id !== participantId &&
+          c.expires_at_unix_ms > collaborationNow(snapshot),
+      ),
     client: guardedClient,
     localScroll,
     programScrolls,

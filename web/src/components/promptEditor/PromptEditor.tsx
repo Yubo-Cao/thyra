@@ -337,7 +337,14 @@ export function PromptEditor({
       }
       setSuggestion(suggested);
       agentTextSince = agentText ? (agentTextSince ?? now) : null;
-      const menu = screenShowsSelection(rows);
+      // Scrolling can put a previous approval directly above Claude's
+      // current rule. Match the live prompt/echo scanner's menu boundary.
+      const menu = screenShowsSelection(
+        rows,
+        agent === "claude" && result.state === "box"
+          ? result.region.inputTop - 1
+          : -1,
+      );
       const settleAt =
         agentTextSince === null
           ? now

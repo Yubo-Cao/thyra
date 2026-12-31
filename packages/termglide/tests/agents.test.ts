@@ -32,6 +32,45 @@ function screen(name: string) {
 }
 
 describe("Claude Code prompt box", () => {
+  test("2.1.358 named fullscreen prompt stays aligned under sticky history and a changing footer", () => {
+    for (const typing of [false, true]) {
+      const rows = [
+        "❯ question 36",
+        "❯ 1. Yes",
+        "  Line 39-23 word word word wor Jump to bottom (ctrl+end) ↓ rd",
+        typing ? "" : "  ◐ medium · /effort",
+        "─".repeat(72) + " a-named-session ─",
+        typing ? "❯ 你好" : "❯ ",
+        "─".repeat(90),
+        "  ⏵⏵ auto mode on (shift+tab to cycle)" +
+          (typing ? "" : " · ← for agents"),
+      ];
+      const box = detectPromptBox(rows, {
+        cols: 90,
+        cursorRow: 5,
+        cursorCol: typing ? 6 : 2,
+      });
+      expect(box).toMatchObject({
+        top: 4,
+        inputTop: 5,
+        bottom: 6,
+        footer: 7,
+        inputLeft: 2,
+        inputRight: 89,
+        selectionActive: false,
+        currentText: typing ? "你好" : "",
+      });
+      expect(
+        promptEditorFrame({ mode: "overlay", region: box! }, rows.length, 1),
+      ).toMatchObject({
+        top: 4,
+        rows: 3,
+        markerCol: 0,
+        textCol: 2,
+      });
+    }
+  });
+
   test.each([
     ["claude-idle-80", 26, 28],
     ["claude-idle-50", 19, 22],

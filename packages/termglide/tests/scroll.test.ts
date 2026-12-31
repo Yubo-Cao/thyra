@@ -42,8 +42,14 @@ class App {
     readonly rtt: number,
     public step: number,
     private keep = 0,
+    readAhead = false,
   ) {
-    this.follower = new ScrollFollower({ ...options, roundTripMs: rtt, keep });
+    this.follower = new ScrollFollower({
+      ...options,
+      roundTripMs: rtt,
+      keep,
+      readAhead,
+    });
   }
   frame(drag = 0) {
     this.tick++;
@@ -823,6 +829,176 @@ test("short drag never overshoots or sends speculative reverse wheels", () => {
   expect(reverse).toBe(0);
   expect(f.shown).toBe(1);
   expect(f.active).toBe(false);
+});
+
+for (const hz of [60, 120, 240]) {
+  test(`retained read-ahead returns behind a motionless viewport at ${hz} Hz`, () => {
+    for (const sign of [1, -1]) {
+      const app = new App(hz, 80, 1, 500, true);
+      const f = app.follower;
+      f.nudge(sign * 3, 0);
+      app.frame();
+      expect(f.requested).toBe(sign);
+      let farthest = 0;
+      let seen = 0;
+      for (let i = 0; i < hz * 3; i++) {
+        app.frame();
+        farthest = Math.max(farthest, sign * f.drawn);
+        expect(sign * f.shown).toBeGreaterThanOrEqual(seen);
+        seen = sign * f.shown;
+        expect(seen).toBeLessThanOrEqual(3);
+        expect(f.offset).toBeLessThanOrEqual(f.above.length);
+        expect(-f.offset).toBeLessThanOrEqual(f.below.length);
+      }
+      expect(farthest).toBeGreaterThanOrEqual(12);
+      expect(farthest).toBeLessThan(20);
+      expect(f.active).toBe(false);
+      expect(f.drawn).toBe(3 * sign);
+      expect(f.offset).toBe(0);
+      expect((sign > 0 ? f.above : f.below).length).toBe(farthest - 3);
+      f.nudge(3 * sign, app.now);
+      app.frame();
+      expect(sign * f.shown).toBeGreaterThan(3);
+    }
+  });
+}
+
+test("idle probe verifies one wheel, pins zero and restores all available text even at the edge", () => {
+  for (const oldest of [0, 1, 5, 500]) {
+    const app = new App(120, 80, 1, 500, true);
+    app.oldest = oldest;
+    const f = app.follower;
+    expect(f.prewarm()).toBe(true);
+    app.frame();
+    expect(f.requested).toBe(1);
+    for (let i = 0; i < 500; i++) {
+      app.frame();
+      expect(f.shown).toBe(0);
+      expect(f.wanted).toBe(0);
+      expect(-f.offset).toBeLessThanOrEqual(f.below.length);
+    }
+    const kept = Math.min(oldest, 12);
+    expect(f.above).toEqual(range(-kept, kept));
+    expect(f.below).toEqual([]);
+    expect(f.drawn).toBe(0);
+    expect(f.active).toBe(false);
+  }
+});
+
+test("a wheel takes over a pinned in-flight probe without resetting the origin", () => {
+  const app = new App(120, 80, 1, 500, true);
+  const f = app.follower;
+  f.prewarm();
+  app.run(18);
+  expect(f.drawn).toBeGreaterThan(0);
+  f.nudge(3, app.now);
+  app.frame();
+  expect(f.shown).toBeGreaterThan(0);
+  app.finish();
+  expect(f.shown).toBe(3);
+  expect(f.above.length).toBeGreaterThan(0);
+});
+
+test("read-ahead learns high gain on a jittery link before a bounded refill", () => {
+  for (const gain of [1, 3, 6]) {
+    const app = new App(120, 850, gain, 500, true);
+    const f = app.follower;
+    expect(f.prewarm()).toBe(true);
+    app.frame();
+    expect(f.correction).toBe(-1);
+    for (let i = 0; i < 900; i++) {
+      app.frame();
+      expect(f.shown).toBe(0);
+      expect(f.requested).toBeLessThan(20);
+      if (app.position === 0 && !f.gainVerified) expect(app.sent).toBe(1);
+    }
+    expect(f.rowsPerWheel).toBe(gain);
+    expect(f.drawn).toBe(0);
+    expect(f.correction).toBe(0);
+    expect(f.above).toEqual(range(-12, 12));
+    expect(f.active).toBe(false);
+  }
+});
+
+test("a partial last wheel at the real top doesn't move the pinned viewport or teach a lower gain", () => {
+  for (const gain of [3, 6]) {
+    for (const oldest of [6, 7, 8, 11]) {
+      const app = new App(120, 80, gain, 500, true);
+      app.oldest = oldest;
+      app.newest = 0;
+      const f = app.follower;
+      f.prewarm();
+      for (let i = 0; i < 500; i++) {
+        app.frame();
+        expect(f.shown).toBe(0);
+      }
+      expect(f.active).toBe(false);
+      expect(f.rowsPerWheel).toBe(gain);
+      expect(f.above).toEqual(range(-oldest, oldest));
+    }
+  }
+});
+
+test("a verified refill can be interrupted without undoing the notch or probing through known newer rows", () => {
+  const f = new ScrollFollower<number>({
+    ...options,
+    gainVerified: true,
+    readAhead: true,
+    keep: 500,
+  });
+  f.nudge(3, 0);
+  const wheels = f.frame(16);
+  expect(wheels).toBeGreaterThan(3);
+  expect(f.correction).toBe(3 - wheels);
+  f.redraw(wheels, range(28 - wheels, wheels), 28, 50);
+  expect(f.correction).toBe(3 - wheels);
+  f.disableReadAhead();
+  expect(f.frame(500)).toBe(3 - wheels);
+  const back = new ScrollFollower<number>({
+    ...options,
+    gainVerified: true,
+    readAhead: true,
+    keep: 500,
+    below: [1, 2, 3],
+  });
+  back.nudge(-3, 0);
+  expect(back.frame(16)).toBe(-3);
+  back.redraw(-3, [10, 11, 12], 28, 50);
+  expect(back.frame(60)).toBe(0);
+  expect(back.frame(500)).toBe(0);
+});
+
+test("partial speculative replies stop at the user's target, with no probes at a known end or after loss", () => {
+  const app = new App(60, 60, 1, 500, true);
+  app.oldest = 7;
+  const f = app.follower;
+  f.nudge(3, 0);
+  app.finish();
+  expect(f.above).toEqual(range(-7, 4));
+  expect(f.shown).toBe(3);
+  for (const extra of [
+    { end: 1 },
+    { readAhead: false },
+    { keep: 0 },
+    { above: [42] },
+    { below: [42] },
+  ]) {
+    const disabled = new ScrollFollower({
+      ...options,
+      readAhead: true,
+      keep: 500,
+      ...extra,
+    });
+    expect(disabled.prewarm()).toBe(false);
+    expect(disabled.frame(0)).toBe(0);
+  }
+  const next = new ScrollFollower({ ...options, readAhead: true, keep: 500 });
+  next.prewarm();
+  next.frame(0);
+  next.lostOverlap(60);
+  expect(next.frame(80)).toBe(0);
+  expect(next.gainVerified).toBe(false);
+  expect(next.active).toBe(false);
 });
 
 test("high-latency jittery link (800ms-1400ms RTT) settles without bouncing or dropping late replies", () => {

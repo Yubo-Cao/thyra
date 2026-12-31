@@ -104,7 +104,9 @@ export class TerminalScrollCache {
     entry: Parameters<CrossPaneScrollStore<CachedRow>["save"]>[1],
   ): CachedRow[] {
     this.bumpMutation(key);
-    return this.tuiStore.save(key, entry);
+    // Web rows are GC-owned, unlike native texture IDs. A stream can
+    // advance every paint; don't scan all other panes for orphaned IDs.
+    return this.tuiStore.save(key, entry, false);
   }
 
   get passiveSnapshotCount(): number {

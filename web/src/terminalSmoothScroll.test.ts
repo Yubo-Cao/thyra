@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import type { ConnectionClient } from "./api";
 import { store } from "./store";
 import { terminalScrollCache } from "./terminalScrollCache";
@@ -292,6 +292,9 @@ function smoothPane(
     followScale?: number;
     dpr?: number;
     rows?: number;
+    cols?: number;
+    acceptsInput?: () => boolean;
+    interacting?: () => boolean;
     mouseReporting?: boolean;
     now?: () => number;
     rtt?: number;
@@ -304,7 +307,7 @@ function smoothPane(
     client?: ConnectionClient;
   } = {},
 ) {
-  const cols = 8;
+  const cols = options.cols ?? 8;
   const rows = options.rows ?? 4;
   const local = options.local;
   // The screen's first line in `local`, pinned to the live bottom there.
@@ -432,6 +435,14 @@ function smoothPane(
     followShared: { current: !!options.followScale },
     paneId: { current: "pane" },
     desiredTerminal: { current: "terminal" },
+    attachedTerminal: { current: "terminal" },
+    presentation: { current: null },
+    touchSelection: { current: null },
+    idleClaude: { current: true },
+    solo: { current: !!options.acceptsInput },
+    isActivePane: { current: true },
+    viewOnly: { current: false },
+    framesPaused: { current: false },
   } as unknown as TerminalRefs;
   const client =
     options.client ??
@@ -466,6 +477,8 @@ function smoothPane(
     graphics: () => null,
     mouseReporting: () => options.mouseReporting ?? false,
     disposed: () => false,
+    acceptsInput: options.acceptsInput,
+    interacting: options.interacting,
     localHistory: () => !!local,
     scrolledBack: (back) => scrolledBack.push(back),
     now: options.now,
@@ -475,6 +488,8 @@ function smoothPane(
   return {
     smooth,
     term,
+    refs,
+    cache: terminalScrollCache(client),
     painted,
     created,
     gpu,
@@ -540,6 +555,302 @@ describe("terminal scroll gestures", () => {
     time += 1000 / 60;
     for (const fn of clocks.keys()) fn(time);
   }
+  function claudePane() {
+    time = 0;
+    const sent: number[] = [];
+    const input = { accepted: true, interacting: false };
+    const pane = smoothPane({
+      rows: 36,
+      cols: 90,
+      mouseReporting: true,
+      now: () => time,
+      acceptsInput: () => input.accepted,
+      interacting: () => input.interacting,
+      send: (n) => sent.push(n),
+    });
+    pane.term.buffer.active.type = "alternate";
+    pane.finishPreview();
+    const draw = (
+      up: number,
+      opts: {
+        menu?: boolean;
+        replacement?: boolean;
+        prefix?: string;
+        sticky?: boolean;
+      } = {},
+    ) => {
+      const lines = Array.from(
+        { length: 31 },
+        (_, i) => `${opts.prefix ?? "Line"} ${100 + i - up}`,
+      );
+      if (opts.sticky ?? up > 0) {
+        lines[0] = "❯ question 36";
+        lines[30] =
+          "  Line 39-23 word word word wor Jump to bottom (ctrl+end) ↓ rd";
+      }
+      if (opts.replacement) lines.fill("dialog");
+      pane.present();
+      pane.draw(
+        linesState(
+          [
+            ...lines,
+            "   ◐ medium · /effort",
+            "─".repeat(72) + " a-named-session ─",
+            "❯ ",
+            "─".repeat(90),
+            opts.menu
+              ? "enter to confirm"
+              : "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+          ],
+          90,
+        ),
+      );
+    };
+    draw(0);
+    const stored = () =>
+      pane.cache.tuiStore.peek(pane.cache.key("pane", "terminal"));
+    return { ...pane, input, draw, sent, stored };
+  }
+
+  test("live TUI recording captures streaming, page keys and gaps, never pinned chrome or an unrelated replacement", () => {
+    const p = claudePane();
+    try {
+      p.draw(-2);
+      p.draw(-5);
+      expect(p.stored()?.above.map((r) => r.key)).toEqual([
+        "Line 100",
+        "Line 101",
+        "Line 102",
+        "Line 103",
+        "Line 104",
+      ]);
+      expect(p.sent).toEqual([]);
+      p.smooth.page(10);
+      p.draw(5);
+      const stored = p.stored()!;
+      expect(stored.band).toEqual({ regionTop: 1, regionBottom: 29 });
+      expect(stored.below.map((r) => r.key)).toEqual(
+        Array.from({ length: 11 }, (_, i) => `Line ${125 + i}`),
+      );
+      for (let i = 0; i < 40; i++) tick();
+      p.draw(9);
+      p.draw(0);
+      const next = p.stored()!;
+      const text = [...next.above, ...next.screen, ...next.below].map(
+        (r) => r.key,
+      );
+      expect(text).toEqual(
+        Array.from({ length: 44 }, (_, i) => `Line ${92 + i}`),
+      );
+      p.draw(0, { replacement: true });
+      expect(p.stored()).toBe(next);
+      p.draw(0, { prefix: "Different" });
+      p.draw(-2, { prefix: "Different" });
+      expect(p.stored()?.above.map((r) => r.key)).toEqual([
+        "Different 100",
+        "Different 101",
+      ]);
+    } finally {
+      p.smooth.dispose();
+    }
+  });
+
+  test("continuous output reuses styled rows and respects the pane transcript budget", () => {
+    const p = claudePane();
+    try {
+      p.draw(-1);
+      const first = p.stored()!;
+      p.draw(-1);
+      expect(p.stored()).toBe(first);
+      p.draw(-2);
+      expect(p.stored()!.screen[0]).toBe(first.screen[1]);
+      for (let i = 3; i <= 2050; i++) p.draw(-i);
+      const { above, screen, below } = p.stored()!;
+      expect(above.length + screen.length + below.length).toBe(2000);
+      expect(above.at(-1)?.key).toBe("Line 2149");
+      expect(p.sent).toEqual([]);
+    } finally {
+      p.smooth.dispose();
+    }
+  });
+
+  test("one quiet idle probe pins the entire original Claude band through sticky header, label and return", () => {
+    jest.useFakeTimers();
+    try {
+      const p = claudePane();
+      jest.advanceTimersByTime(519);
+      tick();
+      expect(p.sent).toEqual([]);
+      jest.advanceTimersByTime(1);
+      expect(p.sent).toEqual([-1]);
+      for (let i = 0; i < 6; i++) tick();
+      expect(p.sent).toEqual([-1, 2]);
+      const strip = p.gpu.at(-1)![3]!;
+      expect(strip.length).toBe(31);
+      p.draw(1);
+      tick();
+      expect(p.sent).toEqual([-1, 2, 8, 4]);
+      p.draw(13);
+      tick();
+      expect(p.sent).toEqual([-1, 2, 8, 4, -8, -6]);
+      expect(
+        p.gpu.every(
+          ([y, top, end, rows]) =>
+            y === 31 * CELL && top === 0 && end === 31 && rows === strip,
+        ),
+      ).toBe(true);
+      p.draw(0);
+      tick();
+      expect(p.smooth.tuiActive).toBe(false);
+      const text = p.stored()!.above.map((r) => r.key);
+      expect(text).toEqual(
+        Array.from({ length: 12 }, (_, i) => `Line ${88 + i}`),
+      );
+      expect(p.stored()?.below).toEqual([]);
+      p.smooth.checkWarm();
+      jest.advanceTimersByTime(1000);
+      tick();
+      expect(p.sent.length).toBe(6);
+      p.smooth.wheel(-100, 0, point);
+      tick();
+      expect(p.smooth.tuiOffsetPx).toBeGreaterThan(0);
+      p.smooth.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("late Ink chrome on both legs neither interrupts nor contaminates a probe", () => {
+    jest.useFakeTimers();
+    try {
+      const p = claudePane();
+      jest.advanceTimersByTime(520);
+      for (let i = 0; i < 6; i++) tick();
+      p.draw(1, { sticky: false });
+      tick();
+      p.draw(1);
+      tick();
+      expect(p.sent).toEqual([-1, 2, 8, 4]);
+      p.draw(13);
+      tick();
+      p.draw(0, { sticky: true });
+      for (let i = 0; i < 10; i++) tick();
+      expect(p.smooth.tuiActive).toBe(true);
+      p.draw(0);
+      tick();
+      expect(p.smooth.tuiActive).toBe(false);
+      expect(p.stored()?.above.map((r) => r.key)).toEqual(
+        Array.from({ length: 12 }, (_, i) => `Line ${88 + i}`),
+      );
+      expect(p.stored()?.below).toEqual([]);
+      expect(p.stored()?.gainVerified).toBe(true);
+      p.smooth.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("prewarm refuses a viewer, inactive or busy pane, menu, selection and disabled input", () => {
+    jest.useFakeTimers();
+    try {
+      for (const prevent of [
+        (p: ReturnType<typeof claudePane>) => {
+          p.input.accepted = false;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.input.interacting = true;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.draw(-3);
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.refs.solo.current = false;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.refs.isActivePane.current = false;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.refs.idleClaude.current = false;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.refs.viewOnly.current = true;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.refs.followShared.current = true;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.refs.framesPaused.current = true;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.term.hasSelection = () => true;
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.draw(0, { menu: true });
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.cache.markUserBusy();
+        },
+        (p: ReturnType<typeof claudePane>) => {
+          p.term.predicting = true;
+        },
+      ]) {
+        const p = claudePane();
+        prevent(p);
+        jest.advanceTimersByTime(600);
+        tick();
+        expect(p.sent).toEqual([]);
+        p.smooth.dispose();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("up takes over a probe; key, click, selection, resize, output or observer cancels it", () => {
+    jest.useFakeTimers();
+    try {
+      for (const reason of [
+        "up",
+        "key",
+        "click",
+        "selection",
+        "resize",
+        "output",
+        "menu",
+        "observer",
+        "control lost",
+      ]) {
+        const p = claudePane();
+        jest.advanceTimersByTime(530);
+        for (let i = 0; i < 6; i++) tick();
+        p.draw(1);
+        if (reason === "up") {
+          p.smooth.wheel(-100, 0, point);
+          tick();
+          expect(p.smooth.tuiOffsetPx).toBeGreaterThan(-CELL);
+          expect(p.sent.slice(1).every((v) => v > 0)).toBe(true);
+        } else {
+          if (reason === "key") p.smooth.follow();
+          if (reason === "click") p.smooth.snap(70);
+          if (reason === "selection") p.term.hasSelection = () => true;
+          if (reason === "resize") p.smooth.reset();
+          if (reason === "output") p.draw(0, { replacement: true });
+          if (reason === "menu") p.draw(1, { menu: true });
+          if (reason === "observer") p.refs.solo.current = false;
+          if (reason === "control lost") p.refs.viewOnly.current = true;
+          tick();
+          expect(p.sent).toEqual(
+            reason === "control lost" ? [-1, 2] : [-1, 2, -2],
+          );
+          expect(p.smooth.tuiActive).toBe(false);
+          expect(p.smooth.busy).toBe(false);
+        }
+        p.smooth.dispose();
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   function simulation(rtt: number) {
     time = 0;
     const replies: { due: number; lines: number }[] = [];

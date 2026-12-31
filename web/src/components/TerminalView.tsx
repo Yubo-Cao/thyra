@@ -804,6 +804,11 @@ export function TerminalView({
   ]);
   useLayoutEffect(() => {
     refs.onOpenWorkspaceFile.current = onOpenWorkspaceFile;
+    if (
+      refs.paneId.current !== pane?.pane_id ||
+      refs.paneTerminalId.current !== pane?.terminal_id
+    )
+      refs.smoothScroll.current?.cancelWarm();
     refs.isActivePane.current = isActivePane;
     if (
       !isActivePane ||
@@ -830,12 +835,31 @@ export function TerminalView({
       pane?.agent_status !== "blocked";
     refs.paneTabId.current = pane?.tab_id;
     refs.paneLayout.current = s.layout;
+    refs.solo.current = control.solo;
+    refs.idleClaude.current =
+      promptAgent === "claude" &&
+      pane?.agent_status !== "working" &&
+      pane?.agent_status !== "blocked" &&
+      !terminalLoading &&
+      !pasteLoading &&
+      !composerOpen &&
+      !closingPane &&
+      !framesPaused &&
+      !terminalAttachError &&
+      !s.connectionPaused &&
+      s.status === "connected";
+    refs.smoothScroll.current?.checkWarm();
   }, [
     refs,
     onOpenWorkspaceFile,
     isActivePane,
     composerOpen,
     control.access.viewOnly,
+    control.solo,
+    closingPane,
+    terminalLoading,
+    pasteLoading,
+    framesPaused,
     s.connectionPaused,
     s.status,
     terminalAttachError,

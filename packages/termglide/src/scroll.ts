@@ -18,7 +18,7 @@ export const FLOATING_ROW = 2;
  */
 export function floatingRow(rows: readonly string[]): number {
   for (let row = rows.length - 1; row >= 0; row--)
-    if (/ Jump to bottom \([^()]+\)(?: \u2193| |$)/.test(rows[row]!))
+    if (/(?:^| )Jump to bottom \([^()]+\)(?: \u2193| |$)/.test(rows[row]!))
       return row;
   return -1;
 }
@@ -558,6 +558,10 @@ export interface ScrollOptions {
    * them over to the next gesture.
    */
   keep?: number;
+  /** Opt in only when this host can hide speculative app movement. */
+  readAhead?: boolean;
+  /** Reuse a gain measured on this same application and screen. */
+  gainVerified?: boolean;
 }
 
 /** Rows a gesture left around the screen, for the next one on the same screen. */
@@ -579,9 +583,8 @@ const MAX_LATENCY_MS = 5000;
  * Invariants:
  * 1. Strict zero-blank coverage: `shown` never moves outside
  *    `[drawn - below.length, drawn + above.length]`.
- * 2. Zero speculative overshoot: wheels are only pipelined along sustained
- *    drag velocity or toward a committed motion destination, never past
- *    `motion.destination` and never with a fixed half-screen speculative jump.
+ * 2. A host with retained rows can opt into a bounded read-ahead. Only the
+ *    application moves past the gesture target; presentation never does.
  * 3. High-RTT & jitter resilient: latency and jitter are tracked separately so
  *    slow/variable links never prematurely bounce or drop late redraws.
  */
@@ -595,6 +598,10 @@ export class ScrollFollower<Row> {
   #below: Row[] = [];
   #end: number;
   private readonly keep: number;
+  private readAhead: boolean;
+  private refill = false;
+  private ahead = 0;
+  private warming: "probe" | "fill" | "return" | null = null;
   private motion: Motion | null = null;
   private dragging = false;
   private height: number;
@@ -641,10 +648,14 @@ export class ScrollFollower<Row> {
     end = 0,
     endAt,
     keep = 0,
+    readAhead = false,
+    gainVerified = false,
     above = [],
     below = [],
   }: ScrollOptions & Partial<KeptRows<Row>>) {
     this.keep = keep;
+    this.readAhead = readAhead && keep > 0;
+    this.everReceivedRows = gainVerified;
     this.#above = [...above];
     this.#below = [...below];
     this.#end = end;
@@ -698,6 +709,25 @@ export class ScrollFollower<Row> {
   get rowsPerWheel() {
     return this.#rowsPerWheel;
   }
+  get gainVerified() {
+    return (
+      this.everReceivedRows &&
+      !this.overlapLosses &&
+      !this.pendingDecreaseCount &&
+      !this.inFlight &&
+      !this.stallSign
+    );
+  }
+  /** Undo only speculative travel, not a user's unfulfilled request. */
+  get correction() {
+    if (this.warming && this.requested > 0)
+      return -Math.ceil(this.requested / this.rowsPerWheel);
+    if (!this.ahead || !this.readAhead) return 0;
+    const target = this.motion?.destination ?? this.wanted;
+    const rows =
+      this.requested - snap(target, this.rowsPerWheel, this.requested);
+    return this.ahead * rows > 0 ? -rows / this.rowsPerWheel : 0;
+  }
   get offset() {
     return this.shown - this.drawn;
   }
@@ -705,7 +735,43 @@ export class ScrollFollower<Row> {
     return this.flights.length > 0 || this.requested !== this.drawn;
   }
   get active() {
-    return this.dragging || !!this.motion || this.inFlight || this.offset !== 0;
+    return (
+      !!this.warming ||
+      this.dragging ||
+      !!this.motion ||
+      this.inFlight ||
+      this.offset !== 0
+    );
+  }
+  /** Leave a full probe's overlap even after wheel quantization. */
+  private get watermark() {
+    const rows = Math.min(
+      this.keep,
+      this.height - TUI_MIN_REGION_ROWS - 3,
+      Math.floor(this.height * 0.45),
+    );
+    return Math.floor(rows / this.rowsPerWheel) * this.rowsPerWheel;
+  }
+  /** Start a pinned fetch at the live bottom. Any gesture takes it over. */
+  prewarm() {
+    if (
+      !this.readAhead ||
+      this.active ||
+      this.above.length ||
+      this.below.length ||
+      this.drawn ||
+      this.end > 0 ||
+      this.watermark <= this.rowsPerWheel ||
+      this.overlapLosses
+    )
+      return false;
+    this.warming = "probe";
+    this.ahead = 1;
+    return true;
+  }
+  disableReadAhead() {
+    this.readAhead = this.refill = false;
+    this.warming = null;
   }
   get velocity() {
     return (
@@ -802,6 +868,8 @@ export class ScrollFollower<Row> {
   }
 
   touch(now: number) {
+    this.warming = null;
+    this.refill = false;
     this.maybeExpireEnd(now);
     this.motion = null;
     this.#wanted = this.lastWanted = this.extreme = this.shown;
@@ -829,6 +897,8 @@ export class ScrollFollower<Row> {
 
   drag(rows: number, now: number) {
     if (!Number.isFinite(rows) || !rows) return;
+    this.warming = null;
+    this.refill = rows > 0 || !this.below.length;
     this.dragging = true;
     this.maybeExpireEnd(now);
     const sign = Math.sign(rows);
@@ -888,6 +958,10 @@ export class ScrollFollower<Row> {
 
   nudge(rows: number, now: number) {
     if (!Number.isFinite(rows) || !rows) return;
+    this.warming = null;
+    // A known newer strip normally ends at the live bottom. Don't refill
+    // just because this detent used its last row.
+    this.refill = rows > 0 || !this.below.length;
     // Discrete wheel notches always exit dragging mode, even at a cached end.
     this.dragging = false;
     this.dragSamples = 0;
@@ -1095,14 +1169,24 @@ export class ScrollFollower<Row> {
     }
   }
 
-  /** The app covered its last rows with a label: they are below its band now. */
-  cover(rows: readonly Row[]) {
+  /** Chrome can take a row at either edge (sticky question and floating label). */
+  cover(rows: readonly Row[], head: readonly Row[] = []) {
+    if (head.length) this.#above = [...this.above, ...head];
     this.#below = [...rows, ...this.below];
-    this.height = Math.max(1, this.height - rows.length);
+    this.height = Math.max(1, this.height - rows.length - head.length);
+    this.clampShown();
+  }
+  uncover(head: number, tail: number) {
+    if (head) this.#above.splice(Math.max(0, this.above.length - head));
+    if (tail) this.#below.splice(0, tail);
+    this.height += head + tail;
     this.clampShown();
   }
 
   lostOverlap(now: number) {
+    this.warming = null;
+    this.refill = this.everReceivedRows = false;
+    this.ahead = 0;
     const curve = this.motion;
     const prevWanted = this.#wanted;
     // Re-anchor cleanly to the app's newly observed screen without fabricating
@@ -1220,7 +1304,7 @@ export class ScrollFollower<Row> {
   /** Takes the app's own position as the one asked for. */
   private accept(now: number) {
     this.#requested = this.drawn;
-    if (this.dragging) return;
+    if (this.dragging || this.warming) return;
     this.#wanted = this.motion?.position(now) ?? this.wanted;
     if (this.motion) {
       this.retarget(this.motion, now);
@@ -1230,6 +1314,13 @@ export class ScrollFollower<Row> {
   }
 
   private reconcile(now: number) {
+    if (this.warming === "return" && !this.drawn) {
+      // The top may have truncated a wheel. Its inverse is then clipped
+      // by the original live bottom, even though fewer rows arrived.
+      this.#requested = 0;
+      this.finishBurst();
+      return;
+    }
     if (!this.burstWheels && !this.mixed) {
       // Ensure a delayed gain change or finished motion can never strand an
       // unreachable visual offset once idle.
@@ -1241,6 +1332,22 @@ export class ScrollFollower<Row> {
       ) {
         this.settleToReachable(now);
       }
+      return;
+    }
+    // A short speculative reply found the edge, not a gain decrease or
+    // a new destination. Wait for split replies as for a normal burst.
+    const sign = Math.sign(this.requested - this.drawn);
+    const destination = this.motion?.destination ?? this.wanted;
+    if (
+      this.ahead === sign &&
+      sign * (this.drawn - destination) > 0 &&
+      now - this.noProgressSince >= this.endWait
+    ) {
+      this.#requested = this.drawn;
+      this.finishBurst();
+      this.refill = false;
+      this.ahead = 0;
+      if (this.warming) this.warming = "return";
       return;
     }
     // Measure only complete, one-way bursts after both wire and screen quiet down.
@@ -1346,7 +1453,9 @@ export class ScrollFollower<Row> {
       }
     }
     if (!this.inFlight || now - this.noProgressSince < this.endWait) return;
-    const sign = Math.sign(this.requested - this.drawn);
+    this.warming = null;
+    this.refill = false;
+    this.ahead = 0;
     this.blocked = sign;
     this.#end = sign;
     this._endAt = now;
@@ -1375,13 +1484,60 @@ export class ScrollFollower<Row> {
   }
 
   private goal(now: number, interval: number) {
+    if (this.warming) {
+      if (this.inFlight) return this.requested;
+      if (this.warming === "probe") {
+        if (!this.drawn) return this.rowsPerWheel;
+        this.warming = "fill";
+        const target =
+          Math.floor(Math.min(18, this.watermark) / this.rowsPerWheel) *
+          this.rowsPerWheel;
+        if (this.everReceivedRows && this.drawn < target) return target;
+      }
+      this.warming = this.drawn ? "return" : null;
+      return (
+        this.drawn -
+        Math.ceil(this.drawn / this.rowsPerWheel) * this.rowsPerWheel
+      );
+    }
     const goal = this.target(now, interval);
     // Rows pipelined during an active gesture stay until the gesture rests:
     // a brief pause would otherwise send them back and immediately re-ask.
     const sign =
       this.direction ||
       Math.sign((this.motion?.destination ?? this.requested) - this.wanted);
-    return now - this.lastMove < REST_MS &&
+    if (
+      this.refill &&
+      this.readAhead &&
+      sign &&
+      this.gainVerified &&
+      !this.mixed &&
+      (sign > 0 || !this.below.length) &&
+      this.end !== sign &&
+      this.watermark > 0
+    ) {
+      const edge = sign > 0 ? this.above.length : this.below.length;
+      const known = edge + sign * (this.drawn - goal);
+      // Below the low watermark, cross the already-known strip in one
+      // transaction. Don't trickle a wheel for every pixel of a long drag.
+      const limit = this.height - TUI_MIN_REGION_ROWS - 3;
+      const distance = Math.min(
+        limit,
+        this.keep + sign * (this.shown - this.drawn),
+        this.watermark + sign * (goal - this.drawn),
+      );
+      const fill = Math.floor(distance / this.rowsPerWheel) * this.rowsPerWheel;
+      if (
+        known < this.watermark / 2 &&
+        fill > Math.max(edge, sign * (goal - this.drawn))
+      ) {
+        this.refill = false;
+        this.ahead = sign;
+        return this.drawn + sign * fill;
+      }
+    }
+    return (now - this.lastMove < REST_MS ||
+      (this.ahead === sign && (this.dragging || this.motion))) &&
       sign * (this.requested - this.wanted) > 0 &&
       sign * (goal - this.requested) < 0
       ? this.requested
@@ -1471,7 +1627,11 @@ export class ScrollFollower<Row> {
         Math.floor((this.height - (TUI_MIN_REGION_ROWS + 2)) / MAX_GAIN),
       ),
     );
-    const limit = cold ? Math.min(safeLimit, coldLimit) : safeLimit;
+    const limit = cold
+      ? this.readAhead
+        ? 1
+        : Math.min(safeLimit, coldLimit)
+      : safeLimit;
     const available = Math.floor(
       Math.max(0, limit - (this.requested - this.drawn) * Math.sign(wheels)) /
         step,
@@ -1873,6 +2033,7 @@ export interface StoredPaneTranscript<Row> {
   rows: number;
   band: Pick<BandShift, "regionTop" | "regionBottom"> | null;
   rowsPerWheel: number;
+  gainVerified?: boolean;
   end: number;
   /** Original timestamp (ms) when `end` was recorded, or null. */
   endAt?: number | null;
@@ -1893,6 +2054,7 @@ export interface StoredPaneTranscript<Row> {
 export interface RestoredPaneTranscript<Row> {
   band: Pick<BandShift, "regionTop" | "regionBottom">;
   rowsPerWheel: number;
+  gainVerified?: boolean;
   end: number;
   endAt: number | null;
   above: Row[];
@@ -1958,7 +2120,11 @@ export class CrossPaneScrollStore<Row> {
    * Returns any row payloads evicted due to per-pane/global LRU caps or
    * replaced without being referenced by the stored entry.
    */
-  save(key: string, input: StoredPaneTranscript<Row>): Row[] {
+  save(
+    key: string,
+    input: StoredPaneTranscript<Row>,
+    collectEvicted = true,
+  ): Row[] {
     const evicted: Row[] = [];
     const existing = this.entries.get(key);
     if (existing) {
@@ -2020,7 +2186,7 @@ export class CrossPaneScrollStore<Row> {
       belowHashes,
       belowNonBlank,
     };
-    if (existing) {
+    if (existing && collectEvicted) {
       for (const oldRow of this.collectRows(existing)) {
         evicted.push(oldRow);
       }
@@ -2028,7 +2194,7 @@ export class CrossPaneScrollStore<Row> {
     this.entries.set(key, stored);
     this.totalRows += this.entryRowCount(stored);
     evicted.push(...this.evictIfNeeded(key));
-    return this.finalizeEvicted(evicted);
+    return collectEvicted ? this.finalizeEvicted(evicted) : [];
   }
 
   private finalizeEvicted(evicted: readonly Row[]): Row[] {
@@ -2086,6 +2252,7 @@ export class CrossPaneScrollStore<Row> {
       return {
         band,
         rowsPerWheel: entry.rowsPerWheel,
+        gainVerified: entry.gainVerified,
         end: entry.end,
         endAt: entry.end ? (entry.endAt ?? entry.lastUsedAt) : null,
         above: entry.above,
@@ -2116,6 +2283,7 @@ export class CrossPaneScrollStore<Row> {
     return {
       band,
       rowsPerWheel: entry.rowsPerWheel,
+      gainVerified: entry.gainVerified,
       // If rows now exist past a previously recorded end, the end is stale.
       end: nextEnd,
       endAt: nextEnd ? (entry.endAt ?? entry.lastUsedAt) : null,
