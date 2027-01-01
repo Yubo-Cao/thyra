@@ -245,9 +245,13 @@ export class GrokThemeSync {
       const retry = () => {
         if (!valid()) return;
         if (++retries > 24) return this.cancel();
-        this.timer = setTimeout(attempt, Math.min(4000, retries * 450));
+        this.timer = setTimeout(attempt, Math.min(2000, retries * 200));
       };
-      if (Date.now() - this.lastInput < 400) return retry();
+      const sinceInput = Date.now() - this.lastInput;
+      if (sinceInput < 400) {
+        this.timer = setTimeout(attempt, 400 - sinceInput + 10);
+        return;
+      }
       const before = this.revision;
       const target = await themeName(intent.appearance, intent.remote);
       if (!valid()) return;
@@ -273,6 +277,6 @@ export class GrokThemeSync {
         else retry();
       }
     };
-    this.timer = setTimeout(attempt, 150);
+    this.timer = setTimeout(attempt, 25);
   }
 }

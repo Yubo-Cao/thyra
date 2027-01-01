@@ -252,8 +252,24 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
 
     // Coalesce damage, not snapshots. A continuous stream still publishes
     // the latest frame every 100ms, including a final trailing update.
+    // Leaving the alternate screen (a full-screen TUI exiting) publishes right
+    // away so prompt overlays disappear without waiting for the throttle.
     func scheduleScreenSummary() {
-        guard summaryTask == nil, onScreenSummaryChange != nil, grid != nil else { return }
+        guard onScreenSummaryChange != nil, let grid else { return }
+        if lastSummary?.isAlternateBuffer == true,
+           grid.terminalInputStateSnapshot()?.isAlternateBuffer != true {
+            summaryTask?.cancel()
+            summaryTask = nil
+            nextSummary = .now + .milliseconds(composerPan ? 16 : 100)
+            let summary = currentScreenSummary()
+            if summary != lastSummary || lastSurface != visibleSurface {
+                lastSurface = visibleSurface
+                lastSummary = summary
+                onScreenSummaryChange?(summary)
+            }
+            return
+        }
+        guard summaryTask == nil else { return }
         let deadline = nextSummary
         summaryTask = Task { [weak self] in
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }

@@ -75,6 +75,8 @@ const SCAN_INTERVAL_MS = 100;
 // a send (whose paste passes through the box) holds that off for a while.
 const AGENT_TEXT_SETTLE_MS = 250;
 const SEND_GRACE_MS = 1500;
+const SEND_ABSENT_GRACE_MS = 250;
+const EXIT_COMMAND = /^\/(?:exit|quit|q)\b/i;
 // The thumbnail strip of attached images (ComposerImages.css).
 const IMAGE_STRIP_HEIGHT = 72;
 // The agent's own prompt glyph in the gutter, where it drew it.
@@ -323,9 +325,13 @@ export function PromptEditor({
         rows: term.rows,
         dockOnly,
       };
+      const cursor = term.currentRenderState?.()?.cursor;
       const result = dockOnly
         ? ({ state: "unsupported" } as const)
-        : scanPromptBox(agent, rows, term.cols);
+        : scanPromptBox(agent, rows, term.cols, {
+            cursorRow: cursor?.row ?? term.buffer.active.cursorY,
+            cursorVisible: cursor ? Boolean(cursor.visible) : undefined,
+          });
       // Text in the agent's own box yields to it once it has stayed a
       // moment, and never right after a send, whose paste briefly shows there.
       let agentText = false;
@@ -371,7 +377,7 @@ export function PromptEditor({
         schedule(Number.isFinite(settleAt) ? settleAt : now + SCAN_INTERVAL_MS);
       if (
         result.state === "absent" &&
-        now < sentAt.current + SEND_GRACE_MS &&
+        now < sentAt.current + SEND_ABSENT_GRACE_MS &&
         agentStatus !== "blocked" &&
         !menu
       ) {
@@ -405,7 +411,20 @@ export function PromptEditor({
       remeasure();
     };
     scanNow();
-    const parsed = term.onWriteParsed(() => schedule());
+    let wasAlternate = term.buffer.active.type === "alternate";
+    const parsed = term.onWriteParsed(() => {
+      const isAlternate = term.buffer.active.type === "alternate";
+      if (wasAlternate && !isAlternate) {
+        // Leaving the alternate screen means a full-screen TUI (e.g. Grok
+        // Build) exited back to the shell; drop the overlay immediately.
+        wasAlternate = false;
+        sentAt.current = Number.NEGATIVE_INFINITY;
+        scan();
+        return;
+      }
+      wasAlternate = isAlternate;
+      schedule();
+    });
     const scroll = term.onScroll(() => {
       const wasBack = back;
       back = !!term.scrollPresentation().backRows;
@@ -509,11 +528,16 @@ export function PromptEditor({
         draftKey,
         readTerminalComposerDraft(draftKey),
         async (draft) => {
-          sentAt.current = Number.POSITIVE_INFINITY;
+          const exiting = EXIT_COMMAND.test(draft.trim());
+          sentAt.current = exiting
+            ? Number.NEGATIVE_INFINITY
+            : Number.POSITIVE_INFINITY;
           try {
             await onSubmit(draft);
           } finally {
-            sentAt.current = performance.now();
+            sentAt.current = exiting
+              ? Number.NEGATIVE_INFINITY
+              : performance.now();
           }
         },
       );
@@ -562,8 +586,16 @@ export function PromptEditor({
       surfaceRef.current?.insertText("\n", "newline");
     else if (action.type === "suggestion")
       surfaceRef.current?.insertText(suggestion);
-    else if (action.type === "forward") onForward(action.key);
-    else if (action.type === "page") onPage(action.direction);
+    else if (action.type === "forward") {
+      if (
+        action.key.key === "Char" &&
+        ((action.key.mods ?? 0) & 2) !== 0 &&
+        (action.key.char === "c" || action.key.char === "d")
+      ) {
+        sentAt.current = Number.NEGATIVE_INFINITY;
+      }
+      onForward(action.key);
+    } else if (action.type === "page") onPage(action.direction);
     return true;
   };
   const frame =

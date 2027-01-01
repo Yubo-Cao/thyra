@@ -33,10 +33,32 @@ public struct TerminalScreenSummary: Sendable, Equatable {
     public let cursorRow: Int
     public let cursorCol: Int
     public let cursorVisible: Bool
+    public let isAlternateBuffer: Bool
     public let promptBox: DetectedPromptBox?
     #if canImport(CoreGraphics)
     /// Input rows only, including the marker gutter, in controller points.
     public let promptBoxFrame: CGRect?
+
+    public init(rows: [String], cursorRow: Int, cursorCol: Int, cursorVisible: Bool,
+                isAlternateBuffer: Bool = false, promptBox: DetectedPromptBox?, promptBoxFrame: CGRect?) {
+        self.rows = rows
+        self.cursorRow = cursorRow
+        self.cursorCol = cursorCol
+        self.cursorVisible = cursorVisible
+        self.isAlternateBuffer = isAlternateBuffer
+        self.promptBox = promptBox
+        self.promptBoxFrame = promptBoxFrame
+    }
+    #else
+    public init(rows: [String], cursorRow: Int, cursorCol: Int, cursorVisible: Bool,
+                isAlternateBuffer: Bool = false, promptBox: DetectedPromptBox?) {
+        self.rows = rows
+        self.cursorRow = cursorRow
+        self.cursorCol = cursorCol
+        self.cursorVisible = cursorVisible
+        self.isAlternateBuffer = isAlternateBuffer
+        self.promptBox = promptBox
+    }
     #endif
 }
 
@@ -49,15 +71,28 @@ extension DetectedPromptBox {
 
 @MainActor
 public enum PromptBoxDetector {
-    public static func detect(rows: [String], cursorRow: Int, cursorCol: Int) -> DetectedPromptBox? {
-        detect(rows: rows, cursorRow: cursorRow, cursorCol: cursorCol, columns: nil)
+    public static func detect(rows: [String], cursorRow: Int, cursorCol: Int,
+                              cursorVisible: Bool? = nil) -> DetectedPromptBox? {
+        detect(rows: rows, cursorRow: cursorRow, cursorCol: cursorCol, columns: nil,
+               cursorVisible: cursorVisible)
     }
 
     static func detect(rows: [String], cursorRow: Int, cursorCol: Int, columns: Int?,
+                       cursorVisible: Bool? = nil,
                        undimmed: ((ClosedRange<Int>) -> [String]?)? = nil) -> DetectedPromptBox? {
-        var args: [Any] = [rows, cursorRow, cursorCol]
-        if let columns { args.append(columns) }
-        func scan() -> DetectedPromptBox? {
+        func scan(styled: [String]? = nil) -> DetectedPromptBox? {
+            var args: [Any] = [rows, cursorRow, cursorCol]
+            if let styled {
+                args.append(columns ?? NSNull())
+                args.append(styled)
+                if let cursorVisible { args.append(cursorVisible) }
+            } else if let cursorVisible {
+                args.append(columns ?? NSNull())
+                args.append(NSNull())
+                args.append(cursorVisible)
+            } else if let columns {
+                args.append(columns)
+            }
             guard let a = TerminalCore.bridge?.call("detect", args)?.toArray(), a.count == 13,
                   let name = a[0] as? String, let kind = DetectedPromptBox.Kind(rawValue: name),
                   let top = a[1] as? Int, let bottom = a[2] as? Int, let first = a[3] as? Int,
@@ -76,8 +111,7 @@ public enum PromptBoxDetector {
         guard let styled = undimmed?(range), styled.count == range.count else { return box }
         var lines = rows
         lines.replaceSubrange(range, with: styled)
-        args.append(lines)
-        return scan()
+        return scan(styled: lines)
     }
 
     public static func screenShowsSelection(rows: [String], belowRow: Int?) -> Bool {

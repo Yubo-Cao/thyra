@@ -20,6 +20,7 @@ import {
   connectionEventIsActive,
   jsonDeepEqual,
   leaseIsCurrent,
+  set,
   setForConnection,
   type State,
   state,
@@ -259,6 +260,20 @@ export function clearRefreshQueue(includeInFlight = false) {
   if (includeInFlight) refreshingConnectionKeys.clear();
 }
 
+function patchPaneInPlace(
+  paneId: string,
+  patch: (pane: State["panes"][number]) => State["panes"][number] | null,
+) {
+  const index = state.panes.findIndex((p) => p.pane_id === paneId);
+  if (index < 0) return;
+  const current = state.panes[index];
+  const next = patch(current);
+  if (!next || next === current) return;
+  const panes = state.panes.slice();
+  panes[index] = next;
+  set({ panes });
+}
+
 export function handleHerdrEvent(event: HerdrEventMsg) {
   if (
     !state.connectionPaused &&
@@ -281,6 +296,89 @@ export function handleHerdrEvent(event: HerdrEventMsg) {
         state.connectionGeneration,
         [event.data.pane_id],
       );
+      if (event.event === "pane.exited") {
+        patchPaneInPlace(event.data.pane_id, (pane) => {
+          if (!pane.agent && !pane.display_agent) return null;
+          const next = { ...pane };
+          delete next.agent;
+          delete next.display_agent;
+          return next;
+        });
+      }
+    }
+    if (
+      event.event === "pane.agent_detected" &&
+      typeof event.data?.pane_id === "string"
+    ) {
+      const released = event.data.released === true;
+      const nextAgent =
+        !released && typeof event.data.agent === "string" && event.data.agent
+          ? event.data.agent
+          : undefined;
+      const nextStatus =
+        typeof event.data.final_status === "string"
+          ? event.data.final_status
+          : typeof event.data.agent_status === "string"
+            ? event.data.agent_status
+            : undefined;
+      patchPaneInPlace(event.data.pane_id, (pane) => {
+        if (released) {
+          if (
+            !pane.agent &&
+            !pane.display_agent &&
+            (!nextStatus || pane.agent_status === nextStatus)
+          )
+            return null;
+          const next = { ...pane };
+          delete next.agent;
+          delete next.display_agent;
+          if (nextStatus) next.agent_status = nextStatus;
+          return next;
+        }
+        if (
+          pane.agent === nextAgent &&
+          pane.display_agent === nextAgent &&
+          (!nextStatus || pane.agent_status === nextStatus)
+        )
+          return null;
+        return {
+          ...pane,
+          ...(nextAgent ? { agent: nextAgent, display_agent: nextAgent } : {}),
+          ...(nextStatus ? { agent_status: nextStatus } : {}),
+        };
+      });
+    }
+    if (
+      event.event === "pane.agent_status_changed" &&
+      typeof event.data?.pane_id === "string"
+    ) {
+      const nextStatus =
+        typeof event.data.agent_status === "string"
+          ? event.data.agent_status
+          : undefined;
+      const nextAgent =
+        typeof event.data.agent === "string" && event.data.agent
+          ? event.data.agent
+          : undefined;
+      const nextDisplay =
+        typeof event.data.display_agent === "string" && event.data.display_agent
+          ? event.data.display_agent
+          : nextAgent;
+      patchPaneInPlace(event.data.pane_id, (pane) => {
+        const statusChanged =
+          nextStatus !== undefined && pane.agent_status !== nextStatus;
+        const agentChanged =
+          nextAgent !== undefined && pane.agent !== nextAgent;
+        const displayChanged =
+          nextDisplay !== undefined && pane.display_agent !== nextDisplay;
+        if (!statusChanged && !agentChanged && !displayChanged) return null;
+        return {
+          ...pane,
+          ...(nextStatus !== undefined ? { agent_status: nextStatus } : {}),
+          ...(nextAgent !== undefined ? { agent: nextAgent } : {}),
+          ...(nextDisplay !== undefined ? { display_agent: nextDisplay } : {}),
+        };
+      });
     }
     // Presence snapshots carry their own state (see collaboration.ts) and
     // arrive while anyone types; they never change workspace metadata.

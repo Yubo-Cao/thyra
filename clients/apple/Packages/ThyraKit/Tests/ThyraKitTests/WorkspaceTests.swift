@@ -485,5 +485,11 @@ extension WorkspaceTests {
         #expect(waits() == ["slurm:caltech/10,11"])
         #expect(try change("working"))
         #expect(waits() == nil)
+        let released = tree.applyAgentEvent(.init(connection_id: "local", event: "pane.agent_detected", data: try convert(
+            ThyraRPC.PaneAgentDetectedEvent(pane_id: "p", workspace_id: "w", released: true, final_status: "idle"))))
+        #expect(released)
+        #expect(tree.workspaces.first?.tabs.first?.panes.first?.agent == nil)
+        #expect(tree.workspaces.first?.tabs.first?.panes.first?.agentID == nil)
+        #expect(tree.workspaces.first?.tabs.first?.panes.first?.state == "idle")
     }
 }

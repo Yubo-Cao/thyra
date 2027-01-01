@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { serverLogger } from "../utils/logger";
-import { probeHerdrCore } from "./client";
+import { encodeFactsPayload, probeHerdrCore } from "./client";
 import { HerdrCoreAdapter, normalizeHcKey } from "./rpc-adapter";
 import {
   createHerdrCoreTerminalBridge,
@@ -520,5 +520,297 @@ describe.skipIf(!hcBin)("live herdr-core (hc) integration", () => {
     sub.close();
     adapter.close();
     expect(receivedEvents.length).toBeGreaterThan(0);
+  });
+
+  test("flattens FRAME_FACTS display fields and delivers live DEC Mode 2031 updates through hc", async () => {
+    const encoded = JSON.parse(
+      Buffer.from(
+        encodeFactsPayload({
+          display: {
+            appearance: "light",
+            fg: "#1f2328",
+            bg: "#ffffff",
+            cursor: "#1f2328",
+            cell: [9, 18],
+            palette: { 0: "#000000" },
+          },
+          size: { cols: 80, rows: 24 },
+        }),
+      ).toString("utf8"),
+    );
+    expect(encoded).toEqual({
+      fg: "#1f2328",
+      bg: "#ffffff",
+      cursor: "#1f2328",
+      cell: [9, 18],
+      size: { cols: 80, rows: 24 },
+    });
+
+    if (!hc) return;
+    const { socketPath, root: tempRoot } = hc;
+
+    const adapter = new HerdrCoreAdapter({
+      target: { kind: "socket", socketPath },
+    });
+    const sub = await adapter.subscribe();
+    const fakeWs = {
+      data: { binaryFrames: false },
+    } as unknown as ServerWebSocket<unknown>;
+    let receivedText = "";
+    const bridge = createHerdrCoreTerminalBridge({
+      connectionId: "local",
+      connectionGeneration: 1,
+      client: adapter.client,
+      resolveTerminalId: (id) => adapter.resolveTerminalId(id),
+      logger: serverLogger.child("test"),
+      safeSend: (_ws, payload) => {
+        if (typeof payload !== "string") return true;
+        const msg = JSON.parse(payload);
+        if (msg.terminal?.bytes) {
+          receivedText += Buffer.from(msg.terminal.bytes, "base64").toString(
+            "utf8",
+          );
+        }
+        return true;
+      },
+      clientLabel: () => "test-client",
+      markRpcError: () => undefined,
+    });
+
+    const created = await adapter.call("workspace.create", {
+      cwd: tempRoot,
+      label: "Theme2031",
+      argv: [
+        "python3",
+        "-c",
+        [
+          "import os, select, sys, termios, tty",
+          "fd = sys.stdin.fileno()",
+          "old = termios.tcgetattr(fd)",
+          "tty.setraw(fd)",
+          "os.write(1, b'\\x1b[?2031hREADY\\r\\n')",
+          "buf = b''",
+          "try:",
+          "  while True:",
+          "    r, _, _ = select.select([fd], [], [], 4.0)",
+          "    if not r: break",
+          "    chunk = os.read(fd, 256)",
+          "    if not chunk: break",
+          "    buf += chunk",
+          "    if b'\\x1b[?997;2n' in buf:",
+          "      os.write(1, b'GOT_LIGHT\\r\\n')",
+          "      buf = buf.replace(b'\\x1b[?997;2n', b'')",
+          "    if b'\\x1b[?997;1n' in buf:",
+          "      os.write(1, b'GOT_DARK\\r\\n')",
+          "      break",
+          "finally:",
+          "  termios.tcsetattr(fd, termios.TCSADRAIN, old)",
+        ].join("\n"),
+      ],
+    });
+
+    const waitFor = async (needle: string, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (receivedText.includes(needle)) return;
+        await Bun.sleep(15);
+      }
+      throw new Error(
+        `Timed out waiting for ${needle}; got: ${JSON.stringify(receivedText)}`,
+      );
+    };
+
+    try {
+      await bridge.handleTerminalRpc(
+        fakeWs,
+        "req-attach-2031",
+        "terminal.attach",
+        {
+          terminal_id: created.root_pane.terminal_id,
+          pane_id: created.root_pane.pane_id,
+          cols: 80,
+          rows: 24,
+          host_theme: {
+            appearance: "dark",
+            foreground: "#e6e6e6",
+            background: "#0e1014",
+            cursor: "#e6e6e6",
+          },
+        },
+        () => true,
+      );
+      await waitFor("READY");
+
+      await bridge.handleTerminalRpc(
+        fakeWs,
+        "req-theme-light",
+        "terminal.host_theme",
+        {
+          appearance: "light",
+          foreground: "#1f2328",
+          background: "#ffffff",
+          cursor: "#1f2328",
+        },
+        () => true,
+      );
+      await waitFor("GOT_LIGHT");
+
+      await bridge.handleTerminalRpc(
+        fakeWs,
+        "req-theme-dark",
+        "terminal.host_theme",
+        {
+          appearance: "dark",
+          foreground: "#e6e6e6",
+          background: "#0e1014",
+          cursor: "#e6e6e6",
+        },
+        () => true,
+      );
+      await waitFor("GOT_DARK");
+    } finally {
+      bridge.dispose();
+      await adapter
+        .call("workspace.close", {
+          workspace_id: created.workspace.workspace_id,
+        })
+        .catch(() => {});
+      sub.close();
+      adapter.close();
+    }
+  });
+
+  test("topology clears agent when terminal finishes or exits back to a root shell", () => {
+    const base = {
+      address: "t1",
+      argv: ["/bin/bash"],
+      cols: 80,
+      rows: 24,
+      created_ms: 1000,
+      cwd: "/tmp",
+      labels: {},
+      state: "live" as const,
+      reported: true,
+      title: "",
+    };
+
+    const emptyDoc = normalizeHerdrAppDocument(null);
+    const emptyFocus = {
+      workspaceId: null,
+      tabByWorkspace: new Map<string, string>(),
+      paneByTab: new Map<string, string>(),
+      zoomedByTab: new Map<string, string>(),
+    };
+    const activeGrok = projectTopology({
+      doc: emptyDoc,
+      terminals: [
+        {
+          ...base,
+          status: null,
+          foreground: { pid: 10, name: "grok", argv: ["grok"], cwd: "/tmp" },
+        },
+      ],
+      focus: emptyFocus,
+      revision: 1,
+    });
+    expect(activeGrok.panes[0]?.agent).toBe("grok");
+
+    const backToBash = projectTopology({
+      doc: emptyDoc,
+      terminals: [
+        {
+          ...base,
+          template: "codex",
+          status: null,
+          foreground: {
+            pid: 1,
+            name: "-bash",
+            argv: ["-bash"],
+            cwd: "/tmp",
+          },
+        },
+      ],
+      focus: emptyFocus,
+      revision: 1,
+    });
+    expect(backToBash.panes[0]?.agent).toBeUndefined();
+
+    const finished = projectTopology({
+      doc: emptyDoc,
+      terminals: [
+        {
+          ...base,
+          state: "finished",
+          template: "claude",
+          status: { state: "idle", app: "claude" },
+          foreground: {
+            pid: 10,
+            name: "claude",
+            argv: ["claude"],
+            cwd: "/tmp",
+          },
+        },
+      ],
+      focus: emptyFocus,
+      revision: 1,
+    });
+    expect(finished.panes[0]?.agent).toBeUndefined();
+  });
+
+  test("adapter emits pane.agent_detected with released=true when foreground returns to bash", () => {
+    const adapter = new HerdrCoreAdapter({
+      target: { kind: "socket", socketPath: "/tmp/unused.sock" },
+    });
+    const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+    adapter.on("event", (ev) => events.push(ev));
+
+    const internal = adapter as unknown as {
+      terminals: Map<string, Record<string, unknown>>;
+      revision: number;
+      handleHcEvent: (ev: Record<string, unknown>) => void;
+      cachedSnapshot: () => { panes: Array<{ agent?: string }> };
+    };
+    internal.terminals.set("t1", {
+      address: "t1",
+      argv: ["/bin/bash"],
+      cols: 80,
+      rows: 24,
+      created_ms: 1000,
+      cwd: "/tmp",
+      labels: {},
+      state: "live",
+      status: { state: "idle", app: "grok" },
+      foreground: { pid: 42, name: "grok", argv: ["grok"], cwd: "/tmp" },
+      reported: true,
+      title: "",
+    });
+    internal.revision++;
+
+    // Agent clears OSC 7501 status while foreground is still stale ("grok").
+    internal.handleHcEvent({
+      seq: 1,
+      type: "status",
+      terminal: "t1",
+      data: { status: null },
+    });
+    expect(
+      events.some(
+        (e) => e.event === "pane.agent_detected" && e.data.released === true,
+      ),
+    ).toBe(false);
+
+    // Foreground poller then reports return to bash -> agent released immediately.
+    internal.handleHcEvent({
+      seq: 2,
+      type: "foreground",
+      terminal: "t1",
+      data: { pid: 1, name: "bash", argv: ["-bash"], cwd: "/tmp" },
+    });
+    const release = events.find(
+      (e) => e.event === "pane.agent_detected" && e.data.released === true,
+    );
+    expect(release).toBeDefined();
+    expect(internal.cachedSnapshot().panes[0]?.agent).toBeUndefined();
+    adapter.close();
   });
 });

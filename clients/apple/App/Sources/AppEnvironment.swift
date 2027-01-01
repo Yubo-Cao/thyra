@@ -98,7 +98,9 @@ final class OpenTerminal: Identifiable {
     var linkQuality: LinkQuality = .initial
     // Streaming output is not view state. Publish only the editor's placement.
     @ObservationIgnored var screenSummary: TerminalScreenSummary? {
-        didSet { scanPrompt() }
+        didSet {
+            scanPrompt(leftAlternate: oldValue?.isAlternateBuffer == true && screenSummary?.isAlternateBuffer == false)
+        }
     }
     var prompt = PromptScan()
     @ObservationIgnored var promptSettle: Task<Void, Never>?
@@ -157,7 +159,15 @@ final class OpenTerminal: Identifiable {
     var dictatingToPane = false
     var voiceAgent: String? {
         didSet {
-            if oldValue != voiceAgent { prompt.seen = false }
+            if oldValue != voiceAgent {
+                prompt.seen = false
+                if voiceAgent == nil {
+                    composerOpen = nil
+                    if screenSummary?.promptBox == nil {
+                        commitPrompt()
+                    }
+                }
+            }
         }
     }
     var agent: String?
@@ -695,8 +705,10 @@ final class AppEnvironment {
     func updateTheme(_ theme: TerminalTheme) {
         let report = theme.hostTheme
         viewerTheme = report
-        if let pane = current?.session.backend as? ThyraSession {
-            Task { await pane.setViewerTheme(report) }
+        for tab in tabs {
+            if let pane = tab.session.backend as? ThyraSession {
+                Task { await pane.setViewerTheme(report) }
+            }
         }
     }
 

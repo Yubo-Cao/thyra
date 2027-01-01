@@ -631,6 +631,34 @@ export class HerdrCoreAdapter extends EventEmitter {
     });
   }
 
+  private publishAgentTransition(pane: Pane, prevAgent?: string): void {
+    if (pane.agent && pane.agent !== prevAgent) {
+      this.publish({
+        event: "pane.agent_detected",
+        data: {
+          type: "pane_agent_detected",
+          workspace_id: pane.workspace_id,
+          tab_id: pane.tab_id,
+          pane_id: pane.pane_id,
+          agent: pane.agent,
+          agent_status: pane.agent_status,
+        },
+      });
+    } else if (prevAgent && !pane.agent) {
+      this.publish({
+        event: "pane.agent_detected",
+        data: {
+          type: "pane_agent_detected",
+          workspace_id: pane.workspace_id,
+          tab_id: pane.tab_id,
+          pane_id: pane.pane_id,
+          released: true,
+          final_status: pane.agent_status,
+        },
+      });
+    }
+  }
+
   private handleHcEvent(event: HcEvent): void {
     const kind = event.type;
     const addr = event.terminal;
@@ -700,6 +728,8 @@ export class HerdrCoreAdapter extends EventEmitter {
         this.terminals.set(addr, {
           ...existing,
           state: "finished",
+          status: null,
+          foreground: null,
           exit_code:
             typeof event.data?.exit_code === "number"
               ? event.data.exit_code
@@ -709,6 +739,14 @@ export class HerdrCoreAdapter extends EventEmitter {
       }
       this.revision++;
       if (prevPane) {
+        if (kind === "finished" && prevPane.agent) {
+          const finishedPane = this.cachedSnapshot().panes.find(
+            (p) => p.terminal_id === addr,
+          );
+          if (finishedPane) {
+            this.publishAgentTransition(finishedPane, prevPane.agent);
+          }
+        }
         this.publish({
           event: kind === "removed" ? "pane.closed" : "pane.exited",
           data: {
@@ -726,14 +764,24 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
 
     if (kind === "status") {
-      const nextStatus = (event.data?.status ??
-        event.data) as HcTerminal["status"];
-      const prevAgent = existing?.status?.app;
+      const prevPane = this.cachedSnapshot().panes.find(
+        (p) => p.terminal_id === addr,
+      );
+      const rawStatus =
+        event.data && typeof event.data === "object" && "status" in event.data
+          ? event.data.status
+          : event.data;
+      const nextStatus =
+        rawStatus &&
+        typeof rawStatus === "object" &&
+        Object.keys(rawStatus as Record<string, unknown>).length > 0
+          ? (rawStatus as HcTerminal["status"])
+          : null;
+      const prevAgent = prevPane?.agent ?? existing?.status?.app;
       const updated: HcTerminal = existing
         ? {
             ...existing,
-            status:
-              nextStatus && typeof nextStatus === "object" ? nextStatus : null,
+            status: nextStatus,
             status_ms: Date.now(),
             reported: true,
           }
@@ -747,8 +795,7 @@ export class HerdrCoreAdapter extends EventEmitter {
             cwd: "",
             labels: {},
             state: "live",
-            status:
-              nextStatus && typeof nextStatus === "object" ? nextStatus : null,
+            status: nextStatus,
             status_ms: Date.now(),
             reported: true,
             title: "",
@@ -760,19 +807,29 @@ export class HerdrCoreAdapter extends EventEmitter {
       const proj = this.cachedSnapshot();
       const pane = proj.panes.find((p) => p.terminal_id === addr);
       if (pane) {
-        if (pane.agent && pane.agent !== prevAgent) {
-          this.publish({
-            event: "pane.agent_detected",
-            data: {
-              type: "pane_agent_detected",
-              workspace_id: pane.workspace_id,
-              tab_id: pane.tab_id,
-              pane_id: pane.pane_id,
-              agent: pane.agent,
-              agent_status: pane.agent_status,
-            },
-          });
-        }
+        this.publishAgentTransition(pane, prevAgent);
+        this.publishAgentStatus(pane);
+      }
+      return;
+    }
+
+    if (kind === "foreground" && existing) {
+      const prevPane = this.cachedSnapshot().panes.find(
+        (p) => p.terminal_id === addr,
+      );
+      const rawFg = event.data;
+      const nextFg: HcTerminal["foreground"] =
+        rawFg &&
+        typeof rawFg === "object" &&
+        (typeof rawFg.name === "string" || typeof rawFg.pid === "number")
+          ? (rawFg as unknown as HcTerminal["foreground"])
+          : null;
+      this.terminals.set(addr, { ...existing, foreground: nextFg });
+      this.revision++;
+      const proj = this.cachedSnapshot();
+      const pane = proj.panes.find((p) => p.terminal_id === addr);
+      if (pane && pane.agent !== prevPane?.agent) {
+        this.publishAgentTransition(pane, prevPane?.agent);
         this.publishAgentStatus(pane);
       }
       return;

@@ -479,6 +479,7 @@ export function terminalHostThemeReport(theme: TerminalTheme) {
   const background = normalizedHex(theme.background);
   const foreground = normalizedHex(theme.foreground);
   if (!background || !foreground) return null;
+  const cursor = normalizedHex(theme.cursor);
   const channel = (offset: number) =>
     Number.parseInt(background.slice(offset, offset + 2), 16);
   // Same luminance split Herdr uses to infer an appearance from OSC 11.
@@ -487,6 +488,7 @@ export function terminalHostThemeReport(theme: TerminalTheme) {
     appearance: luminance >= 128_000 ? ("light" as const) : ("dark" as const),
     background,
     foreground,
+    ...(cursor ? { cursor } : {}),
     palette: TERMINAL_ANSI_COLOR_KEYS.map(
       (key) => normalizedHex(theme[key]) ?? "",
     ),

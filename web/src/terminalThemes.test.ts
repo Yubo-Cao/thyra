@@ -143,6 +143,18 @@ test("host theme reports follow the terminal background, not the page", () => {
     foreground: "#1f2328",
   });
   expect(
+    terminalHostThemeReport({
+      background: "#FFF",
+      foreground: "#1f2328",
+      cursor: "#0969da",
+    }),
+  ).toMatchObject({
+    appearance: "light",
+    background: "#ffffff",
+    foreground: "#1f2328",
+    cursor: "#0969da",
+  });
+  expect(
     terminalHostThemeReport({ background: "#0e1014", foreground: "#e6e6e6" })
       ?.appearance,
   ).toBe("dark");

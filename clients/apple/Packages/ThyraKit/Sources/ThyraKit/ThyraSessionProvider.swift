@@ -537,6 +537,29 @@ public final class ThyraWorkspaceModel {
 
     /// Whether the event says all there is to know, so nothing needs a refresh.
     func applyAgentEvent(_ event: ThyraRPC.HerdrEventMsg) -> Bool {
+        if event.name == "pane.agent_detected" {
+            guard let detected = try? convert(event.data, to: ThyraRPC.PaneAgentDetectedEvent.self),
+                  let row = workspaceRows.first(where: { $0.id == detected.workspace_id }) else { return false }
+            for tab in row.value.tabs.indices {
+                guard let index = row.value.tabs[tab].panes.firstIndex(where: { $0.paneID == detected.pane_id }) else { continue }
+                var pane = row.value.tabs[tab].panes[index]
+                if detected.released == true {
+                    pane.agent = nil
+                    pane.agentID = nil
+                    if let status = detected.final_status { pane.state = status }
+                    pane.waitsFor = nil
+                } else if let identity = detected.agent {
+                    pane.agentID = identity
+                    pane.agent = identity
+                }
+                guard pane != row.value.tabs[tab].panes[index] else { return true }
+                enrichment?.cancel()
+                agents.removeAll { $0.pane_id == pane.paneID }
+                row.value.tabs[tab].panes[index] = pane
+                return true
+            }
+            return false
+        }
         guard event.name == "pane.agent_status_changed",
               let change = try? convert(event.data, to: ThyraRPC.PaneAgentStatusChangedEvent.self),
               let row = workspaceRows.first(where: { $0.id == change.workspace_id }) else { return false }

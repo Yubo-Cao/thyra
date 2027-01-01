@@ -474,4 +474,49 @@ import UIKit
     #expect(preloader.reads[evictedHealthy] != nil)
     preloader.close()
 }
+
+@MainActor @Test func promptOverlayDropsImmediatelyWhenSessionExits() async throws {
+    await TerminalCore.warmUp()
+    let rows = ["", "› ", "", "  model · ~/proj"]
+    let box = try #require(PromptBoxDetector.detect(rows: rows, cursorRow: 1, cursorCol: 2))
+
+    // Visible cursor below a stale box rejects it, while hidden parked cursor keeps it.
+    let exitedRows = ["", "› ", "", "  model · ~/proj", "user@host:~$ "]
+    #expect(PromptBoxDetector.detect(rows: exitedRows, cursorRow: 4, cursorCol: 13, cursorVisible: true) == nil)
+    #expect(PromptBoxDetector.detect(rows: exitedRows, cursorRow: 4, cursorCol: 0, cursorVisible: false) != nil)
+
+    // Leaving alternate buffer after sending `/exit` hides the overlay immediately (no 1500ms settle).
+    let tab = OpenTerminal(FakeSession(.localShell))
+    tab.voiceAgent = "grok"
+    tab.screenSummary = TerminalScreenSummary(
+        rows: rows, cursorRow: 1, cursorCol: 2, cursorVisible: true,
+        isAlternateBuffer: true, promptBox: box, promptBoxFrame: CGRect(x: 0, y: 100, width: 320, height: 24)
+    )
+    #expect(tab.isComposerVisible)
+    tab.outbox.enqueue("/exit\n")
+    tab.screenSummary = TerminalScreenSummary(
+        rows: ["user@host:~$ "], cursorRow: 0, cursorCol: 13, cursorVisible: true,
+        isAlternateBuffer: false, promptBox: nil, promptBoxFrame: nil
+    )
+    #expect(tab.prompt.box == nil)
+    #expect(!tab.isComposerVisible)
+    #expect(tab.promptSettle == nil)
+
+    // Releasing voiceAgent while composerOpen == true clears composerOpen so it never docks on bash.
+    let tab2 = OpenTerminal(FakeSession(.localShell))
+    tab2.voiceAgent = "grok"
+    tab2.screenSummary = TerminalScreenSummary(
+        rows: rows, cursorRow: 1, cursorCol: 2, cursorVisible: true,
+        isAlternateBuffer: true, promptBox: box, promptBoxFrame: CGRect(x: 0, y: 100, width: 320, height: 24)
+    )
+    tab2.compose()
+    #expect(tab2.isComposerVisible)
+    tab2.screenSummary = TerminalScreenSummary(
+        rows: ["user@host:~$ "], cursorRow: 0, cursorCol: 13, cursorVisible: true,
+        isAlternateBuffer: false, promptBox: nil, promptBoxFrame: nil
+    )
+    tab2.voiceAgent = nil
+    #expect(tab2.composerOpen == nil)
+    #expect(!tab2.isComposerVisible)
+}
 #endif

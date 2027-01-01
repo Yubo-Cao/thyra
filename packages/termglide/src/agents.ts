@@ -61,8 +61,15 @@ function isFullRule(row: string, cols: number): boolean {
   return /^─+$/.test(trimmed) || /^─{2,} \S.* ─+$/.test(trimmed);
 }
 
+const EXIT_FOOTER =
+  /\bto continue this session, run\b|\bresume this session with:|^token usage:\s*total=/i;
+
 function footerLooksLikeMenu(rows: readonly string[]): boolean {
   return rows.some((row) => MENU_HINT.test(row));
+}
+
+function footerLooksLikeExit(rows: readonly string[]): boolean {
+  return rows.some((row) => EXIT_FOOTER.test(row.trim()));
 }
 
 /** Rows below `from` hold at most `limit` non-blank rows. */
@@ -101,7 +108,11 @@ function detectClaudeRuledBox(
       break;
     }
   }
-  if (bottom < 2 || !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS))
+  if (
+    bottom < 2 ||
+    !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS) ||
+    footerLooksLikeExit(rows.slice(bottom + 1))
+  )
     return null;
   let top = -1;
   for (let row = bottom - 1; row >= 0; row--) {
@@ -145,7 +156,11 @@ function detectFramedBox(
       break;
     }
   }
-  if (bottom < 2 || !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS))
+  if (
+    bottom < 2 ||
+    !footerFits(rows, bottom + 1, MAX_CLAUDE_FOOTER_ROWS) ||
+    footerLooksLikeExit(rows.slice(bottom + 1))
+  )
     return null;
   if (screenShowsSelection(rows, bottom)) return null;
   let top = -1;
@@ -283,7 +298,8 @@ function composer(
     if (
       (cursor && footer - last - 1 > 3) ||
       end - footer + 1 > MAX_COMPOSER_FOOTER_ROWS ||
-      footerLooksLikeMenu(rows.slice(footer, end + 1))
+      footerLooksLikeMenu(rows.slice(footer, end + 1)) ||
+      footerLooksLikeExit(rows.slice(footer, end + 1))
     )
       return null;
   } else if (cursor && last + 1 < rows.length) bottom++;
@@ -402,15 +418,22 @@ function transcriptFocused(rows: readonly string[], box: PromptBoxRegion) {
   );
 }
 
+export interface ScanPromptBoxOptions {
+  cursorRow?: number;
+  cursorVisible?: boolean;
+}
+
 /** Scans the visible rows for the prompt box of `agent`. */
 export function scanPromptBox(
   agent: string,
   rows: readonly string[],
   cols: number,
+  options?: ScanPromptBoxOptions,
 ): PromptBoxScan {
   let region: PromptBoxRegion | null;
   if (agent === "claude") region = detectClaudePromptBox(rows, cols);
-  else if (agent === "codex") region = detectCodexPromptBox(rows, cols);
+  else if (agent === "codex")
+    region = detectCodexPromptBox(rows, cols, options?.cursorRow);
   else if (
     agent === "cursor" ||
     agent === "cursor-agent" ||
@@ -420,6 +443,13 @@ export function scanPromptBox(
   )
     region = detectCursorPromptBox(rows, cols);
   else return { state: "unsupported" };
+  if (
+    region &&
+    options?.cursorVisible &&
+    options.cursorRow !== undefined &&
+    options.cursorRow > region.bottom
+  )
+    return { state: "absent" };
   if (region && transcriptFocused(rows, region))
     return { state: "box", region, transcriptFocused: true };
   return region ? { state: "box", region } : { state: "absent" };
@@ -539,6 +569,8 @@ export interface DetectOptions {
   cols?: number;
   cursorRow: number;
   cursorCol: number;
+  /** Whether the terminal's own cursor is visible (rejects stale boxes above a live shell prompt). */
+  cursorVisible?: boolean;
   /** Optional styled rows indexed by viewport row, with placeholders removed. */
   undimmed?: readonly string[];
 }
@@ -555,7 +587,7 @@ function footerOf(rows: readonly string[], bottom: number) {
 
 export function detectPromptBox(
   screen: readonly string[],
-  { cursorRow, cursorCol, cols, undimmed }: DetectOptions,
+  { cursorRow, cursorCol, cols, cursorVisible, undimmed }: DetectOptions,
 ): DetectedPromptBox | null {
   const rows = screen.map((line) => line.trimEnd());
   const width =
@@ -565,6 +597,7 @@ export function detectPromptBox(
     detectCodexPromptBox(rows, width, cursorRow) ??
     composer(rows, true, width);
   if (!box) return null;
+  if (cursorVisible && cursorRow > box.bottom) return null;
   const inputLeft = (box.leftCol ?? 0) + (box.textCol ?? 2);
   const inputRight = Math.max(
     inputLeft,

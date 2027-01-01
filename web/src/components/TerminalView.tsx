@@ -661,7 +661,8 @@ export function TerminalView({
     !!pane &&
     promptAgent !== "unknown" &&
     localEditors &&
-    !control.access.viewOnly;
+    !control.access.viewOnly &&
+    !closingPane;
   useLatencySampling();
   const promptEditorOpen = usePromptEditorOpen(
     promptEditorKey,

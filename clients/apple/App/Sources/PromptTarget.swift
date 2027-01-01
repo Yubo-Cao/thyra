@@ -90,18 +90,38 @@ extension OpenTerminal {
         composerOpen = true
     }
 
-    func scanPrompt() {
+    func scanPrompt(leftAlternate: Bool = false) {
         let box = screenSummary?.promptBox
         let menu = PromptBoxDetector.screenShowsSelection(rows: screenSummary?.rows ?? [], belowRow: nil)
         let occupied = box?.isEmpty == false
+        let keyboardActive = keyboardTransitionUntil.map { $0 > .now } ?? false
+        let exitSend = outbox.entries.last.map {
+            $0.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                .range(of: #"^/(?:exit|quit|q)\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        } ?? false
+        // Leaving the alternate screen, exiting the agent/pane, or sending an
+        // exit command drops the overlay immediately rather than lingering.
+        let immediateDrop = box == nil && (leftAlternate || ended || voiceAgent == nil || exitSend)
         // Never restart a deadline on streaming output. A resize can briefly
         // clear the canvas, and our own send echoes through the agent's box.
-        let transient = prompt.box != nil && !prompt.occupied && !menu && (occupied || box == nil)
+        let transient = !immediateDrop && prompt.box != nil && !prompt.occupied && !menu && (
+            occupied || (box == nil && (keyboardActive || outbox.lastAttempt != nil))
+        )
         if transient {
             guard promptSettle == nil else { return }
-            var until = ContinuousClock.now + .milliseconds(250)
-            if !occupied, let keyboardTransitionUntil { until = max(until, keyboardTransitionUntil) }
-            if let attempt = outbox.lastAttempt { until = max(until, attempt + .milliseconds(1500)) }
+            var until = occupied
+                ? ContinuousClock.now + .milliseconds(250)
+                : ContinuousClock.now
+            if !occupied, let keyboardTransitionUntil, keyboardTransitionUntil > .now {
+                until = max(until, keyboardTransitionUntil)
+            }
+            if let attempt = outbox.lastAttempt {
+                until = max(until, attempt + .milliseconds(occupied ? 1500 : 250))
+            }
+            if until <= .now {
+                commitPrompt()
+                return
+            }
             promptSettle = Task { [weak self] in
                 do { try await Task.sleep(until: until, clock: .continuous) } catch { return }
                 guard let self else { return }
@@ -113,7 +133,7 @@ extension OpenTerminal {
         } else { commitPrompt() }
     }
 
-    private func commitPrompt() {
+    func commitPrompt() {
         promptSettle?.cancel()
         promptSettle = nil
         let wasHidden = promptDecision.placement == .hidden

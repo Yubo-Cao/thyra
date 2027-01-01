@@ -137,9 +137,9 @@ export function useAppearance(
     return () => media.removeEventListener("change", onChange);
   }, []);
   // Report the terminal colors panes are drawn with as Herdr's host theme, so
-  // apps that ask the terminal (Codex, Claude Code's auto theme) match the
-  // page instead of assuming a dark terminal.
-  useEffect(() => {
+  // apps that ask the terminal (Grok Build, Codex, Claude Code's auto theme)
+  // match the page before the first painted frame instead of waiting a paint.
+  useLayoutEffect(() => {
     if (!connected) return;
     const report = terminalHostThemeReport(terminalTheme);
     if (!report) return;

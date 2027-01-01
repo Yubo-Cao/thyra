@@ -86,6 +86,7 @@ export interface ParsedHostTheme {
   appearance: "dark" | "light";
   foreground: HostRgb;
   background: HostRgb;
+  cursor?: HostRgb;
   palette: Array<[number, HostRgb]>;
 }
 
@@ -111,6 +112,7 @@ export function parseHostTheme(
   const foreground = parseHexRgb(params.foreground);
   const background = parseHexRgb(params.background);
   if (!foreground || !background) return null;
+  const cursor = parseHexRgb(params.cursor) ?? undefined;
   const palette: Array<[number, HostRgb]> = [];
   if (Array.isArray(params.palette)) {
     const limit = Math.min(params.palette.length, 256);
@@ -119,7 +121,13 @@ export function parseHostTheme(
       if (rgb) palette.push([i, rgb]);
     }
   }
-  return { appearance, foreground, background, palette };
+  return {
+    appearance,
+    foreground,
+    background,
+    ...(cursor ? { cursor } : {}),
+    palette,
+  };
 }
 
 function rgbToHex({ r, g, b }: HostRgb): string {
@@ -135,6 +143,7 @@ function toHcDisplayFacts(theme: ParsedHostTheme): HcDisplayFacts {
     appearance: theme.appearance,
     fg: rgbToHex(theme.foreground),
     bg: rgbToHex(theme.background),
+    ...(theme.cursor ? { cursor: rgbToHex(theme.cursor) } : {}),
     ...(theme.palette.length > 0 ? { palette } : {}),
   };
 }
@@ -1810,6 +1819,12 @@ export function createHerdrCoreTerminalBridge(args: {
         entry.rows = entry.hcRows = grid.rows;
       }
 
+      if (leads && display?.appearance) {
+        // Push appearance to any local XDG portal subscriber right away so
+        // its repaint runs in parallel with opening the attach stream.
+        args.appearancePortal?.setAppearance(terminalId, display.appearance);
+      }
+
       const { stream, commit, assertOpen } = await openStream(entry, !leads);
       if (!isSocketAlive()) {
         stream.close();
@@ -2272,6 +2287,15 @@ export function createHerdrCoreTerminalBridge(args: {
             entry.stream.sendFacts({ display: facts });
             pushPortalAppearance(entry);
             syncGrok(entry);
+          }
+          // Pre-warm unattached background terminals on their local XDG portal
+          // so switching back to a background Grok tab is already repainted.
+          if (!target && args.appearancePortal) {
+            for (const tid of args.appearancePortal.terminalIds()) {
+              if (attachmentsOf(tid).length === 0) {
+                args.appearancePortal.setAppearance(tid, theme.appearance);
+              }
+            }
           }
           reply(ws, id, { ok: true }, "terminal-host-theme");
           return;

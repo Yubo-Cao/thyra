@@ -573,17 +573,46 @@ export function stripTerminalTitleSpinner(title: string): string {
   return title.replace(TITLE_SPINNER_PREFIX, "").trim();
 }
 
+const ROOT_SHELL_NAMES = new Set([
+  "bash",
+  "zsh",
+  "sh",
+  "fish",
+  "dash",
+  "ash",
+  "ksh",
+  "tcsh",
+  "csh",
+  "nu",
+  "elvish",
+  "pwsh",
+  "powershell",
+]);
+
+function normalizeForegroundName(name: string | undefined): string {
+  return (name ?? "").trim().replace(/^-/, "").toLowerCase();
+}
+
 function inferAgentFromTerminal(terminal: HcTerminal): string | undefined {
+  if (terminal.state === "finished") return undefined;
   const statusApp = terminal.status?.app?.trim();
   if (statusApp) return statusApp;
-  const template = terminal.template?.trim();
-  if (template) return template;
-  const fgName = terminal.foreground?.name?.toLowerCase() ?? "";
+  const fgName = normalizeForegroundName(terminal.foreground?.name);
   const fgArgv = (terminal.foreground?.argv ?? []).join(" ").toLowerCase();
   if (fgName === "claude" || fgArgv.includes("claude")) return "claude-code";
   if (fgName === "codex" || fgArgv.includes("codex")) return "codex";
+  if (fgName === "grok" || fgArgv.includes("grok")) return "grok";
+  if (fgName === "cursor-agent" || fgArgv.includes("cursor-agent"))
+    return "cursor";
   if (fgName === "gemini" || fgArgv.includes("gemini")) return "gemini";
   if (fgName === "aider" || fgArgv.includes("aider")) return "aider";
+  // Once an agent that previously reported status has exited back to an
+  // interactive shell, do not keep attributing the pane to its launch template.
+  if (fgName && ROOT_SHELL_NAMES.has(fgName) && terminal.reported) {
+    return undefined;
+  }
+  const template = terminal.template?.trim();
+  if (template) return template;
   return undefined;
 }
 

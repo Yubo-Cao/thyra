@@ -534,6 +534,8 @@ export interface AppearancePortal {
   setAppearance(terminalId: string, appearance: PortalAppearance): boolean;
   /** True when at least one client (e.g. `grok`) is subscribed on this terminal's portal. */
   hasSubscriber(terminalId: string): boolean;
+  /** Terminal IDs that currently have an active portal endpoint. */
+  terminalIds(): string[];
   /** Remove stale socket files not owned by any currently live terminal token. */
   pruneOrphans(liveTokens: Iterable<string>): void;
   /** Stop and unlink the portal socket for a closed/exited terminal. */
@@ -1229,6 +1231,10 @@ export function createAppearancePortal(options?: {
           return true;
       }
       return false;
+    },
+
+    terminalIds() {
+      return [...byTerminal.keys()];
     },
 
     pruneOrphans(liveTokens) {

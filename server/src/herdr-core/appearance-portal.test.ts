@@ -300,6 +300,27 @@ describe("appearance portal", () => {
     }
   });
 
+  test("lists active terminal IDs and clears them on removal", () => {
+    const dir = tempDir("thyra-portal-ids-");
+    const portal = createAppearancePortal({
+      dir,
+      upstreamAddress: "",
+      forceEnable: true,
+      env: { GROK_HOME: join(dir, "empty-grok") },
+    });
+    try {
+      const a = portal.prepareLaunch("dark")!;
+      const b = portal.prepareLaunch("dark")!;
+      portal.bindTerminal("t1", a.token);
+      portal.bindTerminal("t2", b.token);
+      expect(portal.terminalIds().sort()).toEqual(["t1", "t2"]);
+      portal.removeTerminal("t1");
+      expect(portal.terminalIds()).toEqual(["t2"]);
+    } finally {
+      portal.dispose();
+    }
+  });
+
   test("respects explicit theme = 'terminal' in config.toml or GROK_THEME without writing config", () => {
     const dir = tempDir("thyra-grok-cfg-");
     const home = join(dir, "grok");

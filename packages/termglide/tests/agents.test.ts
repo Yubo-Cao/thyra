@@ -953,3 +953,67 @@ test("a named session titles the rule above its prompt", () => {
     ).toMatchObject({ top: 3, inputTop: 4, inputBottom: 5, bottom: 6 });
   }
 });
+
+test("rejects residual prompt boxes after an agent exits back to a shell", () => {
+  const codexExited = [
+    "› /exit",
+    "",
+    "Token usage: total=420 input=300 output=120",
+    "To continue this session, run codex resume 0195-abc",
+    "yubo@kitu:~/proj$ ",
+  ];
+  expect(scanPromptBox("codex", codexExited, 80)).toEqual({ state: "absent" });
+  expect(
+    detectPromptBox(codexExited, {
+      cols: 80,
+      cursorRow: 4,
+      cursorCol: 18,
+      cursorVisible: true,
+    }),
+  ).toBeNull();
+
+  const claudeExited = [
+    "─".repeat(60),
+    "❯ ",
+    "─".repeat(60),
+    "Resume this session with: claude --resume abc123",
+    "yubo@kitu:~/proj$ ",
+  ];
+  expect(scanPromptBox("claude", claudeExited, 60)).toEqual({
+    state: "absent",
+  });
+  expect(
+    detectPromptBox(claudeExited, {
+      cols: 60,
+      cursorRow: 4,
+      cursorCol: 18,
+      cursorVisible: true,
+    }),
+  ).toBeNull();
+
+  // A visible cursor below an otherwise valid box means the terminal returned
+  // to a shell prompt, whereas a hidden parked cursor keeps detection working.
+  const staleBox = ["", "› ", "", "  gpt-6 · ~/proj", "yubo@kitu:~$ "];
+  expect(
+    scanPromptBox("codex", staleBox, 80, {
+      cursorRow: 4,
+      cursorVisible: true,
+    }),
+  ).toEqual({ state: "absent" });
+  expect(
+    detectPromptBox(staleBox, {
+      cols: 80,
+      cursorRow: 4,
+      cursorCol: 13,
+      cursorVisible: true,
+    }),
+  ).toBeNull();
+  expect(
+    detectPromptBox(staleBox, {
+      cols: 80,
+      cursorRow: 4,
+      cursorCol: 0,
+      cursorVisible: false,
+    }),
+  ).not.toBeNull();
+});

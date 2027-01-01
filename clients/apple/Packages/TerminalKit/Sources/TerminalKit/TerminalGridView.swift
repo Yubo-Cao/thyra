@@ -89,7 +89,9 @@ final class TerminalGridView: TerminalView {
         let rows = snapshot.visibleRows.map(\.text)
         let row = snapshot.cursor.row, col = snapshot.cursor.col
         let columns = snapshot.dimensions.cols
-        let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: columns) { [self] range in
+        let cursorVisible = liveCursor && rows.indices.contains(row)
+        let box = PromptBoxDetector.detect(rows: rows, cursorRow: row, cursorCol: col, columns: columns,
+                                           cursorVisible: cursorVisible) { [self] range in
             // As in undimmedLine on web, ignore a dim hint and Cursor's
             // inverse first hint cell. Pane grids have no local history,
             // but SwiftTerm still addresses styled cells by absolute row.
@@ -116,7 +118,8 @@ final class TerminalGridView: TerminalView {
             return convert(rect, to: container)
         }
         return TerminalScreenSummary(rows: rows, cursorRow: row, cursorCol: col,
-                                     cursorVisible: liveCursor && rows.indices.contains(row),
+                                     cursorVisible: cursorVisible,
+                                     isAlternateBuffer: terminalInputStateSnapshot()?.isAlternateBuffer == true,
                                      promptBox: box, promptBoxFrame: frame)
     }
 

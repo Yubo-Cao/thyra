@@ -500,14 +500,17 @@ export const bridge = {
     rows: string[],
     cursorRow: number,
     cursorCol: number,
-    cols: number,
-    undimmed?: string[],
+    cols?: number | null,
+    undimmed?: string[] | null,
+    cursorVisible?: boolean,
   ): Box | [] {
     const b = core.detectPromptBox(rows, {
       cursorRow,
       cursorCol,
-      cols,
-      undimmed,
+      cols: cols ?? undefined,
+      undimmed: Array.isArray(undimmed) ? undimmed : undefined,
+      cursorVisible:
+        typeof cursorVisible === "boolean" ? cursorVisible : undefined,
     });
     return b
       ? [

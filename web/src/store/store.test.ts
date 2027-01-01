@@ -1244,4 +1244,62 @@ describe("agent activity refresh", () => {
       __storeTesting.replaceState(partitionState());
     }
   });
+
+  test("patches pane agent release and exit synchronously before metadata refresh", () => {
+    const snapshot = {
+      ...partitionState(),
+      panes: [
+        {
+          pane_id: "p1",
+          terminal_id: "t1",
+          workspace_id: "w1",
+          tab_id: "tab1",
+          focused: true,
+          agent: "grok",
+          display_agent: "grok",
+          agent_status: "idle",
+          revision: 1,
+        },
+        {
+          pane_id: "p2",
+          terminal_id: "t2",
+          workspace_id: "w1",
+          tab_id: "tab1",
+          focused: false,
+          agent: "codex",
+          display_agent: "codex",
+          agent_status: "working",
+          revision: 1,
+        },
+      ],
+    };
+    try {
+      __storeTesting.replaceState(snapshot);
+      __storeTesting.handleHerdrEvent({
+        event: "pane.agent_detected",
+        connection_id: "alpha",
+        connection_generation: 1,
+        data: {
+          pane_id: "p1",
+          workspace_id: "w1",
+          released: true,
+          final_status: "idle",
+        },
+      });
+      expect(store.get().panes[0]?.agent).toBeUndefined();
+      expect(store.get().panes[0]?.display_agent).toBeUndefined();
+      expect(store.get().panes[1]?.agent).toBe("codex");
+
+      __storeTesting.handleHerdrEvent({
+        event: "pane.exited",
+        connection_id: "alpha",
+        connection_generation: 1,
+        data: { pane_id: "p2", workspace_id: "w1" },
+      });
+      expect(store.get().panes[1]?.agent).toBeUndefined();
+      expect(store.get().panes[1]?.display_agent).toBeUndefined();
+    } finally {
+      __storeTesting.replaceState(partitionState());
+    }
+  });
 });

@@ -40,6 +40,21 @@ const HELLO_TIMEOUT_MS = 8_000;
 const MAX_HELLO_LINE_BYTES = 1024 * 1024;
 const EVENT_CREDIT_THRESHOLD = 32 * 1024;
 
+export function encodeFactsPayload(facts: HcFactsPayload): Uint8Array {
+  // `herdr-core` deserializes `FRAME_FACTS` with `#[serde(flatten)] display: Display`,
+  // so `fg`, `bg`, `cursor`, and `cell` must sit at the top level alongside `size`.
+  const wire: Record<string, unknown> = {};
+  const display = facts.display;
+  if (display) {
+    if (display.fg !== undefined) wire.fg = display.fg;
+    if (display.bg !== undefined) wire.bg = display.bg;
+    if (display.cursor !== undefined) wire.cursor = display.cursor;
+    if (display.cell !== undefined) wire.cell = display.cell;
+  }
+  if (facts.size) wire.size = facts.size;
+  return Buffer.from(JSON.stringify(wire), "utf8");
+}
+
 export class HcRpcError extends Error {
   readonly code: number;
   readonly kind?: string;
@@ -866,8 +881,7 @@ export class HerdrCoreClient extends EventEmitter {
       },
       sendFacts: (facts) => {
         if (entry.closed) return;
-        const data = Buffer.from(JSON.stringify(facts), "utf8");
-        this.writeFrame(channel, FRAME_FACTS, data);
+        this.writeFrame(channel, FRAME_FACTS, encodeFactsPayload(facts));
       },
       sendCredit: (bytes) => {
         if (entry.closed || bytes <= 0) return;
