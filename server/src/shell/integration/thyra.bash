@@ -11,7 +11,7 @@ __thyra_paste=false
 __thyra_dir=${XDG_RUNTIME_DIR:-/tmp/thyra-$UID}/thyra/shell
 __thyra_spool=${XDG_STATE_HOME:-$HOME/.local/state}/thyra/shell-history.jsonl
 __thyra_file=$__thyra_dir/${HC_TERMINAL_ID//[^a-zA-Z0-9_-]/_}.json
-(umask 077; command mkdir -p -- "$__thyra_dir" "${__thyra_spool%/*}"; command chmod 700 "$__thyra_dir"; : >> "$__thyra_spool"; command chmod 600 "$__thyra_spool") 2>/dev/null
+[[ -d $__thyra_dir && -f $__thyra_spool ]] || (umask 077; command mkdir -p -- "$__thyra_dir" "${__thyra_spool%/*}"; command chmod 700 "$__thyra_dir"; : >> "$__thyra_spool"; command chmod 600 "$__thyra_spool") 2>/dev/null
 
 __thyra_json() {
     local s=$1 i c
@@ -26,24 +26,38 @@ __thyra_json() {
     fi
     REPLY=\"$s\"
 }
+# Pre-compute invariant JSON fields once at load time.
+__thyra_json "$HC_TERMINAL_ID"; __thyra_j_pane=$REPLY
+__thyra_json "$BASH_VERSION"; __thyra_j_ver=$REPLY
 __thyra_time() {
     if [[ -n ${EPOCHREALTIME-} ]]; then REPLY=${EPOCHREALTIME/./}; REPLY=${REPLY:0:13}
     else printf -v REPLY '%(%s)T' -1 2>/dev/null || REPLY=$(command date +%s); REPLY=${REPLY}000
     fi
 }
 __thyra_write() {
-    local state=$1 code=$2 cmd=${3-} pane cwd hist ver path now paste=$__thyra_paste
-    __thyra_json "$HC_TERMINAL_ID"; pane=$REPLY
-    __thyra_json "$PWD"; cwd=$REPLY
-    __thyra_json "${HISTFILE-}"; hist=$REPLY
-    __thyra_json "$BASH_VERSION"; ver=$REPLY
-    __thyra_json "$PATH"; path=$REPLY
-    __thyra_json "$cmd"; cmd=$REPLY
+    local state=$1 code=$2 cmd=${3-} hist=${HISTFILE-} now paste=$__thyra_paste
+    if [[ ${__thyra_c_pwd_set-} != 1 || $PWD != "$__thyra_c_pwd" ]]; then
+        __thyra_c_pwd_set=1; __thyra_c_pwd=$PWD
+        __thyra_json "$PWD"; __thyra_j_pwd=$REPLY
+    fi
+    if [[ ${__thyra_c_hist_set-} != 1 || $hist != "$__thyra_c_hist" ]]; then
+        __thyra_c_hist_set=1; __thyra_c_hist=$hist
+        __thyra_json "$hist"; __thyra_j_hist=$REPLY
+    fi
+    if [[ ${__thyra_c_path_set-} != 1 || $PATH != "$__thyra_c_path" ]]; then
+        __thyra_c_path_set=1; __thyra_c_path=$PATH
+        __thyra_json "$PATH"; __thyra_j_path=$REPLY
+    fi
+    if [[ -n $cmd ]]; then
+        __thyra_json "$cmd"; cmd=$REPLY
+    else
+        cmd='""'
+    fi
     __thyra_time; now=$REPLY
     (umask 077
-      printf '{"v":1,"pane":%s,"pid":%s,"shell":"bash","shell_version":%s,"seq":%s,"state":"%s","cwd":%s,"exit":%s,"histfile":%s,"path":%s,"bracketed_paste":%s,"ts":%s,"command":%s%s}\n' "$pane" "$$" "$ver" "$__thyra_seq" "$state" "$cwd" "$code" "$hist" "$path" "$paste" "$now" "$cmd" "${BLE_VERSION:+,\"line_editor\":\"ble\"}" > "$__thyra_file.tmp-$$" && command mv -f -- "$__thyra_file.tmp-$$" "$__thyra_file"
+      printf '{"v":1,"pane":%s,"pid":%s,"shell":"bash","shell_version":%s,"seq":%s,"state":"%s","cwd":%s,"exit":%s,"histfile":%s,"path":%s,"bracketed_paste":%s,"ts":%s,"command":%s%s}\n' "$__thyra_j_pane" "$$" "$__thyra_j_ver" "$__thyra_seq" "$state" "$__thyra_j_pwd" "$code" "$__thyra_j_hist" "$__thyra_j_path" "$paste" "$now" "$cmd" "${BLE_VERSION:+,\"line_editor\":\"ble\"}" > "$__thyra_file.tmp-$$" && command mv -f -- "$__thyra_file.tmp-$$" "$__thyra_file"
       if [[ $state == running && $__thyra_recorded == 1 ]]; then
-        printf '{"pane":%s,"pid":%s,"seq":%s,"shell":"bash","cwd":%s,"command":%s,"start_ts":%s}\n' "$pane" "$$" "$__thyra_seq" "$cwd" "$cmd" "$now" >> "$__thyra_spool"
+        printf '{"pane":%s,"pid":%s,"seq":%s,"shell":"bash","cwd":%s,"command":%s,"start_ts":%s}\n' "$__thyra_j_pane" "$$" "$__thyra_seq" "$__thyra_j_pwd" "$cmd" "$now" >> "$__thyra_spool"
       elif [[ $state == prompt && $__thyra_recorded == 1 ]]; then
         printf '{"pid":%s,"seq":%s,"exit":%s,"end_ts":%s}\n' "$$" "$((__thyra_seq-1))" "$code" "$now" >> "$__thyra_spool"
       fi

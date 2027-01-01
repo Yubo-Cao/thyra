@@ -54,6 +54,55 @@ for (const shell of ["bash", "zsh"]) {
   );
 }
 
+test.skipIf(!Bun.which("fish"))(
+  "fish JSON fast path skips the control table and still escapes quotes, backslashes, and controls",
+  async () => {
+    const home = await mkdtemp(join(tmpdir(), "thyra-json-fish-"));
+    try {
+      const script = join(import.meta.dir, "integration/thyra.fish");
+      const proc = Bun.spawnSync(
+        [
+          "fish",
+          "--no-config",
+          "-ic",
+          `
+        source '${script}'
+        set -l plain (__thyra_json 'plain text')
+        set -l has_ctrl_after_plain (set -q __thyra_ctrl_chars; and echo 1; or echo 0)
+        set -l quoted (__thyra_json 'plain "quoted" \\\\ text')
+        set -l has_ctrl_after_quoted (set -q __thyra_ctrl_chars; and echo 1; or echo 0)
+        set -l ctrl (__thyra_json (printf 'control\\x01\\n\\x1f' | string collect))
+        set -l has_ctrl_after_ctrl (set -q __thyra_ctrl_chars; and echo 1; or echo 0)
+        set -l trailing_nl (__thyra_json (printf 'line\\n' | string collect -N))
+        printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' "$has_ctrl_after_plain" "$plain" "$has_ctrl_after_quoted" "$quoted" "$has_ctrl_after_ctrl" "$ctrl" "$trailing_nl"
+      `,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: home,
+            HC_TERMINAL_ID: "json",
+            XDG_RUNTIME_DIR: join(home, "run"),
+            XDG_STATE_HOME: join(home, "state"),
+            fish_features: "no-query-term",
+          },
+        },
+      );
+      expect(proc.exitCode).toBe(0);
+      const lines = proc.stdout.toString().trim().split("\n");
+      expect(lines[0]).toBe("0");
+      expect(JSON.parse(lines[1])).toBe("plain text");
+      expect(lines[2]).toBe("0");
+      expect(JSON.parse(lines[3])).toBe('plain "quoted" \\ text');
+      expect(lines[4]).toBe("1");
+      expect(JSON.parse(lines[5])).toBe("control\u0001\n\u001f");
+      expect(JSON.parse(lines[6])).toBe("line\n");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 for (const [shell, debug] of [
   ["bash", false],
   ["bash", true],
