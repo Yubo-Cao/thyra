@@ -15,6 +15,7 @@ struct TerminalDetail: View {
 
     private var fullScreenTyping: Bool {
         model.current?.stage == nil && layout.phone && layout.vertical == .compact && keyboardVisible
+            && model.current?.isComposerVisible != true
             && !model.settings.value.softKeys.isEmpty
     }
 
@@ -413,7 +414,9 @@ private struct TerminalPage: View {
             }
         }
         .modifier(StageMeasurement(stage: tab.stage, appearance: model.settings.value.appearance))
-        .ignoresSafeArea(.keyboard, edges: tab.stage == nil ? [] : .bottom)
+        // The phone's UIKit guide sizes direct input, or pans a local draft.
+        // SwiftUI must not shrink the outer surface a second time.
+        .ignoresSafeArea(.keyboard, edges: tab.stage != nil || (model.layout.phone && tab.session.descriptor.kind == .thyra) ? .bottom : [])
         .accessibilityIdentifier("terminal.surface")
         .accessibilityAction(named: "Next Workspace") { model.perform("workspaceNext") }
         .accessibilityAction(named: "Previous Workspace") { model.perform("workspacePrevious") }
@@ -780,6 +783,7 @@ private struct PersistentSurface: UIViewControllerRepresentable {
                 ?? TerminalViewController(session: tab.session, appearance: appearance)
         }
         controller.activeTile.isCodingAgent = PaneBrand.identify(target.voiceAgent).isCodingAgent
+        controller.activeTile.composerEditing = tab.stage == nil && target.composerEditing
         controller.activeTile.ownsPane = model.fake || target.session.descriptor.kind != .thyra
             || !(tab.stage?.follows ?? !target.controlsPane)
         controller.onFocusChange = { [weak target, id = target.session.id] focused in

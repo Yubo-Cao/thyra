@@ -161,8 +161,10 @@ export const bridge = {
       // velocity, preferredSign, expectedShift, skipped, IDs, inFlight, end, acceptsRedraw, endAt]
       // IDs are of the rows that show, above the app's screen when the offset
       // is positive, else below; `skipped` more lie between them and it.
-      frame(now: number) {
-        const wheels = f.frame(now);
+      frame(now: number, linkMs?: number, readAhead?: number) {
+        if (readAhead === 1) f.enableReadAhead();
+        else if (readAhead === 0) f.disableReadAhead();
+        const wheels = f.frame(now, optNum(linkMs));
         const { above, below, offset } = f;
         const far = Math.ceil(Math.abs(offset));
         const skipped = Math.max(0, Math.floor(Math.abs(offset) - f.rows));

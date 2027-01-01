@@ -313,6 +313,7 @@ export function createLegacyConnectionRuntime(args: {
     connectionId: identity.id,
     connectionGeneration,
     client: herdr.client,
+    remote: !!(config.sshHost || config.machine),
     resolveTerminalId: (id) => herdr.resolveTerminalId(id),
     lookupPaneId: async (terminalId) => {
       const list = (await herdr.call("pane.list", {}, 5000)) as {
@@ -393,6 +394,12 @@ export function createLegacyConnectionRuntime(args: {
     taskEvents.handleHerdrEvent(event);
     const name = (event as { event?: string })?.event;
     const kind = typeof name === "string" ? name.replace("_", ".") : "";
+    if (name === "pane.agent_status_changed") {
+      const { data } = event as {
+        data: { pane_id: string; agent?: string; agent_status?: string };
+      };
+      terminalBridge.agentChanged(data.pane_id, data.agent, data.agent_status);
+    }
     if (
       kind === "pane.exited" ||
       kind === "pane.closed" ||

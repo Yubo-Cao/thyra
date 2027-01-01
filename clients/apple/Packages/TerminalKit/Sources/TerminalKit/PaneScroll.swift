@@ -104,8 +104,12 @@ struct PaneScroll {
         return next - sample
     }
 
-    mutating func settle(now: Double) {
-        if now - lastRequest >= 0.3 { pending = 0 }
+    static func replyWindow(rttMs: Int?) -> Double {
+        max(0.3, min(5, Double(rttMs ?? 0) * 0.0025))
+    }
+
+    mutating func settle(now: Double, rttMs: Int? = nil) {
+        if now - lastRequest >= Self.replyWindow(rttMs: rttMs) { pending = 0 }
         if !dragging && !moving { remainder = 0 }
         offset = target
     }

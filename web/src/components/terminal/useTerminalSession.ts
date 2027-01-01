@@ -25,6 +25,7 @@ import {
   terminalEndpointViewportSize,
 } from "../../terminalResize";
 import type { TerminalEngine, TerminalTheme } from "../../terminalEngine";
+import { attachHostTheme } from "../../terminalThemes";
 import { terminalPageScroll } from "../../terminalScroll";
 import { terminalScreens } from "../../touchGestures";
 import { installTerminalKeyboard } from "./terminalKeyboard";
@@ -304,9 +305,17 @@ export function useTerminalAttach(
     status,
     attachEpoch,
     attachRetry,
-  }: { status: string; attachEpoch: number; attachRetry: number },
+    terminalTheme,
+  }: {
+    status: string;
+    attachEpoch: number;
+    attachRetry: number;
+    terminalTheme: TerminalTheme;
+  },
 ) {
   const { client, refs, ui, fitVisibleTerminal, focusTerminalSoon } = bindings;
+  const terminalThemeRef = useRef(terminalTheme);
+  terminalThemeRef.current = terminalTheme;
   const terminalAttachEpoch = useRef(attachEpoch);
   const attachTimeoutTerminal = useRef<string | null>(null);
   // Timestamp of the last foreground resume; gates the last-resort reload.
@@ -416,6 +425,10 @@ export function useTerminalAttach(
     rpc
       .call("terminal.attach", {
         terminal_id: terminalId,
+        ...attachHostTheme(
+          terminalThemeRef.current,
+          client.supports?.("terminal_attach_host_theme"),
+        ),
         ...(refs.paneId.current ? { pane_id: refs.paneId.current } : {}),
         cols,
         rows,

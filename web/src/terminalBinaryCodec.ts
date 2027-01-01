@@ -615,6 +615,7 @@ export type TerminalCheckpoint = {
  * and triggers backed-off resync requests on any sequence or codec discontinuity.
  */
 export class TerminalBinaryStreamDecoder {
+  constructor(private readonly retryFloor = () => TERMINAL_RESYNC_RETRY_MS) {}
   private lastSeq: number | null = null;
   private history: Uint8Array = EMPTY;
   private awaitingFull = false;
@@ -763,7 +764,10 @@ export class TerminalBinaryStreamDecoder {
   private retryDelayMs(): number {
     return Math.min(
       MAX_RESYNC_RETRY_MS,
-      TERMINAL_RESYNC_RETRY_MS * 2 ** Math.min(this.resyncAttempts, 3),
+      Math.max(
+        this.retryFloor(),
+        TERMINAL_RESYNC_RETRY_MS * 2 ** Math.min(this.resyncAttempts, 3),
+      ),
     );
   }
 

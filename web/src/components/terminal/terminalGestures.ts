@@ -29,6 +29,7 @@ import {
   type TerminalSession,
 } from "./terminalSession";
 import { TouchScroll } from "./terminalTouchScroll";
+import { editorPan } from "./editorPan";
 import { isEditableElement } from "../../utils";
 import {
   terminalSelectionContent,
@@ -72,8 +73,12 @@ export function editorWheelToTerminal(event: WheelEvent) {
  */
 export function terminalTouchScroll(session: TerminalSession): TouchScroll {
   const { refs, ui, term, presentation, signal, smoothScroll } = session;
+  let panning = false;
   const scroll = new TouchScroll({
-    touch: smoothScroll.touch,
+    touch(time) {
+      panning = false;
+      smoothScroll.touch(time);
+    },
     drag(pixels, at, time) {
       const id = refs.desiredTerminal.current;
       if (
@@ -85,9 +90,16 @@ export function terminalTouchScroll(session: TerminalSession): TouchScroll {
         return;
       session.invalidateLinks(true);
       ui.setFileLinkMenu(null);
+      const pan = editorPan.get(session.container);
+      if (pan && (pixels > 0 || !term.scrollPresentation().backRows))
+        pixels = pan(pixels);
+      panning = pixels === 0;
+      if (panning) return;
       smoothScroll.drag(pixels, at, time);
     },
-    release: smoothScroll.release,
+    release(speed, time) {
+      smoothScroll.release(panning ? 0 : speed, time);
+    },
   });
   signal.addEventListener("abort", () => scroll.stop());
   return scroll;

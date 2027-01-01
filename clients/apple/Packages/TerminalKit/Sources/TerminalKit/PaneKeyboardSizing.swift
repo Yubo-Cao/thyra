@@ -34,16 +34,28 @@ struct PaneKeyboardSizing {
     }
 
     mutating func grid(_ measured: TerminalSize, height: CGFloat, hardware: Bool,
+                       composer: Bool = false,
                        now: ContinuousClock.Instant = .now) -> TerminalSize? {
         guard deadline(at: now) == nil else { return nil }
         settlingUntil = nil
         if committed?.size.columns != measured.columns { freezeRows = false }
-        if let committed, committed.size.columns == measured.columns, hardware || freezeRows,
-           abs(committed.height - height) < Self.keyboardHeight {
+        if let committed, committed.size.columns == measured.columns,
+           composer || ((hardware || freezeRows) && abs(committed.height - height) < Self.keyboardHeight) {
             return committed.size
         }
         // Rotation and font changes establish a new baseline as well.
         committed = (measured, height)
         return measured
+    }
+
+    mutating func fontChanged() {
+        committed = nil
+        freezeRows = false
+    }
+
+    /// In viewport points, independent of the canvas's scale and draft height.
+    static func shift(promptBottom: CGFloat, height: CGFloat, inset: CGFloat, scale: CGFloat) -> CGFloat {
+        let travel = min(inset, max(0, promptBottom - (height - inset) + 8))
+        return (travel * max(1, scale)).rounded() / max(1, scale)
     }
 }

@@ -6,10 +6,10 @@ import {
   programmaticFocusAllowed,
 } from "./localEditorPolicy";
 
-test("the local editors follow the layout, not the pointer", () => {
-  // A tablet in the desktop layout gets them; the mobile layout keeps its composer.
-  expect(localEditorsAvailable(false)).toBe(true);
-  expect(localEditorsAvailable(true)).toBe(false);
+test("inline editors are available on phones too, outside the mobile composer", () => {
+  expect(localEditorsAvailable(false, false)).toBe(true);
+  expect(localEditorsAvailable(true, false)).toBe(true);
+  expect(localEditorsAvailable(true, true)).toBe(false);
 });
 
 test("the primary pointer is read from the media query", () => {

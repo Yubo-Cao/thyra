@@ -25,6 +25,7 @@ export type TerminalFrameDecodeResult =
  * so the caller asks the bridge to resend the newest frame in full.
  */
 export class TerminalFrameDecoder {
+  constructor(private readonly retryDelay = () => TERMINAL_RESYNC_RETRY_MS) {}
   private current: { seq: number; parts: TerminalFrameParts } | null = null;
   // Row updates already in flight behind a lost base are dropped quietly
   // until the requested full frame arrives, so one gap asks only once.
@@ -48,8 +49,7 @@ export class TerminalFrameDecoder {
       // The request or its reply can be lost too (a dropped call, a bridge
       // that restarted). Row updates still arriving long after it prove the
       // full frame is not coming, so ask again instead of freezing the pane.
-      if (now - this.requestedAt < TERMINAL_RESYNC_RETRY_MS)
-        return { kind: "none" };
+      if (now - this.requestedAt < this.retryDelay()) return { kind: "none" };
       return this.lost(now);
     }
     if (
@@ -113,7 +113,9 @@ export class TerminalResyncRetry {
   constructor(
     private readonly decoder: ResyncAwaiter,
     private readonly request: () => boolean,
-    private readonly retryMs = TERMINAL_RESYNC_RETRY_MS,
+    private readonly retryMs:
+      | number
+      | (() => number) = TERMINAL_RESYNC_RETRY_MS,
   ) {}
 
   get armed(): boolean {
@@ -123,12 +125,15 @@ export class TerminalResyncRetry {
   /** Call after each resync request; restarts the wait. */
   arm(): void {
     this.cancel();
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      if (!this.decoder.awaitingResync || !this.request()) return;
-      this.decoder.resyncRequested();
-      this.arm();
-    }, this.retryMs);
+    this.timer = setTimeout(
+      () => {
+        this.timer = null;
+        if (!this.decoder.awaitingResync || !this.request()) return;
+        this.decoder.resyncRequested();
+        this.arm();
+      },
+      typeof this.retryMs === "number" ? this.retryMs : this.retryMs(),
+    );
   }
 
   cancel(): void {

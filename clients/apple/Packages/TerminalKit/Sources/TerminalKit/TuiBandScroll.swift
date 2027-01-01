@@ -170,8 +170,9 @@ final class ScrollFollower {
         return a.isEmpty ? .unchanged : .lost
     }
 
-    func frame(now: Double) -> Int {
-        guard !failed, let a = follower.call("frame", [now * 1000])?.toArray(), a.count >= 14,
+    func frame(now: Double, rttMs: Int? = nil, readAhead: Bool = false) -> Int {
+        let link: Any = rttMs.map { $0 as Any } ?? NSNull()
+        guard !failed, let a = follower.call("frame", [now * 1000, link, readAhead ? 1 : 0])?.toArray(), a.count >= 14,
               let wheels = a[0] as? Int, let offset = a[2] as? Double, let step = a[4] as? Int,
               let velocity = a[7] as? Double, let sign = a[8] as? Int, let expected = a[9] as? Int,
               let skipped = a[10] as? Int, let showing = a[11] as? [Int],

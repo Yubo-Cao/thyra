@@ -3,6 +3,26 @@ import SessionKit
 import Testing
 @testable import TerminalKit
 
+@MainActor @Test func slowLinkKeepsCoveredHistoryUntilItsReply() async {
+    await TerminalCore.warmUp()
+    for rtt in [500, 800, 1000, 1200, 1500] {
+        var scroll = PaneScroll()
+        scroll.coveredAbove = 1
+        scroll.receive(.init(top: 40, maximum: 80))
+        scroll.begin()
+        #expect(scroll.travel(1, history: true, now: 0) == 1)
+        scroll.settle(now: Double(rtt) * 0.0014, rttMs: rtt)
+        #expect(scroll.offset == 1)
+        scroll.receive(.init(top: 39, maximum: 80))
+        #expect(scroll.offset == 0)
+        _ = scroll.travel(1, history: true, now: 3)
+        scroll.settle(now: 9, rttMs: rtt)
+        #expect(scroll.offset == 0)
+    }
+    #expect(PaneScroll.replyWindow(rttMs: nil) == 0.3)
+    #expect(PaneScroll.replyWindow(rttMs: 10_000) == 5)
+}
+
 @MainActor @Test func fractionalTravelSurvivesRepaintsAndReversal() async {
     await TerminalCore.warmUp()
     // Uncovered remote-history streams strictly clamp visual translation to 0

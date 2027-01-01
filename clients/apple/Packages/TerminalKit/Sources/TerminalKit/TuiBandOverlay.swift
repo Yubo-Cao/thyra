@@ -742,13 +742,16 @@ final class TuiBandScroller {
                 process(next, now)
             }
         }
-        guard let wheels = follower?.frame(now: now), let follower else { return 0 }
+        let rtt = grid.host?.measuredLinkRTTMs
+        let readAhead = measured && (rtt ?? 0) >= 400 && grid.host?.ownsPane == true
+            && grid.host?.active == true && grid.host?.isCodingAgent == true
+        guard let wheels = follower?.frame(now: now, rttMs: rtt, readAhead: readAhead), let follower else { return 0 }
         rowsPerWheel = follower.rowsPerWheel
         end = follower.end
         endAt = follower.endAt
         rested = follower.active ? nil : rested ?? now
         // The engine takes over once its pixels show the same rows.
-        if let rested, !frameDue && now - drew >= Self.settled || now - rested > 0.3 {
+        if let rested, !frameDue && now - drew >= Self.settled || now - rested > PaneScroll.replyWindow(rttMs: rtt) {
             if follower.acceptsRedraw(now: now) {
                 // Keep observing late post-timeout redraws without spinning the
                 // display link so a transient latency spike clears `end` and adapts RTT.

@@ -45,6 +45,7 @@ export function useVisualViewportCssVars() {
     const root = document.documentElement;
     let pollTimer: number | undefined;
     let settleTimers: number[] = [];
+    let lastInset = 0;
 
     const measure = () => {
       const viewport = window.visualViewport;
@@ -93,6 +94,10 @@ export function useVisualViewportCssVars() {
             : 0,
         )}px`,
       );
+      if (lastInset !== contentInset) {
+        lastInset = contentInset;
+        window.dispatchEvent(new Event("thyra:keyboard"));
+      }
       return keyboardOpen;
     };
 

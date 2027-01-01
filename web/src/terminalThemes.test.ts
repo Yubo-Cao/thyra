@@ -6,6 +6,7 @@ import {
 } from "./terminalEngine";
 import {
   TERMINAL_THEME_PRESETS,
+  attachHostTheme,
   defaultTerminalThemeId,
   isTerminalThemeBackground,
   normalizeTerminalThemeSelection,
@@ -117,6 +118,20 @@ describe("terminal theme selection", () => {
         .id,
     ).toBe("herdr-light");
   });
+});
+
+test("each capable attach reports the current palette; legacy and invalid reports are omitted", () => {
+  for (const mode of ["dark", "light", "dark"] as const) {
+    const theme = terminalThemeFor(mode);
+    expect(attachHostTheme(theme, true)).toEqual({
+      host_theme: terminalHostThemeReport(theme)!,
+    });
+    expect(attachHostTheme(theme, true).host_theme?.appearance).toBe(mode);
+    expect(attachHostTheme(theme, false)).toEqual({});
+  }
+  expect(
+    attachHostTheme({ background: "transparent", foreground: "#333" }, true),
+  ).toEqual({});
 });
 
 test("host theme reports follow the terminal background, not the page", () => {

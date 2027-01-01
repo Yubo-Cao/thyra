@@ -36,6 +36,37 @@ final class PaneViewport: UIScrollView {
     private var followBase: CGFloat?
     private var revealCursor = false
     private var lastBoundsSize = CGSize.zero
+    private var composerOrigin: CGFloat?
+    private var composerLimit: CGFloat?
+    private var composerSize = CGSize.zero
+
+    func needsComposerUpdate(inset: CGFloat) -> Bool {
+        contentInset.bottom != inset || (inset > 0 && composerSize != bounds.size)
+    }
+
+    /// Change the scrollable window, never the canvas, grid or backing store.
+    /// Only follow a changing guide; repeated layout during a pan must not
+    /// drag the user back to the input box.
+    func composerKeyboard(inset: CGFloat, promptBottom: CGFloat?) {
+        guard needsComposerUpdate(inset: inset) else { return }
+        composerSize = bounds.size
+        let old = contentOffset.y
+        if inset <= 0 {
+            contentInset.bottom = 0
+            if let composerOrigin { contentOffset.y = composerOrigin }
+            composerOrigin = nil
+            composerLimit = nil
+            return
+        }
+        let origin = composerOrigin ?? old
+        composerOrigin = origin
+        let edge = promptBottom.map { $0 + old - origin } ?? bounds.height
+        let travel = PaneKeyboardSizing.shift(promptBottom: edge, height: bounds.height, inset: inset,
+                                              scale: traitCollection.displayScale)
+        contentInset.bottom = inset
+        composerLimit = origin + travel
+        contentOffset.y = origin + travel
+    }
 
     static func cellSize(font: UIFont, pixels: CGFloat) -> CGSize {
         CGSize(width: max(1, ("W".size(withAttributes: [.font: font]).width * pixels).rounded() / pixels),
@@ -80,7 +111,7 @@ final class PaneViewport: UIScrollView {
     /// Leave horizontal scrolling to UIKit and pass only vertical overflow on.
     func panVertically(_ points: CGFloat) -> CGFloat {
         let first = -contentInset.top
-        let last = max(first, contentSize.height - bounds.height)
+        let last = max(first, composerLimit ?? (contentSize.height - bounds.height + contentInset.bottom))
         guard last > first else { return points }
         let old = contentOffset.y
         let next = min(last, max(first, old - points))
@@ -193,7 +224,7 @@ final class PaneViewport: UIScrollView {
             revealCursor = true
         }
         // Manual panning must survive repaints with a stationary cursor.
-        if scrolling { revealCursor = false; return }
+        if scrolling || composerOrigin != nil { revealCursor = false; return }
         guard revealCursor, !isDragging, !isDecelerating else { return }
         revealCursor = false
         guard let cursor = extent.cursor else { return }

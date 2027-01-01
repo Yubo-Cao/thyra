@@ -1054,7 +1054,7 @@ describe("terminal scroll gestures", () => {
       jest.useRealTimers();
     }
   });
-  function simulation(rtt: number) {
+  function simulation(rtt: number, jitter = 0) {
     time = 0;
     const replies: { due: number; lines: number }[] = [];
     const sent: number[] = [];
@@ -1069,7 +1069,8 @@ describe("terminal scroll gestures", () => {
         expect([column, row]).toEqual([2, 3]);
         expect(Math.abs(lines)).toBeLessThanOrEqual(8);
         sent.push(lines);
-        replies.push({ due: time + rtt, lines });
+        const due = time + rtt * (1 + jitter * Math.sin(sent.length * 7));
+        replies.push({ due: Math.max(replies.at(-1)?.due ?? 0, due), lines });
       },
     });
     const draw = () =>
@@ -1118,6 +1119,40 @@ describe("terminal scroll gestures", () => {
       },
     };
   }
+
+  test.each([500, 800, 1000, 1200])(
+    "a delayed TUI batch stays covered at %i ms RTT with jitter",
+    async (rtt) => {
+      const sim = simulation(rtt, 0.35);
+      sim.draw();
+      await Promise.resolve();
+      sim.smooth.touch(time);
+      let previous = 0,
+        peak = 0;
+      for (let t = 0; t < 1000; t++) {
+        if (t < 240) sim.smooth.drag(1, point, time);
+        if (t === 240) sim.smooth.release(0, time);
+        const shown = sim.frame();
+        await Promise.resolve();
+        expect(shown).toBeGreaterThanOrEqual(previous - 1e-6);
+        peak = Math.max(peak, shown - previous);
+        previous = shown;
+        if (t > 240 && !frames.size && !sim.replies.length) break;
+      }
+      expect(peak).toBeLessThan(CELL);
+      expect(previous).toBe(240);
+      expect(sim.smooth.tuiOffsetPx).toBe(0);
+      expect(sim.pane.calls).not.toContain("terminal.history");
+      expect(sim.pane.calls).not.toContain("terminal.resize");
+      if (process.env.SCROLL_BENCH)
+        console.log({
+          rtt,
+          peakPx: peak,
+          rows: sim.drawn,
+          requests: sim.sent.length,
+        });
+    },
+  );
 
   test.each([20, 80, 200])(
     "continuous drag and fling with %i ms RTT",

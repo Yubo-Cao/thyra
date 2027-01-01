@@ -597,6 +597,12 @@
   display: flex;
 }
 
+/* Inline editing changes the visible window, not the grid. Keep split
+   geometry intact as well: even a one-frame padding change sends SIGWINCH. */
+.app:has(.terminal-main[data-inline-editor]) {
+  padding-bottom: 0;
+}
+
 .mobile-controls-toggle,
 .mobile-workspace-shortcut {
   display: none;

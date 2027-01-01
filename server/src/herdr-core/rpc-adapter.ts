@@ -49,6 +49,7 @@ import {
 } from "./topology";
 import {
   type HcDocGetResult,
+  type HcDisplayFacts,
   type HcEvent,
   type HcExecResult,
   type HcReadResult,
@@ -959,6 +960,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     method: string,
     params: Record<string, unknown> = {},
     timeoutMs = 10_000,
+    display?: HcDisplayFacts,
   ): Promise<any> {
     if (
       [
@@ -995,7 +997,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       }
 
       case "workspace.create":
-        return await this.createWorkspace(params, timeoutMs);
+        return await this.createWorkspace(params, timeoutMs, display);
 
       case "workspace.focus": {
         const workspaceId = asString(params.workspace_id);
@@ -1063,7 +1065,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       }
 
       case "tab.create":
-        return await this.createTab(params, timeoutMs);
+        return await this.createTab(params, timeoutMs, display);
 
       case "tab.focus": {
         const tabId = asString(params.tab_id);
@@ -1214,7 +1216,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       }
 
       case "pane.split":
-        return await this.splitPane(params, timeoutMs);
+        return await this.splitPane(params, timeoutMs, display);
 
       case "pane.close":
         return await this.closePane(params, timeoutMs);
@@ -1517,10 +1519,10 @@ export class HerdrCoreAdapter extends EventEmitter {
         return await this.listWorktrees(params, timeoutMs);
 
       case "worktree.create":
-        return await this.createWorktree(params, timeoutMs);
+        return await this.createWorktree(params, timeoutMs, display);
 
       case "worktree.open":
-        return await this.openWorktree(params, timeoutMs);
+        return await this.openWorktree(params, timeoutMs, display);
 
       case "worktree.remove":
         return await this.removeWorktree(params, timeoutMs);
@@ -1562,6 +1564,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     params: Record<string, unknown>,
     labels: Record<string, string>,
     timeoutMs: number,
+    display?: HcDisplayFacts,
   ): Promise<HcTerminal> {
     const cwd = asString(params.cwd);
     const command = asString(params.command);
@@ -1576,11 +1579,21 @@ export class HerdrCoreAdapter extends EventEmitter {
     if (cwd) runParams.cwd = cwd;
     if (argv && argv.length > 0) runParams.argv = argv;
     else if (command) runParams.line = command;
-    const created = (await this.client.call(
-      "terminal.run",
-      runParams,
-      timeoutMs,
-    )) as HcTerminal;
+    const run = (args: Record<string, unknown>) =>
+      this.client.call<HcTerminal>("terminal.run", args, timeoutMs);
+    // Older cores generally ignore unknown fields. Retry only an explicit
+    // parameter rejection, never an ambiguous timeout after a possible spawn.
+    const created = display
+      ? await run({ ...runParams, display }).catch((error) => {
+          if (
+            error instanceof HcRpcError &&
+            error.code === -32602 &&
+            /display/i.test(error.message)
+          )
+            return run(runParams);
+          throw error;
+        })
+      : await run(runParams);
     if (created?.address) {
       this.terminals.set(created.address, created);
     }
@@ -1590,6 +1603,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async createWorkspace(
     params: Record<string, unknown>,
     timeoutMs: number,
+    display?: HcDisplayFacts,
   ): Promise<{
     type: "workspace_created";
     workspace: Workspace;
@@ -1609,6 +1623,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       params,
       { "herdr.space": spaceId, "herdr.tab": tabId },
       timeoutMs,
+      display,
     );
     const localTid = localAddress(created.address, this.machine);
 
@@ -1779,6 +1794,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async createTab(
     params: Record<string, unknown>,
     timeoutMs: number,
+    display?: HcDisplayFacts,
   ): Promise<{ type: "tab_created"; tab: Tab; root_pane: Pane }> {
     const projBefore = await this.snapshot();
     const workspaceId =
@@ -1786,7 +1802,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       projBefore.workspaces.find((w) => w.focused)?.workspace_id ??
       projBefore.workspaces[0]?.workspace_id;
     if (!workspaceId || workspaceId === STANDALONE_SPACE_ID) {
-      const created = await this.createWorkspace(params, timeoutMs);
+      const created = await this.createWorkspace(params, timeoutMs, display);
       return {
         type: "tab_created",
         tab: created.tab,
@@ -1807,6 +1823,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       { ...params, ...(cwd ? { cwd } : {}) },
       { "herdr.space": workspaceId, "herdr.tab": tabId },
       timeoutMs,
+      display,
     );
     const localTid = localAddress(created.address, this.machine);
 
@@ -1925,6 +1942,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async splitPane(
     params: Record<string, unknown>,
     timeoutMs: number,
+    display?: HcDisplayFacts,
   ): Promise<{ type: "pane_info"; pane: Pane }> {
     const projBefore = await this.snapshot();
     const targetId =
@@ -1948,6 +1966,7 @@ export class HerdrCoreAdapter extends EventEmitter {
       { ...params, ...(cwd ? { cwd } : {}) },
       { "herdr.space": target.workspace_id, "herdr.tab": target.tab_id },
       timeoutMs,
+      display,
     );
     const localTid = localAddress(created.address, this.machine);
 
@@ -2731,6 +2750,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async createWorktree(
     params: Record<string, unknown>,
     timeoutMs: number,
+    display?: HcDisplayFacts,
   ): Promise<Record<string, unknown>> {
     const cwd = await this.resolveWorkspaceCwd(params);
     const topRes = await this.execGit(
@@ -2762,6 +2782,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         group: this.sourceGroup(params),
       },
       timeoutMs,
+      display,
     );
     this.publish({
       event: "worktree.created",
@@ -2783,6 +2804,7 @@ export class HerdrCoreAdapter extends EventEmitter {
   private async openWorktree(
     params: Record<string, unknown>,
     timeoutMs: number,
+    display?: HcDisplayFacts,
   ): Promise<Record<string, unknown>> {
     const path = asString(params.path) ?? asString(params.checkout_path);
     if (!path) throw new Error("path required");
@@ -2793,6 +2815,7 @@ export class HerdrCoreAdapter extends EventEmitter {
         group: this.sourceGroup(params),
       },
       timeoutMs,
+      display,
     );
     this.publish({
       event: "worktree.opened",

@@ -13,6 +13,7 @@ import { idlePrefetchAllowed } from "../../idlePrefetch";
 import type { Events } from "../../../../shared/protocol/generated";
 import { createEchoAcks, installTerminalEcho } from "../../terminalEcho";
 import { medianRoundTrip } from "../../latencyAuto";
+import { terminalReplyWindow } from "../../terminalResync";
 import { attachTerminalGraphics } from "../../terminalGraphics";
 import { TerminalGraphicsStore } from "../../../../shared/terminalGraphics";
 import {
@@ -458,7 +459,6 @@ export function measureTerminalFit(
 export type TerminalRefs = ReturnType<typeof createTerminalRefs>;
 
 const HISTORY_PREFETCH_LINES = 800;
-const HISTORY_PREFETCH_RETRY_MS = 2000;
 const TRACKPAD_END_MS = 64;
 const NOTCH_BURST_MS = 180;
 
@@ -532,6 +532,8 @@ export function createTerminalSmoothScroll(options: {
   roundTripMs?: () => number | null;
 }) {
   const { term, client, refs } = options;
+  const link = options.roundTripMs ?? medianRoundTrip;
+  let nextLinkSample = -Infinity;
   const localHistory = options.localHistory ?? (() => false);
   const now = options.now ?? (() => performance.now());
   const reducedMotion =
@@ -1092,7 +1094,7 @@ export function createTerminalSmoothScroll(options: {
     prefetchInFlight = true;
     prefetchAt = performance.now();
     const epoch = prefetchEpoch;
-    const rtt = (options.roundTripMs ?? medianRoundTrip)() ?? 60;
+    const rtt = link() ?? 60;
     const targetLines = Math.max(
       HISTORY_PREFETCH_LINES,
       BackgroundRefreshPlanner.historyBudget(history.rows, false, rtt),
@@ -1146,7 +1148,7 @@ export function createTerminalSmoothScroll(options: {
         currentCache().getRow(-1, history, history.rows, history.cols) ||
         // terminal.history reads only the most recent lines.
         history.top <= history.total - HISTORY_PREFETCH_LINES ||
-        performance.now() - prefetchAt < HISTORY_PREFETCH_RETRY_MS
+        performance.now() - prefetchAt < terminalReplyWindow(link())
       )
         return;
     }
@@ -1604,7 +1606,9 @@ export function createTerminalSmoothScroll(options: {
       f.release(0, at);
     }
     const before = f.shown;
-    const lines = f.frame(at);
+    const sample = at >= nextLinkSample;
+    if (sample) nextLinkSample = at + 500;
+    const lines = f.frame(at, sample ? link() : undefined);
     if (!app && committedHistory) {
       const { top, total, rows } = committedHistory;
       const travel = f.wanted - f.drawn;
@@ -1625,7 +1629,11 @@ export function createTerminalSmoothScroll(options: {
       // have landed; don't save a strip anchored on transient chrome.
       if (previousScreen.label !== -1) {
         warm.returnedAt ??= at;
-        if (at - warm.returnedAt < 400) return start();
+        if (
+          at - warm.returnedAt <
+          Math.max(400, Math.min(3000, f.estimatedRttMs * 1.5))
+        )
+          return start();
         return snap();
       }
       if (warm.strip.some((r, i) => r.key !== previousScreen!.text[i]))
@@ -1789,7 +1797,7 @@ export function createTerminalSmoothScroll(options: {
       height: band ? band.regionBottom - band.regionTop + 1 : term.rows,
       rowHeight: rowHeight(),
       scale: grid?.dpr ?? 1,
-      roundTripMs: (options.roundTripMs ?? medianRoundTrip)(),
+      roundTripMs: link(),
       rowsPerWheel: app ? step : 1,
       // Rows known past an end mean that the text has grown there.
       end: effectiveEnd,
@@ -1809,56 +1817,59 @@ export function createTerminalSmoothScroll(options: {
       return;
     }
     if (follower || !recorder.screen || !canWarm()) return;
-    warmTimer = globalThis.setTimeout(() => {
-      warmTimer = null;
-      const origin = recorder.screen;
-      if (!origin || follower || !canWarm() || !term.deviceGrid()) return;
-      if (scrollCache.isUserBusy()) return checkWarm();
-      // A mode-only write can leave a pending commit without changing any
-      // pixels. Ask for one synchronized capture before deciding to probe.
-      if (pendingCommit || term.undrawn) {
-        refreshWarm = true;
-        term.requestRender();
-        return;
-      }
-      const area = coldClaudeBand(origin);
-      if (!area) return;
-      const key = paneKey();
-      const anchor =
-        key +
-        ":" +
-        origin.digest.hashes.slice(0, area.regionBottom + 1).join(",");
-      if (attempted === anchor) return;
-      const cached = scrollCache.tuiStore.restore(
-        key,
-        origin.digest,
-        term.cols,
-        term.rows,
-        Date.now(),
-      );
-      if (cached?.above.length || (cached && cached.end > 0)) return;
-      const bounds = term.screenBounds();
-      if (!bounds.width || !bounds.height) return;
-      attempted = anchor;
-      aim({
-        x: bounds.left + bounds.width / 2,
-        y: bounds.top + bounds.height / 3,
-      });
-      const f = begin(now(), origin);
-      if (!f.prewarm()) return snap();
-      // After resizing a populated 200-row pane to 37 rows Claude can still
-      // use the old scroll origin for the FIRST up event (a 177-row jump).
-      // One down at a verified live bottom re-anchors it. Let Ink commit
-      // that no-op before the single effective upward calibration step.
-      warm = {
-        strip: origin.rows.slice(0, area.regionBottom + 1),
-        origin,
-      };
-      probeAt = now() + 80;
-      apply();
-      sendWheels(-1);
-      start();
-    }, 220);
+    warmTimer = globalThis.setTimeout(
+      () => {
+        warmTimer = null;
+        const origin = recorder.screen;
+        if (!origin || follower || !canWarm() || !term.deviceGrid()) return;
+        if (scrollCache.isUserBusy()) return checkWarm();
+        // A mode-only write can leave a pending commit without changing any
+        // pixels. Ask for one synchronized capture before deciding to probe.
+        if (pendingCommit || term.undrawn) {
+          refreshWarm = true;
+          term.requestRender();
+          return;
+        }
+        const area = coldClaudeBand(origin);
+        if (!area) return;
+        const key = paneKey();
+        const anchor =
+          key +
+          ":" +
+          origin.digest.hashes.slice(0, area.regionBottom + 1).join(",");
+        if (attempted === anchor) return;
+        const cached = scrollCache.tuiStore.restore(
+          key,
+          origin.digest,
+          term.cols,
+          term.rows,
+          Date.now(),
+        );
+        if (cached?.above.length || (cached && cached.end > 0)) return;
+        const bounds = term.screenBounds();
+        if (!bounds.width || !bounds.height) return;
+        attempted = anchor;
+        aim({
+          x: bounds.left + bounds.width / 2,
+          y: bounds.top + bounds.height / 3,
+        });
+        const f = begin(now(), origin);
+        if (!f.prewarm()) return snap();
+        // After resizing a populated 200-row pane to 37 rows Claude can still
+        // use the old scroll origin for the FIRST up event (a 177-row jump).
+        // One down at a verified live bottom re-anchors it. Let Ink commit
+        // that no-op before the single effective upward calibration step.
+        warm = {
+          strip: origin.rows.slice(0, area.regionBottom + 1),
+          origin,
+        };
+        probeAt = now() + Math.max(80, Math.min(500, (link() ?? 60) * 0.4));
+        apply();
+        sendWheels(-1);
+        start();
+      },
+      Math.max(220, Math.min(1200, link() ?? 60)),
+    );
   };
 
   const stepLocal = (model: LocalScrollModel, lines: number, at: number) => {
@@ -2027,12 +2038,7 @@ export function createTerminalSmoothScroll(options: {
             : captureTui(state, recorder.screen?.rows),
           history,
           sign: -Math.sign(lines),
-          until:
-            at +
-            Math.max(
-              800,
-              3 * ((options.roundTripMs ?? medianRoundTrip)() ?? 60),
-            ),
+          until: at + Math.max(800, 3 * (link() ?? 60)),
         };
         const direction = lines > 0 ? "up" : "down";
         const page = terminalPageScroll(direction, term.rows);
@@ -2852,8 +2858,9 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   const frameStream = (terminalId: string) => {
     let stream = frameStreams.get(terminalId);
     if (!stream) {
-      const decoder = new TerminalFrameDecoder();
-      const binaryDecoder = new TerminalBinaryStreamDecoder();
+      const retryDelay = () => terminalReplyWindow(medianRoundTrip());
+      const decoder = new TerminalFrameDecoder(retryDelay);
+      const binaryDecoder = new TerminalBinaryStreamDecoder(retryDelay);
       const resync = new TerminalResyncRetry(
         {
           get awaitingResync() {
@@ -2882,6 +2889,7 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
           );
           return true;
         },
+        retryDelay,
       );
       stream = {
         decoder,
@@ -3166,6 +3174,11 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
   // The local prompt editor is a sibling of the canvas. Its text, IME
   // and selection events needn't produce any terminal input at all.
   const stopProbe = (event: Event) => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("[data-inline-editor] .terminal-editor-clip")
+    )
+      return;
     if (event.type === "pointerdown")
       pointers.add((event as PointerEvent).pointerId);
     if (event.type === "compositionstart") composing = true;

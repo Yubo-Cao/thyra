@@ -1,4 +1,5 @@
 import { describe, expect, jest, test } from "bun:test";
+import { terminalReplyWindow } from "./terminalResync";
 import {
   TERMINAL_FRAME_HEAD,
   terminalFrameRowUpdate,
@@ -94,6 +95,36 @@ describe("TerminalResyncRetry", () => {
       decoder.decode({ frame_seq: 3, base_seq: 2, changed: [[0, "x"]] }, 0),
     ).toEqual({ kind: "resync" });
   };
+
+  test("neither the watchdog nor trailing deltas double-request a slow paint", () => {
+    jest.useFakeTimers();
+    try {
+      const delay = () => terminalReplyWindow(1200);
+      const decoder = new TerminalFrameDecoder(delay);
+      lose(decoder);
+      let count = 0;
+      const retry = new TerminalResyncRetry(
+        decoder,
+        () => {
+          count++;
+          return true;
+        },
+        delay,
+      );
+      retry.arm();
+      jest.advanceTimersByTime(3000);
+      expect(count).toBe(0);
+      expect(
+        decoder.decode({ frame_seq: 4, base_seq: 3, changed: [] }, 3000).kind,
+      ).toBe("none");
+      decoder.decode({ frame_seq: 5, rows: ["late"], tail }, 3100);
+      jest.advanceTimersByTime(3000);
+      expect(count).toBe(0);
+      expect(retry.armed).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("a quiet pane asks again until the full frame arrives", () => {
     jest.useFakeTimers();

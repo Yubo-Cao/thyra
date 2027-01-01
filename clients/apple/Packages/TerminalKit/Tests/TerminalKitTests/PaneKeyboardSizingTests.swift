@@ -3,6 +3,53 @@ import SessionKit
 import Testing
 @testable import TerminalKit
 
+@Test func composerPansWithoutCommittingKeyboardSizedRows() {
+    var sizing = PaneKeyboardSizing()
+    let original = TerminalSize(columns: 48, rows: 45)
+    let short = TerminalSize(columns: 48, rows: 21)
+    let now = ContinuousClock.now
+    #expect(sizing.grid(original, height: 765, hardware: false, now: now) == original)
+    sizing.move(duration: .milliseconds(250), now: now)
+    #expect(sizing.grid(short, height: 357, hardware: false, composer: true, now: now + .seconds(1)) == original)
+    #expect(sizing.grid(original, height: 765, hardware: false, now: now + .seconds(2)) == original)
+    let wide = TerminalSize(columns: 90, rows: 17)
+    #expect(sizing.grid(wide, height: 289, hardware: false, composer: true, now: now + .seconds(3)) == wide)
+    sizing.fontChanged()
+    let different = TerminalSize(columns: 90, rows: 16)
+    #expect(sizing.grid(different, height: 289, hardware: false, composer: true, now: now + .seconds(4)) == different)
+    #expect(PaneKeyboardSizing.shift(promptBottom: 185, height: 700, inset: 320, scale: 3) == 0)
+    #expect(PaneKeyboardSizing.shift(promptBottom: 650.4, height: 700, inset: 320, scale: 2) == 278.5)
+    #expect(PaneKeyboardSizing.shift(promptBottom: 700, height: 700, inset: 320, scale: 3) == 320)
+}
+
+#if canImport(UIKit)
+import UIKit
+import SwiftTerm
+
+@MainActor @Test func composerViewportKeepsCanvasAndChainsExcessTravel() {
+    let grid = TerminalGridView(frame: .zero, font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular),
+                                options: TerminalOptions(scrollback: 100))
+    let viewport = PaneViewport(grid: grid)
+    viewport.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+    viewport.apply(TerminalAppearance(), following: false)
+    let before = viewport.localSize
+    let canvas = grid.frame
+    viewport.composerKeyboard(inset: 320, promptBottom: 650)
+    #expect(viewport.contentInset.bottom == 320)
+    #expect(viewport.contentOffset.y == 278)
+    #expect(viewport.panVertically(200) == 0)
+    viewport.composerKeyboard(inset: 320, promptBottom: 572)
+    #expect(viewport.contentOffset.y == 78)
+    #expect(viewport.panVertically(100) == 22)
+    #expect(viewport.panVertically(-300) == -22)
+    #expect(viewport.localSize == before)
+    #expect(grid.frame == canvas)
+    viewport.composerKeyboard(inset: 0, promptBottom: nil)
+    #expect(viewport.contentOffset.y == 0)
+    #expect(viewport.localSize == before)
+}
+#endif
+
 @Test func keyboardCommitsOnlySettledTransitions() {
     var sizing = PaneKeyboardSizing()
     let now = ContinuousClock.now

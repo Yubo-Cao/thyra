@@ -231,6 +231,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        tab?.grid?.activeTile.composerEditing = true
         tab?.keyboardDismissed = false
         tab?.composerHasTools = inputAccessoryView != nil
         tab?.composerEditing = true
@@ -238,6 +239,7 @@ final class PromptTextView: UITextView, UITextViewDelegate {
         showSuggestion()
     }
     func textViewDidEndEditing(_ textView: UITextView) {
+        tab?.grid?.activeTile.composerEditing = false
         showSuggestion()
         tab?.composing = false
         tab?.composerEditing = false

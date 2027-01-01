@@ -69,8 +69,10 @@ Light is thinner than the Latin text. Bundling the web's font would add about 18
   a click or wheel the program receives, or Fit to Screen takes control; from then on the pane refits normally, including when the keyboard
   shows or hides, until another device takes it. See [one controller](../../../docs/ARCHITECTURE.md#one-controller-many-viewers).
   A parked renderer needs an independent base when rebound. Only the owner forwards grid changes.
-  On iPhone the keyboard guide keeps the cursor visible locally. Commit one grid after the software
-  keyboard settles and ignore accessory-only changes and hardware keyboard notifications.
+  On iPhone, direct terminal input commits one grid after the software keyboard settles and ignores
+  accessory-only changes and hardware keyboard notifications. The local prompt composer instead
+  keeps the full grid and pans the viewport just enough to reveal the prompt. Dragging down reveals
+  the clipped rows before scrolling history. Rotation and font changes still establish a new grid.
 - Each window keeps one SwiftTerm grid per visible pane and one active text input. Changing the active
   pane moves the keyboard accessory. Each pane retains its ordered session reader. A new binding waits
   for an independent repaint before accepting deltas. SSH and local sessions retain their own engines and scrollback.

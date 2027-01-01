@@ -484,9 +484,16 @@ export function terminalHostThemeReport(theme: TerminalTheme) {
   // Same luminance split Herdr uses to infer an appearance from OSC 11.
   const luminance = channel(1) * 299 + channel(3) * 587 + channel(5) * 114;
   return {
-    appearance: luminance >= 128_000 ? "light" : "dark",
+    appearance: luminance >= 128_000 ? ("light" as const) : ("dark" as const),
     background,
     foreground,
-    palette: TERMINAL_ANSI_COLOR_KEYS.map((key) => normalizedHex(theme[key])),
+    palette: TERMINAL_ANSI_COLOR_KEYS.map(
+      (key) => normalizedHex(theme[key]) ?? "",
+    ),
   };
+}
+
+export function attachHostTheme(theme: TerminalTheme, supported?: boolean) {
+  const host_theme = supported && terminalHostThemeReport(theme);
+  return host_theme ? { host_theme } : {};
 }

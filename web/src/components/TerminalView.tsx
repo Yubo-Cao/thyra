@@ -640,11 +640,11 @@ export function TerminalView({
     saveTerminalPreviewMode(mode);
     setPreviewMode(mode);
   }, []);
-  // The local editors: the desktop layout on any pointer, for writers. The
+  // The local editors: inline on any pointer, for writers. The
   // prompt editor covers agent panes, the shell command line the others.
   const { mobile } = useLayoutPreferences();
   const [coarsePointer] = useState(coarsePrimaryPointer);
-  const localEditors = localEditorsAvailable(mobile);
+  const localEditors = localEditorsAvailable(mobile, composerOpen);
   const promptAgent = agentKind(pane?.agent);
   const promptEditorKey = pane
     ? terminalComposerDraftKey(
@@ -949,6 +949,7 @@ export function TerminalView({
       status: s.status,
       attachEpoch: s.terminalAttachEpoch,
       attachRetry,
+      terminalTheme,
     },
   );
   useTerminalAppearance(sessionBindings, termInstance, {

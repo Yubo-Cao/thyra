@@ -20,12 +20,14 @@ export function coarsePrimaryPointer(
 }
 
 /**
- * The editors belong to the desktop layout, whatever the pointer: a tablet
- * in the desktop layout has no mobile composer, so it needs them most on a
- * slow link. The mobile layout keeps its own composer.
+ * The mobile composer takes the place of the inline editors while open.
+ * A phone or tablet with a collapsed composer can still edit locally.
  */
-export function localEditorsAvailable(mobileLayout: boolean): boolean {
-  return !mobileLayout;
+export function localEditorsAvailable(
+  mobileLayout: boolean,
+  composerOpen: boolean,
+): boolean {
+  return !mobileLayout || !composerOpen;
 }
 
 /**

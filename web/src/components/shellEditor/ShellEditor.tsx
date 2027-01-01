@@ -22,6 +22,7 @@ import { useStoreSelector } from "../../store";
 import { frameCoalescer } from "../../utils";
 import type { PromptEditorControl } from "../promptEditor/PromptEditor";
 import { editorClip, useEditorScroll } from "../promptEditor/editorScroll";
+import { useEditorKeyboard } from "../promptEditor/editorKeyboard";
 import {
   editorBounds,
   liftOffset,
@@ -615,6 +616,11 @@ export function ShellEditor({
         "--prompt-editor-selection": terminalTheme.selectionBackground,
       } as CSSProperties)
     : undefined;
+  useEditorKeyboard(
+    term.element,
+    active && shown && !!bounds,
+    bounds ? bounds.top + bounds.height : 0,
+  );
   useEditorSpan(
     shown && !scrolledOff && bounds ? bounds.top : null,
     bounds?.height ?? 0,

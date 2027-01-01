@@ -233,10 +233,15 @@ async function createWorktree(ctx: ConnectionRpcContext) {
       shQuote,
       runProcessWithCodeTimeout,
     });
-    const result = await herdr.call(method, {
-      ...(params ?? {}),
-      base: baseSync.commit,
-    });
+    const result = await herdr.call(
+      method,
+      {
+        ...(params ?? {}),
+        base: baseSync.commit,
+      },
+      undefined,
+      ctx.connection.terminalBridge.displayFor(ctx.ws),
+    );
     // Herdr identifies the repository but not which of several workspaces
     // for that repository initiated creation. Keep that GUI relationship.
     await worktreeParents
@@ -264,7 +269,12 @@ async function openWorktree(ctx: ConnectionRpcContext) {
   const { herdr, worktreeParents } = ctx.connection;
   try {
     const workspaceId = optionalString(params, "workspace_id") ?? "";
-    const result = await herdr.call(method, params ?? {});
+    const result = await herdr.call(
+      method,
+      params ?? {},
+      undefined,
+      ctx.connection.terminalBridge.displayFor(ctx.ws),
+    );
     await worktreeParents
       .rememberWorktreeParent(result, workspaceId, requestIsCurrent)
       .catch((error: unknown) => {

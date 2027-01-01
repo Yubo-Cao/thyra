@@ -39,6 +39,7 @@ import {
 } from "./terminal-key-encoder";
 import type { HcDisplayFacts, HcReadResult } from "./types";
 import { ClipboardScanner } from "./clipboard-scanner";
+import { GrokThemeSync, observeGrok } from "./grok-theme-sync";
 import { framePacing, StreamCredit, ViewerCredit } from "./viewer-credit";
 
 const MAX_TERMINAL_COLS = 1000;
@@ -191,6 +192,9 @@ interface ViewerAttachment {
   historyLines: number;
   /** Host display facts, kept to open a replacement stream. */
   displayFacts?: HcDisplayFacts;
+  authorized: () => boolean;
+  grok: boolean;
+  busy: boolean;
   /** Active stream generation; bytes of replaced streams are dropped. */
   streamGeneration: number;
   /** Monotonic allocator for candidate replacement streams. */
@@ -298,6 +302,7 @@ export function createHerdrCoreTerminalBridge(args: {
   connectionId: string;
   connectionGeneration: number;
   client: HerdrCoreClient;
+  remote?: boolean;
   resolveTerminalId: (paneOrTerminalId: string) => Promise<string>;
   lookupPaneId?: (terminalId: string) => Promise<string | null>;
   logger: Logger;
@@ -328,6 +333,12 @@ export function createHerdrCoreTerminalBridge(args: {
     ServerWebSocket<unknown>,
     Map<string, ViewerAttachment>
   >();
+  const themes = new WeakMap<
+    ServerWebSocket<unknown>,
+    { seq: number; facts: HcDisplayFacts }
+  >();
+  const displayFor = (ws: ServerWebSocket<unknown>) => themes.get(ws)?.facts;
+  const grokSync = new Map<string, GrokThemeSync>();
   // Per-socket monotonic RPC arrival sequence so a detach or newer attach
   // arriving while an earlier attach is awaiting authorize / resolveTerminalId /
   // lookupPaneId / openStream always wins over the stale attach.
@@ -643,6 +654,72 @@ export function createHerdrCoreTerminalBridge(args: {
     };
   }
 
+  function syncGrok(entry: ViewerAttachment) {
+    const { terminalId: id, stream } = entry;
+    const appearance = entry.displayFacts?.appearance;
+    const current = () =>
+      !disposed &&
+      sizers.get(id) === entry &&
+      !entry.detached &&
+      !entry.follow &&
+      !entry.observe &&
+      entry.stream === stream &&
+      !stream.closed &&
+      entry.authorized() &&
+      mayLead(entry) &&
+      entry.grok &&
+      entry.alternateScreen &&
+      entry.displayFacts?.appearance === appearance;
+    if (!appearance || !current()) return;
+    const sync = grokSync.get(id) ?? new GrokThemeSync();
+    grokSync.set(id, sync);
+    sync.request({
+      appearance,
+      current,
+      remote: !!args.remote || id.includes("/"),
+      inspect: () =>
+        entry.paused ||
+        entry.busy ||
+        attachmentsOf(id).some(
+          (viewer) =>
+            performance.now() - (viewer.lastInputAt ?? -Infinity) < 400,
+        )
+          ? Promise.resolve(null)
+          : observeGrok(args.client, id, entry.cols, entry.rows),
+      write: (command, valid) =>
+        serializeTerminalInput(id, async () => {
+          if (
+            !(await waitForStitchClear(id)) ||
+            !valid() ||
+            entry.paused ||
+            entry.busy ||
+            !entry.modeSync.isReady ||
+            !entry.keyboardMode.modes().alternateScreen ||
+            entry.lostLead ||
+            (stream.sizeControl && !entry.coreLeads)
+          )
+            return false;
+          stream.sendData(command);
+          return true;
+        }),
+    });
+  }
+
+  function agentChanged(paneId: string, agent: unknown, status: unknown) {
+    for (const entry of allAttachments) {
+      if (entry.paneId !== paneId) continue;
+      const wasGrok = entry.grok;
+      const wasBusy = entry.busy;
+      entry.grok = agent === "grok";
+      entry.busy = status === "working" || status === "blocked";
+      if (sizers.get(entry.terminalId) !== entry) continue;
+      const sync = grokSync.get(entry.terminalId);
+      if (!entry.grok) sync?.cancel();
+      else if (!wasGrok || (wasBusy && !entry.busy && sync?.pendingAppearance))
+        syncGrok(entry);
+    }
+  }
+
   /**
    * Keep a follower stream's size at the grid without making it the viewer
    * `herdr-core` follows: its later keystrokes then never move the grid.
@@ -799,9 +876,12 @@ export function createHerdrCoreTerminalBridge(args: {
   function settle(terminalId: string) {
     const sizer = sizers.get(terminalId);
     for (const entry of attachmentsOf(terminalId)) {
+      const previouslyFollowing = entry.follow;
       entry.follow = entry !== sizer;
+      if (previouslyFollowing && !entry.follow) syncGrok(entry);
       announce(entry);
     }
+    if (!sizer) grokSync.get(terminalId)?.cancel();
   }
 
   /** Pick the terminal's sizer, apply its viewport and replay follow flags. */
@@ -912,12 +992,14 @@ export function createHerdrCoreTerminalBridge(args: {
     entry.releaseMic = undefined;
     entry.stream.close();
     if (sizers.get(entry.terminalId) === entry) {
+      grokSync.get(entry.terminalId)?.cancel();
       sizers.delete(entry.terminalId);
       // A detached owner keeps its claim, so a follower inherits only
       // without one (or after an explicit View release).
       if (handOff) reconcile(entry.terminalId);
     }
     if (!attachmentsOf(entry.terminalId).length) {
+      grokSync.delete(entry.terminalId);
       grids.delete(entry.terminalId);
       coreSizes.delete(entry.terminalId);
       clearTimeout(controlChecks.get(entry.terminalId));
@@ -955,6 +1037,13 @@ export function createHerdrCoreTerminalBridge(args: {
     const modes = entry.keyboardMode.modes();
     entry.mouseReporting = modes.mouseTracking;
     entry.alternateScreen = modes.alternateScreen;
+    if (
+      entry.alternateScreen !== prevAlt &&
+      sizers.get(entry.terminalId) === entry
+    ) {
+      if (entry.alternateScreen) syncGrok(entry);
+      else grokSync.get(entry.terminalId)?.cancel();
+    }
     if (entry.paneId && entry.alternateScreen !== prevAlt) {
       args.onPaneAlternateScreen?.(entry.paneId, entry.alternateScreen);
     }
@@ -1092,8 +1181,10 @@ export function createHerdrCoreTerminalBridge(args: {
     entry: ViewerAttachment,
     params?: Record<string, unknown>,
     typed = true,
+    data?: Uint8Array,
   ) => {
     entry.lastInputAt = performance.now();
+    grokSync.get(entry.terminalId)?.input(data);
     const who = identityOf(entry.ws);
     if (typed && entry.paneId && who)
       args.displayOwnership?.used(entry.paneId, who);
@@ -1269,6 +1360,8 @@ export function createHerdrCoreTerminalBridge(args: {
     const current = () => committed && entry.streamGeneration === generation;
     const processData = (bytes: Uint8Array) => {
       if (bytes.byteLength === 0 || !current()) return;
+      if (sizers.get(entry.terminalId) === entry)
+        grokSync.get(entry.terminalId)?.output();
       const wasFirstPaint = firstPaint;
       firstPaint = false;
       entry.hasSentFirstPaint = true;
@@ -1413,8 +1506,11 @@ export function createHerdrCoreTerminalBridge(args: {
         // The replacement joined while the old stream still led. Lead again
         // at the same size, or a viewer elsewhere could take the grid
         // without this bridge hearing of it.
-        if (sizers.get(entry.terminalId) === entry && !entry.observe)
+        if (sizers.get(entry.terminalId) === entry && !entry.observe) {
           next.sendResize(entry.hcCols, entry.hcRows);
+          if (grokSync.get(entry.terminalId)?.pendingAppearance)
+            syncGrok(entry);
+        }
       })
       .catch((error) => {
         args.logger.warn("terminal restream failed", {
@@ -1447,7 +1543,7 @@ export function createHerdrCoreTerminalBridge(args: {
     id: string,
     params: Record<string, unknown>,
     requestIsCurrent: () => boolean,
-    canSizeTerminal: boolean,
+    authorized: () => boolean,
     retainMic?: () => () => void,
     terminalOp?: { seq: number; wsGen: number },
   ) {
@@ -1497,7 +1593,9 @@ export function createHerdrCoreTerminalBridge(args: {
         MAX_TERMINAL_ROWS,
       );
 
-      const observe = !canSizeTerminal || params.follow === true;
+      const canSizeTerminal = authorized();
+      const observe =
+        !canSizeTerminal || params.follow === true || params.observe === true;
       const preserveSize = params.preserve_size === true;
       const parsedTheme =
         params.host_theme && typeof params.host_theme === "object"
@@ -1506,7 +1604,6 @@ export function createHerdrCoreTerminalBridge(args: {
       if (params.host_theme !== undefined && !parsedTheme) {
         throw new Error("invalid host_theme");
       }
-      const display = parsedTheme ? toHcDisplayFacts(parsedTheme) : undefined;
 
       const binaryRequested = params.binary === true;
       const historyLines = Math.max(
@@ -1552,6 +1649,12 @@ export function createHerdrCoreTerminalBridge(args: {
       // never destroys a working stream.
       const existing = bySocket.get(ws)?.get(terminalId);
 
+      if (parsedTheme && attachSeq > (themes.get(ws)?.seq ?? 0))
+        themes.set(ws, {
+          seq: attachSeq,
+          facts: toHcDisplayFacts(parsedTheme),
+        });
+      const display = displayFor(ws);
       const initialModeSync = new ModeSyncTracker();
       const entry: ViewerAttachment = {
         ws,
@@ -1576,6 +1679,9 @@ export function createHerdrCoreTerminalBridge(args: {
         streamGeneration: 0,
         nextStreamGeneration: 0,
         canSize: canSizeTerminal,
+        authorized,
+        grok: false,
+        busy: false,
         binary: binaryRequested,
         paused: false,
         mouseReporting: false,
@@ -1643,6 +1749,15 @@ export function createHerdrCoreTerminalBridge(args: {
       if (prior) detachEntry(prior, undefined, false);
 
       entry.stream = stream;
+      const status = stream.terminal.status;
+      entry.grok = (status?.app ?? stream.terminal.agent) === "grok";
+      entry.busy = status?.state === "working" || status?.state === "blocked";
+      // A theme report may have arrived while the stream was opening.
+      const latest = displayFor(ws);
+      if (latest && latest !== display) {
+        entry.displayFacts = latest;
+        stream.sendFacts({ display: latest });
+      }
       if (!leads) {
         if (
           !grids.has(terminalId) &&
@@ -1730,10 +1845,6 @@ export function createHerdrCoreTerminalBridge(args: {
     canControlScroll?: () => boolean,
     terminalOp?: { seq: number; wsGen: number },
   ): Promise<void> {
-    const canSize =
-      typeof canSizeTerminal === "function"
-        ? canSizeTerminal()
-        : canSizeTerminal;
     try {
       switch (method) {
         case "terminal.attach":
@@ -1742,7 +1853,9 @@ export function createHerdrCoreTerminalBridge(args: {
             id,
             params,
             requestIsCurrent,
-            canSize,
+            typeof canSizeTerminal === "function"
+              ? canSizeTerminal
+              : () => canSizeTerminal,
             retainMic,
             terminalOp,
           );
@@ -1817,7 +1930,7 @@ export function createHerdrCoreTerminalBridge(args: {
             }
             entry.stream.sendData(decoded);
             // A terminal answers queries and reports focus here by itself.
-            noteInput(entry, params, decoded[0] !== 0x1b);
+            noteInput(entry, params, decoded[0] !== 0x1b, decoded);
             if (entry.paneId) args.onPaneInput?.(entry.paneId);
           });
           reply(ws, id, { ok: true }, "terminal-input");
@@ -1864,10 +1977,8 @@ export function createHerdrCoreTerminalBridge(args: {
                 }
               }
               const encoded = encodeTerminalKeys(keys, mode);
-              if (encoded.byteLength > 0) {
-                entry.stream.sendData(encoded);
-              }
-              noteInput(entry, params);
+              if (encoded.byteLength > 0) entry.stream.sendData(encoded);
+              noteInput(entry, params, true, encoded);
               if (entry.paneId) args.onPaneInput?.(entry.paneId);
             });
             reply(ws, id, { ok: true }, "terminal-key");
@@ -1907,10 +2018,8 @@ export function createHerdrCoreTerminalBridge(args: {
                   [parsed],
                   entry.keyboardMode.snapshot(),
                 );
-                if (encoded.byteLength > 0) {
-                  entry.stream.sendData(encoded);
-                }
-                noteInput(entry);
+                if (encoded.byteLength > 0) entry.stream.sendData(encoded);
+                noteInput(entry, undefined, true, encoded);
                 if (entry.paneId) args.onPaneInput?.(entry.paneId);
               });
               reply(ws, id, { ok: true }, "terminal-key");
@@ -1927,6 +2036,7 @@ export function createHerdrCoreTerminalBridge(args: {
               ? `${mods.join("+")}+${normalizeHcKey(key)}`
               : normalizeHcKey(key);
           await serializeTerminalInput(terminalId, async () => {
+            grokSync.get(terminalId)?.input(key);
             await args.client.call("terminal.keys", {
               terminal: terminalId,
               keys: [spec],
@@ -2070,21 +2180,13 @@ export function createHerdrCoreTerminalBridge(args: {
           const theme = parseHostTheme(params);
           if (!theme) throw new Error("invalid host_theme");
           const facts = toHcDisplayFacts(theme);
+          themes.set(ws, { seq: nextSocketOpSeq(ws), facts });
           const target = optionalString(params, "terminal_id");
-          if (target) {
-            const entry = getAttachment(ws, target);
-            if (entry) {
-              entry.displayFacts = facts;
-              entry.stream.sendFacts({ display: facts });
-            }
-          } else {
-            const map = bySocket.get(ws);
-            if (map) {
-              for (const entry of map.values()) {
-                entry.displayFacts = facts;
-                entry.stream.sendFacts({ display: facts });
-              }
-            }
+          for (const entry of bySocket.get(ws)?.values() ?? []) {
+            if (target && entry.terminalId !== target) continue;
+            entry.displayFacts = facts;
+            entry.stream.sendFacts({ display: facts });
+            syncGrok(entry);
           }
           reply(ws, id, { ok: true }, "terminal-host-theme");
           return;
@@ -2355,6 +2457,7 @@ export function createHerdrCoreTerminalBridge(args: {
   }
 
   function cleanupWs(ws: ServerWebSocket<unknown>) {
+    themes.delete(ws);
     socketCleanupGen.set(ws, (socketCleanupGen.get(ws) ?? 0) + 1);
     const map = bySocket.get(ws);
     for (const entry of [...(map?.values() ?? [])]) {
@@ -2460,6 +2563,7 @@ export function createHerdrCoreTerminalBridge(args: {
           ? encodePaste(text, liveMode.bracketedPaste, literal)
           : text;
         entry.stream.sendData(payload);
+        grokSync.get(terminalId)?.input(text);
         textSent = true;
       }
       if (textSent && parsed.length > 0) {
@@ -2535,6 +2639,8 @@ export function createHerdrCoreTerminalBridge(args: {
   }
 
   function notePaneInput(_ws: ServerWebSocket<unknown>, paneId: string) {
+    for (const entry of allAttachments)
+      if (entry.paneId === paneId) grokSync.get(entry.terminalId)?.input();
     args.onPaneInput?.(paneId);
   }
 
@@ -2623,6 +2729,8 @@ export function createHerdrCoreTerminalBridge(args: {
         ]),
       ),
     reserveTerminalOp,
+    displayFor,
+    agentChanged,
     handleTerminalRpc,
     acknowledgeFrame,
     handleBinaryAck,

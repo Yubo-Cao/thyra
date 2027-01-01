@@ -255,7 +255,12 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
   )
     terminalBridge.notePaneInput(ws, params.pane_id);
   try {
-    const rawResult = await herdr.call(method, params ?? {});
+    const rawResult = await herdr.call(
+      method,
+      params ?? {},
+      undefined,
+      terminalBridge.displayFor(ws),
+    );
     let result = rawResult;
     if (method === "workspace.list") {
       result = await worktreeParents.enrichWorkspaceList(result);

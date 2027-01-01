@@ -10,7 +10,14 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     public override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     public private(set) var session: any TerminalSession
-    public var appearance: TerminalAppearance { didSet { if oldValue != appearance { appearanceChanged() } } }
+    public var appearance: TerminalAppearance {
+        didSet {
+            if oldValue.fontSize != appearance.fontSize || oldValue.fontName != appearance.fontName {
+                phoneSizing.fontChanged()
+            }
+            if oldValue != appearance { appearanceChanged() }
+        }
+    }
     public var isAppShortcut: (TerminalKey) -> Bool = { _ in false }
     public var onEvent: (SessionEvent) -> Void = { _ in }
     /// Delivered to onEvent when the user taps Reconnect. Hosts supply a fresh session.
@@ -128,6 +135,26 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     private var pendingSize: TerminalSize?
     private var keyboardSettles = ContinuousClock.now
     private var phoneSizing = PaneKeyboardSizing()
+    private var composerPan = false
+    public var composerEditing = false {
+        didSet {
+            guard oldValue != composerEditing else { return }
+            updateComposerPan()
+        }
+    }
+
+    private func updateComposerPan() {
+        guard let viewport, !staged, traitCollection.userInterfaceIdiom == .phone else { return }
+        // UITextView resigns before the dismiss animation. Keep the full
+        // surface through that last guide transition, unless typing directly.
+        let covered = view.keyboardLayoutGuide.layoutFrame.minY < view.safeAreaLayoutGuide.layoutFrame.maxY - 1
+        let pan = !hasKeyboardFocus && (composerEditing || (composerPan && covered))
+        guard composerPan != pan else { return }
+        composerPan = pan
+        if !pan { viewport.composerKeyboard(inset: 0, promptBottom: nil) }
+        anchorSurface()
+        view.setNeedsLayout()
+    }
     private var keyboardTask: Task<Void, Never>?
     private(set) var exited = false
     var undelivered: ((String) -> Void)?
@@ -187,6 +214,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             resizeTask?.cancel()
             pendingSize = nil
             lastSize = nil
+            if staged {
+                composerPan = false
+                viewport?.composerKeyboard(inset: 0, promptBottom: nil)
+            }
             grid?.accessibilityIdentifier = staged ? "pane.grid" : "terminal.surface"
             if isViewLoaded { anchorSurface() }
         }
@@ -228,7 +259,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             guard !Task.isCancelled, let self else { return }
             summaryTask = nil
-            nextSummary = .now + .milliseconds(100)
+            nextSummary = .now + .milliseconds(composerPan ? 16 : 100)
             let summary = currentScreenSummary()
             guard summary != lastSummary || lastSurface != visibleSurface else { return }
             lastSurface = visibleSurface
@@ -362,7 +393,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         NSLayoutConstraint.deactivate(anchors)
         let safe = view.safeAreaLayoutGuide
         let top = staged ? view.topAnchor : safe.topAnchor
-        let bottom = staged ? view.bottomAnchor : view.keyboardLayoutGuide.topAnchor
+        let bottom = staged ? view.bottomAnchor : (composerPan ? safe.bottomAnchor : view.keyboardLayoutGuide.topAnchor)
         anchors = [
             surface.topAnchor.constraint(equalTo: top), surface.leadingAnchor.constraint(equalTo: staged ? view.leadingAnchor : safe.leadingAnchor),
             surface.trailingAnchor.constraint(equalTo: staged ? view.trailingAnchor : safe.trailingAnchor),
@@ -505,9 +536,18 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        updateComposerPan()
         viewport?.layoutIfNeeded()
         guard let grid, grid.window != nil, grid.bounds.width > 0, grid.bounds.height > 0 else { return }
         grid.layoutIfNeeded()
+        if composerPan, !staged, let viewport {
+            let inset = max(0, viewport.frame.maxY - view.keyboardLayoutGuide.layoutFrame.minY)
+            if viewport.needsComposerUpdate(inset: inset) {
+                let frame = currentScreenSummary().promptBoxFrame
+                let bottom = frame.map { view.convert($0, from: parent?.view ?? view).maxY - viewport.frame.minY }
+                viewport.composerKeyboard(inset: inset, promptBottom: bottom)
+            }
+        }
         scheduleScreenSummary()
         if staged {
             // The stage negotiates the tab surface once, before any sibling starts.
@@ -528,7 +568,7 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
             pixelHeight: Int((grid.bounds.height * scale).rounded()))
         if viewport != nil, traitCollection.userInterfaceIdiom == .phone {
             guard let settled = phoneSizing.grid(size, height: (viewport ?? grid).bounds.height,
-                                                 hardware: hasHardwareKeyboard) else { return }
+                                                 hardware: hasHardwareKeyboard, composer: composerPan) else { return }
             size = settled
         }
         let measured = TerminalSize(columns: size.columns, rows: size.rows)
@@ -667,7 +707,9 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
     }
     public var visibleSurface: CGRect {
         guard let surface = (viewport as UIView?) ?? grid else { return .zero }
-        return surface.convert(surface.bounds, to: parent?.view ?? view)
+        var visible = surface.bounds
+        if composerPan { visible.size.height = max(0, visible.height - (viewport?.contentInset.bottom ?? 0)) }
+        return surface.convert(visible, to: parent?.view ?? view)
     }
     public func forwardKey(_ key: TerminalKey) { send(key) }
     public var hasKeyboardFocus: Bool { grid?.isFirstResponder == true }
@@ -756,6 +798,10 @@ public final class PaneTile: UIViewController, TerminalViewDelegate {
         grid?.removeFromSuperview()
         viewport?.removeFromSuperview()
         viewport = nil
+        composerEditing = false
+        composerPan = false
+        phoneSizing = PaneKeyboardSizing()
+        keyboardTask?.cancel()
         gestures = nil
         grid = nil
     }

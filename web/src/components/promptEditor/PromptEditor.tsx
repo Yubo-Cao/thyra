@@ -1,6 +1,7 @@
 import { uiScaleFactor } from "../../appearance";
 import { keepFocus } from "../ui/keepFocus";
 import { editorClip, useEditorScroll } from "./editorScroll";
+import { useEditorKeyboard } from "./editorKeyboard";
 import { promptEditorTakesKey } from "./typingCapture";
 import {
   editorBounds,
@@ -647,6 +648,11 @@ export function PromptEditor({
         ? liftOffset(frame.lift, metrics.rowHeight, metrics.dpr)
         : 0,
   });
+  useEditorKeyboard(
+    term.element,
+    active && visible && !!bounds,
+    bounds ? bounds.top + bounds.height : 0,
+  );
   useEditorSpan(
     !scrolledOff && bounds ? bounds.top : null,
     bounds?.height ?? 0,

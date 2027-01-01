@@ -646,6 +646,7 @@ export class ScrollFollower<Row> {
   private readonly scale: number;
   private latency: number;
   private latencyVar: number;
+  private linkMs = 0;
   private lastWanted = 0;
   private recoverySpeed = 0;
   private lastFrame: number;
@@ -712,6 +713,7 @@ export class ScrollFollower<Row> {
       Math.min(MAX_GAIN, Math.round(rowsPerWheel)),
     );
     this.latency = Math.min(MAX_LATENCY_MS, Math.max(0, roundTripMs ?? 60));
+    this.linkMs = this.latency;
     this.latencyVar = Math.min(150, this.latency * 0.3);
     this.lastFrame = this.lastMove = now;
   }
@@ -782,12 +784,23 @@ export class ScrollFollower<Row> {
       this.offset !== 0
     );
   }
-  /** Leave a full probe's overlap even after wheel quantization. */
+  private get slowLink() {
+    return Math.max(
+      0,
+      Math.min(1, (Math.max(this.linkMs, this.latency) - 300) / 700),
+    );
+  }
+  /** Leave a full probe's overlap even after wheel quantization. Don't
+   * extend the pinned idle round trip; expand only during real travel. */
   private get watermark() {
     const rows = Math.min(
       this.keep,
       this.height - TUI_MIN_REGION_ROWS - 3,
-      Math.floor(this.height * (this.rowsPerWheel === 1 ? 0.55 : 0.45)),
+      Math.floor(
+        this.height *
+          ((this.rowsPerWheel === 1 ? 0.55 : 0.45) +
+            (this.warming ? 0 : this.slowLink * 0.28)),
+      ),
     );
     return Math.floor(rows / this.rowsPerWheel) * this.rowsPerWheel;
   }
@@ -878,16 +891,22 @@ export class ScrollFollower<Row> {
     return this.latency + 2 * this.latencyVar;
   }
   private get rto() {
-    return this.latency + 3 * this.latencyVar;
+    // Coalesced replies can make the follower's samples look much faster
+    // than the link. Keep the current independent ping as a jitter floor.
+    return Math.max(this.latency + 3 * this.latencyVar, this.linkMs * 1.4);
   }
   private get quietWait() {
     return Math.min(
       MAX_LATENCY_MS,
-      Math.max(45, this.latency * 1.5 + this.latencyVar + 25),
+      Math.max(
+        45,
+        this.linkMs * 1.5,
+        this.latency * 1.5 + this.latencyVar + 25,
+      ),
     );
   }
   private get endWait() {
-    return Math.max(600, this.rto * 2.5 + 150);
+    return Math.min(12_000, Math.max(600, this.rto * 2.5 + 150));
   }
   private get epsilon() {
     return 0.5 / Math.max(1, this.scale * this.rowHeight);
@@ -1588,7 +1607,7 @@ export class ScrollFollower<Row> {
       );
       const fill = Math.floor(distance / this.rowsPerWheel) * this.rowsPerWheel;
       if (
-        (crossing || known < this.watermark * 0.8) &&
+        (crossing || known < this.watermark * (0.8 + this.slowLink * 0.2)) &&
         fill > Math.max(flight, sign * (goal - this.drawn))
       ) {
         this.refill = false;
@@ -1620,7 +1639,15 @@ export class ScrollFollower<Row> {
       this.rowsPerWheel * 2,
       Math.min(this.height * 0.45, this.height / 3 + this.rowsPerWheel),
     );
-    const horizon = this.latency + this.latencyVar + interval;
+    const horizon =
+      Math.max(
+        this.latency + this.latencyVar,
+        this.linkMs * (1 + 0.35 * this.slowLink),
+      ) + interval;
+    const extra =
+      this.readAhead && this.gainVerified
+        ? this.slowLink * this.height * 0.25
+        : 0;
     if (this.motion) {
       const remaining = this.motion.destination - this.wanted;
       if (!remaining) return this.wanted;
@@ -1630,7 +1657,8 @@ export class ScrollFollower<Row> {
       // Never request past the motion's committed destination!
       return (
         this.wanted +
-        Math.sign(remaining) * Math.min(margin, travel, Math.abs(remaining))
+        Math.sign(remaining) *
+          Math.min(margin + extra, travel, Math.abs(remaining))
       );
     }
     if (!this.dragging || now - this.lastMove >= 120 || !this.direction)
@@ -1645,7 +1673,7 @@ export class ScrollFollower<Row> {
     // being uncovered is already in flight with zero blank frames.
     const needed =
       (speed * horizon) / 1000 + Math.max(1, 0.5 * this.rowsPerWheel);
-    const ahead = Math.min(this.height / 3, needed);
+    const ahead = Math.min(this.height / 3 + extra, needed);
     if (this.readAhead) return this.wanted + sign * ahead;
     return (
       sign *
@@ -1654,7 +1682,9 @@ export class ScrollFollower<Row> {
   }
 
   /** One display tick returns the signed wheel count to send. */
-  frame(now: number) {
+  frame(now: number, roundTripMs?: number | null) {
+    if (roundTripMs != null && Number.isFinite(roundTripMs))
+      this.linkMs = Math.max(0, Math.min(MAX_LATENCY_MS, roundTripMs));
     const dt = Math.max(0, now - this.lastFrame);
     this.lastFrame = now;
     this.reconcile(now);
@@ -1678,10 +1708,18 @@ export class ScrollFollower<Row> {
         this.recoverySpeed,
         0,
         0,
-        Math.min(32, 120 / Math.abs(lag)),
+        Math.min(32, (120 - this.slowLink * 42) / Math.abs(lag)),
       );
-      next += recovery.position(dt);
-      this.recoverySpeed = recovery.velocity(dt);
+      // A large batch can wake a suspended draw clock. Recover at most
+      // one row of debt on the first tick; never throttle fresh finger travel.
+      const elapsed = this.slowLink ? Math.min(dt, 1000 / 60) : dt;
+      const recovered = recovery.position(elapsed) - lag;
+      next +=
+        lag +
+        (this.slowLink
+          ? Math.max(-0.85, Math.min(0.85, recovered))
+          : recovered);
+      this.recoverySpeed = recovery.velocity(elapsed);
     }
 
     // Strict zero-blank coverage: never visually translate into uncached rows.
@@ -2093,13 +2131,14 @@ export class LocalScrollModel {
    */
   prefetchRange(latencyMs = 60, minScreens = 2): LocalPrefetchWindow {
     const r = this.rows;
+    const delay = Math.max(0, Math.min(MAX_LATENCY_MS, latencyMs));
     const lookahead = Math.ceil(
-      (Math.abs(this.velocity) * (Math.max(0, latencyMs) + 150)) / 1000,
+      (Math.abs(this.velocity) * (delay + Math.max(150, delay * 0.4))) / 1000,
     );
     const lowWatermark = Math.max(Math.ceil(r * minScreens), lookahead + r);
     const highWatermark = Math.max(
       Math.ceil(r * (minScreens + 1)),
-      lowWatermark + r,
+      lowWatermark + Math.max(r, Math.ceil(lookahead / 2)),
     );
     const viewStart = Math.floor(this.shownTop);
     const viewEnd = Math.ceil(this.shownTop) + r;
@@ -2597,7 +2636,8 @@ export class BackgroundRefreshPlanner {
   ): number {
     const safeRows = Math.max(12, Math.round(rows) || 24);
     if (lowBandwidth) return Math.max(100, safeRows * 2);
-    const multiplier = rttMs >= 250 ? 4 : 3;
+    const multiplier =
+      rttMs >= 900 ? 6 : rttMs >= 400 ? 5 : rttMs >= 250 ? 4 : 3;
     return Math.min(1000, Math.max(180, safeRows * multiplier));
   }
 

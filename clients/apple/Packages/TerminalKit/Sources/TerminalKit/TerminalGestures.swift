@@ -701,7 +701,7 @@ final class TerminalGestures: NSObject, UIGestureRecognizerDelegate {
             let lines = motion.coast(now: now)
             move(lines * viewport.rowHeight, in: viewport, now: now)
         }
-        motion.settle(now: now)
+        motion.settle(now: now, rttMs: grid.host?.measuredLinkRTTMs)
         let lines = band.active ? band.frame(now: now) : historyLines
         historyLines = 0
         if lines != 0 { grid.host?.scrollHistory(lines, target: target) }
