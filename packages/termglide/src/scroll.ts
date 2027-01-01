@@ -1015,6 +1015,10 @@ export class ScrollFollower<Row> {
       anchor: this.requested,
     });
     this.motion = curve.destination === this.wanted ? null : curve;
+    if (this.motion) {
+      const sign = Math.sign(this.motion.destination - this.wanted);
+      if (sign > 0 || (sign < 0 && !this.below.length)) this.refill = true;
+    }
   }
 
   nudge(rows: number, now: number) {
@@ -1184,6 +1188,20 @@ export class ScrollFollower<Row> {
     this.burstProgressed = true;
     this.clearStall();
     const sign = Math.sign(rows);
+    if (
+      this.readAhead &&
+      !this.warming &&
+      this.motion instanceof ScrollMomentum &&
+      this.end !== sign
+    ) {
+      const remaining = this.motion.destination - this.#drawn;
+      if (
+        sign * remaining > this.rowsPerWheel &&
+        (sign > 0 || !this.below.length)
+      ) {
+        this.refill = true;
+      }
+    }
     let left = Math.abs(rows);
     while (left > 0) {
       const index = this.flights.findIndex((f) => Math.sign(f.rows) === sign);
@@ -1626,7 +1644,10 @@ export class ScrollFollower<Row> {
       flight + advance <= edge
     )
       return this.requested;
-    return (now - this.lastMove < (this.readAhead ? REST_MS : 300) ||
+    const restWait = this.readAhead
+      ? Math.max(REST_MS, Math.min(2500, this.linkMs * 1.25))
+      : 300;
+    return (now - this.lastMove < restWait ||
       (this.ahead === sign && (this.dragging || this.motion))) &&
       sign * (this.requested - this.wanted) > 0 &&
       sign * (goal - this.requested) < 0
@@ -2132,12 +2153,16 @@ export class LocalScrollModel {
   prefetchRange(latencyMs = 60, minScreens = 2): LocalPrefetchWindow {
     const r = this.rows;
     const delay = Math.max(0, Math.min(MAX_LATENCY_MS, latencyMs));
+    const baseScreens = Math.max(
+      minScreens,
+      delay >= 2000 ? 4 : delay >= 1000 ? 3 : 0,
+    );
     const lookahead = Math.ceil(
       (Math.abs(this.velocity) * (delay + Math.max(150, delay * 0.4))) / 1000,
     );
-    const lowWatermark = Math.max(Math.ceil(r * minScreens), lookahead + r);
+    const lowWatermark = Math.max(Math.ceil(r * baseScreens), lookahead + r);
     const highWatermark = Math.max(
-      Math.ceil(r * (minScreens + 1)),
+      Math.ceil(r * (baseScreens + 1)),
       lowWatermark + Math.max(r, Math.ceil(lookahead / 2)),
     );
     const viewStart = Math.floor(this.shownTop);
@@ -2619,8 +2644,10 @@ export class BackgroundRefreshPlanner {
   static readonly ACTIVITY_DEBOUNCE_MS = 2_000;
   static readonly ACTIVITY_COOLDOWN_MS = 5_000;
   static readonly SLOW_ACTIVITY_COOLDOWN_MS = 15_000;
+  static readonly EXTREME_ACTIVITY_COOLDOWN_MS = 30_000;
   static readonly NORMAL_INTERVAL_MS = 20_000;
   static readonly SLOW_INTERVAL_MS = 45_000;
+  static readonly EXTREME_INTERVAL_MS = 90_000;
   static readonly MAX_BACKOFF_MS = 300_000;
   private singleSlotNonUnvisitedStreak = 0;
   private fairnessStreak = 0;
@@ -2637,7 +2664,15 @@ export class BackgroundRefreshPlanner {
     const safeRows = Math.max(12, Math.round(rows) || 24);
     if (lowBandwidth) return Math.max(100, safeRows * 2);
     const multiplier =
-      rttMs >= 900 ? 6 : rttMs >= 400 ? 5 : rttMs >= 250 ? 4 : 3;
+      rttMs >= 1800
+        ? 8
+        : rttMs >= 900
+          ? 6
+          : rttMs >= 400
+            ? 5
+            : rttMs >= 250
+              ? 4
+              : 3;
     return Math.min(1000, Math.max(180, safeRows * multiplier));
   }
 
@@ -2663,13 +2698,18 @@ export class BackgroundRefreshPlanner {
     const slots = Math.max(0, maxConcurrent - Math.max(0, state.inFlightCount));
     if (slots === 0) return [];
 
+    const extreme = state.rttMs >= 1500;
     const slow = state.lowBandwidth || state.rttMs >= 250;
-    const minInterval = slow
-      ? BackgroundRefreshPlanner.SLOW_INTERVAL_MS
-      : BackgroundRefreshPlanner.NORMAL_INTERVAL_MS;
-    const activityCooldown = slow
-      ? BackgroundRefreshPlanner.SLOW_ACTIVITY_COOLDOWN_MS
-      : BackgroundRefreshPlanner.ACTIVITY_COOLDOWN_MS;
+    const minInterval = extreme
+      ? BackgroundRefreshPlanner.EXTREME_INTERVAL_MS
+      : slow
+        ? BackgroundRefreshPlanner.SLOW_INTERVAL_MS
+        : BackgroundRefreshPlanner.NORMAL_INTERVAL_MS;
+    const activityCooldown = extreme
+      ? BackgroundRefreshPlanner.EXTREME_ACTIVITY_COOLDOWN_MS
+      : slow
+        ? BackgroundRefreshPlanner.SLOW_ACTIVITY_COOLDOWN_MS
+        : BackgroundRefreshPlanner.ACTIVITY_COOLDOWN_MS;
 
     type Scored = {
       key: string;

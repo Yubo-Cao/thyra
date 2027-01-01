@@ -5,7 +5,7 @@ import Synchronization
 @testable import ThyraKit
 
 struct PaneDisplayTests {
-    enum Outcome: CaseIterable { case quietReturn, pinned, skippedFocus, skippedResize, lostDisplay, accepted, retake, handoff, sameGrid, concurrentRelease }
+    enum Outcome: CaseIterable { case quietReturn, pinned, skippedFocus, skippedResize, lostDisplay, accepted, retake, handoff, sameGrid, concurrentRelease, concurrentForeignPush }
 
     @Test(arguments: Outcome.allCases)
     func sizesOnlyWhilePermitted(_ outcome: Outcome) async throws {
@@ -99,6 +99,15 @@ struct PaneDisplayTests {
                     await connection.observeDisplay(.herdrEventMsg(.init(connection_id: "local",
                         event: "collaboration.display", data: try convert(event))))
                 }
+                if outcome == .concurrentForeignPush, params.action == .take {
+                    // Simulate a high-latency stale broadcast from the previous
+                    // owner arriving while `.take` is still in flight.
+                    let event = ThyraRPC.CollaborationDisplayEvent(display_owners: [
+                        ThyraRPC.CollaborationDisplayOwner(pane_id: "p", participant_id: "desktop", pinned: false, since_unix_ms: 1),
+                    ])
+                    await connection.observeDisplay(.herdrEventMsg(.init(connection_id: "local",
+                        event: "collaboration.display", data: try convert(event))))
+                }
                 try await peer.reply(rpc, result: ThyraRPC.TerminalDisplayResult(display_owners: params.action == .take ? [owner] : outcome == .pinned ? [pin] : []))
             case .terminalFocus:
                 trace.append("focus")
@@ -128,7 +137,7 @@ struct PaneDisplayTests {
                     expected += ["99x32", "take", "focus"]
                     if outcome != .skippedFocus && outcome != .sameGrid { expected.append("99x32") }
                     if outcome == .retake { expected += ["presence", "84x30", "take", "focus"] }
-                    if [.accepted, .retake, .handoff, .sameGrid, .concurrentRelease, .quietReturn].contains(outcome) {
+                    if [.accepted, .retake, .handoff, .sameGrid, .concurrentRelease, .concurrentForeignPush, .quietReturn].contains(outcome) {
                         expected.append("84x30")
                     }
                     if outcome == .quietReturn { expected.append("presence") }
@@ -142,7 +151,7 @@ struct PaneDisplayTests {
                 case .skippedFocus: #expect(logged == ["following 99x32", "focus skipped 99x32"])
                 case .skippedResize: #expect(logged == ["following 99x32", "follow 99x32"])
                 case .lostDisplay: #expect(logged == ["following 99x32", "applied 99x32"])
-                case .accepted, .retake, .handoff, .concurrentRelease, .quietReturn:
+                case .accepted, .retake, .handoff, .concurrentRelease, .concurrentForeignPush, .quietReturn:
                     #expect(logged == ["following 99x32", "applied 99x32", "applied 84x30"])
                 }
                 return

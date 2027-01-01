@@ -12,6 +12,7 @@ import {
 import { createPresenceFocusTracker } from "../bridge/presence-focus";
 import { createSettingsRpcHandler } from "../bridge/settings-rpc";
 import { readGuiSettings, updateGuiSettings } from "../config/gui-settings";
+import { createAppearancePortal } from "../herdr-core/appearance-portal";
 import { createDisplayOwnership } from "../herdr-core/display-ownership";
 import { followJobWatches, jobWatchDirectory } from "../agent/job-watches";
 import { HerdrCoreAdapter } from "../herdr-core/rpc-adapter";
@@ -131,9 +132,15 @@ export function createLegacyConnectionRuntime(args: {
     tuiDevice: herdrHostLabel(config.sshHost, hostname()),
   };
 
+  const appearancePortal =
+    !config.sshHost && !config.machine
+      ? createAppearancePortal({ logger: logger.child("portal") })
+      : undefined;
+
   const herdr = new HerdrCoreAdapter({
     target: config.target,
     machine: config.machine,
+    appearancePortal,
   });
   // Watches are registered on the host of the agent, so only for its own core.
   const watches = jobWatchDirectory();
@@ -334,6 +341,7 @@ export function createLegacyConnectionRuntime(args: {
     onPaneAlternateScreen: (pane, active) =>
       shell.state.setAlternate(pane, active),
     displayOwnership,
+    appearancePortal,
     socketIdentity: args.socketIdentity,
     onWorkspaceGone: (workspace_id) => {
       if (!firstWorkspaceClose(workspace_id)) return;
@@ -548,6 +556,7 @@ export function createLegacyConnectionRuntime(args: {
     taskEvents.stop();
     pendingTaskEvents.clear();
     terminalBridge.dispose();
+    appearancePortal?.dispose();
     displayOwnership.clear();
     const subscriptionStop = subscriptionLoop.stop();
     stopJobWatches?.();

@@ -9,11 +9,12 @@ export type SocketIdentity = {
 
 export type DisplayOwner = CollaborationDisplayOwner;
 
-type Controller = SocketIdentity & {
+export type DisplayController = SocketIdentity & {
   socket?: object;
   /** Check live attachment permissions again when the owner leaves. */
   canInherit?: () => boolean;
 };
+type Controller = DisplayController;
 type Candidate = Controller & {
   order: number;
   /** When a person last typed here. */
@@ -195,12 +196,59 @@ export function createDisplayOwnership(
       const pane = panes.get(id);
       if (pane) pane.grid = grid;
     },
-    /** The grid this page left the pane at, while it still owns it. */
+    /** Whether the current owner has already sized this pane at least once. */
+    hasGrid(id: string): boolean {
+      return !!panes.get(id)?.grid;
+    },
+    /**
+     * The grid this page (or this disconnected device returning with a fresh
+     * participant id) left the pane at, while it still owns it.
+     */
     leftGrid(id: string, who: SocketIdentity): Grid | undefined {
       const pane = panes.get(id);
-      return pane?.owner.participantId === who.participantId
-        ? pane.grid
-        : undefined;
+      if (!pane?.grid) return undefined;
+      if (
+        pane.owner.participantId === who.participantId ||
+        (!pane.owner.socket && pane.owner.deviceKey === who.deviceKey)
+      ) {
+        return pane.grid;
+      }
+      return undefined;
+    },
+    /** Snapshot the current owner so a closed pane can hand control to a sibling. */
+    snapshotOwner(id: string): Controller | null {
+      const pane = panes.get(id);
+      if (!pane) return null;
+      const { participantId, deviceKey, socket } = pane.owner;
+      return { participantId, deviceKey, ...(socket ? { socket } : {}) };
+    },
+    /**
+     * Claim a newly created pane for the socket that created it, leaving its
+     * grid unset so its first attach applies the creator's viewport.
+     */
+    claimCreated(id: string, who: Controller): DisplayOwner | null {
+      const existing = panes.get(id);
+      if (existing) return publicOwner(id, existing);
+      return claim(id, who, "take");
+    },
+    /**
+     * Carry tab control across `pane.close` onto a surviving sibling pane that
+     * has no owner of its own yet.
+     */
+    inherit(targetId: string, owner: Controller): boolean {
+      if (panes.has(targetId)) return false;
+      claim(targetId, owner, "take");
+      if (!owner.socket) {
+        const pane = panes.get(targetId);
+        if (pane) {
+          pane.controllers.delete(owner.participantId);
+          pane.expiry = setTimeout(() => {
+            if (panes.get(targetId) === pane) remove(targetId);
+          }, graceMs);
+          pane.expiry.unref?.();
+        }
+      }
+      return true;
     },
     /** A person typed here. */
     used(id: string, who: SocketIdentity) {

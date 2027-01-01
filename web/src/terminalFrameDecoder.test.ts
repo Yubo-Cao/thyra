@@ -187,4 +187,11 @@ describe("TerminalResyncRetry", () => {
     });
     expect(decoder.awaitingResync).toBe(true);
   });
+
+  test("terminalReplyWindow scales cleanly for extreme RTT without premature resync storms", () => {
+    expect(terminalReplyWindow(100)).toBe(TERMINAL_RESYNC_RETRY_MS);
+    expect(terminalReplyWindow(1200)).toBe(3850);
+    expect(terminalReplyWindow(4000)).toBe(12250);
+    expect(terminalReplyWindow(8000)).toBe(15000);
+  });
 });

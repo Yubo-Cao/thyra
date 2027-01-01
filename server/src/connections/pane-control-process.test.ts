@@ -320,6 +320,84 @@ describe.skipIf(!hcBin)("returning to a pane", () => {
     await pane.sized("82x67");
   });
 
+  test("a phone that closed and reopened its browser tab or split pane still controls the tab", async () => {
+    const device = crypto.randomUUID();
+    const phone1 = client("ada", device);
+    await phone1.connect();
+    // Creating a tab/pane claims display control for the phone immediately.
+    const created = await phone1.rpc("workspace.create", {
+      cwd: hc.root,
+      label: "PhoneTab",
+      argv: ["/bin/cat"],
+    });
+    const rootPane = created.root_pane as {
+      pane_id: string;
+      terminal_id: string;
+    };
+    const gridOf = async (tid: string) => {
+      const facts = await adapter.client.call("terminal.get", {
+        terminal: tid,
+      });
+      return `${facts.cols}x${facts.rows}`;
+    };
+    const sized = (tid: string, size: string) =>
+      until(`${tid} sized ${size}`, async () => (await gridOf(tid)) === size);
+
+    expect(
+      await phone1.attach(
+        { ...rootPane, sized: (s) => sized(rootPane.terminal_id, s) },
+        "58x34",
+        "join",
+      ),
+    ).toBe(true);
+    await sized(rootPane.terminal_id, "58x34");
+
+    // Closing the browser tab / PWA and opening a fresh session on the same
+    // phone with a changed height (e.g. URL bar / toolbar) keeps control and refits.
+    phone1.close();
+    const phone2 = client("ada", device);
+    await phone2.connect();
+    expect(
+      await phone2.attach(
+        { ...rootPane, sized: (s) => sized(rootPane.terminal_id, s) },
+        "58x30",
+        "join",
+      ),
+    ).toBe(true);
+    await sized(rootPane.terminal_id, "58x30");
+
+    // Splitting a pane in the tab claims the new pane; closing the split pane
+    // (or closing the original pane) keeps control over the tab's surviving pane.
+    const split = await phone2.rpc("pane.split", {
+      target_pane_id: rootPane.pane_id,
+      argv: ["/bin/cat"],
+    });
+    const splitPane = split.pane as { pane_id: string; terminal_id: string };
+    expect(
+      await phone2.attach(
+        { ...splitPane, sized: (s) => sized(splitPane.terminal_id, s) },
+        "58x15",
+        "join",
+      ),
+    ).toBe(true);
+    await sized(splitPane.terminal_id, "58x15");
+
+    // Close the first pane: control of the tab remains on the surviving pane.
+    await phone2.rpc("pane.close", { pane_id: rootPane.pane_id });
+    await phone2.leave({
+      ...splitPane,
+      sized: (s) => sized(splitPane.terminal_id, s),
+    });
+    expect(
+      await phone2.attach(
+        { ...splitPane, sized: (s) => sized(splitPane.terminal_id, s) },
+        "58x30",
+        "join",
+      ),
+    ).toBe(true);
+    await sized(splitPane.terminal_id, "58x30");
+  }, 30_000);
+
   test("opening a pane after the bridge restarted controls it", async () => {
     const pane = await newPane();
     const desktop = client("ada", crypto.randomUUID());

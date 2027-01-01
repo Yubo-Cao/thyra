@@ -111,16 +111,19 @@ export function usePaneControl(
   >(null);
   const take = useCallback(async () => {
     if (!paneId || !client.isCurrent()) return;
-    // A following page sends no resizes. Hand the bridge the viewport
-    // first, so taking control moves the grid once, to this screen.
+    // A following page sends no resizes. Pipeline the viewport directly ahead
+    // of `take` on the ordered WebSocket so taking control completes in one
+    // round trip under high latency and moves the grid once, to this screen.
     const size = viewport.current?.();
-    if (size) await client.call("terminal.resize", size).catch(() => undefined);
-    if (!client.isCurrent()) return;
+    const resize = size
+      ? client.call("terminal.resize", size).catch(() => undefined)
+      : null;
     // The bridge moves the input claim along with the display.
     const result = await client.call("terminal.display", {
       pane_id: paneId,
       action: "take",
     });
+    if (resize) await resize;
     const owners = parseDisplayOwners(result?.display_owners);
     if (owners && client.isCurrent()) publishDisplayOwners(client, owners);
   }, [client, paneId]);
@@ -185,8 +188,19 @@ export function usePaneControl(
           );
       }
       await take();
-      const latest = parseSnapshot(await client.call("collaboration.list"));
-      if (current() && latest) publishCollaborationSnapshot(client, latest);
+      if (access.viewOnly) {
+        const latest = parseSnapshot(await client.call("collaboration.list"));
+        if (current() && latest) publishCollaborationSnapshot(client, latest);
+      } else {
+        void client
+          .call("collaboration.list")
+          .then((res) => {
+            const latest = parseSnapshot(res);
+            if (current() && latest)
+              publishCollaborationSnapshot(client, latest);
+          })
+          .catch(() => {});
+      }
     } catch (failure) {
       if (current())
         setError(failure instanceof Error ? failure.message : String(failure));

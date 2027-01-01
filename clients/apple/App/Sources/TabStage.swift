@@ -121,7 +121,7 @@ final class TabStage {
             } catch { model.error = error.localizedDescription }
         }
         if moved, members.count == 1 {
-            finish(with: lead, controlled: false)
+            finish(with: lead, controlled: !follows || sizingLead != nil)
             return
         }
         if let cached = tree?.layout(forTab: key.tab), cached.zoomed || Set(cached.panes.map(\.pane_id)) == ids {
@@ -342,7 +342,7 @@ final class TabStage {
     @discardableResult
     func memberClosed(paneID: String) -> Bool {
         guard let dead = members[paneID], members.count > 1 else { return false }
-        let retake = sizingLead == paneID && dead.presented
+        let retake = (!follows || sizingLead != nil) && (presenter != nil || dead.presented || current?.presented == true)
         removed.insert(paneID)
         if let controller = model?.paneController, model?.current?.stage === self {
             controller.closeQuietly(dead.session)

@@ -2501,3 +2501,119 @@ test("Round 6 P2 #4: 5000ms initial RTT quietWait expires within bounded window 
   expect(f.acceptsRedraw(256 + Math.ceil(waitMs) + 50)).toBe(false);
   expect(f.acceptsRedraw(256 + 5050)).toBe(false);
 });
+
+test("extreme latency (2000ms-3200ms RTT): fling chains read-ahead refills, reading pause avoids bounce, and prefetch scales", () => {
+  const f = new ScrollFollower<number>({
+    height: 36,
+    rowHeight: 20,
+    scale: 3,
+    now: 0,
+    roundTripMs: 2400,
+    keep: 2000,
+    readAhead: true,
+    gainVerified: true,
+    above: range(-40, 40),
+  });
+  const replies: Array<{ at: number; rows: number }> = [];
+  let pos = 0;
+  let seq = 0;
+  let refills = 0;
+  let reversedDuringForward = false;
+
+  // Drag briefly then release into a long upward fling (~75 rows).
+  f.touch(0);
+  f.drag(2, 16);
+  f.drag(3, 32);
+  f.drag(3, 48);
+  f.release(150, 64);
+
+  let prevShown = 0;
+  for (let t = 64; t <= 16_000; t += 16) {
+    while (replies.length && replies[0]!.at <= t) {
+      const r = replies.shift()!;
+      f.redraw(r.rows, range(pos, Math.abs(r.rows)), 36, t);
+      pos += r.rows;
+    }
+    const w = f.frame(t, 2400);
+    if (w > 0) {
+      refills++;
+      const rtt = 2000 + ((seq++ * 317) % 1201); // 2000ms..3200ms jitter
+      replies.push({ at: t + rtt, rows: w });
+    } else if (w < 0 && t < 1800) {
+      // A brief pause (< 1.8s at 2400ms RTT) must not bounce speculative rows back.
+      reversedDuringForward = true;
+    }
+    expect(f.shown).toBeGreaterThanOrEqual(prevShown - 1e-9);
+    expect(f.offset).toBeLessThanOrEqual(f.above.length + 1e-9);
+    prevShown = f.shown;
+  }
+  expect(refills).toBeGreaterThanOrEqual(2);
+  expect(reversedDuringForward).toBe(false);
+  expect(f.shown).toBeGreaterThan(50);
+
+  // LocalScrollModel prefetch expands its floor at extreme RTT even from rest.
+  const local = new LocalScrollModel({
+    rows: 30,
+    total: 500,
+    top: 470,
+    rowHeight: 20,
+    scale: 2,
+    now: 0,
+    availableStart: 420,
+    availableEnd: 500,
+  });
+  const pre = local.prefetchRange(2500, 2);
+  expect(pre.needed).toBe(true);
+  expect(pre.lowWatermark).toBeGreaterThanOrEqual(120);
+  expect(pre.highWatermark).toBeGreaterThanOrEqual(150);
+
+  // BackgroundRefreshPlanner gives deeper initial history and backs off inactive refreshes at extreme RTT.
+  expect(BackgroundRefreshPlanner.historyBudget(36, false, 2000)).toBe(288);
+  const planner = new BackgroundRefreshPlanner();
+  const staleWaiting = planner.plan(
+    [
+      {
+        key: "bg",
+        active: false,
+        visible: true,
+        cached: true,
+        lastUsedAt: 0,
+        lastActivityAt: 1000,
+        lastRefreshedAt: 50_000,
+        lastAttemptedAt: 50_000,
+      },
+    ],
+    {
+      now: 100_000,
+      userBusy: false,
+      lowBandwidth: false,
+      rttMs: 2000,
+      inFlightCount: 0,
+    },
+  );
+  // 50s elapsed < EXTREME_INTERVAL_MS (90s), so inactive pane waits.
+  expect(staleWaiting).toEqual([]);
+  const activeCooldown = planner.plan(
+    [
+      {
+        key: "bg",
+        active: false,
+        visible: true,
+        cached: true,
+        lastUsedAt: 0,
+        lastActivityAt: 85_000,
+        lastRefreshedAt: 80_000,
+        lastAttemptedAt: 80_000,
+      },
+    ],
+    {
+      now: 100_000,
+      userBusy: false,
+      lowBandwidth: false,
+      rttMs: 2000,
+      inFlightCount: 0,
+    },
+  );
+  // 20s since attempt < EXTREME_ACTIVITY_COOLDOWN_MS (30s), so inactive pane waits.
+  expect(activeCooldown).toEqual([]);
+});

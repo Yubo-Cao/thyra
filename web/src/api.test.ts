@@ -1799,6 +1799,28 @@ describe("one-way messages and protocol capabilities", () => {
     }
   });
 
+  test("high-RTT links scale heartbeat timeout so slow pongs do not drop the socket", async () => {
+    jest.useFakeTimers();
+    try {
+      const { bridge, socket } = connect({});
+      bridge.recentRoundTrips.push(2500, 2600, 2400);
+      bridge.probeConnectionNow();
+      const ping = socket.sent[socket.sent.length - 1];
+      expect(ping?.method).toBe("bridge.ping");
+      // Past the 6s baseline timeout, still well within the 12.5s adaptive window.
+      jest.advanceTimersByTime(7000);
+      await Promise.resolve();
+      expect(bridge.status).toBe("connected");
+      socket.onmessage?.({
+        data: JSON.stringify({ id: ping?.id, result: { ok: true } }),
+      } as MessageEvent);
+      await Promise.resolve();
+      expect(bridge.status).toBe("connected");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a bridge that names no terminal capability offers none", () => {
     const { client } = connect({});
     expect(client.supports?.("terminal_input_pipeline")).toBe(false);

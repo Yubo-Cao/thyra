@@ -70,6 +70,25 @@ struct TabStageTests {
         #expect(!stage.memberClosed(paneID: "p1"))
     }
 
+    @Test func closingSplitPanePreservesTabControlOnSurvivor() async throws {
+        let (model, stage) = try fixture()
+        let host = UUID()
+        stage.present(true, from: host)
+        // Wait for the stage's async presentation lane to present the lead pane.
+        for _ in 0..<20 where model.current?.presented != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.current?.presented == true)
+        // Close the non-active split pane while the stage holds tab control:
+        // the surviving pane must remain presented and controlling instead of
+        // dropping into follow/observe mode.
+        #expect(stage.memberClosed(paneID: "p1"))
+        let survivor = try #require(model.current)
+        #expect(survivor.paneID == "p0")
+        #expect(survivor.stage == nil)
+        #expect(survivor.presented)
+    }
+
     @Test func holdDeliversOnlyToOriginalTile() throws {
         let (model, stage) = try fixture()
         let first = try #require(model.current)

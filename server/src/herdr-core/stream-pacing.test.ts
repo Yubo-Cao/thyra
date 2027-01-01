@@ -163,7 +163,22 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
         { terminal_id: terminalId, resync: true },
         () => true,
       );
-    return { page, type, ack, resync, close };
+    const scroll = (direction: "up" | "down", lines: number) =>
+      bridge.handleTerminalRpc(
+        ws,
+        `scroll-${direction}-${lines}`,
+        "terminal.scroll",
+        {
+          terminal_id: terminalId,
+          source: "wheel",
+          direction,
+          lines,
+          column: 5,
+          row: 5,
+        },
+        () => true,
+      );
+    return { page, type, scroll, ack, resync, close };
   }
 
   test("confirms numbered input after the output it caused", async () => {
@@ -264,6 +279,35 @@ describe.skipIf(!hcBin)("herdr-core terminal stream pacing", () => {
       expect(performance.now() - typed).toBeLessThan(300);
     } finally {
       await type("kill %1");
+      close();
+    }
+  }, 20_000);
+
+  test("scroll redraws stay pipelined past INPUT_BOOST_MS on a high-RTT adaptive link", async () => {
+    const { page, type, scroll, close } = await open({
+      adaptive: true,
+      ackDelayMs: 1200,
+    });
+    try {
+      // Enable alternate screen + SGR mouse reporting and answer a wheel batch
+      // after 450 ms (longer than INPUT_BOOST_MS = 300 ms, well under the 1200 ms ACK).
+      await type(
+        "printf '\\033[?1049h\\033[?1000h\\033[?1006h'; stty -echo raw; " +
+          "dd bs=64 count=1 >/dev/null 2>&1; sleep 0.45; printf 'SCROLL_''REPLY'",
+      );
+      await Bun.sleep(1500);
+      // Put a fresh frame in flight so framesInFlight >= 1 (normal high-RTT pacing would stall).
+      await type("X", false);
+      const sent = performance.now();
+      await scroll("up", 4);
+      await until(
+        "scroll reply",
+        () => page.text.includes("SCROLL_REPLY"),
+        5000,
+      );
+      // Must arrive shortly after the 450 ms TUI render rather than waiting for the 1200 ms ACK.
+      expect(performance.now() - sent).toBeLessThan(1000);
+    } finally {
       close();
     }
   }, 20_000);

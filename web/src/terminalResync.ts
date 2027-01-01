@@ -5,6 +5,6 @@ export const TERMINAL_RESYNC_RETRY_MS = 2000;
 export function terminalReplyWindow(rttMs?: number | null) {
   return Math.max(
     TERMINAL_RESYNC_RETRY_MS,
-    Math.min(8000, 3 * (rttMs ?? 0) + 250),
+    Math.min(15_000, 3 * (rttMs ?? 0) + 250),
   );
 }

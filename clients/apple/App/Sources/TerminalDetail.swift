@@ -871,6 +871,14 @@ private final class ShortcutHost: UIViewController {
             if departing === openTab {
                 withdrawal?.cancel()
                 departing = nil
+            } else if let pending = departing,
+                      let openTab,
+                      (openTab.paneID != nil && pending.paneID == openTab.paneID) ||
+                      (openTab.terminalID != nil && pending.terminalID == openTab.terminalID) {
+                // Reopening a fresh instance of the same pane: tear down the
+                // departing instance immediately so its delayed withdrawal
+                // cannot fire after the reopened pane claims control.
+                withdraw()
             }
             if let old = self.openTab {
                 if old.binding != nil { old.controller = nil }

@@ -863,13 +863,25 @@ export class Bridge {
 
   readonly recentRoundTrips: number[] = [];
 
+  private heartbeatTimeoutMs(): number {
+    const n = this.recentRoundTrips.length;
+    if (!n) return HEARTBEAT_TIMEOUT_MS;
+    const sorted = [...this.recentRoundTrips].sort((a, b) => a - b);
+    const mid = Math.floor(n / 2);
+    const rtt = n % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+    return Math.max(
+      HEARTBEAT_TIMEOUT_MS,
+      Math.min(25_000, Math.round(rtt * 5)),
+    );
+  }
+
   private runHeartbeatProbe() {
     const ws = this.ws;
     if (!ws || this.swapHelloTimer || this.heartbeatInFlight) return;
     this.heartbeatInFlight = true;
     const received = this.receivedMessages;
     const probeStartedAt = performance.now();
-    this.call("bridge.ping", {}, { timeoutMs: HEARTBEAT_TIMEOUT_MS }).then(
+    this.call("bridge.ping", {}, { timeoutMs: this.heartbeatTimeoutMs() }).then(
       () => {
         if (this.ws !== ws) return;
         this.heartbeatInFlight = false;

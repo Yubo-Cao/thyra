@@ -3138,6 +3138,19 @@ export function openTerminalSession(bindings: TerminalSessionBindings) {
         cols: size.cols,
         rows: size.rows,
       })
+      .then((result: unknown) => {
+        // When `paneControlClient` or the server skips a resize (e.g. while
+        // `collaboration.display` is still in flight under high latency),
+        // release the deduplicated size so the next fit sends it once granted.
+        if (
+          (result as { skipped?: boolean } | null | undefined)?.skipped ===
+            true &&
+          client.isCurrent() &&
+          attachedTerminal.current === terminalId
+        ) {
+          resizeSync.markFailed(size);
+        }
+      })
       .catch(() => {
         if (client.isCurrent() && attachedTerminal.current === terminalId) {
           resizeSync.markFailed(size);

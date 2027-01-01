@@ -18,8 +18,10 @@ import {
 } from "../bridge/terminal-dict-lz";
 import { optionalNumber, optionalString } from "../utils/rpc-params";
 import type { Logger } from "../utils/logger";
+import type { AppearancePortal } from "./appearance-portal";
 import type { HerdrCoreClient, HcTerminalStream } from "./client";
 import {
+  type DisplayController,
   type DisplayOwnership,
   type SocketIdentity,
   validDisplayPaneId,
@@ -51,6 +53,13 @@ const MAX_PREVIEW_LINES = 200;
 const MAX_ATTACH_HISTORY_LINES = 10_000;
 /** Output this soon after a viewer's keystroke is its echo: send it at once. */
 const INPUT_BOOST_MS = 300;
+/**
+ * Scroll wheel redraws can take longer than keystroke echoes and pipeline
+ * several batches during high-RTT flings: allow a small bounded window of
+ * unpaced frames so TUI smooth scroll does not stall a full extra RTT.
+ */
+const SCROLL_BOOST_MS = 900;
+const SCROLL_BOOST_MAX_FRAMES = 4;
 /**
  * How long a program gets to answer input before the page is told that the
  * screen reflects it, as in mosh.
@@ -237,6 +246,8 @@ interface ViewerAttachment {
   echoTimer?: ReturnType<typeof setTimeout>;
   /** When this viewer last typed, so its echo is not paced. */
   lastInputAt?: number;
+  /** When this viewer last scrolled, so pipelined TUI redraws stay smooth. */
+  lastScrollAt?: number;
   lastFrameAt?: number;
   /** A flush is queued (microtask or timer) for the outbox. */
   flushArmed?: boolean;
@@ -319,6 +330,8 @@ export function createHerdrCoreTerminalBridge(args: {
   onWorkspaceGone?: (workspaceId: string) => void;
   /** Which device sizes each pane (see docs/ARCHITECTURE.md). */
   displayOwnership?: DisplayOwnership;
+  /** Per-terminal XDG appearance portal for live, non-intrusive TUI theming. */
+  appearancePortal?: AppearancePortal;
   socketIdentity?: (ws: ServerWebSocket<unknown>) => SocketIdentity | null;
   /** How long sent frames may go unacknowledged before a repaint (tests). */
   ackTimeoutMs?: number;
@@ -654,9 +667,24 @@ export function createHerdrCoreTerminalBridge(args: {
     };
   }
 
+  function pushPortalAppearance(entry: ViewerAttachment) {
+    const appearance = entry.displayFacts?.appearance;
+    if (!appearance) return;
+    const sizer = sizers.get(entry.terminalId);
+    if (sizer && sizer !== entry) return;
+    args.appearancePortal?.setAppearance(entry.terminalId, appearance);
+  }
+
   function syncGrok(entry: ViewerAttachment) {
     const { terminalId: id, stream } = entry;
     const appearance = entry.displayFacts?.appearance;
+    pushPortalAppearance(entry);
+    // When Grok is live-connected to this terminal's XDG appearance portal,
+    // `SettingChanged` already updated it with zero terminal input.
+    if (args.appearancePortal?.hasSubscriber(id)) {
+      grokSync.get(id)?.cancel();
+      return;
+    }
     const current = () =>
       !disposed &&
       sizers.get(id) === entry &&
@@ -748,6 +776,15 @@ export function createHerdrCoreTerminalBridge(args: {
         sizer.hcRows = rows;
         sizer.leadAskedAt = performance.now();
         sizer.stream.sendResize(cols, rows);
+      } else if (
+        !sizer.coreLeads &&
+        !sizer.lostLead &&
+        sizer.leadAskedAt === undefined
+      ) {
+        // Same grid dimensions during a handoff: promote this stream in
+        // `herdr-core` once and arm `leadAskedAt` so `checkControl` waits for it.
+        sizer.leadAskedAt = performance.now();
+        sizer.stream.sendFocus(true);
       }
     }
     for (const entry of attachmentsOf(terminalId)) {
@@ -768,9 +805,23 @@ export function createHerdrCoreTerminalBridge(args: {
     size: { cols: number; rows: number; leads: boolean },
     initial: boolean,
   ) {
-    if (!initial && entry.coreLeads && !size.leads) entry.lostLead = true;
+    if (
+      !initial &&
+      entry.coreLeads &&
+      !size.leads &&
+      !attachmentsOf(entry.terminalId).some(
+        (other) => other !== entry && other.coreLeads,
+      )
+    ) {
+      entry.lostLead = true;
+    }
     entry.coreLeads = size.leads;
-    if (size.leads) entry.leadAskedAt = undefined;
+    if (size.leads) {
+      entry.leadAskedAt = undefined;
+      for (const other of attachmentsOf(entry.terminalId)) {
+        if (other !== entry) other.lostLead = false;
+      }
+    }
     if (size.cols <= 0 || size.rows <= 0) return;
     const terminalId = entry.terminalId;
     coreSizes.set(terminalId, { cols: size.cols, rows: size.rows });
@@ -875,12 +926,15 @@ export function createHerdrCoreTerminalBridge(args: {
   /** Set each viewer's follow flag and announce what changed. */
   function settle(terminalId: string) {
     const sizer = sizers.get(terminalId);
-    for (const entry of attachmentsOf(terminalId)) {
+    const entries = attachmentsOf(terminalId);
+    for (const entry of entries) {
       const previouslyFollowing = entry.follow;
       entry.follow = entry !== sizer;
       if (previouslyFollowing && !entry.follow) syncGrok(entry);
       announce(entry);
     }
+    if (sizer) pushPortalAppearance(sizer);
+    else if (entries.length === 1) pushPortalAppearance(entries[0]!);
     if (!sizer) grokSync.get(terminalId)?.cancel();
   }
 
@@ -988,6 +1042,12 @@ export function createHerdrCoreTerminalBridge(args: {
       else lastTerminalBySocket.delete(entry.ws);
     }
     allAttachments.delete(entry);
+    if (entry.coreLeads) {
+      // Any sibling `lostLead` while this viewer led came from this bridge.
+      for (const other of attachmentsOf(entry.terminalId)) {
+        other.lostLead = false;
+      }
+    }
     entry.releaseMic?.();
     entry.releaseMic = undefined;
     entry.stream.close();
@@ -1143,6 +1203,11 @@ export function createHerdrCoreTerminalBridge(args: {
   const pacingDelay = (entry: ViewerAttachment, now: number) => {
     if (!entry.adaptive || !entry.credit.acknowledging) return 0;
     if (now - (entry.lastInputAt ?? -Infinity) < INPUT_BOOST_MS) return 0;
+    if (
+      now - (entry.lastScrollAt ?? -Infinity) < SCROLL_BOOST_MS &&
+      entry.credit.framesInFlight < SCROLL_BOOST_MAX_FRAMES
+    )
+      return 0;
     const pace = framePacing(entry.credit.rtt);
     if (entry.credit.framesInFlight >= pace.frames) return null;
     return Math.max(
@@ -1504,9 +1569,17 @@ export function createHerdrCoreTerminalBridge(args: {
         if (stale) entry.credit.forget(stale);
         previous.close();
         // The replacement joined while the old stream still led. Lead again
-        // at the same size, or a viewer elsewhere could take the grid
-        // without this bridge hearing of it.
-        if (sizers.get(entry.terminalId) === entry && !entry.observe) {
+        // at the same size unless another viewer took the grid meanwhile.
+        const core = coreSizes.get(entry.terminalId);
+        const unchanged =
+          !core || (core.cols === entry.hcCols && core.rows === entry.hcRows);
+        if (
+          sizers.get(entry.terminalId) === entry &&
+          !entry.observe &&
+          !entry.lostLead &&
+          unchanged
+        ) {
+          if (!entry.coreLeads) entry.leadAskedAt = performance.now();
           next.sendResize(entry.hcCols, entry.hcRows);
           if (grokSync.get(entry.terminalId)?.pendingAppearance)
             syncGrok(entry);
@@ -1714,7 +1787,12 @@ export function createHerdrCoreTerminalBridge(args: {
         }
         const at = (size?: { cols: number; rows: number }) =>
           size?.cols === grid?.cols && size?.rows === grid?.rows;
-        if (grid && !at({ cols, rows }) && !at(leftGrid)) {
+        if (
+          grid &&
+          displayOwnership.hasGrid(paneId) &&
+          !at({ cols, rows }) &&
+          !at(leftGrid)
+        ) {
           displayOwnership.forgetPane(paneId);
           entry.passive = true;
           leads = false;
@@ -1790,7 +1868,10 @@ export function createHerdrCoreTerminalBridge(args: {
       allAttachments.add(entry);
       leads = mayLead(entry);
       entry.follow = !leads;
-      if (leads) sizers.set(terminalId, entry);
+      if (leads) {
+        entry.leadAskedAt = performance.now();
+        sizers.set(terminalId, entry);
+      }
       commit();
       reconcile(terminalId);
       const controls = sizers.get(terminalId) === entry;
@@ -1804,6 +1885,7 @@ export function createHerdrCoreTerminalBridge(args: {
             !stream.closed &&
             mayLead(entry)
           ) {
+            if (!entry.coreLeads) entry.leadAskedAt = performance.now();
             stream.sendFocus(true);
           }
         });
@@ -2111,11 +2193,13 @@ export function createHerdrCoreTerminalBridge(args: {
               // viewer that sizes the terminal may do so. Revalidate ownership
               // when dequeued so focus-report bytes cannot interleave with
               // another controller's atomic submission.
-              if (!mayLead(entry)) return true;
+              if (!mayLead(entry) || entry.lostLead) return true;
               if (sizers.get(entry.terminalId) !== entry) {
                 sizers.set(entry.terminalId, entry);
                 reconcile(entry.terminalId);
               }
+              if (focused && !entry.coreLeads)
+                entry.leadAskedAt = performance.now();
               entry.stream.sendFocus(focused);
               return false;
             },
@@ -2186,6 +2270,7 @@ export function createHerdrCoreTerminalBridge(args: {
             if (target && entry.terminalId !== target) continue;
             entry.displayFacts = facts;
             entry.stream.sendFacts({ display: facts });
+            pushPortalAppearance(entry);
             syncGrok(entry);
           }
           reply(ws, id, { ok: true }, "terminal-host-theme");
@@ -2450,7 +2535,14 @@ export function createHerdrCoreTerminalBridge(args: {
     } else {
       return false;
     }
-    for (const bytes of out) entry.stream.sendData(bytes);
+    if (out.length === 1) {
+      entry.stream.sendData(out[0]!);
+    } else if (out.length > 1) {
+      let total = 0;
+      for (const bytes of out) total += bytes.byteLength;
+      entry.stream.sendData(concatChunks(out, total));
+    }
+    entry.lastScrollAt = performance.now();
     noteInput(entry);
     if (entry.paneId) args.onPaneInput?.(entry.paneId);
     return true;
@@ -2662,6 +2754,22 @@ export function createHerdrCoreTerminalBridge(args: {
     }));
   }
 
+  function claimCreatedPane(ws: ServerWebSocket<unknown>, paneId: string) {
+    const display = args.displayOwnership;
+    const who = identityOf(ws);
+    if (!display || !who || !paneId) return;
+    display.claimCreated(paneId, controller(ws, who, paneId));
+  }
+
+  function snapshotPaneOwner(paneId: string): DisplayController | null {
+    return args.displayOwnership?.snapshotOwner(paneId) ?? null;
+  }
+
+  function inheritPaneOwner(targetPaneId: string, owner: DisplayController) {
+    if (!targetPaneId) return;
+    args.displayOwnership?.inherit(targetPaneId, owner);
+  }
+
   function paneRemoved(paneId?: string, reason?: string, workspaceId?: string) {
     void reason;
     void workspaceId;
@@ -2671,6 +2779,7 @@ export function createHerdrCoreTerminalBridge(args: {
     }
     for (const entry of [...allAttachments]) {
       if (paneId && (entry.paneId === paneId || entry.terminalId === paneId)) {
+        args.appearancePortal?.removeTerminal(entry.terminalId);
         detachEntry(entry, "terminal_gone");
       }
     }
@@ -2747,6 +2856,9 @@ export function createHerdrCoreTerminalBridge(args: {
     statusTerminals,
     refreshSurfaceCodecs: () => undefined,
     reconcileTerminals: async () => undefined,
+    claimCreatedPane,
+    snapshotPaneOwner,
+    inheritPaneOwner,
     paneRemoved,
     forgetPane,
     dispose,

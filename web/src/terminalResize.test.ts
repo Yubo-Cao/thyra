@@ -478,6 +478,34 @@ describe("terminalAttachWatchdogMs", () => {
     expect(terminalAttachWatchdogMs(5000)).toBe(15000);
   });
 
+  test("marks skipped resize as failed so the same size resends once control arrives", async () => {
+    let calls = 0;
+    let canResize = false;
+    const sync = new TerminalResizeSync((size) => {
+      calls += 1;
+      const result: Promise<{ ok: boolean; skipped?: boolean }> = canResize
+        ? Promise.resolve({ ok: true })
+        : Promise.resolve({ ok: true, skipped: true });
+      void result.then((res) => {
+        if (res.skipped) sync.markFailed(size);
+      });
+      return true;
+    });
+    const size = { cols: 58, rows: 32 };
+    sync.sendNow(size);
+    expect(calls).toBe(1);
+    await tick(0);
+    // Once control arrives, sending the exact same size is NOT deduplicated.
+    canResize = true;
+    sync.sendNow(size);
+    expect(calls).toBe(2);
+    // A subsequent identical call IS deduplicated once accepted.
+    await tick(0);
+    sync.sendNow(size);
+    expect(calls).toBe(2);
+    sync.dispose();
+  });
+
   test("caps pathological round trips", () => {
     expect(terminalAttachWatchdogMs(30000)).toBe(20000);
   });

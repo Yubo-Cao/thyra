@@ -276,6 +276,39 @@ describe.skipIf(!hcBin)("herdr-core viewing and size control", () => {
     }
   }, 30_000);
 
+  test("a slow same-size handoff between pages here keeps control", async () => {
+    const h = await harness();
+    const { client } = h.adapter;
+    const attach = client.attachTerminal.bind(client);
+    client.attachTerminal = (id, options) =>
+      attach(id, {
+        ...options,
+        handlers: {
+          ...options.handlers,
+          onSizeControl: (size) => {
+            const tell = () => options.handlers?.onSizeControl?.(size);
+            if (size.leads) setTimeout(tell, 150);
+            else tell();
+          },
+        },
+      });
+    try {
+      await h.attach("laptop", 80, 24);
+      await h.take("laptop");
+      await h.shows("laptop", "80x24", false);
+      await Bun.sleep(250);
+      // Second viewer at the exact same grid dimensions takes control.
+      await h.attach("phone", 80, 24);
+      await h.take("phone");
+      await Bun.sleep(300);
+      expect(h.display.owner(h.paneId)?.participant_id).toBe("phone");
+      await h.shows("phone", "80x24", false);
+      await h.shows("laptop", "80x24");
+    } finally {
+      h.close();
+    }
+  }, 30_000);
+
   test("a returning owner resumes unless the grid moved without it", async () => {
     const h = await harness();
     try {

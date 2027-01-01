@@ -240,6 +240,34 @@ async function liveTerminalIds(
   );
 }
 
+const PANE_CREATE_METHODS = new Set([
+  "workspace.create",
+  "tab.create",
+  "pane.split",
+]);
+
+async function tabSiblingsForPane(
+  herdr: ConnectionRpcContext["connection"]["herdr"],
+  paneId: string,
+): Promise<string[]> {
+  const result = (await herdr.call("pane.list", {}).catch(() => null)) as {
+    panes?: Array<{ pane_id?: unknown; tab_id?: unknown; focused?: unknown }>;
+  } | null;
+  const panes = result?.panes ?? [];
+  const target = panes.find((p) => p.pane_id === paneId);
+  if (!target || typeof target.tab_id !== "string" || !target.tab_id) return [];
+  return panes
+    .filter(
+      (p) =>
+        p.tab_id === target.tab_id &&
+        typeof p.pane_id === "string" &&
+        p.pane_id &&
+        p.pane_id !== paneId,
+    )
+    .sort((a, b) => Number(b.focused === true) - Number(a.focused === true))
+    .map((p) => p.pane_id as string);
+}
+
 export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
   const { ws, id, method, params, authorization, roles, scope } = ctx;
   const { sendReply, sendError } = ctx;
@@ -254,6 +282,17 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
     clients.has(ws)
   )
     terminalBridge.notePaneInput(ws, params.pane_id);
+  const closingPaneId =
+    method === "pane.close" && typeof params?.pane_id === "string"
+      ? params.pane_id
+      : null;
+  const closingOwner = closingPaneId
+    ? terminalBridge.snapshotPaneOwner(closingPaneId)
+    : null;
+  const closingSiblings =
+    closingPaneId && closingOwner
+      ? await tabSiblingsForPane(herdr, closingPaneId)
+      : [];
   try {
     const rawResult = await herdr.call(
       method,
@@ -261,6 +300,20 @@ export async function passThroughToHerdr(ctx: ConnectionRpcContext) {
       undefined,
       terminalBridge.displayFor(ws),
     );
+    if (closingOwner && closingSiblings.length > 0) {
+      for (const siblingId of closingSiblings) {
+        terminalBridge.inheritPaneOwner(siblingId, closingOwner);
+      }
+    }
+    if (PANE_CREATE_METHODS.has(method) && clients.has(ws)) {
+      const createdPaneId =
+        (rawResult as { pane?: { pane_id?: unknown } })?.pane?.pane_id ??
+        (rawResult as { root_pane?: { pane_id?: unknown } })?.root_pane
+          ?.pane_id;
+      if (typeof createdPaneId === "string" && createdPaneId) {
+        terminalBridge.claimCreatedPane(ws, createdPaneId);
+      }
+    }
     let result = rawResult;
     if (method === "workspace.list") {
       result = await worktreeParents.enrichWorkspaceList(result);

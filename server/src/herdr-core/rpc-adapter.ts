@@ -16,6 +16,10 @@ import {
   workspaceParents,
 } from "../../../shared/workspaceGroup";
 import {
+  APPEARANCE_PORTAL_LABEL,
+  type AppearancePortal,
+} from "./appearance-portal";
+import {
   type HcEventSubscription,
   HcRpcError,
   HerdrCoreClient,
@@ -191,11 +195,14 @@ export class HerdrCoreAdapter extends EventEmitter {
     wait: (terminalId: string, waitMs?: number) => Promise<boolean>;
   } | null = null;
   private readonly fallbackStitchTracker = new TerminalStitchTracker();
+  private readonly appearancePortal: AppearancePortal | null;
+  private portalPruned = false;
 
   constructor(options: {
     target?: HerdrCoreTarget;
     client?: HerdrCoreClient;
     machine?: string | null;
+    appearancePortal?: AppearancePortal;
     /** Override {@link EXITED_PANE_PRUNE_DELAY_MS} (tests). */
     prunePaneDelayMs?: number;
     /** Override {@link PASTE_ENTER_DELAY_MS} (tests). */
@@ -216,6 +223,10 @@ export class HerdrCoreAdapter extends EventEmitter {
       throw new Error("HerdrCoreAdapter requires target or client");
     }
     this.machine = options.machine?.trim() || null;
+    this.appearancePortal =
+      !this.machine && options.appearancePortal?.supported
+        ? options.appearancePortal
+        : null;
   }
 
   /** Route pane input through viewers the terminal bridge has attached. */
@@ -396,8 +407,18 @@ export class HerdrCoreAdapter extends EventEmitter {
 
   private seedTerminals(list: HcTerminal[]): void {
     this.terminals.clear();
+    const livePortalTokens: string[] = [];
     for (const term of list) {
       this.terminals.set(term.address, term);
+      const token = term.labels?.[APPEARANCE_PORTAL_LABEL];
+      if (this.appearancePortal && token && term.state === "live") {
+        this.appearancePortal.ensureTerminal(term.address, token);
+        livePortalTokens.push(token);
+      }
+    }
+    if (this.appearancePortal && !this.portalPruned) {
+      this.portalPruned = true;
+      this.appearancePortal.pruneOrphans(livePortalTokens);
     }
     this.terminalsLoadedAt = Date.now();
   }
@@ -668,6 +689,7 @@ export class HerdrCoreAdapter extends EventEmitter {
     }
 
     if (kind === "finished" || kind === "removed") {
+      this.appearancePortal?.removeTerminal(addr);
       if (existing && Number.isSafeInteger(existing.created_ms))
         this.emit("terminal-ended", addr, existing.created_ms);
       const prevProj = this.cachedSnapshot();
@@ -1571,31 +1593,54 @@ export class HerdrCoreAdapter extends EventEmitter {
     const argv = Array.isArray(params.argv)
       ? params.argv.filter((a): a is string => typeof a === "string")
       : undefined;
+    const portalPrep = this.appearancePortal?.prepareLaunch(
+      display?.appearance === "light" ? "light" : "dark",
+    );
+    const mergedLabels = portalPrep
+      ? { ...labels, ...portalPrep.labels }
+      : labels;
     const runParams: Record<string, unknown> = {
       ...this.onParam,
       keep: true,
-      labels,
+      labels: mergedLabels,
     };
     if (cwd) runParams.cwd = cwd;
     if (argv && argv.length > 0) runParams.argv = argv;
     else if (command) runParams.line = command;
     const run = (args: Record<string, unknown>) =>
       this.client.call<HcTerminal>("terminal.run", args, timeoutMs);
+    const withExtras: Record<string, unknown> = {
+      ...runParams,
+      ...(display ? { display } : {}),
+      ...(portalPrep ? { env: portalPrep.env } : {}),
+    };
     // Older cores generally ignore unknown fields. Retry only an explicit
     // parameter rejection, never an ambiguous timeout after a possible spawn.
-    const created = display
-      ? await run({ ...runParams, display }).catch((error) => {
-          if (
-            error instanceof HcRpcError &&
-            error.code === -32602 &&
-            /display/i.test(error.message)
-          )
-            return run(runParams);
-          throw error;
-        })
-      : await run(runParams);
+    let created: HcTerminal;
+    try {
+      created =
+        display || portalPrep
+          ? await run(withExtras).catch((error) => {
+              if (
+                error instanceof HcRpcError &&
+                error.code === -32602 &&
+                /(display|env)/i.test(error.message)
+              )
+                return run(runParams);
+              throw error;
+            })
+          : await run(runParams);
+    } catch (error) {
+      if (portalPrep) this.appearancePortal?.discardToken(portalPrep.token);
+      throw error;
+    }
     if (created?.address) {
       this.terminals.set(created.address, created);
+      if (portalPrep) {
+        this.appearancePortal?.bindTerminal(created.address, portalPrep.token);
+      }
+    } else if (portalPrep) {
+      this.appearancePortal?.discardToken(portalPrep.token);
     }
     return created;
   }

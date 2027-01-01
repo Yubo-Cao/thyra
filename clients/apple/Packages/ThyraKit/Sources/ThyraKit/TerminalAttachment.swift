@@ -159,11 +159,25 @@ extension ThyraConnection {
         }
         registered = true
         if intent != nil, let pane, attachments[terminal] === shared, !shared.ended {
-            let presence = try? await updatePresence(pane, in: context)
-            state.vacant = presence?.snapshot.display_owners?.contains { $0.pane_id == pane } == false
+            if shared.display.canResize {
+                // Control is already granted on attach: announce presence
+                // without stalling first paint or initial resize for an extra RTT.
+                Task { [weak self] in
+                    await self?.refreshPresence(terminal: terminal, pane: pane, in: context)
+                }
+            } else {
+                let presence = try? await updatePresence(pane, in: context)
+                state.vacant = presence?.snapshot.display_owners?.contains { $0.pane_id == pane } == false
+            }
         }
         guard attachments[terminal] === shared, !shared.ended, shared.retiring == nil else { throw Failure.disconnected }
         return shared.display.registered
+    }
+
+    private func refreshPresence(terminal: String, pane: String, in context: Context) async {
+        let presence = try? await updatePresence(pane, in: context)
+        guard let current = attachments[terminal], !current.ended, current.display.pane == pane else { return }
+        current.display.vacant = presence?.snapshot.display_owners?.contains { $0.pane_id == pane } == false
     }
 
     func setLowBandwidth(_ enabled: Bool, terminal: String, in scope: Context) async {

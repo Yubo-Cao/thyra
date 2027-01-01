@@ -224,6 +224,39 @@ describe("display ownership", () => {
     expect(display.priority("right")).toBeGreaterThan(first);
   });
 
+  test("returning disconnected device keeps leftGrid and tab close inherits ownership", () => {
+    const { display } = ownership();
+    const socket = {};
+    display.claim("p1", { ...phone, socket });
+    display.sized("p1", { cols: 46, rows: 30 });
+    expect(display.hasGrid("p1")).toBe(true);
+    // While live on another page, a different participant on the same device
+    // does not inherit leftGrid.
+    const phoneNewTab = {
+      participantId: "phone-2",
+      deviceKey: phone.deviceKey,
+    };
+    expect(display.leftGrid("p1", phoneNewTab)).toBeUndefined();
+    // Once disconnected (closed tab / PWA reload), the returning device matches
+    // leftGrid so a slight viewport delta refits instead of forfeiting control.
+    display.forgetSocket(socket);
+    expect(display.leftGrid("p1", phoneNewTab)).toEqual({ cols: 46, rows: 30 });
+
+    // Closing a controlled pane hands ownership to a surviving sibling pane
+    // with an unset grid so its first attach applies the controller's viewport.
+    const owner = display.snapshotOwner("p1");
+    expect(owner).not.toBeNull();
+    display.forgetPane("p1");
+    expect(display.inherit("p2", owner!)).toBe(true);
+    expect(display.owner("p2")?.participant_id).toBe(phone.participantId);
+    expect(display.hasGrid("p2")).toBe(false);
+
+    // Newly created panes start claimed by their creator with grid unset.
+    display.claimCreated("p3", ipad);
+    expect(display.owner("p3")?.participant_id).toBe(ipad.participantId);
+    expect(display.hasGrid("p3")).toBe(false);
+  });
+
   test("validates pane ids", () => {
     expect(validDisplayPaneId("p1")).toBe("p1");
     expect(validDisplayPaneId("")).toBeNull();

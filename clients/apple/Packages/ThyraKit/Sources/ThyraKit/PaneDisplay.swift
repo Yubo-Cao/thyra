@@ -59,10 +59,10 @@ extension ThyraConnection {
                         handedBack(shared, terminal: terminal, in: scope)
                     }
                 } else {
-                    // A snapshot for a different pane can race a take,
-                    // including one after a passive join. An absent owner
-                    // cannot revoke a pending grant.
-                    if owner == nil, !display.tookDisplay, display.operation != nil { continue }
+                    // A snapshot emitted before an in-flight take settles (either
+                    // an empty snapshot or the previous owner's snapshot under
+                    // high latency) cannot revoke a grant we have not received yet.
+                    if !display.tookDisplay, display.operation != nil { continue }
                     relinquish(display, in: scope)
                 }
             }
@@ -196,16 +196,17 @@ extension ThyraConnection {
                 let action: ThyraRPC.TerminalDisplayParamsAction = take && (!pinned || explicit) ? .take : .join
                 let params = ThyraRPC.TerminalDisplayParams(action: action, automatic: explicit ? nil : true, pane_id: pane)
                 report(.init(action == .take ? "display.take" : "display.join", explicit ? "control" : "interaction", size: display.sizes[viewer]), to: viewer)
-                // A following viewer sends no resizes. Hand the bridge this
-                // screen's viewport first (it records and skips it), so taking
-                // the display moves the grid once, to this screen.
-                if action == .take, let size = display.sizes[viewer] {
-                    _ = try? await call(.terminalResize,
+                // A following viewer sends no resizes. Pipeline this screen's
+                // viewport directly ahead of `take` on the ordered WebSocket so
+                // taking the display completes in one round trip under high
+                // latency and moves the grid once, to this screen.
+                let pendingResize: Reply? = if action == .take, let size = display.sizes[viewer] {
+                    try? begin(.terminalResize,
                         ThyraRPC.TerminalResizeParams(cols: size.columns, rows: size.rows, terminal_id: terminal),
-                        as: ThyraRPC.TerminalResizeResult.self, in: scope)
-                    guard current() else { return }
-                }
+                        in: scope)
+                } else { nil }
                 let result = try await call(.terminalDisplay, params, as: ThyraRPC.TerminalDisplayResult.self, in: scope)
+                if let pendingResize { _ = try? await pendingResize.value(ThyraRPC.TerminalResizeResult.self) }
                 display.registered = true
                 guard revision == display.revision else { return }
                 let owner = result.display_owners.first { $0.pane_id == pane }

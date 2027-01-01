@@ -242,6 +242,15 @@ async function createWorktree(ctx: ConnectionRpcContext) {
       undefined,
       ctx.connection.terminalBridge.displayFor(ctx.ws),
     );
+    const createdPaneId = (result as { root_pane?: { pane_id?: unknown } })
+      ?.root_pane?.pane_id;
+    if (
+      typeof createdPaneId === "string" &&
+      createdPaneId &&
+      ctx.services.clients.has(ctx.ws)
+    ) {
+      ctx.connection.terminalBridge.claimCreatedPane(ctx.ws, createdPaneId);
+    }
     // Herdr identifies the repository but not which of several workspaces
     // for that repository initiated creation. Keep that GUI relationship.
     await worktreeParents
@@ -275,6 +284,15 @@ async function openWorktree(ctx: ConnectionRpcContext) {
       undefined,
       ctx.connection.terminalBridge.displayFor(ctx.ws),
     );
+    const openedPaneId = (result as { root_pane?: { pane_id?: unknown } })
+      ?.root_pane?.pane_id;
+    if (
+      typeof openedPaneId === "string" &&
+      openedPaneId &&
+      ctx.services.clients.has(ctx.ws)
+    ) {
+      ctx.connection.terminalBridge.claimCreatedPane(ctx.ws, openedPaneId);
+    }
     await worktreeParents
       .rememberWorktreeParent(result, workspaceId, requestIsCurrent)
       .catch((error: unknown) => {
